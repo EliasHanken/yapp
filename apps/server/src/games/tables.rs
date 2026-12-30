@@ -17,7 +17,7 @@
 //!
 //! What's said is in these queues and nowhere else: never read, stored or logged.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -205,7 +205,7 @@ pub struct TableOf {
 
 impl TableOf {
     /// Whose program may come to it.
-    fn served_by(&self) -> Option<Served> {
+    pub(super) fn served_by(&self) -> Option<Served> {
         let (app, workspace) = self.app.zip(self.workspace)?;
         Some(Served { app, workspace })
     }
@@ -219,6 +219,10 @@ pub struct Comes {
     pub name: String,
     /// Their number at the game's program, if they said yes to one.
     pub player: Option<GamePlayerId>,
+    /// Whether the game's program is YAPP's own and runs there, as of now.
+    pub is_ours: bool,
+    /// Whether the page they have open is the one that comes with that program.
+    pub has_our_page: bool,
 }
 
 #[derive(Debug)]
@@ -231,6 +235,9 @@ struct There {
     /// As its program knows it.
     id: ProgramTableId,
     of: TableOf,
+    /// The game's program is YAPP's own, as it was when somebody last came: names are given only
+    /// then, and only to its own page ([`There::tell_people`]).
+    is_ours: bool,
     /// In the order they came: the first one leads.
     people: Vec<Person>,
     program: Option<AtThisTable>,
@@ -250,8 +257,9 @@ struct Person {
     id: u64,
     seat: TableSeat,
     user: UserId,
-    /// As the others' pages know them.
+    /// What they're called. Not every page may hear it.
     name: String,
+    has_our_page: bool,
     player: Option<GamePlayerId>,
     waits: Waits<Who>,
     voice: Voice,
@@ -369,6 +377,8 @@ impl Tables {
             user,
             name,
             player,
+            is_ours,
+            has_our_page,
         } = who;
         let mut held = lock(&self.held);
         let held = &mut *held;
@@ -396,16 +406,13 @@ impl Tables {
                 return Err(TooManyGames);
             }
             state.remove(out);
-            // What one of the maker's pages knows, their program can learn.
-            let name = match state.of.app {
-                Some(_) => format!("Guest {}", seat.number),
-                None => name,
-            };
+            state.is_ours = is_ours;
             state.people.push(Person {
                 id,
                 seat: seat.clone(),
                 user,
                 name,
+                has_our_page,
                 player,
                 waits: Waits::new(MOST_WAITS),
                 voice: Voice::default(),
@@ -432,6 +439,27 @@ impl Tables {
             seat,
             line,
         })
+    }
+
+    /// The programs whose tables' pages may hear names, and where.
+    pub(super) fn where_names_are_given(&self) -> HashSet<Served> {
+        let held = lock(&self.held);
+        let tables = held.tables.values().map(|table| lock(&table.state));
+        tables
+            .filter(|there| there.is_ours)
+            .filter_map(|there| there.of.served_by())
+            .collect()
+    }
+
+    /// The program that `served` there isn't YAPP's own any more, or doesn't run: from now on no
+    /// page at its tables hears a name.
+    pub(super) fn gives_no_names(&self, served: Served) {
+        for table in lock(&self.held).tables.values() {
+            let mut there = lock(&table.state);
+            if there.of.served_by() == Some(served) && std::mem::take(&mut there.is_ours) {
+                there.tell_people();
+            }
+        }
     }
 
     /// The connection `id` is gone from `table`, if it was still there.
@@ -629,6 +657,7 @@ impl Table {
             state: Mutex::new(There {
                 id: ProgramTableId::random(),
                 of,
+                is_ours: false,
                 people: Vec::new(),
                 program: None,
                 sends: sends(sends_a_second),
@@ -811,6 +840,9 @@ impl There {
         self.tell_program();
     }
 
+    /// What one of the maker's pages knows, their program can learn: so where the game has one,
+    /// pages hear of guests. But for our own page with our own program, which are one party with
+    /// this server.
     fn tell_people(&mut self) {
         let Some(lead) = self.people.first().map(|p| p.seat.number) else {
             return;
@@ -820,13 +852,24 @@ impl There {
             user_id: p.user,
             name: p.name.clone(),
         });
-        let mut here = TableHere {
+        let named: Vec<_> = people.collect();
+        let mut guests = named.clone();
+        for guest in &mut guests {
+            guest.name = format!("Guest {}", guest.seat);
+        }
+        let of = |people| TableHere {
             me: 0,
             lead,
-            people: people.collect(),
+            people,
             program: self.program_is_here(),
         };
+        let (mut named, mut guests) = (of(named), of(guests));
+        let (no_program, is_ours) = (self.of.app.is_none(), self.is_ours);
         for person in &mut self.people {
+            let here = match no_program || is_ours && person.has_our_page {
+                true => &mut named,
+                false => &mut guests,
+            };
             here.me = person.seat.number;
             let line = here.to_line().into();
             person.hear(|waits| waits.state(line));
@@ -987,6 +1030,8 @@ mod tests {
             user,
             name: format!("P{number}"),
             player: None,
+            is_ours: false,
+            has_our_page: false,
         }
     }
 

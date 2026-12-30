@@ -22,6 +22,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::over_buttons;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
 pub(crate) enum CameraDialogEvent {
@@ -155,10 +156,12 @@ impl Render for CameraDialog {
                     .id("camera-dialog-choices")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(Theme::space(4))
+                    // The scrollbar is beside the menu.
+                    .mr(-Theme::space(4))
+                    .pr(Theme::space(4))
                     .child(div().flex_none().child(self.camera.clone()))
                     .child(
                         div()
@@ -168,7 +171,8 @@ impl Render for CameraDialog {
                             .gap(Theme::space(2))
                             .child(section_label("Effect", &t))
                             .child(self.effects.clone()),
-                    ),
+                    )
+                    .scrolls(&t),
             )
             .child(
                 div()

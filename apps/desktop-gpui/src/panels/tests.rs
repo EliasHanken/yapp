@@ -847,7 +847,7 @@ fn an_answer_in_the_chat_takes_you_there_unless_you_left(cx: &mut TestAppContext
     o.run_jobs();
     assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
     assert!(writing(&mut o));
-    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+    assert!(o.shell(|s, _, _| s.found_row().is_some()), "it's marked");
 
     open_nth(&mut o, 1);
     taken(&mut o);
@@ -1001,7 +1001,7 @@ fn going_to_a_message_puts_the_panel_away(cx: &mut TestAppContext) {
         s.show_target(channel, Target::Local(1), window, cx);
     });
     assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
-    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+    assert!(o.shell(|s, _, _| s.found_row().is_some()), "it's marked");
 }
 
 /// The message box is under the panel, with an answer to Ann: no key puts a file into it or

@@ -17,6 +17,7 @@ use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -138,7 +139,6 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
             .child(
                 words
                     .flex_basis(gpui::auto())
@@ -149,6 +149,7 @@ impl Shell {
             .role(Role::Status)
             .aria_label(title)
             .aria_description(hint)
+            .scrolls(&theme)
             .into_any_element()
     }
 

@@ -117,6 +117,16 @@ fn built_in(role: yapp_domain::Role) -> Option<BuiltInRole> {
     }
 }
 
+/// [`held`] by a member as they were last seen: what a role lets someone do isn't
+/// remembered, so it isn't said.
+pub(crate) fn held_when_seen(member: &MemberDto, roles: &[RoleDto]) -> Vec<RoleLook> {
+    let mut looks = held(member, roles);
+    for look in &mut looks {
+        look.says = "You'll see what this role lets someone do once you're connected.".into();
+    }
+    looks
+}
+
 /// The roles `member` has beyond every member's, as `roles` describes them: the built-in
 /// one first. On a server without custom roles `roles` is empty, and the built-in ones look
 /// as they do everywhere.

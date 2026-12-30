@@ -20,11 +20,11 @@ actions!(yapp, [GoBack]);
 /// up with the page's left edge.
 pub(crate) fn back_to(
     id: impl Into<SharedString>,
-    to: &'static str,
+    to: impl Into<SharedString>,
     key: Option<String>,
     t: &Theme,
 ) -> Stateful<Div> {
-    let (id, c) = (id.into(), t.colors);
+    let (id, to, c) = (id.into(), to.into(), t.colors);
     reachable(div().id(id.clone()))
         .role(Role::Button)
         .aria_label(SharedString::from(format!("Back to {to}")))
@@ -44,8 +44,8 @@ pub(crate) fn back_to(
         .hover(|s| s.bg(c.hover).text_color(c.text))
         .focus_visible(|s| s.border_color(c.focus_ring))
         .cursor_pointer()
-        .child(icon(Icon::Previous, t.layout.icon, c.soft))
-        .child(to)
+        .child(icon(Icon::Previous, t.layout.icon, c.soft).flex_none())
+        .child(div().min_w_0().truncate().child(to))
 }
 
 /// Between the way back and the name of what you're in.

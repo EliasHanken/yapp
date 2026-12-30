@@ -2,6 +2,8 @@
 //! whose role allows (beta slice 5a), the people banned from the workspace and the log
 //! of what moderators did, which can show one kind of thing at a time.
 
+use std::borrow::Cow;
+
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _,
@@ -39,7 +41,10 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
             AuditAction::ChannelBanLifted,
         ],
     ),
-    ("Deleted", &[AuditAction::MessageDeleted]),
+    (
+        "Deleted",
+        &[AuditAction::MessageDeleted, AuditAction::DocCommentDeleted],
+    ),
     (
         "Roles",
         &[
@@ -55,13 +60,16 @@ pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
 ];
 
 impl LogKinds {
-    /// The actions to ask for. A server from before `channel_bans` would refuse to look
-    /// for one it doesn't know.
-    pub fn actions(self, channel_bans: bool) -> Vec<AuditAction> {
-        use AuditAction::{ChannelBanAdded, ChannelBanLifted};
+    /// The actions to ask for. A server from before `channel_bans`, or before comments on docs
+    /// (`doc_comments`), would refuse to look for one it doesn't know.
+    pub fn actions(self, channel_bans: bool, doc_comments: bool) -> Vec<AuditAction> {
+        use AuditAction::{ChannelBanAdded, ChannelBanLifted, DocCommentDeleted};
         let kinds = LOG_KINDS.get(self.0).map_or(&[][..], |(_, a)| a);
-        let known =
-            |a: &&AuditAction| channel_bans || !matches!(a, ChannelBanAdded | ChannelBanLifted);
+        let known = |a: &&AuditAction| match a {
+            ChannelBanAdded | ChannelBanLifted => channel_bans,
+            DocCommentDeleted => doc_comments,
+            _ => true,
+        };
         kinds.iter().filter(known).copied().collect()
     }
 }
@@ -99,9 +107,7 @@ impl RunPanel {
         self.moderation_asks += 1;
         self.log_asks += 1;
         let (this_ask, log_ask) = (self.moderation_asks, self.log_asks);
-        let kinds = self
-            .log_kinds
-            .actions(self.client.server_has_channel_bans());
+        let kinds = self.asked_for(self.log_kinds);
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -140,6 +146,15 @@ impl RunPanel {
         }));
     }
 
+    /// The actions of `kinds` that this server knows.
+    fn asked_for(&self, kinds: LogKinds) -> Vec<AuditAction> {
+        let client = &self.client;
+        kinds.actions(
+            client.server_has_channel_bans(),
+            client.server_has_doc_comments(),
+        )
+    }
+
     /// Show the log's `kinds` view.
     pub(super) fn pick_log_kinds(&mut self, kinds: LogKinds, cx: &mut Context<Self>) {
         if kinds == self.log_kinds {
@@ -149,7 +164,7 @@ impl RunPanel {
         let (client, ws) = (self.client.clone(), self.target.workspace);
         self.log_asks += 1;
         let this_ask = self.log_asks;
-        let actions = kinds.actions(self.client.server_has_channel_bans());
+        let actions = self.asked_for(kinds);
         self.log = Some(Remote::Loading);
         let job = self
             .rt
@@ -230,7 +245,7 @@ impl RunPanel {
             kinds: self.log_kinds,
             before,
         };
-        let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
+        let kinds = self.asked_for(asked.kinds);
         let job = self
             .rt
             .spawn(async move { client.audit_log(ws, Some(before), &kinds).await });
@@ -301,6 +316,7 @@ impl RunPanel {
                                             c.accent_text,
                                             &t,
                                         )
+                                        .aria_label(format!("Unban {}", shown_name(&ban.user)))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.unban(id, cx)),
                                         ),
@@ -393,7 +409,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::ChannelBanLifted => {
             format!("{actor} let {target} back into {}", entry.detail)
         }
-        AuditAction::TimedOut => format!("{actor} timed {target} out for {}", entry.detail),
+        AuditAction::TimedOut => {
+            format!("{actor} timed {target} out for {}", how_long(&entry.detail))
+        }
         AuditAction::TimeoutLifted => format!("{actor} lifted {target}'s time-out"),
         AuditAction::SlowModeChanged => format!("{actor} set slow mode to {}", entry.detail),
         AuditAction::LockdownStarted => format!("{actor} locked the workspace down"),
@@ -424,7 +442,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::VoiceMuted => {
             format!(
                 "{actor} muted {target} for everyone in voice ({})",
-                entry.detail
+                how_long(&entry.detail)
             )
         }
         AuditAction::VoiceUnmuted => format!("{actor} lifted {target}'s mute in voice"),
@@ -443,6 +461,10 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        // Which channel and which repository, "#dev to acme/app".
+        AuditAction::ChannelRepositoryChanged => {
+            format!("{actor} set the GitHub repository of {}", entry.detail)
+        }
         AuditAction::GamesEnabled => format!("{actor} turned games in channels on"),
         AuditAction::GamesDisabled => format!("{actor} turned games in channels off"),
         // The soundboard: the detail is the sound's name, or on or off.
@@ -451,6 +473,30 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SoundRemoved => format!("{actor} removed the sound “{}”", entry.detail),
         AuditAction::SoundboardChanged => {
             format!("{actor} turned the soundboard {}", entry.detail)
+        }
+        AuditAction::DocAdded => format!("{actor} made the doc “{}”", entry.detail),
+        AuditAction::DocChanged => format!("{actor} changed the doc “{}”", entry.detail),
+        AuditAction::DocDeleted => format!("{actor} deleted the doc “{}”", entry.detail),
+        AuditAction::DocRestored => format!("{actor} restored the doc “{}”", entry.detail),
+        AuditAction::DocMoved => format!("{actor} moved the doc “{}”", entry.detail),
+        AuditAction::DocCommentDeleted => {
+            // Its author may have deleted their account before.
+            let by = entry.target.as_ref().map(|_| target);
+            let by = by.unwrap_or_else(|| "a deleted account".into());
+            let title = &entry.detail;
+            format!("{actor} deleted a comment by {by} on the doc “{title}”")
+        }
+        AuditAction::DocAccessChanged => {
+            format!(
+                "{actor} changed who can see or change a doc: {}",
+                entry.detail
+            )
+        }
+        // Agents: the detail is what it's called, and which page.
+        AuditAction::AgentAdded => format!("{actor} added the agent {}", entry.detail),
+        AuditAction::AgentLetIn => format!("{actor} let an agent into a doc: {}", entry.detail),
+        AuditAction::AgentTakenOut => {
+            format!("{actor} took an agent out of a doc: {}", entry.detail)
         }
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
@@ -590,6 +636,32 @@ pub fn describe(entry: &AuditEntryDto) -> String {
     }
 }
 
+/// `detail`, which starts with a length as the server writes it ("1440 min: spam"), with that
+/// as people say it: "1 day: spam".
+fn how_long(detail: &str) -> Cow<'_, str> {
+    let (length, why) = match detail.find(':') {
+        Some(at) => detail.split_at(at),
+        None => (detail, ""),
+    };
+    let minutes = length.strip_suffix(" min").and_then(|n| n.parse().ok());
+    match minutes {
+        Some(minutes @ 1u32..) => format!("{}{why}", length_of(minutes)).into(),
+        _ => detail.into(),
+    }
+}
+
+/// `minutes` in the largest unit it comes out even in.
+fn length_of(minutes: u32) -> String {
+    let (count, unit) = match minutes {
+        m if m % (7 * 24 * 60) == 0 => (m / (7 * 24 * 60), "week"),
+        m if m % (24 * 60) == 0 => (m / (24 * 60), "day"),
+        m if m % 60 == 0 => (m / 60, "hour"),
+        m => (m, "minute"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
 fn name(user: Option<&UserDto>) -> String {
     match user {
         Some(u) if !u.display_name.is_empty() => u.display_name.clone(),
@@ -622,6 +694,41 @@ mod tests {
             target: target.map(user),
             detail: detail.into(),
             at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn a_time_out_or_a_mute_is_as_long_as_its_card_says() {
+        for (minutes, label) in super::super::peace::TIME_OUT_FOR {
+            let e = entry(
+                AuditAction::TimedOut,
+                Some("Bob"),
+                &format!("{minutes} min"),
+            );
+            assert_eq!(describe(&e), format!("Alice timed Bob out for {label}"));
+        }
+        for minutes in yapp_protocol::voice_host::VOICE_MUTE_MINUTES {
+            let e = entry(
+                AuditAction::VoiceMuted,
+                Some("Bob"),
+                &format!("{minutes} min"),
+            );
+            let label = crate::voice_host::mute_length(minutes);
+            let want = format!("Alice muted Bob for everyone in voice ({label})");
+            assert_eq!(describe(&e), want);
+        }
+        // How long it was is all that's put in other words, whatever the reason says.
+        let cases = [
+            ("1440 min: 60 min of spam", "1 day: 60 min of spam"),
+            ("90 min", "90 minutes"),
+            ("120 min", "2 hours"),
+            ("until noon", "until noon"),
+            ("60 minutes", "60 minutes"),
+            ("0 min", "0 min"),
+        ];
+        for (detail, want) in cases {
+            let e = entry(AuditAction::TimedOut, Some("Bob"), detail);
+            assert_eq!(describe(&e), format!("Alice timed Bob out for {want}"));
         }
     }
 
@@ -682,6 +789,14 @@ mod tests {
             (
                 entry(MessageDeleted, Some("Bob"), A_PRIVATE_ROOM),
                 "Alice deleted a message by Bob in a private room",
+            ),
+            (
+                entry(DocCommentDeleted, Some("Bob"), "House rules"),
+                "Alice deleted a comment by Bob on the doc “House rules”",
+            ),
+            (
+                entry(DocCommentDeleted, None, "House rules"),
+                "Alice deleted a comment by a deleted account on the doc “House rules”",
             ),
             (
                 entry(RoomEnded, Some("Bob"), "bobs-room"),
@@ -787,6 +902,16 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+    }
+
+    #[test]
+    fn whats_deleted_is_asked_for_by_what_the_server_knows() {
+        use AuditAction::{DocCommentDeleted, MessageDeleted};
+        let deleted = LOG_KINDS.iter().position(|(label, _)| *label == "Deleted");
+        let deleted = LogKinds(deleted.unwrap());
+        assert_eq!(deleted.actions(true, false), [MessageDeleted]);
+        let both = [MessageDeleted, DocCommentDeleted];
+        assert_eq!(deleted.actions(false, true), both);
     }
 
     /// #274 review: a page that arrives after you picked another view is dropped, not

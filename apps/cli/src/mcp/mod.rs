@@ -15,12 +15,11 @@
 //! - **stdout carries only JSON-RPC.** Diagnostics go to stderr, briefly: what happened,
 //!   never the token or a message's contents.
 //! - **No proxy, no redirect**, whatever the environment says.
-//! - **Caps:** lines of 64 KiB in, as the server takes ([`framing`]); a longer one is
+//! - **Caps:** lines of 64 KiB in, as the server takes ([`yapp_mcp_lines`]); a longer one is
 //!   answered with an error whose id is null. Answers of 16 MiB back, and 5 minutes a
 //!   request.
 
 pub mod endpoint;
-pub mod framing;
 pub mod relay;
 pub mod sse;
 pub mod token;
@@ -35,8 +34,8 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use url::Url;
+use yapp_mcp_lines::{Line, MAX_LINE_BYTES};
 
-use framing::{Line, MAX_LINE_BYTES};
 use relay::{Bridge, code, error, note, write_line};
 use token::McpToken;
 
@@ -65,7 +64,7 @@ where
     W: AsyncWrite + Unpin,
     E: Write,
 {
-    while let Some(line) = framing::next_line(&mut input, MAX_LINE_BYTES).await? {
+    while let Some(line) = yapp_mcp_lines::next_line(&mut input, MAX_LINE_BYTES).await? {
         match line {
             Line::TooLong => {
                 note(&mut diag, "skipped a line over 64 KiB");

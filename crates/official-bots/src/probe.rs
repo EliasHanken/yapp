@@ -21,6 +21,7 @@ description = "Count one more"
 "#,
     id: "yapp.probe",
     build: bot,
+    page: None,
 };
 
 fn bot(client: Client) -> Bot {

@@ -15,6 +15,7 @@ mod choice;
 pub(super) mod course;
 pub(crate) mod signal;
 
+use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::direct_calls::DirectOffer;
 
@@ -28,6 +29,9 @@ use super::{BoxFuture, CallError};
 pub(crate) enum DirectWord {
     /// The server says whether that conversation's call may go direct.
     Said(ChannelId, DirectOffer),
+    /// The answer with a seat in that conversation's call, asked for at that time, says it
+    /// may.
+    OfferedWithSeat(ChannelId, Instant),
     /// `from` sent this in that conversation's call.
     Signal {
         room: ChannelId,
@@ -36,6 +40,14 @@ pub(crate) enum DirectWord {
     },
     /// End the one with them (`None`: whoever it's with) now.
     CallOff(Option<UserId>),
+}
+
+/// When a seat was asked for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SeatAsked {
+    pub(super) at: Instant,
+    /// How many offers had come by the gateway.
+    pub(super) offers: u64,
 }
 
 /// What the answer with a seat means for a direct connection.

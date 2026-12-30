@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Practise bad internet: four made-up people in one call, two of them behind an internet that
 # gets worse and goes away for a while, and then the server behind one. It says what each
-# person hears and what their app shows. No microphone, no speakers. Listens on this machine
-# only.
+# person hears, what their app shows and what the others' tiles say of their connection. No
+# microphone, no speakers. Listens on this machine only.
 #
 # Usage: scripts/lab/internet.sh
 #
-# It takes eleven minutes. Needs docker, python3 and the dev database (docs/development.md).
+# It takes twelve minutes. Needs docker, python3 and the dev database (docs/development.md).
 # What was seen stays in target/yapp_internet.
 #
 # Settings (environment):
@@ -115,6 +115,7 @@ everyone_is_in "$dir/app-bad.log" "$dir/app-fine.log"
 sleep 5
 try "nothing wrong" "$fine" 20 1
 try "2 % lost, 40 ms uneven" "0.02 10 40" 30 10
+try "3 % lost" "0.03 0 0" 30 10
 try "a phone's 200 ms" "0.005 90 20" 30 10
 try "gone for 2 s" "0 0 0 gone" 2 30
 try "gone for 10 s" "0 0 0 gone" 10 45

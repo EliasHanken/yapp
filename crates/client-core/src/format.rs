@@ -19,17 +19,23 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use yapp_domain::{CodeBlock, code_blocks};
+use yapp_domain::{Repository, number_spans};
 
 /// How a run of text looks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
+    /// Struck through. Only a page has that ([`page_segments`]).
+    pub strike: bool,
     pub code: bool,
     /// In a code block (`code` too): drawn in the block's box rather than on a fill.
     pub block: bool,
     /// Where it links to.
     pub link: Option<Arc<str>>,
+    /// The issue or pull request it is, if it's a link only because the channel has a
+    /// repository ([`Rendered::link_numbers`]): its address is ours, not the writer's.
+    pub number: Option<u32>,
     /// Markup (`**`, `` ` ``, a link's `](address)`): shown dimmed while writing,
     /// hidden in a message.
     pub marker: bool,
@@ -43,7 +49,7 @@ impl Style {
 }
 
 /// A run of text and its look.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Segment {
     pub range: Range<usize>,
     pub style: Style,
@@ -51,6 +57,22 @@ pub struct Segment {
 
 /// `text`, cut into runs of one look each, covering all of it in order (byte ranges).
 pub fn segments(text: &str) -> Vec<Segment> {
+    segments_in(text, In::Message)
+}
+
+/// The same for a page's text, which also has `~~struck~~` words.
+pub fn page_segments(text: &str) -> Vec<Segment> {
+    segments_in(text, In::Page)
+}
+
+/// Where the text is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum In {
+    Message,
+    Page,
+}
+
+fn segments_in(text: &str, place: In) -> Vec<Segment> {
     let mut styles = vec![Style::default(); text.len()];
     let blocks = code_blocks(text);
     for b in &blocks {
@@ -69,7 +91,7 @@ pub fn segments(text: &str) -> Vec<Segment> {
     for line in text.split('\n') {
         while next.next_if(|b| b.range.end < start).is_some() {}
         if !next.peek().is_some_and(|b| b.range.contains(&start)) {
-            mark_line(line, start, &mut styles);
+            mark_line(line, start, &mut styles, place);
         }
         start += line.len() + 1;
     }
@@ -160,6 +182,46 @@ impl Rendered {
         parts
     }
 
+    /// Make each `#123` that stands by itself a link to `repository`'s issue or pull request.
+    /// Not in code, nor in what's a link already.
+    pub fn link_numbers(&mut self, repository: &Repository) {
+        let mut numbers = number_spans(&self.text).peekable();
+        if numbers.peek().is_none() {
+            return;
+        }
+        let mut cut = Vec::with_capacity(self.segments.len() + 2);
+        for s in self.segments.drain(..) {
+            let mut at = s.range.start;
+            while let Some((n, number)) = numbers.next_if(|(n, _)| n.start < s.range.end) {
+                // One that's only partly in this look, as in `#1**2**`, stays text.
+                let whole = n.start >= s.range.start && n.end <= s.range.end;
+                if !whole || s.style.code || s.style.link.is_some() {
+                    continue;
+                }
+                let mut push = |range: Range<usize>, style: Style| {
+                    if !range.is_empty() {
+                        cut.push(Segment { range, style });
+                    }
+                };
+                push(at..n.start, s.style.clone());
+                at = n.end;
+                let linked = Style {
+                    link: Some(repository.page_of(number).into()),
+                    number: Some(number),
+                    ..s.style.clone()
+                };
+                push(n, linked);
+            }
+            if at < s.range.end {
+                cut.push(Segment {
+                    range: at..s.range.end,
+                    style: s.style,
+                });
+            }
+        }
+        self.segments = cut;
+    }
+
     /// The segments over `range` of the text, as ranges into that range.
     pub fn segments_in(&self, range: Range<usize>) -> Vec<Segment> {
         self.segments
@@ -176,9 +238,18 @@ impl Rendered {
 
 /// `text` with its markup taken out.
 pub fn rendered(text: &str) -> Rendered {
+    rendered_in(text, In::Message)
+}
+
+/// The same for a page's text, as [`page_segments`] reads it.
+pub fn page_rendered(text: &str) -> Rendered {
+    rendered_in(text, In::Page)
+}
+
+fn rendered_in(text: &str, place: In) -> Rendered {
     let mut shown = String::with_capacity(text.len());
     let mut out: Vec<Segment> = Vec::new();
-    let segs = segments(text);
+    let segs = segments_in(text, place);
     // Where a byte of `text` lands in what shows.
     let shown_at = |src: usize| -> usize {
         (segs.iter())
@@ -581,8 +652,34 @@ fn splice(text: &str, range: Range<usize>, with: &str) -> String {
     out
 }
 
-/// Find the formatting on one line (starting at byte `base` of the text) and mark it.
-fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
+/// What a pair of markers makes of the words between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairKind {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Link,
+}
+
+/// Markers around words: where each is on the line. A link's second one is `](address)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub kind: PairKind,
+    pub open: Range<usize>,
+    pub close: Range<usize>,
+}
+
+/// The pairs of markers on `line` of a page, one that isn't in a code block.
+pub fn page_pairs(line: &str) -> Vec<Pair> {
+    let mut styles = vec![Style::default(); line.len()];
+    mark_line(line, 0, &mut styles, In::Page)
+}
+
+/// Find the formatting on one line (starting at byte `base` of the text) and mark it. The
+/// pairs of markers it has, as places on the line.
+fn mark_line(line: &str, base: usize, styles: &mut [Style], place: In) -> Vec<Pair> {
+    let mut pairs = Vec::new();
     let b = line.as_bytes();
     // What's taken: code, and a link's markup. Nothing else starts or ends there.
     let mut taken = vec![false; b.len()];
@@ -601,6 +698,11 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
                 style.code = true;
                 style.marker = k == i || k == close;
             }
+            pairs.push(Pair {
+                kind: PairKind::Code,
+                open: i..i + 1,
+                close: close..close + 1,
+            });
             i = close + 1;
             continue;
         }
@@ -621,6 +723,11 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
                         styles[base + k].marker = true;
                     }
                 }
+                pairs.push(Pair {
+                    kind: PairKind::Link,
+                    open: text.start - 1..text.start,
+                    close: text.end..address.end + 1,
+                });
                 i = address.end + 1;
             }
             Err(next) => i = next,
@@ -628,9 +735,28 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style]) {
     }
 
     // Bold, then italic in what's left.
-    pair(line, "**", &mut taken, |s| s.bold = true, base, styles);
-    pair(line, "*", &mut taken, |s| s.italic = true, base, styles);
-    pair(line, "_", &mut taken, |s| s.italic = true, base, styles);
+    let mut marks = vec![
+        ("**", PairKind::Bold),
+        ("*", PairKind::Italic),
+        ("_", PairKind::Italic),
+    ];
+    if place == In::Page {
+        marks.push(("~~", PairKind::Strike));
+    }
+    for (m, kind) in marks {
+        let on = |s: &mut Style| match kind {
+            PairKind::Bold => s.bold = true,
+            PairKind::Strike => s.strike = true,
+            _ => s.italic = true,
+        };
+        let two = pair(line, m, &mut taken, on, base, styles);
+        pairs.extend(two.into_iter().map(|(open, close)| Pair {
+            kind,
+            open: open..open + m.len(),
+            close: close..close + m.len(),
+        }));
+    }
+    pairs
 }
 
 /// The link opening at `open` (a `[`): its text and address ranges; or, when there's
@@ -664,7 +790,8 @@ fn link_at(line: &str, open: usize, taken: &[bool]) -> Result<(Range<usize>, Ran
     Ok((open + 1..close, start..start + end))
 }
 
-/// Mark each `m … m` pair on the line not already taken, its markers taken after.
+/// Mark each `m … m` pair on the line not already taken, its markers taken after. Where the
+/// two of each are.
 fn pair(
     line: &str,
     m: &str,
@@ -672,7 +799,8 @@ fn pair(
     on: impl Fn(&mut Style),
     base: usize,
     styles: &mut [Style],
-) {
+) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
     let n = m.len();
     let free = |taken: &[bool], at: usize| taken[at..at + n].iter().all(|t| !*t);
     let underscore = m == "_";
@@ -723,8 +851,10 @@ fn pair(
                 taken[k] = true;
             }
         }
+        found.push((i, close));
         i = close + n;
     }
+    found
 }
 
 /// Whether a single-character marker at `at` is part of a longer run of it (`**`
@@ -781,6 +911,39 @@ mod tests {
         .filter(|(on, _)| *on)
         .map(|(_, c)| *c)
         .collect()
+    }
+
+    #[test]
+    fn only_a_page_strikes_words_through() {
+        assert_eq!(looks("a ~~b~~"), [], "a message stays as it was");
+        let struck = |text| {
+            let runs = page_segments(text).into_iter();
+            let runs = runs.filter(|s| s.style.strike && !s.style.marker);
+            runs.map(|s| text[s.range].to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(struck("a ~~b c~~ d"), ["b c"]);
+        assert_eq!(struck("~~ a ~~ `~~b~~`"), [] as [&str; 0]);
+        assert_eq!(page_rendered("~~a~~ b").text, "a b");
+        assert_eq!(rendered("~~a~~ b").text, "~~a~~ b");
+    }
+
+    #[test]
+    fn a_line_tells_its_pairs_of_markers() {
+        let line = "**a** `b` [c](https://a.example) ~~d~~ _e_";
+        let mut pairs: Vec<_> = (page_pairs(line).into_iter())
+            .map(|p| (p.kind, &line[p.open], &line[p.close]))
+            .collect();
+        pairs.sort_by_key(|(_, open, _)| open.as_ptr());
+        assert_eq!(
+            pairs,
+            [
+                (PairKind::Bold, "**", "**"),
+                (PairKind::Code, "`", "`"),
+                (PairKind::Link, "[", "](https://a.example)"),
+                (PairKind::Strike, "~~", "~~"),
+                (PairKind::Italic, "_", "_"),
+            ]
+        );
     }
 
     #[test]
@@ -902,6 +1065,68 @@ mod tests {
             rendered("[a [b](https://x.example) c]").text,
             "[a b c]",
             "the link starts at the last bracket"
+        );
+    }
+
+    /// `text`'s links once its numbers are `acme/app`'s: what shows, where it goes, and
+    /// whether it's a number's.
+    fn numbered(text: &str) -> Vec<(String, String, Option<u32>)> {
+        let mut shown = rendered(text);
+        let before = shown.text.clone();
+        shown.link_numbers(&Repository::parse("acme/app").unwrap());
+        assert_eq!(shown.text, before, "only the look changes");
+        let mut at = 0;
+        for s in &shown.segments {
+            assert_eq!(s.range.start, at, "{text}");
+            at = s.range.end;
+        }
+        assert_eq!(at, shown.text.len(), "the segments still cover the text");
+        (shown.segments.iter())
+            .filter_map(|s| {
+                let link = s.style.link.as_deref()?.to_owned();
+                Some((shown.text[s.range.clone()].to_owned(), link, s.style.number))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_number_is_a_link_to_the_channels_repository() {
+        let page = |n: u32| format!("https://github.com/acme/app/issues/{n}");
+        assert_eq!(
+            numbered("#12 fixes **#3**, *see #4*.\n(#5)"),
+            [12, 3, 4, 5].map(|n| (format!("#{n}"), page(n), Some(n)))
+        );
+        let mut shown = rendered("**fix #3 now**");
+        shown.link_numbers(&Repository::parse("acme/app").unwrap());
+        assert!(shown.segments.iter().all(|s| s.style.bold));
+    }
+
+    #[test]
+    fn a_number_in_code_or_in_a_link_stays_as_it_was_written() {
+        for text in [
+            "`#12`",
+            "run `git show #12` now",
+            "```\n#12\n```",
+            "word#12",
+            "word**#12**",
+            "#1**2**",
+            "https://x.example/#12",
+            "nothing here",
+            "",
+        ] {
+            assert_eq!(numbered(text), [], "{text}");
+        }
+        // Someone's own link keeps its own address, whatever it calls itself.
+        assert_eq!(
+            numbered("[#12](https://evil.example/x) and #13"),
+            [
+                ("#12".to_owned(), "https://evil.example/x".to_owned(), None),
+                (
+                    "#13".to_owned(),
+                    "https://github.com/acme/app/issues/13".to_owned(),
+                    Some(13)
+                )
+            ]
         );
     }
 

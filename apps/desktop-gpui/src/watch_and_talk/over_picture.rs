@@ -8,9 +8,9 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::your_microphone;
@@ -118,9 +118,15 @@ impl Shell {
     /// mouse brings it.
     pub(crate) fn stirred(&mut self, by_mouse: bool, cx: &mut Context<Self>) {
         self.over_picture.rested = 0;
-        if by_mouse && self.picture_alone() && !self.over_picture.shown {
+        if by_mouse && self.bar_lies_on_picture() && !self.over_picture.shown {
             self.bring_bar(cx);
         }
+    }
+
+    /// Whether a picture is alone and has its bar lying on it. A game has ours over it, where
+    /// no moving mouse brings it.
+    fn bar_lies_on_picture(&self) -> bool {
+        self.picture_alone() && self.large_game_here().is_none()
     }
 
     pub(super) fn bring_bar(&mut self, cx: &mut Context<Self>) {
@@ -158,7 +164,7 @@ impl Shell {
     /// Tab over a picture alone whose bar has gone: it's back, with the keys on its first
     /// button. Whether it did that.
     pub(crate) fn tab_brings_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.picture_alone() || self.over_picture.shown {
+        if !self.bar_lies_on_picture() || self.over_picture.shown {
             return false;
         }
         self.bring_bar(cx);
@@ -201,13 +207,7 @@ impl Shell {
             _ => None,
         };
         let sound = self.your_sound_switch();
-        let stop = self.your_sign().and_then(|sign| sign.stop).map(|words| {
-            danger_button("full-screen-stop", words, &t)
-                .debug_selector(|| "full-screen-stop".into())
-                .flex_none()
-                .py(px(3.0))
-                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx)))
-        });
+        let stop = self.stop_yours("full-screen-stop", cx);
         let (glyph, words) = named(TileAction::TheRestToo);
         let back = IconButton::new("everything-back", glyph, words)
             .shortcut(keys::CLOSE.shown())
@@ -263,6 +263,22 @@ impl Shell {
             .justify_center()
             .child(bar)
             .into_any_element()
+    }
+
+    /// The end of what you share, in a picture's bar.
+    pub(crate) fn stop_yours(
+        &self,
+        at: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let words = self.your_sign()?.stop?;
+        Some(
+            danger_button(at, words, &self.theme)
+                .debug_selector(move || at.into())
+                .flex_none()
+                .py(px(3.0))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx))),
+        )
     }
 
     /// What lies on a large picture with the rest around it.

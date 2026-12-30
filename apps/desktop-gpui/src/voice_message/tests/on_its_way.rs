@@ -5,6 +5,7 @@ use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::MessageId;
 
 use super::*;
+use crate::shell_fixture::{composing, to_copy};
 
 fn without_undo(o: &mut Opened<'_>) {
     let client = o.client.clone();
@@ -110,4 +111,30 @@ fn a_reply_for_the_thread_goes_in_the_thread(cx: &mut TestAppContext) {
     let picked =
         o.update(|s, _, _| (s.composer.replying_to()).and_then(|answer| answer.thread_root()));
     assert_eq!(picked, Some(root));
+}
+
+/// An input method is in the middle of a word as it comes back, undone or not sent: the box
+/// can't be changed then, so what you wrote with it is there to copy.
+#[gpui::test]
+fn its_caption_is_there_to_copy_if_you_compose_as_it_comes_back(cx: &mut TestAppContext) {
+    for undone in [true, false] {
+        let mut o = open(cx, true);
+        if !undone {
+            without_undo(&mut o);
+        }
+        o.recorded();
+        o.cx.simulate_input("about tonight");
+        o.update(|s, window, cx| s.submit(window, cx));
+        composing(&o.shell, o.cx);
+        if undone {
+            o.update(|s, window, cx| s.undo_toast(window, cx));
+        }
+        o.wait_until("it's back", |o| o.now() == Now::Ready);
+        assert_eq!(o.typed(), "ni");
+        let (said, buttons) = to_copy(o.cx).expect("a notice");
+        let says = "Your voice message came back without its caption.";
+        let wrote = "You had written: “about tonight”";
+        assert_eq!(said, format!("{says} {wrote}"), "undone: {undone}");
+        assert_eq!(buttons, ["Copy", "Close"]);
+    }
 }

@@ -109,10 +109,10 @@ pub async fn install(
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
     // Shared with other installs, exclusive with uploads, the kill switch and pausing:
     // the version approved below stays the latest until this commits.
-    let app: Option<(bool, bool, bool)> = sqlx::query_as(concat!(
+    let app: Option<(bool, bool, bool, bool)> = sqlx::query_as(concat!(
         "SELECT ",
         app_live!(),
-        ", a.killed_at IS NOT NULL, a.official FROM apps a WHERE a.id = $1 AND ",
+        ", a.killed_at IS NOT NULL, a.official, a.agent FROM apps a WHERE a.id = $1 AND ",
         may_see!(),
         " FOR SHARE OF a"
     ))
@@ -120,7 +120,12 @@ pub async fn install(
     .bind(actor.as_uuid())
     .fetch_optional(&mut *tx)
     .await?;
-    let (live, killed, official) = app.ok_or(AppError::NotFound)?;
+    let (live, killed, official, agent) = app.ok_or(AppError::NotFound)?;
+    if agent {
+        return Err(AppError::Conflict(
+            "an agent is in one community: make another one for this one",
+        ));
+    }
     match (live, killed) {
         (true, _) => {}
         (false, true) => return Err(AppError::AppKilled),
@@ -139,6 +144,7 @@ pub async fn install(
         request.app_id,
         &latest,
         &manifest,
+        AuditAction::AppInstalled,
     )
     .await?;
     let token = if official {
@@ -157,7 +163,8 @@ pub async fn install(
 }
 
 /// Put `app` in `workspace` as `actor`, on its `latest` version, with a bot of its own that
-/// has no token yet. Who may, and what they approved, the caller checked.
+/// has no token yet; `installed` is what the audit log calls that. Who may, and what they
+/// approved, the caller checked.
 pub(super) async fn place(
     tx: &mut PgConnection,
     actor: UserId,
@@ -165,6 +172,7 @@ pub(super) async fn place(
     app: AppId,
     latest: &VersionRow,
     manifest: &Manifest,
+    installed: AuditAction,
 ) -> Result<(InstallationId, UserId), AppError> {
     let bot = create_bot(tx, manifest).await?;
     sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member')")
@@ -201,7 +209,6 @@ pub(super) async fn place(
     )
     .await?;
     let detail = rules::version_detail(manifest.name(), &latest.version, manifest.scopes());
-    let installed = AuditAction::AppInstalled;
     moderation::record(tx, workspace, actor, installed, Some(bot), &detail).await?;
     Ok((id, bot))
 }
@@ -328,6 +335,8 @@ pub(super) struct Managed {
     bot_name: String,
     /// Its app is one of YAPP's own.
     official: bool,
+    /// It's somebody's agent ([`super::agents`]).
+    agent: bool,
 }
 
 impl Managed {
@@ -356,20 +365,25 @@ pub(super) async fn managed(
     actor: UserId,
     installation: InstallationId,
 ) -> Result<Managed, AppError> {
+    let row = locked(&mut *db, installation).await?;
+    let workspace = WorkspaceId::from_uuid(row.workspace_id);
+    standing::ensure_may(db, actor, workspace, Power::ManageApps).await?;
+    Ok(row)
+}
+
+/// Lock `installation`, whoever asks.
+async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<Managed, AppError> {
     let row: Option<Managed> = sqlx::query_as(
         "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
-                u.display_name AS bot_name, a.official \
+                u.display_name AS bot_name, a.official, a.agent \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id JOIN apps a ON a.id = i.app_id \
          WHERE i.id = $1 FOR UPDATE OF i",
     )
     .bind(installation.as_uuid())
-    .fetch_optional(&mut *db)
+    .fetch_optional(db)
     .await?;
-    let row = row.ok_or(AppError::NotFound)?;
-    let workspace = WorkspaceId::from_uuid(row.workspace_id);
-    standing::ensure_may(db, actor, workspace, Power::ManageApps).await?;
-    Ok(row)
+    row.ok_or(AppError::NotFound)
 }
 
 /// `actor` reads every channel `bot` does in `workspace`, or is told who can do this
@@ -500,6 +514,11 @@ pub async fn rotate_token(
     installation: InstallationId,
 ) -> Result<(String, Option<WorkspaceId>), AppError> {
     let mut tx = pool.begin().await?;
+    if managed(&mut tx, actor, installation).await?.agent {
+        return Err(AppError::Conflict(
+            "nobody holds an agent's token but its computer: its owner links one with a code",
+        ));
+    }
     let given = give_token(&mut tx, actor, installation, AuditAction::AppTokenRotated).await?;
     tx.commit().await?;
     Ok((given.token, given.another_holder))
@@ -594,21 +613,35 @@ pub async fn uninstall(
 ) -> Result<(WorkspaceId, UserId, Vec<Placed>), AppError> {
     let mut tx = pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
-    let row = managed(&mut tx, actor, installation).await?;
+    managed(&mut tx, actor, installation).await?;
+    let gone = take_away(&mut tx, actor, installation, &app).await?;
+    tx.commit().await?;
+    Ok(gone)
+}
+
+/// [`uninstall`] in the caller's transaction, which commits it. The caller checked that `actor`
+/// may, and locked `app`.
+pub(super) async fn take_away(
+    tx: &mut PgConnection,
+    actor: UserId,
+    installation: InstallationId,
+    app: &registry::LockedApp,
+) -> Result<(WorkspaceId, UserId, Vec<Placed>), AppError> {
+    let row = locked(&mut *tx, installation).await?;
     let (workspace, bot) = (
         WorkspaceId::from_uuid(row.workspace_id),
         UserId::from_uuid(row.bot_id),
     );
-    outbox::app_uninstalled(&mut tx, installation).await?;
-    let panels = panels::of_installation(&mut tx, installation).await?;
+    outbox::app_uninstalled(&mut *tx, installation).await?;
+    let panels = panels::of_installation(&mut *tx, installation).await?;
     sqlx::query("DELETE FROM app_installations WHERE id = $1")
         .bind(installation.as_uuid())
         .execute(&mut *tx)
         .await?;
-    workspaces::remove_in(&mut tx, actor, workspace, bot).await?;
+    Box::pin(workspaces::remove_in(&mut *tx, actor, workspace, bot)).await?;
     let name = row.audit_name();
     moderation::record(
-        &mut tx,
+        &mut *tx,
         workspace,
         actor,
         AuditAction::AppUninstalled,
@@ -616,10 +649,9 @@ pub async fn uninstall(
         &name,
     )
     .await?;
-    if app.made && !registry::is_installed(&mut tx, app.id).await? {
-        registry::remove(&mut tx, app.id).await?;
+    if app.made && !registry::is_installed(&mut *tx, app.id).await? {
+        registry::remove(&mut *tx, app.id).await?;
     }
-    tx.commit().await?;
     Ok((workspace, bot, panels))
 }
 

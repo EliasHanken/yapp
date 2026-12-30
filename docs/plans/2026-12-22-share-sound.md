@@ -2,7 +2,7 @@
 
 [Clips](2026-12-22-clips.md) and [game share](2026-12-22-game-share.md) both wait for this. Our code
 was read on main at b81efc00. **To verify** marks what nobody has tried, **estimate** what was only
-calculated. What has been built since is under [As built](#as-built-slices-1-to-4-macos).
+calculated. What has been built since is under [As built](#as-built).
 
 **The short answer: build it, the Mac first, in about four days.** Game share guessed one day; that
 was too low, because the listening side needs work too. The server nearly allows it as it is. One fact

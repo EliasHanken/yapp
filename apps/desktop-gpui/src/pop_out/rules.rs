@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use gpui::{Pixels, Size};
-use yapp_client_core::call::TileSize;
+use yapp_client_core::call::{ShareId, TileSize};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
@@ -18,14 +18,15 @@ pub(crate) const MOST: usize = 4;
 pub(crate) enum Target {
     /// Someone in your call: their camera while it's drawn, else their picture.
     Person(UserId),
-    /// The screen or window they share, which you watch.
-    Share(UserId),
+    /// A screen or window they share, which you watch.
+    Share(ShareId),
 }
 
 impl Target {
     pub(crate) fn user(self) -> UserId {
         match self {
-            Target::Person(user) | Target::Share(user) => user,
+            Target::Person(user) => user,
+            Target::Share(share) => share.user,
         }
     }
 }
@@ -40,8 +41,8 @@ pub(crate) struct CallNow {
     pub me: Option<UserId>,
     /// Everyone in it, you among them; empty while unknown.
     pub seats: Vec<VoiceStateDto>,
-    /// Whose shares you watch.
-    pub watched: HashSet<UserId>,
+    /// The shares you watch.
+    pub watched: HashSet<ShareId>,
     /// Who of those in it, or in a tile, you blocked.
     pub blocked: HashSet<UserId>,
     /// Your own share may show a window this app opens now: a whole screen, where the
@@ -84,11 +85,11 @@ pub(crate) fn gone(target: Target, now: &CallNow) -> Option<Gone> {
         let Some(seat) = now.seats.iter().find(|seat| seat.user_id == user) else {
             return Some(Gone::Left);
         };
-        if matches!(target, Target::Share(_)) && seat.sharing.is_none() {
+        if matches!(target, Target::Share(share) if seat.share(share.slot).is_none()) {
             return Some(Gone::ShareOver);
         }
     }
-    let unwatched = matches!(target, Target::Share(_)) && !now.watched.contains(&user);
+    let unwatched = matches!(target, Target::Share(share) if !now.watched.contains(&share));
     unwatched.then_some(Gone::NotWatched)
 }
 
@@ -132,7 +133,7 @@ pub(crate) fn may_pop_out(target: Target, out: &[Target], now: &CallNow) -> Resu
 /// people.
 pub(crate) fn could_pop_out(out: &[Target], now: &CallNow) -> Vec<Target> {
     let users = || now.seats.iter().map(|seat| seat.user_id);
-    (users().map(Target::Share))
+    (users().flat_map(ShareId::both).map(Target::Share))
         .chain(users().map(Target::Person))
         .filter(|target| may_pop_out(*target, out, now).is_ok())
         .collect()
@@ -182,6 +183,7 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }
     }
 
@@ -198,7 +200,7 @@ mod tests {
                 seat(ada, room, true),
                 seat(bob, room, false),
             ],
-            watched: HashSet::from([ada]),
+            watched: HashSet::from([ada.into()]),
             blocked: HashSet::new(),
             your_share_shows_windows: false,
         };
@@ -208,20 +210,28 @@ mod tests {
     #[test]
     fn anyone_else_in_your_call_and_a_share_you_watch_can_be_popped_out() {
         let (now, me, ada, bob) = call();
-        for target in [Target::Person(ada), Target::Share(ada), Target::Person(bob)] {
+        for target in [
+            Target::Person(ada),
+            Target::Share(ada.into()),
+            Target::Person(bob),
+        ] {
             assert_eq!(may_pop_out(target, &[], &now), Ok(()), "{target:?}");
         }
-        for yours in [Target::Person(me), Target::Share(me)] {
+        for yours in [Target::Person(me), Target::Share(me.into())] {
             assert_eq!(may_pop_out(yours, &[], &now), Err(Refused::Yours));
         }
         assert_eq!(
-            may_pop_out(Target::Share(bob), &[], &now),
+            may_pop_out(Target::Share(bob.into()), &[], &now),
             Err(Refused::Gone(Gone::ShareOver)),
             "he shares nothing"
         );
         assert_eq!(
             could_pop_out(&[], &now),
-            [Target::Share(ada), Target::Person(ada), Target::Person(bob)],
+            [
+                Target::Share(ada.into()),
+                Target::Person(ada),
+                Target::Person(bob)
+            ],
             "shares first, as on the stage"
         );
     }
@@ -231,7 +241,7 @@ mod tests {
         let (mut now, _, ada, _) = call();
         now.watched.clear();
         assert_eq!(
-            may_pop_out(Target::Share(ada), &[], &now),
+            may_pop_out(Target::Share(ada.into()), &[], &now),
             Err(Refused::Gone(Gone::NotWatched))
         );
     }
@@ -242,7 +252,11 @@ mod tests {
         let room = now.seats[0].channel_id;
         let more: Vec<UserId> = (0..3).map(|_| UserId::new()).collect();
         now.seats.extend(more.iter().map(|u| seat(*u, room, false)));
-        let mut out = vec![Target::Person(ada), Target::Share(ada), Target::Person(bob)];
+        let mut out = vec![
+            Target::Person(ada),
+            Target::Share(ada.into()),
+            Target::Person(bob),
+        ];
         assert_eq!(
             may_pop_out(Target::Person(ada), &out, &now),
             Err(Refused::Out),
@@ -263,7 +277,11 @@ mod tests {
         let (mut now, _, ada, bob) = call();
         now.here = false;
         now.seats.clear();
-        for target in [Target::Person(ada), Target::Share(ada), Target::Person(bob)] {
+        for target in [
+            Target::Person(ada),
+            Target::Share(ada.into()),
+            Target::Person(bob),
+        ] {
             assert_eq!(gone(target, &now), Some(Gone::CallOver));
         }
     }
@@ -273,7 +291,7 @@ mod tests {
         let (mut now, _, ada, bob) = call();
         now.seats.retain(|seat| seat.user_id != ada);
         assert_eq!(gone(Target::Person(ada), &now), Some(Gone::Left));
-        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::Left));
+        assert_eq!(gone(Target::Share(ada.into()), &now), Some(Gone::Left));
         assert_eq!(gone(Target::Person(bob), &now), None, "he's still here");
     }
 
@@ -281,9 +299,12 @@ mod tests {
     fn a_share_goes_when_it_ends_or_you_stop_watching_and_its_person_stays() {
         let (mut now, _, ada, _) = call();
         now.watched.clear();
-        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::NotWatched));
+        assert_eq!(
+            gone(Target::Share(ada.into()), &now),
+            Some(Gone::NotWatched)
+        );
         now.seats[1].sharing = None;
-        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::ShareOver));
+        assert_eq!(gone(Target::Share(ada.into()), &now), Some(Gone::ShareOver));
         assert_eq!(gone(Target::Person(ada), &now), None);
     }
 
@@ -292,7 +313,7 @@ mod tests {
         let (mut now, _, ada, _) = call();
         now.blocked.insert(ada);
         assert_eq!(gone(Target::Person(ada), &now), Some(Gone::Blocked));
-        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::Blocked));
+        assert_eq!(gone(Target::Share(ada.into()), &now), Some(Gone::Blocked));
         assert_eq!(
             may_pop_out(Target::Person(ada), &[], &now),
             Err(Refused::Gone(Gone::Blocked))
@@ -305,7 +326,7 @@ mod tests {
         now.your_share_shows_windows = true;
         assert_eq!(gone(Target::Person(bob), &now), Some(Gone::InYourShare));
         assert_eq!(
-            may_pop_out(Target::Share(ada), &[], &now),
+            may_pop_out(Target::Share(ada.into()), &[], &now),
             Err(Refused::Gone(Gone::InYourShare))
         );
         assert!(could_pop_out(&[], &now).is_empty());
@@ -317,10 +338,13 @@ mod tests {
         now.known = false;
         now.seats.clear();
         assert_eq!(gone(Target::Person(ada), &now), None, "your call goes on");
-        assert_eq!(gone(Target::Share(ada), &now), None);
+        assert_eq!(gone(Target::Share(ada.into()), &now), None);
         // What you did yourself is known here all the same.
         now.watched.clear();
-        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::NotWatched));
+        assert_eq!(
+            gone(Target::Share(ada.into()), &now),
+            Some(Gone::NotWatched)
+        );
         now.blocked.insert(ada);
         assert_eq!(gone(Target::Person(ada), &now), Some(Gone::Blocked));
     }
@@ -330,7 +354,7 @@ mod tests {
         let (mut now, _, ada, _) = call();
         now.known = false;
         now.seats.clear();
-        for target in [Target::Person(ada), Target::Share(ada)] {
+        for target in [Target::Person(ada), Target::Share(ada.into())] {
             assert_eq!(may_pop_out(target, &[], &now), Err(Refused::Unknown));
         }
         assert!(could_pop_out(&[], &now).is_empty());
@@ -370,7 +394,7 @@ mod tests {
         let asked: Vec<_> = cameras_asked([
             (Target::Person(ada), Some(small)),
             (Target::Person(bob), None),
-            (Target::Share(cy), Some(small)),
+            (Target::Share(cy.into()), Some(small)),
         ])
         .collect();
         assert_eq!(asked, [(ada, Some(small)), (bob, None)]);

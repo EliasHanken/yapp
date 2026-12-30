@@ -7,6 +7,7 @@ use yapp_client_core::call::{
     ChatPlace, PretendAnswers, PretendShareSound, ScreenShare, ShareStarted, ShareTarget, SoundOf,
     YourCamera, YourTerminal,
 };
+use yapp_protocol::share::ShareSlot;
 
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_controls::shell_tests::in_call;
@@ -108,11 +109,13 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.rt.block_on(inbox).expect("an empty list kept");
     client.pretend_events(Some(Vec::new()), &[]);
     type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    let pages: [(&str, Page); 4] = [
+    client.pretend_docs(true);
+    let pages: [(&str, Page); 5] = [
         ("Activity", |s, window, cx| s.open_activity(window, cx)),
         ("Requests", |s, window, cx| s.open_requests(window, cx)),
         ("Friends", |s, window, cx| s.open_friends(window, cx)),
         ("Events", |s, window, cx| s.open_events(window, cx)),
+        ("Docs", |s, window, cx| s.open_docs(window, cx)),
     ];
     for (page, open) in pages {
         o.app.shell(open);
@@ -122,7 +125,7 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     o.app.shell(|s, window, cx| s.leave_page(window, cx));
     o.app.shell(|s, _, cx| {
         let me = s.client.user_id();
-        s.enlarge_share(Some(me), cx);
+        s.enlarge_share(Some(me.into()), cx);
     });
     stop(&mut o, "beside a large picture");
     for place in ChatPlace::ALL {
@@ -141,7 +144,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
     let alone = |o: &mut Sharing<'_>| {
         o.app.shell(|s, _, cx| {
             let me = s.client.user_id();
-            s.enlarge_share(Some(me), cx);
+            s.enlarge_share(Some(me.into()), cx);
             s.toggle_only_picture(cx);
         });
         assert!(!o.tree().has("Region", LINE), "on the picture");
@@ -265,5 +268,65 @@ fn where_a_lock_could_go_unnoticed_the_menu_says_so(cx: &mut TestAppContext) {
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
         assert_eq!(labels.any(|l| l == crate::terminals::UNNOTICED), !told);
         o.app.cx.simulate_keystrokes("escape");
+    }
+}
+
+/// What a screen reader hears of it in the line, and what the menu says.
+const VISIBLE: &str = "Others can see YAPP in what you share, with the chats and names in it.";
+const HIDDEN: &str =
+    "Others can't see YAPP's own windows. Notifications and game windows still show.";
+
+#[gpui::test]
+fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    let has = |o: &mut Sharing<'_>, role: &str, words: &str| o.tree().has(role, words);
+    assert!(!has(&mut o, "Status", HIDDEN), "a window");
+    for (leaves_app_out, whole) in [(true, HIDDEN), (false, VISIBLE)] {
+        let mut wides = Vec::new();
+        let started = ShareStarted {
+            shows_this_app: !leaves_app_out,
+            leaves_app_out,
+            sound: Some(SoundOf::Computer),
+            ..ShareStarted::default()
+        };
+        o.app.shell(|s, _, cx| {
+            s.client.pretend_sharing(ShareTarget::Screen(1), started);
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+        for wide in [1440.0, 720.0, 560.0] {
+            o.app.cx.simulate_resize(size(px(wide), px(500.0)));
+            assert!(has(&mut o, "Status", whole), "{wide} wide");
+            let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
+            assert!(bar.size.height <= px(42.0), "one line, {wide} wide");
+            let said = o.app.cx.debug_bounds("sharing-yapp").expect("said");
+            assert!(said.right() <= bar.right(), "{wide} wide: {said:?}");
+            wides.push(said.size.width);
+        }
+        assert!(wides[0] > px(50.0), "{wides:?}");
+        assert!(wides.iter().all(|w| *w == wides[0]), "cut: {wides:?}");
+        o.click("sharing-info", MouseButton::Left);
+        let tree = o.tree();
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        assert!(labels.any(|label| label.contains(whole)), "{whole}");
+        o.app.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn yapp_in_only_your_second_share_is_said_in_the_line(cx: &mut TestAppContext) {
+    let mut o = sharing(cx);
+    for (seen_in_second, words) in [(true, VISIBLE), (false, HIDDEN)] {
+        o.app.shell(|s, _, cx| {
+            let started = |shows_this_app| ShareStarted {
+                shows_this_app,
+                leaves_app_out: !shows_this_app,
+                ..ShareStarted::default()
+            };
+            (s.client).pretend_sharing(ShareTarget::Screen(1), started(false));
+            let second = ScreenShare::On(ShareTarget::Screen(2));
+            (s.client).pretend_share_in(ShareSlot::Second, second, started(seen_in_second));
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+        });
+        assert!(o.tree().has("Status", words), "{words}");
     }
 }

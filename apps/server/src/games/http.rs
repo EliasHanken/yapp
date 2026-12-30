@@ -49,11 +49,11 @@ impl FromRequestParts<AppState> for Turn {
 /// `GET /v1/games`.
 pub async fn list(
     State(state): State<AppState>,
-    _session: AuthedSession,
+    session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<Json<GameListResponse>, AppError> {
     require(features.games)?;
-    let mut games = super::list(&state.pool).await?;
+    let mut games = super::list_for(&state, session.user.id).await?;
     if !features.games_program {
         // It would keep what the game's page stores in one place, evening after evening, and the
         // program would know its guests again by that.

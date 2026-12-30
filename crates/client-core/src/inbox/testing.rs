@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId, Seq, UserId};
+use yapp_domain::{
+    ChannelId, ClientMessageId, DocId, DocMentionId, MessageId, Seq, UserId, WorkspaceId,
+};
+use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::{MessageDto, UserDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind, InboxResponse};
 
@@ -76,6 +79,21 @@ pub(crate) fn item(message: MessageDto) -> InboxItemDto {
         seen: false,
         done_at: None,
         message,
+    }
+}
+
+/// `by` mentioned you in the page Raid plan of `workspace`, at the `n`th second.
+pub(crate) fn doc_mention(workspace: WorkspaceId, by: &UserDto, n: i64) -> DocMentionDto {
+    DocMentionDto {
+        id: DocMentionId::new(),
+        doc_id: DocId::new(),
+        workspace_id: workspace,
+        title: "Raid plan".into(),
+        thread: None,
+        by: Some(by.clone()),
+        line: format!("@me brings {n} potions"),
+        at: at(n),
+        done: false,
     }
 }
 

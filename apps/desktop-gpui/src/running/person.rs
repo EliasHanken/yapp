@@ -99,7 +99,7 @@ impl RunPanel {
             })),
             PersonAction::SetRole(role) => self.set_role(&user, role, cx),
             PersonAction::Roles => self.show_roles_of(user.id, None, cx),
-            PersonAction::TimeOut => self.start_time_out(user, false, cx),
+            PersonAction::TimeOut => self.start_time_out(user, false, window, cx),
             PersonAction::Remove => self.remove(&user, cx),
             PersonAction::Ban => self.ban(&user, cx),
             PersonAction::LetBackIn => {
@@ -112,12 +112,14 @@ impl RunPanel {
                     cx.emit(RunEvent::KeepOutFor(user, here, term));
                 }
             }
-            // Not offered in the panel: its rows have no composer.
+            // Not offered in the panel: its rows have no composer, and their names aren't in a text.
             // Joining them, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::Join(_)
+            | PersonAction::Wave(_)
             | PersonAction::Aside(_)
             | PersonAction::Mention
+            | PersonAction::TheText
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
             | PersonAction::Listen(_)
@@ -132,6 +134,7 @@ impl RunPanel {
             | PersonAction::PopOut
             | PersonAction::PutBack
             | PersonAction::GoToTile
+            | PersonAction::Pin(_)
             | PersonAction::KeepOut => {}
         }
     }
@@ -204,6 +207,7 @@ impl RunPanel {
             Talk {
                 call: offers_call(&self.client, &member.user),
                 join: None,
+                wave: None,
             },
         );
         let actions = match offers_roles(&self.client, self.target.standing, member) {

@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 
 /// The ids of its Undo and Save.
 pub struct SaveBarIds {
@@ -41,7 +41,7 @@ pub fn save_bar(
             .border_color(gpui::transparent_black())
             .cursor_pointer()
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .when(saving, |d| d.opacity(0.6).cursor_default())
+            .when(saving, |d| says_disabled(d).opacity(0.6).cursor_default())
             .child(label)
     };
     div()
@@ -73,4 +73,42 @@ pub fn save_bar(
                 .hover(|s| s.opacity(0.9))
                 .on_click(on_save),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext};
+
+    use super::*;
+
+    struct Bar(bool);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ids = SaveBarIds {
+                undo: "undo",
+                save: "save",
+            };
+            let changed = "Not saved yet".to_owned();
+            save_bar(
+                ids,
+                changed,
+                self.0,
+                |_, _, _| {},
+                |_, _, _| {},
+                &Theme::load(false),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn while_it_saves_its_buttons_say_they_wait(cx: &mut TestAppContext) {
+        for (saving, save) in [(false, "Save"), (true, "Saving…")] {
+            let (_, cx) = cx.add_window_view(|_, _| Bar(saving));
+            let tree = crate::a11y_tree::tree(cx);
+            for name in ["Undo", save] {
+                assert_eq!(tree.labelled(name).disabled, saving, "{name}");
+            }
+        }
+    }
 }

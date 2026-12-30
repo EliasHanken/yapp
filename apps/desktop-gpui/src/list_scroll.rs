@@ -116,6 +116,35 @@ mod tests {
         }
     }
 
+    /// Then there's no first row in view for the list, which rests at its end.
+    #[gpui::test]
+    fn the_wheel_asks_for_older_messages_though_all_that_are_loaded_fit(cx: &mut TestAppContext) {
+        use crate::shell_fixture::{message, open, person, workspace};
+
+        let home = workspace("Home", yapp_domain::Role::Member, &["general"]);
+        let (channel, ann) = (home.channels[0].id, person("Ann"));
+        let said = (1..=20).map(|n| message(channel, n, &ann, "Yes"));
+        let mut o = open(cx, vec![home], said.collect());
+        o.cx.simulate_resize(size(px(1200.), px(1600.)));
+        o.cx.run_until_parked();
+        o.shell(|s, _, _| s.client.pretend_online());
+        let view = o.shell(|s, _, _| {
+            let state = &s.list.as_ref().expect("open").state;
+            assert!(state.item_count() > 11);
+            assert!(state.max_offset_for_scrollbar().y <= px(0.), "all fit");
+            state.viewport_bounds()
+        });
+        o.cx.update(|window, cx| {
+            let up = ScrollEvent {
+                position: view.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+                ..Default::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::Scroll(up), cx);
+        });
+        assert!(o.shell(|s, _, _| s.is_loading_older()));
+    }
+
     #[gpui::test]
     fn the_reaction_may_read_the_list(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();

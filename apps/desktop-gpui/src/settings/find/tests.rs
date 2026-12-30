@@ -5,7 +5,7 @@ use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
     CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, NoiseSuppression,
-    PersonVolumes,
+    PersonVolumes, SharePicking, ShareSupport,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -26,8 +26,11 @@ const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
 #[gpui::test]
 fn every_setting_can_be_found(cx: &mut TestAppContext) {
     let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-    // Whether to stay by the clock is only offered where YAPP can.
-    cx.update(|_, cx| crate::staying::tests::pretend(cx));
+    // Whether to stay by the clock and to start with Windows is only offered where YAPP can.
+    cx.update(|_, cx| {
+        crate::staying::tests::pretend(cx);
+        crate::startup::tests::pretend(cx);
+    });
     let mut wrong = Vec::new();
     for tab in ALL_TABS {
         cx.update(|_, cx| {
@@ -52,13 +55,17 @@ fn every_setting_can_be_found(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// An engine that has a camera or not, as it's told.
+/// An engine that has a camera or not, and can leave YAPP out of a screen or not, as it's
+/// told.
 #[derive(Debug, Clone, Default)]
-struct MaybeCamera(Arc<AtomicBool>);
+struct MaybeEngine {
+    camera: Arc<AtomicBool>,
+    leaves_app_out: Arc<AtomicBool>,
+}
 
-impl Global for MaybeCamera {}
+impl Global for MaybeEngine {}
 
-impl CallEngine for MaybeCamera {
+impl CallEngine for MaybeEngine {
     fn kind(&self) -> MediaEngine {
         MediaEngine::LiveKit
     }
@@ -68,7 +75,16 @@ impl CallEngine for MaybeCamera {
     }
 
     fn has_camera(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.camera.load(Ordering::Relaxed)
+    }
+
+    fn share_support(&self) -> ShareSupport {
+        ShareSupport {
+            picking: SharePicking::List,
+            system_audio: false,
+            picker_closes: true,
+            leaves_app_out: self.leaves_app_out.load(Ordering::Relaxed),
+        }
     }
 
     fn connect(
@@ -89,6 +105,7 @@ pub(in crate::settings) struct Has {
     pub friends: bool,
     pub direct_calls: bool,
     pub asides: bool,
+    pub game_programs: bool,
     pub dm_requests: bool,
     pub two_factor: bool,
     pub passkeys: bool,
@@ -98,6 +115,7 @@ pub(in crate::settings) struct Has {
     pub capture: bool,
     pub soundboard: bool,
     pub room_bell: bool,
+    pub leaves_app_out: bool,
 }
 
 impl Has {
@@ -105,6 +123,7 @@ impl Has {
         friends: true,
         direct_calls: true,
         asides: true,
+        game_programs: true,
         dm_requests: true,
         two_factor: true,
         passkeys: true,
@@ -114,11 +133,13 @@ impl Has {
         capture: true,
         soundboard: true,
         room_bell: true,
+        leaves_app_out: true,
     };
     const NONE: Has = Has {
         friends: false,
         direct_calls: false,
         asides: false,
+        game_programs: false,
         dm_requests: false,
         two_factor: false,
         passkeys: false,
@@ -128,6 +149,7 @@ impl Has {
         capture: false,
         soundboard: false,
         room_bell: false,
+        leaves_app_out: false,
     };
 
     /// A microphone and speakers, as an engine would list them.
@@ -147,19 +169,25 @@ impl Has {
         }
     }
 
-    /// A camera, or none, as an engine would say. The engine is set once and asks again.
-    pub fn pretend_camera(self, client: &ClientHandle, cx: &mut VisualTestContext) {
-        let engine = cx.update(|_, cx| cx.default_global::<MaybeCamera>().clone());
-        engine.0.store(self.camera, Ordering::Relaxed);
+    /// A camera, or none, and whether YAPP can be left out of a share, as an engine would
+    /// say. The engine is set once and asks again.
+    pub fn pretend_engine(self, client: &ClientHandle, cx: &mut VisualTestContext) {
+        let engine = cx.update(|_, cx| cx.default_global::<MaybeEngine>().clone());
+        engine.camera.store(self.camera, Ordering::Relaxed);
+        (engine.leaves_app_out).store(self.leaves_app_out, Ordering::Relaxed);
         client.pretend_engine(Arc::new(engine));
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 14] {
+    fn each_way() -> [Has; 16] {
         let all = Has::ALL;
         [
             Has {
                 asides: false,
+                ..all
+            },
+            Has {
+                game_programs: false,
                 ..all
             },
             Has {
@@ -204,6 +232,10 @@ impl Has {
             },
             Has {
                 room_bell: false,
+                ..all
+            },
+            Has {
+                leaves_app_out: false,
                 ..all
             },
             Has::NONE,
@@ -287,11 +319,14 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("turn off memes", Sounds, SOUNDBOARD),
         ("who can dm", Privacy, "Who can message me"),
         ("ip address", Privacy, "Who can connect to me directly"),
+        ("forget me", Privacy, "Games that know you"),
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),
         ("blur", Video, "Effect"),
         ("mirror", Video, "Mirror my view"),
         ("screenshot", Sharing, QUICK_CAPTURE),
+        ("hide yapp", Sharing, HIDE_YAPP),
+        ("confidential", Sharing, HIDE_YAPP),
         ("update", About, "Updates"),
         ("new version", About, "Updates"),
         ("restart", About, "Updates"),

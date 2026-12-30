@@ -115,6 +115,9 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
 /// sound.
 const WITHOUT: &str = "This window's sound can't be shared";
 
+/// One person has one sound, so the second of two shares goes without.
+pub(crate) const SECOND_IS_SILENT: &str = "The second one goes without its sound.";
+
 /// Why the sound of what you share can't go along on this device, `os`
 /// (`std::env::consts::OS`).
 pub(crate) fn no_sound_here(os: &str) -> &'static str {

@@ -10,6 +10,7 @@ use gpui::{
 use crate::shell::MODAL_TOP;
 use crate::theme::Theme;
 use crate::ui::in_view::follow;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// How high the soft edge is.
 const EDGE: f32 = 20.0;
@@ -66,11 +67,10 @@ pub(crate) fn over_buttons(
                 .id(id)
                 .flex_initial()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
                 .px(room)
                 .pt(room)
-                .child(parts),
+                .child(parts)
+                .scrolls_with(scroll, t),
         )
         .child(edge.absolute().left_0().right_0().bottom_0().h(px(EDGE)));
     let buttons = div()

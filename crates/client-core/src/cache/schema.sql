@@ -280,3 +280,22 @@ CREATE TABLE channel_opened (
     channel_id BLOB PRIMARY KEY REFERENCES channels (id) ON DELETE CASCADE,
     at_ms      INTEGER NOT NULL
 ) STRICT;
+
+-- What you wrote in docs and the server doesn't have yet (`docs.live.v1`): the doc's
+-- DocSummaryDto, and live_docs' Unsent, as JSON.
+CREATE TABLE doc_unsent (
+    doc_id BLOB PRIMARY KEY,
+    doc    TEXT NOT NULL,
+    unsent TEXT NOT NULL
+) STRICT;
+
+-- "Your copy": a doc's text as you had it, when it couldn't be joined with the server's. It
+-- stays until you say so.
+CREATE TABLE doc_copies (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id BLOB NOT NULL,
+    title  TEXT NOT NULL,
+    text   TEXT NOT NULL,
+    why    TEXT NOT NULL,
+    at_ms  INTEGER NOT NULL
+) STRICT;

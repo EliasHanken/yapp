@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, Level, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
@@ -79,6 +79,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::ChannelRepositoryChanged => "channel_repository_changed",
         AuditAction::ChannelBanAdded => "channel_ban_added",
         AuditAction::ChannelBanLifted => "channel_ban_lifted",
         AuditAction::SoundAdded => "sound_added",
@@ -108,6 +109,16 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::PanelLinesClosed => "panel_lines_closed",
         AuditAction::GamesEnabled => "games_enabled",
         AuditAction::GamesDisabled => "games_disabled",
+        AuditAction::DocAdded => "doc_added",
+        AuditAction::DocChanged => "doc_changed",
+        AuditAction::DocDeleted => "doc_deleted",
+        AuditAction::DocMoved => "doc_moved",
+        AuditAction::DocAccessChanged => "doc_access_changed",
+        AuditAction::DocRestored => "doc_restored",
+        AuditAction::AgentAdded => "agent_added",
+        AuditAction::AgentLetIn => "agent_let_in",
+        AuditAction::AgentTakenOut => "agent_taken_out",
+        AuditAction::DocCommentDeleted => "doc_comment_deleted",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -213,6 +224,57 @@ pub(crate) async fn record_move(
     let moved = AuditAction::VoiceMoved;
     let (actor, target, rooms) = (Some(actor), Some(target), &[from, to]);
     insert(db, workspace, actor, moved, target, detail, rooms).await
+}
+
+/// [`record`] something done to `doc`: only those who see the doc, admins and the owner see it in
+/// the log ([`audit_log`]).
+pub(crate) async fn record_doc(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    action: AuditAction,
+    detail: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
+    insert_doc(db, workspace, actor, action, None, detail, doc).await
+}
+
+/// [`record_doc`] `actor` deleting a comment that `author` wrote on `doc`, which is called
+/// `title`. No author: their account was deleted.
+pub(crate) async fn record_doc_comment_deleted(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    author: Option<UserId>,
+    title: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
+    let action = AuditAction::DocCommentDeleted;
+    insert_doc(db, workspace, actor, action, author, title, doc).await
+}
+
+async fn insert_doc(
+    db: &mut PgConnection,
+    workspace: WorkspaceId,
+    actor: UserId,
+    action: AuditAction,
+    target: Option<UserId>,
+    detail: &str,
+    doc: DocId,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail, doc_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(workspace.as_uuid())
+    .bind(actor.as_uuid())
+    .bind(action_name(action))
+    .bind(target.map(|user| user.as_uuid()))
+    .bind(detail)
+    .bind(doc.as_uuid())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// What an entry calls `channel`: `#name`, or that it's a private room, whose name is for
@@ -487,6 +549,7 @@ pub async fn audit_log(
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
     let mut conn = pool.acquire().await?;
     let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
+    let docs = crate::docs::access::seen_by(&mut conn, actor, workspace).await?;
     let actions: Vec<&str> = filter.actions.iter().map(|a| action_name(*a)).collect();
     type Row = (
         i64,
@@ -519,7 +582,7 @@ pub async fn audit_log(
          AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
            OR l.target_user_id IS DISTINCT FROM $9) \
          AND (($10 AND (l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved', \
-               'channel_access_changed', 'channel_closed') \
+               'channel_access_changed', 'channel_closed', 'channel_repository_changed') \
              OR (l.action = 'channel_closed' AND EXISTS (SELECT 1 FROM memberships m \
                WHERE m.workspace_id = l.workspace_id AND m.user_id = $9 \
                  AND m.created_at <= l.created_at))) \
@@ -534,7 +597,8 @@ pub async fn audit_log(
         ")) AND (l.to_channel_id IS NULL \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.to_channel_id AND ",
         crate::authz::readable_predicate!("$9"),
-        ")) ORDER BY l.id DESC LIMIT $3"
+        ")) AND ($10 OR l.doc_id IS NULL OR l.doc_id = ANY($12)) \
+         ORDER BY l.id DESC LIMIT $3"
     ))
     .bind(workspace.as_uuid())
     .bind(filter.before)
@@ -551,7 +615,8 @@ pub async fn audit_log(
     // text, so it stays hidden. Who was in
     // a voice room is for those who can read it, whatever they manage; a move, for those
     // who can read both. Nobody reads of a channel they're kept out of, nor, then or
-    // later, who kept them out or why. Nor of who sees a channel they can't, but for admins
+    // later, who kept them out or why. Nor of the repository of a channel they can't read.
+    // Nor of who sees a channel they can't, but for admins
     // who were here when it closed: they knew it until then, and are told that it did, in the
     // words of that moment.
     .bind(standing.level().is_at_least(Level::Admin))
@@ -559,6 +624,8 @@ pub async fn audit_log(
     // for those who manage channels, who see all sections, and a channel's move into one,
     // which they may not see happen, for those who can read it.
     .bind(standing.who().may(Power::ManageChannels))
+    // Whose title an entry about a doc says is for those who see the doc.
+    .bind(docs)
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

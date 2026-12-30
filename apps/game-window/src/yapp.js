@@ -52,7 +52,8 @@
     get me() { return me; },
     get people() { return people; },
     get lead() { return lead; },
-    // Whether the game's own program is there. While it isn't, what's said to it is lost.
+    // Whether the game's own program is there. While it isn't, what's said to it is lost. With no
+    // `me` it's true only while nobody is at your computer: any input there sits you down again.
     get program() { return program; },
     // Arrives, in order. `to`: "all" the others, "program", "lead" (you too, if you do), or a
     // seat's number. A leader can go at any moment, and what was on its way to them is lost: if

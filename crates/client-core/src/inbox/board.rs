@@ -5,13 +5,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use yapp_domain::{ChannelId, MessageId, UserId};
 use yapp_protocol::inbox::InboxItemDto;
+use yapp_protocol::reminders::ReminderDto;
 
-use super::merge::{Conversation, READING_FINISHES, Sources, merge};
+use super::merge::{Conversation, DocRow, READING_FINISHES, Sources, merge, next_going};
 use super::rows::{InboxPlace, InboxPlaceKind};
 use crate::cache::{ChannelPlace, DirectView};
 use crate::channel_events::ends_at;
@@ -31,6 +34,7 @@ pub(crate) struct Look {
     requests: bool,
     reports: bool,
     blocks: bool,
+    doc_mentions: bool,
     /// Messages or read marks changed in these.
     channels: HashSet<ChannelId>,
     /// These have a new name or picture.
@@ -50,6 +54,7 @@ impl Look {
             requests: true,
             reports: true,
             blocks: true,
+            doc_mentions: true,
             ..Look::default()
         }
     }
@@ -71,6 +76,13 @@ impl Look {
     pub(super) fn reminders() -> Look {
         Look {
             reminders: true,
+            ..Look::default()
+        }
+    }
+
+    pub(super) fn doc_mentions() -> Look {
+        Look {
+            doc_mentions: true,
             ..Look::default()
         }
     }
@@ -127,12 +139,22 @@ impl Look {
             requests,
             reports,
             blocks,
+            doc_mentions,
             channels,
             people,
             time,
         } = self;
         ![
-            directory, items, threads, reminders, events, requests, reports, blocks, time,
+            directory,
+            items,
+            threads,
+            reminders,
+            events,
+            requests,
+            reports,
+            blocks,
+            doc_mentions,
+            time,
         ]
         .into_iter()
         .any(|&look| look)
@@ -190,6 +212,7 @@ impl Board {
         }
         if look.events || look.directory {
             self.sources.events = sh.channel_events.reminded();
+            self.sources.coming = sh.channel_events.going();
         }
         if look.requests {
             self.sources.message_requests = sh.dm_requests.list();
@@ -197,6 +220,9 @@ impl Board {
         }
         if look.reports || look.directory {
             self.look_at_reports(sh)?;
+        }
+        if look.doc_mentions || look.directory || !look.people.is_empty() {
+            self.look_at_doc_mentions(sh)?;
         }
         if look.blocks {
             self.sources.blocked = sh.blocks.all();
@@ -323,11 +349,27 @@ impl Board {
         Ok(())
     }
 
+    fn look_at_doc_mentions(&mut self, sh: &Shared) -> Result<()> {
+        let names = sh.cache.workspace_names()?;
+        let docs = sh.inbox.docs();
+        self.sources.doc_mentions = (docs.open())
+            .filter_map(|(mention, seen)| {
+                Some(DocRow {
+                    mention: mention.clone(),
+                    workspace: names.get(&mention.workspace_id)?.clone(),
+                    seen,
+                })
+            })
+            .collect();
+        Ok(())
+    }
+
     /// `user` has a new name or picture: the items they wrote show it.
     fn rename(&mut self, sh: &Shared, user: UserId) -> Result<()> {
         let Some(now) = sh.cache.user(user)? else {
             return Ok(());
         };
+        sh.inbox.docs().rename(&now);
         for item in self.items.values_mut() {
             if item.dto.message.author.id == user && item.dto.message.author != now {
                 let mut dto = InboxItemDto::clone(&item.dto);
@@ -343,13 +385,26 @@ impl Board {
     }
 
     /// When time alone next changes what's shown: the mute of a conversation with something
-    /// unread ends, or an event you were reminded of.
+    /// unread ends, an event you were reminded of ends or one you're coming to starts, or
+    /// the day is over.
     fn next_change(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
         let mutes = (self.sources.conversations.values())
             .filter(|c| c.news.unread > 0 && c.muted(now))
             .filter_map(|c| c.direct.muted_until);
         let events = self.sources.events.iter().filter_map(|e| ends_at(e));
-        mutes.chain(events.filter(|end| *end > now)).min()
+        let starts = (self.sources.coming.iter()).filter_map(|e| next_going(e, now));
+        let day_ends = std::iter::once(day_ends(now)).filter(|_| self.has_something_later());
+        mutes
+            .chain(events.filter(|end| *end > now))
+            .chain(starts)
+            .chain(day_ends)
+            .min()
+    }
+
+    /// Whether another day may bring something under what's later today.
+    fn has_something_later(&self) -> bool {
+        let waits = |r: &Arc<ReminderDto>| r.due_since.is_none();
+        !self.sources.coming.is_empty() || self.sources.reminders.iter().any(waits)
     }
 }
 
@@ -376,6 +431,17 @@ impl Conversation {
         self.news = news;
         Ok(())
     }
+}
+
+/// When the day `now` is in ends, on this device's clock.
+pub(super) fn day_ends(now: OffsetDateTime) -> OffsetDateTime {
+    let next = Timestamp::from_second(now.unix_timestamp())
+        .map(|now| now.to_zoned(TimeZone::system()))
+        .and_then(|now| now.tomorrow())
+        .and_then(|tomorrow| tomorrow.start_of_day());
+    next.ok()
+        .and_then(|next| OffsetDateTime::from_unix_timestamp(next.timestamp().as_second()).ok())
+        .unwrap_or(now + time::Duration::days(1))
 }
 
 fn shown_place(
@@ -408,11 +474,21 @@ impl Shared {
         // Shown before the board is let go, so an older merge never replaces a newer.
         let changed = self
             .inbox
-            .show(merge(&board.sources, READING_FINISHES, now));
+            .show(merge(&board.sources, READING_FINISHES, now, day_ends(now)));
         drop(board);
         if changed {
             let _ = self.events.send(ClientEvent::InboxChanged);
         }
+    }
+}
+
+/// Whether after `event` the server may list other mentions in docs: it tells of a new one, and
+/// when you lose a page with one or see it again. A page with one may also be called something else.
+fn asks_for_doc_mentions(sh: &Shared, event: &ClientEvent) -> bool {
+    match event {
+        ClientEvent::DocMentionsChanged | ClientEvent::BlocksChanged => true,
+        ClientEvent::DocsChanged(workspace) => sh.inbox.docs().are_in(*workspace),
+        _ => false,
     }
 }
 
@@ -432,10 +508,14 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
             }
         };
         let mut look = Look::default();
+        let mut docs_too = false;
         tokio::select! {
             event = events.recv() => match event {
-                Ok(event) => look.note(&event),
-                Err(RecvError::Lagged(_)) => look = Look::everything(),
+                Ok(event) => {
+                    look.note(&event);
+                    docs_too |= asks_for_doc_mentions(&sh, &event);
+                }
+                Err(RecvError::Lagged(_)) => (look, docs_too) = (Look::everything(), true),
                 Err(RecvError::Closed) => return,
             },
             () = time_came => look.time = true,
@@ -444,10 +524,16 @@ pub(crate) async fn watch(sh: Arc<Shared>, mut events: Receiver<ClientEvent>) {
         // What came meanwhile is looked at together.
         loop {
             match events.try_recv() {
-                Ok(event) => look.note(&event),
-                Err(TryRecvError::Lagged(_)) => look = Look::everything(),
+                Ok(event) => {
+                    look.note(&event);
+                    docs_too |= asks_for_doc_mentions(&sh, &event);
+                }
+                Err(TryRecvError::Lagged(_)) => (look, docs_too) = (Look::everything(), true),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
+        }
+        if docs_too {
+            sh.inbox.want_doc_mentions();
         }
         if !look.is_nothing() {
             sh.look_at_inbox(look);

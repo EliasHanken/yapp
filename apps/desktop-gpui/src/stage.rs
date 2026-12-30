@@ -21,12 +21,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
-use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace};
+use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace, ShareId};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
-use crate::call_delay::{self, Connection, StageFigures, connection_words};
+use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
@@ -35,6 +35,7 @@ use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
 use crate::ui::in_view::{follow, in_view};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::voice::speaking_ring;
 
 mod arrange;
@@ -52,7 +53,7 @@ mod tile_menu;
 mod tile_size;
 
 use arrange::LaidOut;
-pub(crate) use kinds::{TileAction, TileId};
+pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
 use ringing::Ghost;
@@ -182,9 +183,9 @@ impl Standing {
         self.order.watch(id);
     }
 
-    /// Only the shares of `users` are still watched.
-    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
-        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
+    /// Only `shares` are still watched.
+    pub(crate) fn only_watched(&mut self, shares: &HashSet<ShareId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(one) if shares.contains(&one)));
     }
 
     /// The tiles are these now.
@@ -524,12 +525,14 @@ impl Shell {
     }
 
     /// What's shared in `people`'s call, which is yours: screens and windows, then
-    /// terminals, your own of each first.
+    /// terminals, your own of each first, and the game you play there.
     fn shared_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<TileId> {
         let shares = self.share_tiles_in(people).into_iter();
         let terminals = self.terminal_tiles_in(people).into_iter();
-        (shares.map(|share| TileId::Share(share.user)))
+        let game = (self.client.voice_here()).and_then(|call| self.game_tile_in(call));
+        (shares.map(|share| TileId::Share(share.id)))
             .chain(terminals.map(TileId::Terminal))
+            .chain(game)
             .collect()
     }
 
@@ -730,13 +733,12 @@ impl Shell {
                 .into_any_element(),
             // A crowd that doesn't fit scrolls, from the top.
             false => list
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .child(
                     self.takes_tiles(div().relative().w_full().h(px(grid.height())), cx)
                         .child(gliding.top_mark())
                         .children(placed),
                 )
+                .scrolls_with(&scroll, &self.theme)
                 .into_any_element(),
         }
     }
@@ -813,8 +815,8 @@ impl Shell {
         let level = self.speaking_level(state.user_id, cx);
         let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
         let connection = figures.and_then(|f| f.of(state.user_id));
-        if let Some(quality) = connection.and_then(|connection| connection.sign) {
-            label.push_str(&format!(", {}", connection_words(quality)));
+        if let Some(sign) = connection.and_then(|connection| connection.sign) {
+            label.push_str(&format!(", {}", sign.words()));
         }
         let signs = self.signs_of(state, connection);
         let out = crate::pop_out::Target::Person(state.user_id);
@@ -864,10 +866,10 @@ impl Shell {
 
     /// What the label of `state`'s tile says after the name, in the order it does.
     fn signs_of(&self, state: &VoiceStateDto, connection: Option<Connection>) -> Vec<Sign> {
-        let sharing = match (state.sharing, state.terminal) {
-            (Some(_), _) => Some(Icon::Share),
-            (None, Some(_)) => Some(Icon::Terminal),
-            (None, None) => None,
+        let sharing = match (state.shares_a_screen(), state.terminal) {
+            (true, _) => Some(Icon::Share),
+            (false, Some(_)) => Some(Icon::Terminal),
+            (false, None) => None,
         };
         let sound = self.sound_in_words(state.user_id).is_some();
         let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);

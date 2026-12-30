@@ -11,6 +11,8 @@
 mod picture;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::handle;
 
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -20,7 +22,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, Entity, Global, Subscription, Task, WeakEntity, Window};
 use tokio::sync::{mpsc, oneshot};
-use yapp_client_core::StayPrefs;
+use yapp_client_core::{StayPrefs, VoiceInput};
 use yapp_domain::ChannelId;
 
 use crate::call_button::{MicrophonePress, press_microphone};
@@ -28,13 +30,6 @@ use crate::lifecycle::{self, PutAway};
 use crate::notifications::deliver;
 use crate::notifications::rules::{Notice, Post, Tag};
 use crate::shell::Shell;
-
-/// Whether YAPP does this. Not yet: it comes with 0.0.7. Turning it on also needs, in
-/// `packaging/windows/yapp.iss`:
-/// - `CloseApplications=force`: Setup ends a YAPP that doesn't close when it's asked, as
-///   there may be no window to close it by;
-/// - the uninstaller closing a YAPP whose window is away, which it doesn't do by itself.
-const ON: bool = false;
 
 /// While the window is away, how often the icon is looked for, and how many times in a row it
 /// may be missing before the window comes back: a taskbar that starts again is back sooner.
@@ -226,6 +221,8 @@ struct Staying {
     shown: Option<Shows>,
     /// The window is away, and this sees to it that it can come back.
     away: Option<Task<()>>,
+    /// Nobody has seen the window yet: Windows started YAPP.
+    unseen: bool,
     _told: Task<()>,
 }
 
@@ -238,7 +235,8 @@ impl Global for Staying {}
 
 /// From now on YAPP stays, where the system has a place for its icon.
 pub(crate) fn start(cx: &mut App) {
-    if !ON {
+    // A test puts no icon by the clock of whoever runs it.
+    if !crate::HAS_DEVICES {
         return;
     }
     let (tell, told) = mpsc::unbounded_channel();
@@ -277,6 +275,7 @@ fn begin(taskbar: Rc<dyn Taskbar>, mut told: mpsc::UnboundedReceiver<Told>, cx: 
         chat: None,
         shown: None,
         away: None,
+        unseen: false,
         _told: listening,
     });
     cx.on_app_quit(|cx| {
@@ -365,6 +364,11 @@ fn refresh(cx: &mut App) {
         ..Shows::default()
     };
     let shows = on.then(|| shell.map_or_else(signed_out, |s| s.read(cx).by_the_clock()));
+    if shows.is_none() && cx.global::<Staying>().away.is_some() {
+        // Signed out at the start, or it was chosen that YAPP doesn't stay. Later, as whoever
+        // says so may have the window in hand.
+        cx.defer(come_back);
+    }
     if cx.global::<Staying>().shown == shows {
         return;
     }
@@ -432,6 +436,19 @@ fn goes(window: &Window, cx: &mut App) -> bool {
     true
 }
 
+/// Windows starts YAPP: its window, which isn't open yet, is away from the start. It comes
+/// as soon as it's known that nobody is signed in or that YAPP doesn't stay, and also if the
+/// icon doesn't appear in time. Whether it's away: not where there can be no icon.
+pub(crate) fn begin_away(cx: &mut App) -> bool {
+    let Some(taskbar) = cx.try_global::<Staying>().map(|s| s.taskbar.clone()) else {
+        return false;
+    };
+    let watched = watch(taskbar, cx);
+    let staying = cx.global_mut::<Staying>();
+    (staying.away, staying.unseen) = (Some(watched), true);
+    true
+}
+
 /// Have the window come back once the icon is gone for good.
 fn watch(taskbar: Rc<dyn Taskbar>, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
@@ -463,10 +480,14 @@ fn come_back(cx: &mut App) {
     if staying.away.take().is_none() {
         return;
     }
-    log::warn!("the icon by the clock is gone, so the window is back");
+    log::warn!("no icon by the clock to come back from, so the window is back");
     let taskbar = staying.taskbar.clone();
+    // The first time it opens as any app does. GPUI gives it its size only with the keys.
+    let in_front = std::mem::take(&mut staying.unseen);
     if let Some(main) = lifecycle::main_window(cx) {
-        let _ = main.update(cx, |_, window, cx| taskbar.show_window(window, false, cx));
+        let _ = main.update(cx, |_, window, cx| {
+            taskbar.show_window(window, in_front, cx)
+        });
     }
 }
 
@@ -476,7 +497,7 @@ pub(crate) fn come_forward(window: &mut Window, cx: &mut App) {
         return window.activate_window();
     }
     let staying = cx.global_mut::<Staying>();
-    staying.away = None;
+    (staying.away, staying.unseen) = (None, false);
     let taskbar = staying.taskbar.clone();
     taskbar.show_window(window, true, cx);
 }
@@ -500,7 +521,10 @@ impl Shell {
         let unheard = self.unheard_because().is_some();
         let press = press_microphone(self.client.voice_choice(), unheard);
         let microphone = match (press, unheard) {
-            (MicrophonePress::Mute, false) if self.client.push_to_talk_key().is_some() => {
+            // Not by the key: it's kept when you go back to an open microphone.
+            (MicrophonePress::Mute, false)
+                if self.client.voice_input() == VoiceInput::PushToTalk =>
+            {
                 Microphone::PushToTalk
             }
             (MicrophonePress::Mute, false) => Microphone::Open,

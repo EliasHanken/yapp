@@ -10,6 +10,7 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
+mod ahead;
 mod alone;
 mod app_card;
 mod app_commands;
@@ -26,6 +27,7 @@ mod bench;
 mod blocking;
 mod bridge;
 mod call_bar;
+mod call_box;
 mod call_button;
 mod call_controls;
 mod call_delay;
@@ -45,6 +47,7 @@ mod channel_access;
 mod channel_editor;
 mod channel_events;
 mod channel_gone;
+mod channel_header;
 mod channel_menu;
 mod channel_sections;
 mod codes_step;
@@ -77,6 +80,7 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod docs;
 mod double_click;
 mod draft_gif;
 mod draft_pictures;
@@ -95,6 +99,8 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+#[cfg(test)]
+mod first_frame_tests;
 mod first_moves;
 mod flags;
 mod form;
@@ -144,12 +150,15 @@ mod message_row;
 mod mic_test;
 mod motion;
 mod moved;
+mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
 mod notice;
 mod notifications;
+mod number_link;
 mod offline_banner;
+mod older_yapp;
 mod one_at_a_time;
 mod one_sign;
 mod only_sound;
@@ -185,6 +194,7 @@ mod replies;
 mod reply_place;
 mod report_sheet;
 mod reporting;
+mod restarting;
 mod rich_text;
 mod role_look;
 mod room_row;
@@ -203,6 +213,7 @@ mod selection_bar;
 mod send_menu;
 mod servers;
 mod settings;
+mod settings_page;
 mod share;
 mod share_picker;
 mod share_sound;
@@ -211,11 +222,13 @@ mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
+mod sidebar;
 mod sign_in;
 mod small_moves;
 mod soundboard;
 mod sounds;
 mod stage;
+mod startup;
 mod status;
 mod status_sentence;
 mod staying;
@@ -247,7 +260,6 @@ mod unread;
 mod unsent;
 mod update_notice;
 mod updates;
-mod user_card;
 mod video_message;
 mod views;
 mod voice;
@@ -263,8 +275,9 @@ mod workspace_apps;
 mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
+mod your_place;
 
-use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, WindowOptions, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
@@ -358,6 +371,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
+        quitting::close_the_client(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
             Err(e) => log::warn!("updates are off: {e}"),
@@ -367,6 +381,7 @@ pub fn run() {
         }
         screen_lock::watch(cx);
         staying::start(cx);
+        startup::install(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
@@ -376,17 +391,18 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
-        let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
+        // Started by Windows, it goes straight to its icon, if it can come back from there.
+        let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
+        let inside = size(px(1200.0), px(800.0));
+        let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
-                display_id,
-                focus: true,
-                ..Default::default()
+                show: shows,
+                ..lifecycle::window_options(display_id, bounds)
             },
             move |window, cx| {
                 lifecycle::manage(window, cx);
+                lifecycle::settle(window, inside, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         );
@@ -396,12 +412,15 @@ pub fn run() {
             }
         })
         .detach();
-        cx.activate(true);
+        if shows {
+            cx.activate(true);
+        }
     });
     drop(rt);
 }
 
-/// The narrowest the window gets: the sidebar, and a message box you can write in.
+/// The narrowest the window gets: the sidebar over the page, and enough of the page beside it to
+/// press on.
 pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks

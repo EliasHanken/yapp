@@ -27,6 +27,7 @@ use crate::stage::{LABEL_ROOM, TileAction, named};
 use crate::terminal_grid::{Cells, Cost, Grid, READABLE, TILE_EDGE, last_rows, paint_row};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::scrollbar::HasScrollbar as _;
 
 actions!(
     yapp_terminal,
@@ -351,6 +352,7 @@ impl TerminalScreen {
         }
         let (client, user) = (self.client.clone(), self.user);
         let cost = self.cost.clone();
+        let theme = grid.theme;
         let width = grid.cells.width * grid.cols as f32;
         uniform_list("terminal-lines", seen.lines, move |range, _, _| {
             let lines: Vec<(usize, Option<Line>)> = client
@@ -395,6 +397,7 @@ impl TerminalScreen {
         .track_scroll(&self.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
+        .scrollbar("terminal-bar", &self.scroll, &theme)
         .into_any_element()
     }
 

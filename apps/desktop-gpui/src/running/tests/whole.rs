@@ -18,6 +18,7 @@ mod keys_in_lists;
 mod look;
 mod secrets;
 mod sound_form;
+mod time_out;
 mod walk;
 
 /// Someone with only `switches`.
@@ -128,7 +129,7 @@ fn each_switch_opens_its_pages_and_no_others() {
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
-            Switch::ManageApps => &[People, Apps, Webhooks],
+            Switch::ManageApps => &[People, Apps, Webhooks, GitHub],
             Switch::ChangeLook => &[People, Look],
             Switch::ManageWorkspace => &[
                 Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
@@ -466,7 +467,7 @@ fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
         order.extend(p.focused().and_then(|n| n.label));
     }
     let actions = [
-        "Dismiss",
+        "Dismiss the report about Carol",
         "Delete Carol's message",
         "Remove Carol",
         "Ban Carol",

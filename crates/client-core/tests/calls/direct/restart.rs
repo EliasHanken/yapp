@@ -175,6 +175,34 @@ async fn an_answer_from_before_the_other_was_back_doesnt_end_it_again(pool: PgPo
     two.env.stop_server().await;
 }
 
+/// The answer that gives them their seat back comes after the offer the other one made of the
+/// same word: that offer is the one to answer, as no other follows.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_answer_after_their_offer_doesnt_end_what_was_begun_with_it(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    two.high.proxy.set_accepting(false);
+    two.server_goes("").await;
+    two.server_comes(LONG).await;
+    two.is_back(&two.low).await;
+    two.low.closes(0).await;
+    let reclaim = format!("PUT /v1/channels/{}/voice/reclaim", two.room);
+    two.high.proxy.hold_answers(Some(&reclaim));
+    two.high.proxy.set_accepting(true);
+    let begun = Asked::Answer(SECOND, two.low.id.to_string(), "offer 0/2".into());
+    let answers = || async { two.high.asked(0).last() == Some(&begun) };
+    assert!(eventually(BACK_ONLINE, answers).await, "{}", two.as_seen());
+    two.high.proxy.hold_answers(None);
+    two.is_back(&two.high).await;
+    two.directly_again().await;
+    assert_eq!(
+        two.low.offers_made(0),
+        2,
+        "one before the restart, one after"
+    );
+    two.env.stop_server().await;
+}
+
 /// Without an answer in time nobody has a seat, so there's no call to be direct in.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn too_late_it_ends_with_the_call(pool: PgPool) {

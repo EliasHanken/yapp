@@ -222,6 +222,7 @@ impl Load {
             protocol: 1,
             token: token.to_owned(),
             table: seat.seat.table.expect("a table"),
+            page: None,
         };
         let url = self.url("ws", "/v1/games/table");
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

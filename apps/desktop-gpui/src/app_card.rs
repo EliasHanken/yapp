@@ -319,6 +319,7 @@ mod tests {
 
     fn dice() -> WorkspaceAppDto {
         WorkspaceAppDto {
+            app_id: None,
             bot: UserDto {
                 id: UserId::new(),
                 username: "dice-bot".into(),
@@ -358,6 +359,7 @@ mod tests {
             let heard = self.heard.clone();
             let content = AppCardContent {
                 app: WorkspaceAppDto {
+                    app_id: None,
                     official: self.official,
                     ..dice()
                 },

@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_aside, with_channel,
+    with_aside, with_channel, with_text,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -34,8 +34,6 @@ pub(crate) enum MenuPlace {
     Window,
     /// The sidebar row of the one-to-one conversation with them.
     Conversation(ChannelId),
-    /// Their row among your friends, in the sidebar.
-    Friend(UserId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
     /// The author's name on a message, or where it would be.
@@ -53,10 +51,9 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_)
-            | MenuPlace::Friend(_)
-            | MenuPlace::VoiceList(_)
-            | MenuPlace::Listening(_) => Some(Part::Sidebar),
+            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
+                Some(Part::Sidebar)
+            }
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
@@ -71,6 +68,8 @@ pub(crate) struct PersonMenuTarget {
     pub place: MenuPlace,
     /// Opened from their profile card's More: it offers what the card has no button for.
     pub from_card: bool,
+    /// Opened over their name in a page's text: it has the text's own menu in it.
+    pub over_text: bool,
     /// The voice room to join them in, if there was one as the menu opened: joining opens
     /// your microphone, so it never turns up under the pointer later.
     pub join: Option<ChannelId>,
@@ -84,6 +83,7 @@ impl PersonMenuTarget {
             user,
             place,
             from_card: false,
+            over_text: false,
             join: None,
             workspace: None,
         }
@@ -145,6 +145,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// The same over their name in a page's text.
+    pub(crate) fn open_person_menu_over_text(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = PersonMenuTarget {
+            over_text: true,
+            ..self.menu_of(user, MenuPlace::Window)
+        };
+        self.person_menu.open_at(target, at, window, cx);
+        cx.notify();
+    }
+
     /// What opens the menu of `user` at `place` was clicked, a row or a ⋯ button: their menu
     /// at `at`, or none if it was open. `pressed_at`: where the mouse went down.
     pub(crate) fn person_clicked(
@@ -159,6 +176,21 @@ impl Shell {
         self.look_again_for_menu(user.id, cx);
         let target = self.menu_of(user, place);
         (self.person_menu).button_clicked_at(target, at, pressed_at, window, cx);
+        cx.notify();
+    }
+
+    /// The ⋯ button on `user`'s row at `place`: their menu, from the row, or none if it was open.
+    pub(crate) fn person_more(
+        &mut self,
+        user: UserDto,
+        place: MenuPlace,
+        click: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = self.menu_of(user, place);
+        self.person_menu.button_clicked(target, click, window, cx);
         cx.notify();
     }
 
@@ -267,21 +299,38 @@ impl Shell {
             ..
         } = target;
         match action {
+            PersonAction::Pin(pin) => {
+                if let MenuPlace::Conversation(channel) = place {
+                    self.pin_conversation(channel, pin, cx)
+                }
+            }
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
                 self.open_profile_card(user, Opener::Author, at, window, cx)
             }
-            PersonAction::Message => self.open_conversation_with(user.id, cx),
+            PersonAction::Message => self.leave_settings_then(window, cx, move |this, _, cx| {
+                this.open_conversation_with(user.id, cx)
+            }),
             PersonAction::Call => self.call_person(&user, cx),
             PersonAction::Tile(tile) => self.tile_does(TileId::Person(user.id), tile, window, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
+            PersonAction::Wave(_) => self.wave_at(user.id, cx),
             PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
-            PersonAction::Mention => self.mention(&user, window, cx),
+            PersonAction::Mention => {
+                self.leave_settings_then(window, cx, move |this, window, cx| {
+                    this.mention(&user, window, cx)
+                })
+            }
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
+            }
+            PersonAction::TheText => {
+                if let Some(page) = self.docs_page().cloned() {
+                    page.update(cx, |p, cx| p.show_text_behind_name(window, cx));
+                }
             }
             PersonAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             PersonAction::Block => self.ask_to_block(&user, window, cx),
@@ -407,9 +456,6 @@ impl Shell {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
-            Some(MenuPlace::Friend(user)) => {
-                !self.friends_in_sidebar().iter().any(|f| f.id == user)
-            }
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
                 let shown = self.workspaces.get(self.ws_ix);
@@ -493,7 +539,7 @@ impl Shell {
             return None;
         }
         let connection = self.call_figures.stage.as_ref()?.of(target.user.id)?;
-        Some(connection.figure.in_menu())
+        Some(connection.in_menu())
     }
 
     /// The open menu, if it hangs from `place` (a sidebar row must be `relative`).
@@ -513,11 +559,15 @@ impl Shell {
         let talk = Talk {
             call: offers_call(&self.client, user),
             join: joins.as_ref().map(|(room, _)| *room),
+            wave: self.wave_to_offer(user.id),
         };
         let mut actions = match target.from_card {
             true => card_more_actions(me, user, blocked, can_mention, friend),
             false => everyday_actions(me, user, blocked, can_mention, friend, talk),
         };
+        if target.over_text {
+            actions = with_text(actions);
+        }
         if self.offers_volume(target) {
             let [volume, mute] = volume_actions(self.client.person_volume(user.id));
             actions.push(volume);
@@ -529,7 +579,7 @@ impl Shell {
         }
         let volume = self.client.share_volume(user.id);
         let quieter = self.client.quieter_shares();
-        let watched = self.client.watched_shares().contains(&user.id);
+        let watched = self.client.watched_shares().contains(&user.id.into());
         let sharer = self.sharers().into_iter().find(|s| s.user == user.id);
         match sharer {
             Some(sharer) => {
@@ -566,6 +616,11 @@ impl Shell {
         if keeps_out.is_some() {
             let kept_out = self.kept_out_of(user.id, target.place).is_some();
             actions = with_channel(actions, kept_out);
+        }
+        if let MenuPlace::Conversation(channel) = place
+            && let Some(pin) = self.offers_pin(channel)
+        {
+            actions.insert(0, PersonAction::Pin(pin));
         }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let rooms = guest.map(|guest| self.rooms_for(user.id, guest.room));

@@ -80,6 +80,8 @@ tokens! {
     line => Line,
     /// Under the pointer.
     hover => Hover,
+    /// Behind code among words. See-through: `hover` can't be seen on a row the pointer is on.
+    code => Code,
     /// The chosen row: the open channel, the current tab.
     selected => Selected,
     /// Body text and headings.
@@ -115,6 +117,11 @@ tokens! {
     danger_strong => DangerStrong,
     /// Behind the icon of what you've cut off: muted, deafened.
     danger_pill => DangerPill,
+    /// Behind words that came, where two versions of a page are compared. The same on the page
+    /// and on code's box, so that the words on it read as well on both.
+    added_pill => AddedPill,
+    /// Behind words that went.
+    removed_pill => RemovedPill,
     /// Done, connected, online.
     success => Success,
     /// Needs attention soon: idle, reconnecting.
@@ -232,6 +239,7 @@ mod tests {
     #[test]
     fn only_tints_and_overlays_are_see_through() {
         let see_through = [
+            Token::Code,
             Token::Edge,
             Token::EdgeFocus,
             Token::Lift,

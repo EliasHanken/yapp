@@ -50,7 +50,7 @@ pub struct Limits {
     pub of_an_owner: usize,
 }
 
-/// Other people's programs. Each connection is looked at again every second.
+/// Other people's programs. Each connection is looked at again and again.
 pub const OTHERS: Limits = Limits {
     in_all: 50,
     of_an_owner: 10,
@@ -62,6 +62,12 @@ pub const OURS: Limits = Limits {
 };
 /// Of one app in one community: one is being replaced while the next comes.
 pub const MOST_OF_ONE: usize = 3;
+/// How often it's looked at again whether a program may be where it is, for what nobody told us
+/// of, such as whoever runs the server at the command line.
+const LOOKS_EVERY: Duration = Duration::from_secs(1);
+/// While there's no table for it to be at: from so long to half as long again, each in a rhythm of
+/// its own, so that all a server's bots don't ask the database in the same moment.
+const LOOKS_IDLE: Duration = Duration::from_secs(10);
 /// What may wait for a program whose line is slow, in bytes.
 pub const PROGRAM_WAITS: usize = 1024 * 1024;
 /// What it said that may wait for its turn, at all its tables together, in bytes. After that
@@ -325,6 +331,15 @@ impl Program {
     /// Returns when it has to be looked at again what it may do.
     pub async fn looks(&self) {
         self.look.notified().await;
+    }
+
+    /// How long until it's looked at again without that.
+    pub fn looks_again_in(&self) -> Duration {
+        if !self.could_serve().is_empty() {
+            return LOOKS_EVERY;
+        }
+        let half = LOOKS_IDLE.as_millis() as u64 / 2;
+        LOOKS_IDLE + Duration::from_millis(self.came.wrapping_mul(997) % half)
     }
 
     pub fn look_soon(&self) {
@@ -1014,6 +1029,28 @@ mod tests {
             places.pop();
             assert!(tables.place_for(served(), another).is_some());
         }
+    }
+
+    /// Hundreds of programs with nobody at their games cost the database next to nothing.
+    #[test]
+    fn without_a_table_its_looked_at_less_often() {
+        let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
+        let idle = |program: &Program| {
+            let wait = program.looks_again_in();
+            assert!(wait >= LOOKS_IDLE && wait <= LOOKS_IDLE * 3 / 2, "{wait:?}");
+            wait
+        };
+        let first = idle(&night.program);
+        let another = one_of(&night.tables, night.program.served);
+        assert_ne!(idle(&another), first);
+        // Somebody sits down: at once, and then every second, also before it may be there.
+        let ada = night.comes(GameTableId::new(), 1);
+        assert!(night.program.looks().now_or_never().is_some());
+        assert_eq!(night.program.looks_again_in(), LOOKS_EVERY);
+        night.serves_all();
+        assert_eq!(night.program.looks_again_in(), LOOKS_EVERY);
+        drop(ada);
+        idle(&night.program);
     }
 
     /// Whoever took their yes back may still be on their way out. The program hears first that

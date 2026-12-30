@@ -16,6 +16,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use time::OffsetDateTime;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
+use yapp_domain::GameDigest;
 use yapp_protocol::game_tables::{TableHello, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::version;
@@ -121,12 +122,20 @@ async fn come(state: &AppState, hello: &TableHello) -> Result<Here, u16> {
         tracing::error!(error = %e, "reading whose table a game's is failed");
         close::SERVER_RESTART
     })?;
-    let (of, player) = of.ok_or(table_close::NOT_YOUR_SEAT)?;
+    let (of, player, official) = of.ok_or(table_close::NOT_YOUR_SEAT)?;
+    // What their app says of its window is only taken for which package that has open.
+    let page = hello.page.as_ref();
+    let is_our_page = |page: &GameDigest| {
+        let official = official.as_deref();
+        state.shipped_pages.is_ours(official, page.as_str())
+    };
     let who = Comes {
         seat,
         user,
         name: session.user.display_name,
         player,
+        is_ours: official.is_some(),
+        has_our_page: page.is_some_and(is_our_page),
     };
     let at = state.tables.come(hello.table, of, who);
     Ok(Here {

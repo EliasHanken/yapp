@@ -2,7 +2,7 @@
 //! server with message requests; with friends, a fourth choice, friends only) and who
 //! can send you friend requests (`friend_requests`) and, where calls can go direct, whom
 //! yours may connect to (`direct_calls`), each with a live preview of what
-//! happens to whom; and on this device (beta slice 8) whether crash reports are sent,
+//! happens to whom; which games know you (`game_programs`); and on this device (beta slice 8) whether crash reports are sent,
 //! the reports waiting and exactly what they hold, with Send and Delete. The switch is the same
 //! setting as the after-crash sheet's "Always send crash reports": on is "always", off
 //! is "never" (and the sheet stops asking). Development builds also get "Crash now
@@ -20,6 +20,7 @@ use yapp_domain::{DirectConnections, DmFrom, FriendRequestsFrom};
 
 use super::check::Check;
 use super::find::available;
+use super::game_programs::Knows;
 use super::{SettingsPanel, SettingsTab, helper_text, preview_frame, section};
 use crate::crash_sheet::{WHATS_IN_A_REPORT, sent_text};
 use crate::errors;
@@ -30,6 +31,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// What each "Who can message me" choice is called, what it means, its icon, and its
 /// element id. With `friends` (a server with them), each says what friends get: they
@@ -217,6 +219,10 @@ pub(super) struct PrivacyPage {
     pub(super) aside_error: Option<String>,
     /// [`Self::dm_from_saved`] for talking aside.
     pub(super) aside_saved: Option<bool>,
+    /// What knows you by a number (`game_programs.rs`); `None` where games have no program.
+    pub(super) games: Option<Remote<Vec<Knows>>>,
+    /// What came of the last "Forget me here".
+    pub(super) games_said: Option<Result<String, String>>,
 }
 
 impl PrivacyPage {
@@ -259,6 +265,9 @@ impl SettingsPanel {
         }
         if !settled(&self.privacy.aside) {
             self.load_aside(cx);
+        }
+        if !settled(&self.privacy.games) {
+            self.load_games_that_know(cx);
         }
         cx.notify();
     }
@@ -497,9 +506,10 @@ impl SettingsPanel {
                             }),
                         ))
                         .child(
-                            button::primary_button("privacy-send", "Send", takes, &t).on_click(
-                                cx.listener(|this, _, _, cx| this.send_crash_reports(cx)),
-                            ),
+                            button::answering_button("privacy-send", "Send", takes, false, &t)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send_crash_reports(cx)),
+                                ),
                         )
                         .child(
                             button::danger_button("privacy-delete", "Delete", &t).on_click(
@@ -515,13 +525,13 @@ impl SettingsPanel {
                         .role(Role::Document)
                         .aria_label("What's sent")
                         .max_h(px(320.0))
-                        .overflow_y_scroll()
                         .p(Theme::space(3))
                         .rounded(px(t.radius.sm))
                         .bg(c.hover)
                         .font_family("monospace")
                         .text_size(px(t.size.caption))
-                        .child(sent_text(&page.waiting)),
+                        .child(sent_text(&page.waiting))
+                        .scrolls(&t),
                 )
             })
             .when_some(page.result.clone(), |d, result| {
@@ -529,6 +539,7 @@ impl SettingsPanel {
                     div()
                         .id("privacy-result")
                         .role(Role::Status)
+                        .aria_label(SharedString::from(result.clone()))
                         .text_size(px(t.size.small))
                         .text_color(c.muted)
                         .child(result),
@@ -542,6 +553,7 @@ impl SettingsPanel {
             .children(self.render_requests_from(cx))
             .children(self.render_direct_calls(cx))
             .children(self.render_aside_card(cx))
+            .children(self.render_games_that_know(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }
@@ -570,4 +582,35 @@ fn dev_crash_now(d: gpui::Div, t: &Theme) -> gpui::Div {
 #[cfg(not(debug_assertions))]
 fn dev_crash_now(d: gpui::Div, _t: &Theme) -> gpui::Div {
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::tests::panel;
+    use super::*;
+    use crate::a11y_tree;
+    use crate::crash_offer::testing::a_report;
+    use crate::form::testing::{press, run_jobs_until};
+
+    #[gpui::test]
+    fn send_on_a_server_that_takes_no_reports_isnt_disabled_and_says_they_wait(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Privacy);
+        assert!(!client.server_takes_crash_reports());
+        view.update(cx, |p, cx| {
+            p.privacy.store = Some(Store::at("/nowhere"));
+            p.privacy.waiting = vec![a_report()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!a11y_tree::tree(cx).labelled("Send").disabled);
+        press(cx, "privacy-send");
+        let why = "Couldn't send them now. They'll wait.";
+        assert!(run_jobs_until(&rt, cx, |cx| {
+            a11y_tree::tree(cx).has("Status", why)
+        }));
+    }
 }

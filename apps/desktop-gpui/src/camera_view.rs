@@ -75,6 +75,7 @@ impl Shell {
             && self.enlarged_camera.is_none()
             && self.enlarged_share_here().is_none()
             && self.opened_terminal_here().is_none()
+            && self.large_game_here().is_none()
     }
 
     /// Whether the tiles of your call are on screen: on its stage, or along what's large.
@@ -93,12 +94,11 @@ impl Shell {
     /// Fill the main area with `user`'s camera (`None`: back to the stage). One thing
     /// fills it at a time.
     pub(crate) fn enlarge_camera(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
+        if user.is_some() {
+            self.makes_room_in_the_call();
+        }
         self.enlarged_camera = user;
         self.large_press = Default::default();
-        if user.is_some() {
-            self.enlarged_share = None;
-            self.terminals.opened = None;
-        }
         cx.notify();
     }
 

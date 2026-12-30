@@ -1,4 +1,4 @@
-//! `yapp-cli inbox`: Activity, everything that needs you in every workspace, and
+//! `yapp-cli inbox`: For you, everything that needs you in every workspace, and
 //! finishing it or putting it back.
 
 use std::process::ExitCode;
@@ -26,7 +26,7 @@ pub enum InboxCmd {
         #[arg(required = true)]
         ids: Vec<String>,
     },
-    /// Put mentions and replies back, by their messages' ids.
+    /// Put mentions and replies in messages back, by the messages' ids.
     Back {
         #[arg(required = true)]
         ids: Vec<MessageId>,
@@ -62,7 +62,7 @@ pub async fn run(
 ) -> Result<ExitCode> {
     let online = wait_synced(c, wait).await?;
     if !c.server_has_inbox() {
-        bail!("this server has no Activity yet (or wasn't reached to say so)");
+        bail!("this server has no For you yet (or wasn't reached to say so)");
     }
     match online {
         true => c.refresh_inbox().await.context("reading what needs you")?,
@@ -102,8 +102,8 @@ pub async fn run(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     while let Ok(event) = events.try_recv() {
-        if let ClientEvent::InboxChangeRefused { messages, .. } = event {
-            bail!("the server refused {} of them", messages.len());
+        if let ClientEvent::InboxChangeRefused { rows, .. } = event {
+            bail!("the server refused {} of them", rows.len());
         }
     }
     println!("done");
@@ -126,7 +126,7 @@ fn print(inbox: &Inbox, json: bool) -> Result<()> {
         println!("Nothing needs you.");
         return Ok(());
     }
-    println!("Activity: {}", all.number);
+    println!("For you: {}", all.number);
     for (name, rows) in [
         ("NEW", &all.new),
         ("SEEN, NOT DONE", &all.seen),
@@ -161,6 +161,7 @@ fn id_of(key: InboxKey) -> Option<String> {
         InboxKey::Message(id) | InboxKey::Event(id) | InboxKey::Thread(id) => Some(id.to_string()),
         InboxKey::Conversation(id) => Some(id.to_string()),
         InboxKey::Reports(id) => Some(id.to_string()),
+        InboxKey::DocMention(id) => Some(id.to_string()),
         InboxKey::MessageRequest(_) | InboxKey::FriendRequest(_) | InboxKey::Requests => None,
     }
 }
@@ -243,12 +244,26 @@ fn line(row: &InboxRow) -> Line {
                 about.as_ref().map(|m| &m.body),
             )
         }
+        InboxAbout::DocMention { mention, .. } => {
+            let who = mention.by.as_ref().map_or("Someone".into(), name);
+            let what = match mention.thread {
+                Some(_) => "mentioned you in a comment",
+                None => "mentioned you",
+            };
+            ("doc_mention", format!("{who} {what}"), Some(&mention.line))
+        }
+    };
+    let place = match &row.about {
+        InboxAbout::DocMention { mention, workspace } => {
+            Some(format!("{workspace}/{}", mention.title))
+        }
+        _ => row.place.as_deref().map(place),
     };
     Line {
         id: id_of(row.key()),
         kind,
         title,
-        place: row.place.as_deref().map(place),
+        place,
         text: text.cloned(),
         at: row.at.and_then(|at| at.format(&Rfc3339).ok()),
         counts: row.count,

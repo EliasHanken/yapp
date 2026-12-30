@@ -148,7 +148,7 @@ pub async fn reclaim(
         return Err(NOT_THERE_YET);
     }
     // Others never see them unmuted, not even until they're held to their rights below.
-    // Nor without their share: it's the same one as before, so with the time it began, as
+    // Nor without their shares: they're the same as before, so with the time each began, as
     // far as they may share.
     let now = OffsetDateTime::now_utc();
     // An app that doesn't know such a sound could neither show nor stop it.
@@ -164,9 +164,10 @@ pub async fn reclaim(
         turn: asked,
         self_mute: req.self_mute || !may.speak,
         self_deaf: req.self_deaf,
-        sharing: (req.sharing.filter(|_| may.share_screen)).map(|share| ShareDto {
-            since: share.since.min(now),
-            ..share
+        sharing: [req.sharing, req.second_share].map(|share| {
+            let share = share.filter(|_| may.share_screen)?;
+            let since = share.since.min(now);
+            Some(ShareDto { since, ..share })
         }),
         only_sound,
     };

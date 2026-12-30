@@ -34,7 +34,7 @@ use yapp_protocol::http::UserDto;
 
 pub(crate) use banner::{ROOM as BANNER_ROOM, banner};
 pub(crate) use head::{Under, head, name_size};
-pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time};
+pub(crate) use model::{CardAction, CardExtras, LocalTime, Opener, local_time, mentioned};
 pub(crate) use opening::ProfileCards;
 pub(crate) use own::Own;
 pub(crate) use room::Room;
@@ -45,13 +45,16 @@ use crate::form::{self, FocusNextField, FocusPrevField};
 use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
 use crate::person_roles::PersonRoles;
+use crate::remote::Known;
 use crate::role_look::{self, RoleLook};
 use crate::theme::Theme;
-use crate::ui::button::{ghost_button, ink_button, secondary_button};
+use crate::ui::button::{ghost_button, ghost_place, ink_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::UnderButton;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
+use crate::ui::waiting::waiting;
 
 /// How wide a card is.
 pub const WIDTH: f32 = 340.0;
@@ -61,33 +64,28 @@ pub const PICTURE: f32 = 72.0;
 const MAX_ROLES: usize = 6;
 /// How tall the switches for someone's roles may get on their card before they scroll.
 const SETTING_ROLES_HEIGHT: f32 = 280.0;
+/// The place of a role that isn't known yet: a tag's.
+const ROLE_PLACE: (f32, f32) = (76.0, 23.0);
+/// The place of a bio that isn't known yet: a line of it.
+const BIO_PLACE: (f32, f32) = (190.0, 21.0);
 /// How large the icon buttons beside Message are: as tall as it is.
 const ICON_BUTTON: f32 = 32.0;
 
 /// On your own card while what you choose can't reach the server.
 const CONNECT: &str = "Connect to change your status.";
 
-/// Something on the card fetched after it opens.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Fetched<T> {
-    Loading,
-    Ready(T),
-    /// Why it couldn't be had.
-    Failed(String),
-}
-
 /// Everything a card shows.
 pub struct CardContent {
     pub user: UserDto,
     pub status: Status,
-    /// Their picture made at [`PICTURE`], once it's here.
+    /// Their picture made at [`PICTURE`], or its stand-in; `None` when they have none.
     pub picture: Option<Arc<RenderImage>>,
-    /// Their banner made for [`BANNER_ROOM`], once it's here.
+    /// Their banner made for [`BANNER_ROOM`], or its empty place; `None` when they have none.
     pub banner: Option<Banner>,
     /// Their bio ("" when they wrote none).
-    pub bio: Fetched<String>,
+    pub bio: Known<String>,
     /// The workspaces you're both in, by name; none on your own card.
-    pub in_common: Option<Fetched<Vec<String>>>,
+    pub in_common: Option<Known<Vec<String>>>,
     /// Whether the workspaces you share are named.
     pub in_common_open: bool,
     /// The voice room they're in, while they're in one you can open.
@@ -108,13 +106,29 @@ pub struct CardContent {
     pub own: Option<Own>,
     /// One of YAPP's own bots.
     pub official: bool,
-    /// Their roles in the open workspace, beyond what every member has.
-    pub roles: Vec<RoleLook>,
+    /// Their roles in the open workspace, beyond what every member has; `None` while they
+    /// aren't known and on their way.
+    pub roles: Option<Vec<RoleLook>>,
     /// Which of `roles` is being explained.
     pub explained: Option<usize>,
     /// Whether you may give them roles or take them, and the switches once you're at it.
     pub sets_roles: bool,
+    /// The server has yet to say whether you may: its button's place is kept.
+    pub may_set_roles: bool,
+    /// It couldn't be refreshed: what shows is from before.
+    pub from_before: bool,
     pub setting_roles: Option<Entity<PersonRoles>>,
+}
+
+impl CardContent {
+    /// What's painted for them where there's no picture. Their colour comes with their
+    /// profile: until that's here it's nobody's.
+    fn paint(&self) -> Paint {
+        match self.bio {
+            Known::Unknown | Known::Failed(_) => Paint::UNKNOWN,
+            _ => Paint::of(self.user.id, self.extras.colour),
+        }
+    }
 }
 
 type OnAction = Rc<dyn Fn(CardAction, &ClickEvent, &mut Window, &mut App)>;
@@ -149,11 +163,7 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(banner(
-            content.banner.as_ref(),
-            Paint::of(content.user.id, content.extras.colour),
-            t,
-        ))
+        .child(banner(content.banner.as_ref(), content.paint(), t))
         .child(
             div()
                 .flex_none()
@@ -173,13 +183,19 @@ pub fn card(content: CardContent, focus: &FocusHandle, on: OnAction, t: &Theme) 
                     (content.room.clone())
                         .map(|room| room::room_row(room, content.join.clone(), on.clone(), t)),
                 )
-                .children(bio(&content.bio, t))
+                .children(bio(&content, t))
                 .children(roles(&content, on.clone(), t))
                 .children(facts::facts(&content, on.clone(), t))
                 .children(facts::friend_request(&content, on.clone(), t))
+                .children(from_before(&content, t))
                 .children(content.own.is_some().then(|| div().h(px(1.0)).bg(c.line)))
                 .child(buttons(&content, on, t)),
         )
+}
+
+/// `id` on this person's card alone: how long something is awaited is counted by its id.
+fn for_person(id: &str, content: &CardContent) -> SharedString {
+    format!("{id}-{}", content.user.id).into()
 }
 
 /// Who it is; on your own card, how you're shown.
@@ -199,11 +215,33 @@ fn who(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     head(name, under, picture, t)
 }
 
+/// That what shows couldn't be refreshed. Your own card says so of the connection itself.
+fn from_before(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
+    const SAYS: &str = "Couldn't refresh this. It may have changed.";
+    let told = content.own.as_ref().is_some_and(|own| !own.connected);
+    (content.from_before && !told).then(|| {
+        head::label("card-from-before", SAYS)
+            .debug_selector(|| "card-from-before".to_owned())
+            .text_size(px(t.size.small))
+            .text_color(t.colors.muted)
+            .child(SAYS)
+    })
+}
+
 /// Their roles, each a button that says what it lets them do; then Roles… for whoever may
 /// give or take them, with the switches under it.
 fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
-    let looks = &content.roles;
-    if looks.is_empty() && !content.sets_roles {
+    let Some(looks) = &content.roles else {
+        let place = waiting(
+            for_person("card-roles-coming", content),
+            "Loading their roles…",
+            ROLE_PLACE,
+            t,
+        );
+        return Some(div().child(place));
+    };
+    let set_soon = content.may_set_roles && !content.sets_roles;
+    if looks.is_empty() && !content.sets_roles && !set_soon {
         return None;
     }
     let c = t.colors;
@@ -236,6 +274,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
             .debug_selector(|| format!("{:?}", CardAction::SetRoles))
             .on_click(move |click, window, cx| on(CardAction::SetRoles, click, window, cx))
     });
+    // As tall as the button, so nothing under it moves when that comes.
+    let set_soon = set_soon.then(|| ghost_place("Roles…", t));
     let line = div()
         .id("card-roles")
         .role(Role::Group)
@@ -249,7 +289,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         .gap(px(4.0))
         .children(role)
         .children(role_look::more(looks, MAX_ROLES, t))
-        .children(set);
+        .children(set)
+        .children(set_soon);
     let explained = content.explained.and_then(|i| looks.get(i)).map(|look| {
         div()
             .id("card-role-says")
@@ -263,8 +304,8 @@ fn roles(content: &CardContent, on: OnAction, t: &Theme) -> Option<Div> {
         div()
             .id("card-setting-roles")
             .max_h(px(SETTING_ROLES_HEIGHT))
-            .overflow_y_scroll()
             .child(switches)
+            .scrolls(t)
     });
     Some(
         div()
@@ -287,12 +328,19 @@ pub fn shown_name(user: &UserDto) -> String {
 
 /// Their picture in its presence ring, named with their status for a screen reader.
 fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
-    let face = avatar::avatar_in(
+    let face = avatar::avatar_on(
         &content.user,
         content.picture.clone(),
         PICTURE,
-        content.extras.colour,
+        content.paint(),
     );
+    // Said for tests: never initials for someone who has a picture.
+    let face = div()
+        .when(content.picture.is_none(), |d| {
+            d.debug_selector(|| "card-initials".to_owned())
+        })
+        .child(face)
+        .into_any_element();
     let name = avatar::presence_name(&shown_name(&content.user), content.status);
     let ring = avatar::presence_ring(content.status, t);
     div()
@@ -304,25 +352,33 @@ fn picture(content: &CardContent, t: &Theme) -> Stateful<Div> {
         .child(avatar::ringed(face, PICTURE, ring))
 }
 
-/// The bio, if they wrote one; "Loading…" until it's here; why it isn't, if it failed.
-fn bio(bio: &Fetched<String>, t: &Theme) -> Option<Div> {
+/// The bio, if they wrote one; its place until that's known; why it isn't, if it failed.
+fn bio(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
     let c = t.colors;
-    let line = |text: String, color| {
-        div()
-            .text_size(px(t.size.small))
-            .text_color(color)
-            .child(text)
-    };
-    match bio {
-        Fetched::Ready(text) if text.is_empty() => None,
-        Fetched::Ready(text) => Some(
+    match &content.bio {
+        Known::Seen(text) | Known::Here(text) if text.is_empty() => None,
+        Known::Seen(text) | Known::Here(text) => Some(
             div()
+                .id("card-bio")
+                .role(Role::Label)
+                .aria_label(SharedString::from(text.clone()))
                 .whitespace_normal()
                 .text_color(c.soft)
                 .child(text.clone()),
         ),
-        Fetched::Loading => Some(line("Loading…".to_owned(), c.muted)),
-        Fetched::Failed(why) => Some(line(format!("Couldn't load the profile: {why}"), c.danger)),
+        Known::Unknown => Some(div().id("card-bio").child(waiting(
+            for_person("card-bio-coming", content),
+            "Loading their profile…",
+            BIO_PLACE,
+            t,
+        ))),
+        Known::Failed(why) => Some(
+            div()
+                .id("card-bio")
+                .text_size(px(t.size.small))
+                .text_color(c.danger)
+                .child(format!("Couldn't load the profile: {why}")),
+        ),
     }
 }
 
@@ -463,8 +519,8 @@ mod tests {
     #[derive(Clone)]
     struct Shown {
         actions: Vec<CardAction>,
-        bio: Fetched<String>,
-        in_common: Option<Fetched<Vec<String>>>,
+        bio: Known<String>,
+        in_common: Option<Known<Vec<String>>>,
         in_common_open: bool,
         room: Option<Room>,
         banner: Option<Fit>,
@@ -484,8 +540,8 @@ mod tests {
         fn default() -> Self {
             Shown {
                 actions: vec![CardAction::Message, CardAction::Call, CardAction::More],
-                bio: Fetched::Ready("Builds things.".into()),
-                in_common: Some(Fetched::Ready(vec!["Dev".into(), "Games".into()])),
+                bio: Known::Here("Builds things.".into()),
+                in_common: Some(Known::Here(vec!["Dev".into(), "Games".into()])),
                 in_common_open: false,
                 room: None,
                 banner: None,
@@ -535,7 +591,9 @@ mod tests {
                     status: None,
                 }),
                 official: false,
-                roles: shown.roles,
+                roles: Some(shown.roles),
+                may_set_roles: false,
+                from_before: false,
                 explained: shown.explained,
                 sets_roles: shown.sets_roles,
                 setting_roles: None,
@@ -603,7 +661,7 @@ mod tests {
     fn your_own_card_offers_edit_profile(cx: &mut TestAppContext) {
         let shown = Shown {
             actions: vec![CardAction::EditProfile],
-            bio: Fetched::Ready(String::new()),
+            bio: Known::Here(String::new()),
             in_common: None,
             own: Some((Presence::Online, true)),
             extras: here(),
@@ -860,8 +918,8 @@ mod tests {
     #[gpui::test]
     fn pressing_a_button_reports_what_it_does(cx: &mut TestAppContext) {
         let shown = Shown {
-            bio: Fetched::Loading,
-            in_common: Some(Fetched::Loading),
+            bio: Known::Unknown,
+            in_common: Some(Known::Unknown),
             ..Shown::default()
         };
         let (cx, heard) = draw(cx, shown);

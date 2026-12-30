@@ -56,7 +56,7 @@ const MAX_TAB_STOPS: usize = 512;
 /// Make `dialog` a dialog whose root tracks `scope`: Tab and Shift+Tab walk through its
 /// controls and wrap round inside it (see [`step_focus_within`]). Focus `scope` when it
 /// opens so the keys reach it. For what covers the window: on a page among the rest of it
-/// (Activity, Friends), whoever goes by the keyboard would be caught.
+/// (For you, Friends), whoever goes by the keyboard would be caught.
 ///
 /// Only controls with a focus handle are tab stops: a [`TextInput`], an element with
 /// `track_focus`, or one with an id made [`reachable`] (or `.focusable()`).
@@ -70,6 +70,15 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         .on_action(move |_: &FocusPrevField, window, cx| {
             step_focus_within(&prev, false, window, cx)
         })
+}
+
+/// `page`, whose root tracks `scope`: Tab goes through its fields as in a dialog, and from the
+/// last of them on to the rest of the window.
+pub fn step_past(page: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
+    page.key_context(KEY_CONTEXT)
+        .track_focus(scope)
+        .on_action(|_: &FocusNextField, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPrevField, window, cx| window.focus_prev(cx))
 }
 
 /// A labelled text field. The label also names the input for assistive technology.
@@ -331,6 +340,14 @@ pub(crate) mod testing {
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
 
+    /// Press the button drawn as `selector` where it is, as GPUI does for a press through
+    /// accessibility.
+    pub(crate) fn press(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
     /// A client with an empty cache and no network, the runtime it runs on, and the
     /// folder its cache lives in. Keep all three for the length of the test.
     ///
@@ -374,8 +391,9 @@ pub(crate) mod testing {
     impl Asked {
         /// The request in `got`, once it's all there.
         fn whole(got: &[u8]) -> Option<Asked> {
-            let text = std::str::from_utf8(got).ok()?;
-            let (head, body) = text.split_once("\r\n\r\n")?;
+            // The body may be a file's bytes.
+            let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+            let (head, body) = (std::str::from_utf8(&got[..end]).ok()?, &got[end + 4..]);
             let length = (head.lines())
                 .filter_map(|l| l.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
@@ -385,7 +403,7 @@ pub(crate) mod testing {
             (body.len() >= length).then(|| Asked {
                 method,
                 path,
-                body: body.to_owned(),
+                body: String::from_utf8_lossy(body).into_owned(),
             })
         }
     }

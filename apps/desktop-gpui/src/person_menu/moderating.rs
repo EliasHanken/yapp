@@ -125,7 +125,7 @@ impl Shell {
             return;
         };
         if let Some(page) = self.open_run(ws, RunPage::People, window, cx) {
-            page.update(cx, |page, cx| page.start_time_out(user, true, cx));
+            page.update(cx, |page, cx| page.start_time_out(user, true, window, cx));
         }
     }
 

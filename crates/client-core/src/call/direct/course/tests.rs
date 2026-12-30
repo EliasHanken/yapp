@@ -436,6 +436,31 @@ fn what_is_still_offered_starts_nothing_again_that_is_there() {
     the_offer(a.still_offered(room(1), at));
 }
 
+/// They hear that it may as the seat is given, and can offer before its answer is here.
+#[test]
+fn an_answer_with_the_seat_ends_nothing_begun_since_it_was_asked_for() {
+    let start = Instant::now();
+    let (low, high) = two();
+    let (mut b, _) = offered(high, low, start);
+    b.signal(room(1), low, offer(1), start);
+
+    // From before: their device makes a new one.
+    let asked = start + BETWEEN_OFFERS;
+    let acts = b.offered_with_seat(room(1), asked, asked);
+    assert_eq!(acts, [Do::Close]);
+
+    let at = asked + MOMENT;
+    let acts = b.signal(room(1), low, offer(2), at);
+    assert!(matches!(acts[..], [Do::Answer(..)]), "{acts:?}");
+    assert_eq!(b.offered_with_seat(room(1), asked, at + MOMENT), []);
+    assert_eq!(b.withdrawn(room(1)), [Do::Close], "it went on till then");
+    // One that was withdrawn meanwhile is a new one.
+    assert_eq!(b.offered_with_seat(room(1), asked, at + MOMENT), []);
+    let turn = at + BETWEEN_OFFERS;
+    let acts = b.signal(room(1), low, offer(3), turn);
+    assert!(matches!(acts[..], [Do::Answer(..)]), "{acts:?}");
+}
+
 #[test]
 fn an_offer_waits_until_the_room_is_back_and_the_latest_counts() {
     let now = Instant::now();

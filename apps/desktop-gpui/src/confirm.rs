@@ -205,6 +205,7 @@ impl Render for ConfirmDialog {
             .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .role(Role::AlertDialog)
             .aria_label(title.clone())
+            .aria_description(self.ask.detail.clone())
             .on_action(cx.listener(|this, _: &Yes, window, cx| cx.emit(this.enter(window))))
             .on_action(cx.listener(|_, _: &No, _, cx| cx.emit(Answer::No)))
             .w(px(400.0))
@@ -314,6 +315,7 @@ mod tests {
         let tree = a11y_tree::tree(cx);
         let alert = tree.one("AlertDialog");
         assert_eq!(alert.label.as_deref(), Some("Ban Markus from Gamers?"));
+        assert_eq!(alert.description.as_deref(), Some(&*ask().detail));
         let buttons: Vec<_> = tree
             .with_role("Button")
             .iter()

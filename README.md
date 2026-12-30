@@ -46,7 +46,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 - **Chat:** channels, direct messages, threads and forums. Edit, reply, pin, save, forward,
   schedule and search. Polls, reminders, reactions, custom emoji, stickers and GIFs. Files and
   voice messages. It works offline and sends when you're back.
-- **Activity:** one list of what needs you, and Catch up to go through the rest.
+- **For you:** one list of what needs you, and Catch up to go through the rest.
 - **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
   push-to-talk, a volume for each person and a soundboard.
   Talk aside to a few people in it while the rest don't hear you.
@@ -61,8 +61,11 @@ This is what's on `main`. Some of it is newer than the latest download:
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
   you can watch as they're written. You can make your own with the AI you use, and run it from
   your computer.
-- **Games:** the ones your server's admin approved, each in a window of its own. A channel sees who
-  plays what, and others can play too.
+- **Games:** the ones your server's admin approved, inside YAPP on a Mac with macOS 27, and in a window of their own elsewhere. A channel sees who
+  plays what, and others can play too. **Chess** for two comes with the server, with clocks and moves made
+  ahead.
+- **Docs:** pages a community writes together, live, in Markdown: with comments, a history, and a say over who
+  sees and changes each page. The server's admin turns it on.
 - **People:** friends, message requests, profiles and statuses, blocking. Passkeys, two-step
   sign-in and recovery codes. Export your data or delete your account.
 - **Running a place:** invites, roles of your own, its own icon, colour and banner, a welcome
@@ -87,8 +90,11 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Talking aside in a call | Tried with made-up sound, not with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
 | Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
-| Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet; you see who plays | Not yet; you see who plays |
-| Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
+| Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Built, not tried on a real PC yet; they turn on by themselves once their tests have passed | Not yet; you see who plays |
+| Games inside YAPP, beside the chat | Yes, on macOS 27, if your server has games | Not yet; they have their own window | Not yet; you see who plays |
+| Chess between two people | Built, played in two windows on one Mac; needs macOS 15 or newer | Built, not tried on a real PC yet; it comes with games there | Not yet; you see who plays |
+| Docs | Yes, tried in the app on one Mac, not much used yet | Built, not tried on a real PC yet | Built, not tried on a real desktop |
+| Staying on after you close the window | Yes | Yes, tried on two Windows 11 PCs | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
 The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a

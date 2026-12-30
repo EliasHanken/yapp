@@ -177,12 +177,14 @@ impl Shell {
         if !self.client.server_has_events() {
             return;
         }
+        self.sidebar.chose();
+        cx.notify();
         if self.events.open.is_none() {
             // Menus belong to what's being covered; the other pages give way.
             self.person_menu.dismiss();
             self.row_menu.dismiss();
             self.events.menu.dismiss();
-            self.close_pages();
+            self.close_pages(cx);
             let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
             let page = cx.new(|cx| EventsPage::new(rt, client, theme, cx));
             let sub = cx.subscribe_in(&page, window, |this, _, ask, window, cx| match ask {
@@ -346,21 +348,26 @@ impl Shell {
         self.open_event_form(Subject::New { name }, vec![place], 0, window, cx);
     }
 
-    /// The dialog for a new event in a channel picked there, as from the Events page. The
-    /// one last open comes first, or else one of its workspace.
+    /// The dialog for a new event in a channel picked there, as from the Events page. It begins
+    /// in the community you're in: with the open channel, or else its first. If you can't make
+    /// any there it says so.
     fn new_event_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.workspaces.get(self.ws_ix).map(|w| w.id);
+        let Some(here) = self.workspaces.get(self.ws_ix) else {
+            return;
+        };
         let all: Vec<_> = self.channels_for_events().collect();
-        let last_open = all.iter().position(|(_, c)| Some(c.id) == self.channel);
-        let at = last_open.or_else(|| all.iter().position(|(w, _)| Some(w.id) == here));
+        let last_open =
+            (all.iter()).position(|(w, c)| w.id == here.id && Some(c.id) == self.channel);
+        let at = last_open.or_else(|| all.iter().position(|(w, _)| w.id == here.id));
+        let Some(at) = at else {
+            let says = format!("You can’t make events in {}.", here.name);
+            return self.show_toast(says, None, cx);
+        };
         let places: Vec<_> = (all.into_iter())
             .map(|(workspace, channel)| self.place_of_event(workspace, channel))
             .collect();
-        if places.is_empty() {
-            return;
-        }
         let name = String::new();
-        self.open_event_form(Subject::New { name }, places, at.unwrap_or(0), window, cx);
+        self.open_event_form(Subject::New { name }, places, at, window, cx);
     }
 
     fn open_event_form(

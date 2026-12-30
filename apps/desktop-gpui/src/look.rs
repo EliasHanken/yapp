@@ -152,6 +152,11 @@ impl Looking<'_> {
                 let at = self.place(at)?;
                 self.hands.point_at(at);
             }
+            Step::Hold(at) => {
+                let at = self.place(at)?;
+                self.hands.hold(at);
+            }
+            Step::LetGo => hands.let_go()?,
             Step::Scroll(at, by) => {
                 hands.inside(*at)?;
                 hands.scroll(*at, *by);
@@ -167,6 +172,10 @@ impl Looking<'_> {
             Step::Yours(game, how) => {
                 self.in_chat(|shell, cx| games::yours(shell, game, *how, cx))?
             }
+            Step::GamesInside => self.in_chat(|_, cx| {
+                crate::games::pretend_inside(cx);
+                Ok(())
+            })?,
             Step::NoGames => self.in_chat(|_, cx| {
                 crate::games::pretend_none(cx);
                 Ok(())

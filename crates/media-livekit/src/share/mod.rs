@@ -1,5 +1,5 @@
-//! Screen sharing in a LiveKit call (M2b slice 2): your share published as a
-//! `screen_share` track ([`Sharer`]), and others' received only while watched
+//! Screen sharing in a LiveKit call (M2b slice 2): your shares, each published as a track of
+//! its own ([`Sharer`], [`source_of`]), and others' received only while watched
 //! ([`watch`]), with their sound ([`sound`]). Yours is sent without, unless you turn it on for
 //! that share ([`own_sound`]).
 //!
@@ -22,6 +22,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
+use yapp_protocol::share::ShareSlot;
 
 use crate::awake::DisplayAwake;
 use crate::capture::{
@@ -34,8 +35,28 @@ pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
-/// Your share in one call: at most one at a time.
+/// The source LiveKit knows your share in `slot` by.
+///
+/// A second has none: an app from before it receives every `screen_share` of someone it
+/// watches, so two would both be fetched and drawn over each other, and what has no source
+/// nobody asks for. Our server lets only those who may share send one.
+pub(crate) fn source_of(slot: ShareSlot) -> TrackSource {
+    match slot {
+        ShareSlot::First => TrackSource::Screenshare,
+        ShareSlot::Second => TrackSource::Unknown,
+    }
+}
+
+/// Which of someone's shares a track from `source` is, if any: the other way round.
+pub(crate) fn slot_of(source: TrackSource) -> Option<ShareSlot> {
+    ShareSlot::BOTH
+        .into_iter()
+        .find(|slot| source_of(*slot) == source)
+}
+
+/// Your share in one [`ShareSlot`] in one call: at most one at a time.
 pub(crate) struct Sharer {
+    slot: ShareSlot,
     screens: Arc<dyn ScreenSource>,
     events: CallEvents,
     /// Held while starting or stopping, so those run one at a time and in order.
@@ -52,13 +73,19 @@ pub(crate) struct Sharer {
 #[derive(Clone)]
 pub(crate) struct SentShare {
     pub(crate) picture: Sent,
-    pub(crate) sound: OwnSound,
+    /// Only a first share can have one.
+    sound: Option<OwnSound>,
 }
 
 impl SentShare {
     /// Take the share out of `room`.
     async fn unpublish(&self, room: &Room) {
-        tokio::join!(self.picture.unpublish(room), self.sound.stop(room));
+        let sound = async {
+            if let Some(sound) = &self.sound {
+                sound.stop(room).await;
+            }
+        };
+        tokio::join!(self.picture.unpublish(room), sound);
     }
 }
 
@@ -91,12 +118,19 @@ impl Awake {
 }
 
 impl Sharer {
-    pub(crate) fn new(screens: Arc<dyn ScreenSource>, events: CallEvents) -> Self {
+    /// `sound`: where the sound of a share in `slot` goes, if it can have any.
+    pub(crate) fn new(
+        slot: ShareSlot,
+        screens: Arc<dyn ScreenSource>,
+        sound: Option<OwnSound>,
+        events: CallEvents,
+    ) -> Self {
         Sharer {
+            slot,
             screens,
             sent: SentShare {
-                picture: Sent::new(TrackSource::Screenshare),
-                sound: OwnSound::new(events.clone()),
+                picture: Sent::new(source_of(slot)),
+                sound,
             },
             events,
             now: Arc::default(),
@@ -105,13 +139,16 @@ impl Sharer {
         }
     }
 
-    /// Share `target` into `room`, in place of what is shared now. Runs to the end even
+    /// Share `target` into `room`, a whole screen without this app if `hide_app`, in place
+    /// of what is shared now. Runs to the end even
     /// if the caller stops waiting, so a stop that follows finds it finished.
     pub(crate) fn share(
         &self,
         room: Arc<Room>,
         target: ShareTarget,
+        hide_app: bool,
     ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
+        let slot = self.slot;
         let (now, screens, events, shares, preview, sent) = (
             self.now.clone(),
             self.screens.clone(),
@@ -135,7 +172,7 @@ impl Sharer {
                 let (shares, events) = (shares.clone(), events.clone());
                 move |shows| {
                     if shares.load(Ordering::SeqCst) == share {
-                        events.send(CallEvent::ShareShowsThisApp(shows));
+                        events.send(CallEvent::ShareShowsThisApp(slot, shows));
                     }
                 }
             };
@@ -143,7 +180,7 @@ impl Sharer {
             let ended = move |why| {
                 // Only for the share still up: a stopped one's capture may say so late.
                 if ended_by.load(Ordering::SeqCst) == share {
-                    events.send(CallEvent::ShareEnded(why));
+                    events.send(CallEvent::ShareEnded(slot, why));
                 }
             };
             let wanted = {
@@ -154,7 +191,7 @@ impl Sharer {
                 &room,
                 &sent,
                 screens,
-                target,
+                (slot, target, hide_app),
                 preview,
                 (ended, shows_us),
                 wanted,
@@ -194,14 +231,6 @@ impl Sharer {
         }
     }
 
-    /// Send the sound of the share that is on too, or stop that. The picture goes on.
-    pub(crate) fn share_sound(&self, room: Arc<Room>, on: bool) {
-        match on {
-            true => self.sent.sound.turn_on(room),
-            false => self.sent.sound.turn_off(room),
-        }
-    }
-
     /// Send the sound of the program `id` into `room`, without a picture.
     pub(crate) fn share_program(
         &self,
@@ -209,7 +238,8 @@ impl Sharer {
         id: u64,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
         let source = self.screens.program_sound(id);
-        let starting = source.map(|source| self.sent.sound.share_program(room, source));
+        let sound = self.sent.sound.as_ref();
+        let starting = (sound.zip(source)).map(|(sound, source)| sound.share_program(room, source));
         async move {
             match starting {
                 Some(starting) => starting.await,
@@ -221,11 +251,27 @@ impl Sharer {
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
-        self.sent.sound.fall_silent();
+        if let Some(sound) = &self.sent.sound {
+            sound.fall_silent();
+        }
         if let Ok(mut now) = self.now.try_lock() {
             now.take();
         }
     }
+}
+
+/// Find `target` in `screens`, a whole screen without this app if `hide_app`.
+async fn open(
+    screens: Arc<dyn ScreenSource>,
+    target: ShareTarget,
+    hide_app: bool,
+    wanted: Arc<impl Fn() -> bool + Send + Sync + 'static>,
+) -> Result<Box<dyn OpenSource>, CallError> {
+    // Finding a window asks the window server: not on an async worker.
+    tokio::task::spawn_blocking(move || screens.open(target, hide_app, &*wanted))
+        .await
+        .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
+        .map_err(capture_error)
 }
 
 /// Find `target`, publish its track, then start capturing into it, each frame offered
@@ -234,7 +280,7 @@ async fn publish(
     room: &Arc<Room>,
     sent: &SentShare,
     screens: Arc<dyn ScreenSource>,
-    target: ShareTarget,
+    (slot, target, hide_app): (ShareSlot, ShareTarget, bool),
     preview: Preview,
     (ended, shows_us): (
         impl Fn(yapp_client_core::call::CaptureEnd) + Send + Sync + 'static,
@@ -242,35 +288,38 @@ async fn publish(
     ),
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted), CallError> {
-    // Finding a window asks the window server: not on an async worker.
     let wanted = Arc::new(wanted);
-    let still_wanted = wanted.clone();
-    let opened = tokio::task::spawn_blocking(move || screens.open(target, &*still_wanted))
-        .await
-        .map_err(|e| CallError::Share(format!("finding it stopped: {e}")))?
-        .map_err(capture_error)?;
+    let opened = open(screens, target, hide_app, wanted.clone()).await?;
     // The system picker may have been open for minutes.
     if !wanted() {
         return Err(capture_error(CaptureError::Cancelled));
     }
     let size = opened.size();
-    let sound = opened.sound();
+    let sound = opened.sound().filter(|_| sent.sound.is_some());
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
+        leaves_app_out: opened.leaves_app_out(),
         may_show_new_windows: opened.may_show_new_windows(),
         sound: sound.as_ref().map(|sound| sound.of.clone()),
     };
-    let encoding = screen_encoding(size.width, size.height);
+    let encoding = screen_encoding(slot, size.width, size.height);
     let resolution = VideoResolution {
         width: encoding.width,
         height: encoding.height,
     };
     // `true`: screen content, which libwebrtc encodes for sharpness over motion.
     let source = NativeVideoSource::new(resolution, true);
-    let track =
-        LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
+    let name = match slot {
+        ShareSlot::First => "screen",
+        ShareSlot::Second => "screen-2",
+    };
+    let track = LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(source.clone()));
     sent.picture
-        .publish(room, LocalTrack::Video(track), publish_options(encoding))
+        .publish(
+            room,
+            LocalTrack::Video(track),
+            publish_options(slot, encoding),
+        )
         .await
         .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
     let out = FrameOut::new(
@@ -281,8 +330,10 @@ async fn publish(
         },
         ended,
     )
+    .at_most(encoding.max_fps as u32)
     .with_preview(preview)
-    .with_own_windows(started.shows_this_app, shows_us);
+    .with_own_windows(started.shows_this_app, shows_us)
+    .while_wanted(wanted.clone());
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
     let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await
@@ -295,12 +346,15 @@ async fn publish(
         }
     };
     tracing::info!(
+        ?slot,
         width = encoding.width,
         height = encoding.height,
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
-    sent.sound.offer(sound.map(|sound| sound.source));
+    if let Some(own) = &sent.sound {
+        own.offer(sound.map(|sound| sound.source));
+    }
     let published = Published {
         _capture: capture,
         _awake: Awake::new("sharing your screen in a call"),
@@ -325,9 +379,9 @@ fn start_if_wanted(
 }
 
 /// How a share is published (see [`encoding`] for why).
-fn publish_options(encoding: ScreenEncoding) -> TrackPublishOptions {
+fn publish_options(slot: ShareSlot, encoding: ScreenEncoding) -> TrackPublishOptions {
     TrackPublishOptions {
-        source: TrackSource::Screenshare,
+        source: source_of(slot),
         video_codec: CODEC,
         video_encoding: Some(VideoEncoding {
             max_bitrate: encoding.max_bitrate,
@@ -351,6 +405,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
+    use crate::capture::test_screens::NotesHiding;
 
     /// A source that only notes whether it was started.
     struct Fake(Arc<AtomicBool>);
@@ -398,6 +453,17 @@ mod tests {
         assert!(started.load(Ordering::SeqCst));
     }
 
+    #[tokio::test]
+    async fn the_source_is_told_whether_to_hide_this_app() {
+        for hide_app in [true, false] {
+            let screens = Arc::new(NotesHiding::default());
+            let target = ShareTarget::Screen(1);
+            let opened = open(screens.clone(), target, hide_app, Arc::new(|| true)).await;
+            assert!(opened.is_ok());
+            assert_eq!(screens.told(), [(target, hide_app)]);
+        }
+    }
+
     #[test]
     fn a_picker_closed_without_a_choice_is_called_off_not_failed() {
         assert!(matches!(
@@ -412,7 +478,10 @@ mod tests {
 
     #[test]
     fn a_share_is_published_as_one_h264_layer_that_keeps_its_resolution() {
-        let options = publish_options(screen_encoding(1920, 1080));
+        let options = publish_options(
+            ShareSlot::First,
+            screen_encoding(ShareSlot::First, 1920, 1080),
+        );
         assert_eq!(options.source, TrackSource::Screenshare);
         assert!(matches!(
             options.video_codec,
