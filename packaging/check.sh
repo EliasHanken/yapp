@@ -133,6 +133,11 @@ assert "HKLM" not in iss and "HKCR" not in iss, "only the user's own registry"
 assert 'Subkey: "Software\\Classes\\yapp\\shell\\open\\command"' in iss
 assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted argument"
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
+# YAPP may run with its window away: Setup and the uninstaller end it by themselves.
+assert re.search(r"^CloseApplications=force$", iss, re.M), "an update goes on while YAPP runs"
+icon_window = re.search(r"ClockIcon = '([^']+)';", iss).group(1)
+staying = open("apps/desktop-gpui/src/staying/windows.rs").read()
+assert f'let class = w!("{icon_window}");' in staying, "the uninstaller asks the icon's window to close"
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
 # The app looks for yapp-term, yapp-game and yapp-panel beside itself, whichever way it came.

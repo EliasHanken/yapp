@@ -45,6 +45,9 @@ UninstallDisplayIcon={app}\YAPP.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; YAPP may run with its window away, as an icon by the clock. Setup asks it to close through
+; Windows' Restart Manager, and with "force" ends one that doesn't, so an update goes on.
+CloseApplications=force
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "YAPP.exe"; Flags: ignoreversion
@@ -67,3 +70,42 @@ Root: HKA; Subkey: "Software\Classes\yapp\shell\open\command"; ValueType: string
 
 [Run]
 Filename: "{app}\YAPP.exe"; Description: "Open YAPP"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ CloseApplications is for Setup only: the uninstaller would leave a YAPP that runs, and its
+  program, where they are. }
+const
+  { The window behind the icon by the clock (apps/desktop-gpui/src/staying/windows.rs). It's
+    there while YAPP runs, and quits YAPP when it's asked to close. }
+  ClockIcon = 'YAPPClockIcon';
+  WM_CLOSE = $0010;
+
+{ Ask YAPP to quit and wait up to 10 seconds. Its program can only be deleted once it ended. }
+function YappIsGone: Boolean;
+var
+  Icon: HWND;
+  Exe: String;
+  Tries: Integer;
+begin
+  Exe := ExpandConstant('{app}\YAPP.exe');
+  Icon := FindWindowByClassName(ClockIcon);
+  if Icon <> 0 then
+    PostMessage(Icon, WM_CLOSE, 0, 0);
+  Tries := 40;
+  while FileExists(Exe) and not DeleteFile(Exe) and (Tries > 0) do
+  begin
+    Sleep(250);
+    Tries := Tries - 1;
+  end;
+  Result := not FileExists(Exe);
+end;
+
+{ After "Do you want to remove YAPP?", before anything is removed. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    while not YappIsGone do
+      if SuppressibleMsgBox('YAPP is still open. Quit it, then press Retry.', mbError,
+        MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+        Abort;
+end;
