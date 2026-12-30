@@ -37,6 +37,7 @@ use crate::shell_fixture::person;
 
 mod pictures;
 mod slow_answers;
+mod way;
 mod who_may;
 
 /// The server's docs, each with its versions, oldest first.
@@ -894,28 +895,6 @@ fn the_tree_opens_and_closes_with_the_keys(cx: &mut TestAppContext) {
     // Enter does it too, for a folder: there's nothing to read.
     f.keys("enter");
     assert_eq!(f.rows().len(), 3);
-}
-
-#[gpui::test]
-fn the_way_to_a_page_is_over_it_and_leads_back(cx: &mut TestAppContext) {
-    let mut f = with_raids(cx, false);
-    f.at_docs();
-    f.click("doc-Raids");
-    f.click("doc-arrow-Bosses");
-    assert_eq!(
-        f.rows().len(),
-        4,
-        "the arrow shows what's inside, and opens nothing"
-    );
-    f.click("doc-The first");
-    f.sees("Paragraph", "It bites");
-    for part in ["Gamers", "Raids", "Bosses"] {
-        assert!(f.has("Link", part), "{:#?}", f.named());
-    }
-    f.click("doc-way-2");
-    f.sees("Paragraph", "All of them");
-    f.click("doc-way-1");
-    assert_eq!(f.rows().len(), 4, "a folder is shown in the list, open");
 }
 
 #[gpui::test]

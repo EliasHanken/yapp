@@ -86,6 +86,12 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 - Your call is one box at the foot of every sidebar (`call_box.rs`). While the call isn't on
   screen, the box also has who's in it and the screen you watched, and its name leads back. In
   the call's own community the faces are left out: they're listed at the room.
+- Inside a page, the way back and where you are are two things (`ui/way_back.rs`). Back is a
+  framed icon button with only the arrow, named after where it leads ("Back to Docs") with its key.
+  Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
+  last is the heading. It's there once, at the top. With less room the middle names go behind "…",
+  which has them in a menu, then a long last name is cut. The button and what's at the right end
+  never give way. By Tab: back, the names, the rest.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings fill the window beside the rail. Their list is where the sidebar is, as wide

@@ -1,6 +1,6 @@
 //! The Docs page of a community: its docs, under its name, as a tree. ↑ ↓ Home End move, → and ←
-//! show and hide what's inside, Enter opens one, inside this page ("‹ Docs › House rules"), and
-//! from there its history ([`history`]). Escape and the back key lead back a step at a time. How
+//! show and hide what's inside, Enter opens one, inside this page ("Docs / House rules"),
+//! and from there its history ([`history`]). Escape and the back key lead back a step at a time. How
 //! the list is drawn, and its other two ways, are in [`overview`].
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
@@ -19,6 +19,7 @@ mod moves;
 mod overview;
 mod text_menu;
 mod view;
+mod way;
 mod who;
 
 use std::borrow::Cow;
@@ -271,6 +272,8 @@ pub(crate) struct DocsPage {
     menu: ContextMenu<DocId>,
     /// Of the text that's shown.
     text_menu: ContextMenu<TextSpot>,
+    /// The names on the path that there's no room for.
+    way_menu: ContextMenu<()>,
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
@@ -354,6 +357,7 @@ impl DocsPage {
             opened: HashSet::new(),
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
+            way_menu: ContextMenu::new(cx),
             behind_name: None,
             inside: None,
             bin: None,

@@ -21,7 +21,6 @@ use super::{
     LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, PreviousDoc, Together,
 };
 use crate::icons::{Icon, icon};
-use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
@@ -35,7 +34,7 @@ use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{GoBack, Here};
 
 pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
 pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right shows what’s inside, Left hides \
@@ -43,9 +42,8 @@ pub(super) const TREE_KEYS: &str = "Up and Down move through the list. Right sho
 
 const ONLY_SOME: &str = "Only some see it";
 
-/// A window this wide shows a doc's name in the header. In a narrower one it's only over the
-/// text, right below.
-const NAME_FROM: f32 = 760.0;
+/// A window this wide has room in the header for five pictures of who's here.
+const PICTURES_FROM: f32 = 760.0;
 /// In a window this wide there's room to say what it means that there's no connection: beside five
 /// pictures and "+3". In a narrower one that's in the tooltip.
 const STATUS_FROM: f32 = 1100.0;
@@ -82,7 +80,7 @@ impl DocsPage {
             .child(name)
     }
 
-    /// The header over what's inside: the way back, its name, and what you can do with it.
+    /// The header over what's inside: the way back, where it is, and what you can do with it.
     fn render_header_inside(
         &self,
         inside: &Inside,
@@ -97,26 +95,13 @@ impl DocsPage {
             None => inside.text.loaded().is_some(),
         };
         let wide = window.viewport_size().width;
-        let small = wide < px(NAME_FROM);
         // Over a page people type in, what's seldom needed is behind ⋯.
         let more = live.filter(|_| read);
         let more = more.and_then(|_| self.render_more(&inside.about, cx));
         let in_menu = more.is_some();
-        let header = self
-            .header()
-            .child(
-                back_to("docs-back", "Docs", Some(keys::BACK.here(cx)), &t)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
-            .map(|d| match small {
-                true => d.child(div().flex_1()),
-                false => d
-                    .child(way_back::inside(&t))
-                    .child(self.heading(inside.about.title.clone().into())),
-            });
+        let title = inside.about.title.clone();
+        let names = self.way_over(&inside.about);
+        let way = self.render_way("Docs", names, Here::new("docs-title", title), cx);
         let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
@@ -124,7 +109,8 @@ impl DocsPage {
                 .debug_selector(|| "docs-copy".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.copy_as_markdown(cx)))
         };
-        header
+        self.header()
+            .children(way)
             .children(status)
             .children(live.and_then(|live| self.render_people(live, wide, cx)))
             .when(read && !in_menu, |d| d.child(copy()))
@@ -320,53 +306,6 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// Where a doc stands, over its name: the workspace and what it's in, each to go to.
-    fn render_way(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
-        let place = self.place(about.workspace_id);
-        let place = place.map(|p| (p.name.clone(), None));
-        let over = self.way_to(about).into_iter();
-        let over = over.map(|doc| (doc.title.clone(), Some(doc.clone())));
-        let parts = place.into_iter().chain(over).enumerate();
-        let parts = parts.map(|(ix, (name, doc))| {
-            let name = SharedString::from(name);
-            let part = reachable(div().id(("doc-way", ix)))
-                .role(Role::Link)
-                .aria_label(name.clone())
-                .debug_selector(move || format!("doc-way-{ix}"))
-                .max_w(px(240.0))
-                .truncate()
-                .px(Theme::space(1))
-                .rounded(px(t.radius.sm))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover).text_color(c.text))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to(doc.clone(), cx)))
-                .child(name);
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .when(ix > 0, |d| d.child(way_back::inside(&t)))
-                .child(part)
-        });
-        div()
-            .id("doc-way")
-            .role(Role::Navigation)
-            .aria_label("Where this page is")
-            .ml(px(-4.0))
-            .mb(Theme::space(1))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .text_size(px(t.size.small))
-            .text_color(c.muted)
-            .children(parts)
-            .into_any_element()
-    }
-
     /// What the pointer does to a text that's read.
     pub(super) fn on_heard(&self, cx: &Context<Self>) -> OnHeard {
         let page = cx.entity().downgrade();
@@ -511,7 +450,7 @@ impl DocsPage {
         let writes_too = !now.reads();
         let page = cx.entity().downgrade();
         let most = match wide {
-            _ if wide >= px(NAME_FROM) => here::AT_MOST,
+            _ if wide >= px(PICTURES_FROM) => here::AT_MOST,
             _ if wide >= px(FACES_FROM) || now.people().len() + now.unnamed_people() <= 2 => 2,
             _ => 0,
         };
@@ -634,7 +573,7 @@ impl DocsPage {
         Some(button.into_any_element())
     }
 
-    /// A page's name over its `words`, with where it stands and what's to know about it.
+    /// A page's name over its `words`, with what's to know about it.
     fn column(
         &self,
         about: &DocSummaryDto,
@@ -649,7 +588,6 @@ impl DocsPage {
             .mx_auto()
             .flex()
             .flex_col()
-            .child(self.render_way(about, cx))
             .child(
                 div()
                     .text_size(px(t.size.title + 9.0))
@@ -673,6 +611,7 @@ impl Render for DocsPage {
         let (t, c) = (self.theme, self.theme.colors);
         self.menu.settle(window, cx);
         self.text_menu.settle(window, cx);
+        self.way_menu.settle(window, cx);
         self.overview_settles(window, cx);
         // Back in the list all of them are asked for.
         if let Some(left) = self.follow_reading().filter(|_| !self.shows_list()) {

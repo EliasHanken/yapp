@@ -18,10 +18,10 @@ use yapp_domain::{DOC_BIN_DAYS, DocId};
 use yapp_protocol::docs::{DocInBinDto, DocsResponse};
 
 use super::super::{is_folder, tree};
+use super::way::Way;
 use super::{DocsAsk, DocsPage, Place};
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
-use crate::keys;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::ago;
@@ -33,7 +33,7 @@ use crate::ui::list::Room;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::Here;
 
 /// In a narrower window than this there's no room for the button beside the words.
 const BESIDE_FROM: f32 = 760.0;
@@ -317,18 +317,9 @@ impl DocsPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
-        let header = self
-            .header()
-            .child(
-                back_to("docs-back", "Docs", Some(keys::BACK.here(cx)), &self.theme)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
-            .child(way_back::inside(&self.theme))
-            .child(self.heading("Bin".into()))
-            .into_any_element();
+        let names = vec![("Docs".into(), Way::Back)];
+        let way = self.render_way("Docs", names, Here::new("docs-title", "Bin"), cx);
+        let header = self.header().children(way).into_any_element();
         let body = self.render_in_bin(bin, window, cx);
         let label = format!("Deleted docs. {KEYS}");
         [header, self.walked(Role::List, label, body, window, cx)]
