@@ -241,7 +241,10 @@ the login limit for all, and a network one person signed in from would count as 
   the IP address, say whom somebody blocks or befriends and whose terminal they watch, and what follows
   `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
   its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
-  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
+  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`. Give the logs an end too, as
+  IP addresses are personal data. A limit by size alone doesn't: on a quiet server the file is never full. That
+  Caddyfile's `roll_at` and `roll_keep_for` make it 14 days (Caddy 2.11 or later), and
+  `deployment/hetzner/systemd/journald-yapp.conf` does the same for journald.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.

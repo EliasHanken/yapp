@@ -20,7 +20,7 @@ end.
 
 | File | What it is | Where it runs |
 |---|---|---|
-| `cloud-init.yaml` | First boot: `ops` user, SSH keys only, no root, nftables, security updates, journald 14 days, Tailscale | A template; `render-user-data.sh` fills it for `hcloud server create` |
+| `cloud-init.yaml` | First boot: `ops` user, SSH keys only, no root, nftables, security updates, Tailscale | A template; `render-user-data.sh` fills it for `hcloud server create` |
 | `render-user-data.sh` | Fills the template from the SSH public key and the Tailscale key file (0600) | The Mac; writes `out/user-data.yaml` (0600, git-ignored) |
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
@@ -35,7 +35,9 @@ end.
 | `box/restore-backup.sh` | Restores a Borg archive into an empty server | On a new or throwaway server |
 | `storagebox-authorized-keys.sh` | The Storage Box's `authorized_keys`: servers forced to `borg serve --append-only`, the founder's admin key not | The founder's Mac |
 | `init-backup-repo.sh` | Creates the Borg repository with the admin key, and exports its key | The founder's Mac, once |
-| `prune-backups.sh` | `borg check`, then prune to 14 daily and 8 weekly, then compact; admin key only | The founder's Mac |
+| `prune-backups.sh`, `prune-look.py` | `borg check`, a look for odd archives, then prune to 14 daily and 8 weekly, then compact; admin key only | The founder's Mac, weekly |
+| `prune-reminder.ics` | A calendar entry for that, every week | The founder's calendar, once |
+| `box/setup-cleaning.sh`, `box/clean-old.sh`, `systemd/yapp-clean-old.*`, `systemd/journald-yapp.conf` | All logs into journald for 14 days; every day, the copies from before an update and old log files past 14 days go | On the server as root; `setup.sh` runs it |
 | `check.sh`, `tests/` | Offline checks, and tests with fake `borg` and `pg_dump` | `scripts/check.sh` and CI |
 | `.github/workflows/server-release.yml` | Builds the server on Ubuntu 24.04 and publishes `server-v<version>` | GitHub Actions, started by hand |
 
@@ -364,14 +366,19 @@ database. The team's data must go in **before** that, while the database is stil
   `yapp_failed_<time>` and the data as `data.failed-<time>`, and restores the backup
   `deploy.sh` took just before. That backup records which release it was made under,
   and the rollback refuses one that doesn't match the release it goes back to.
-  Messages sent between the deploy and the rollback are only in the kept copies.
+  Messages sent between the deploy and the rollback are only in the kept copies. Nothing
+  deletes those by itself: once you have what you need from them, `sudo -u postgres dropdb
+  yapp_failed_<time>` and `sudo rm -r /var/lib/yapp/data.failed-<time>`, within 14 days like
+  the other copies. What was deleted since the deploy is back: see "After a restore".
 - **Webhook secrets (the release with migration 0061):** its first start seals apps'
   webhook secrets, and no older binary can read them. Going back past it is always the
   `--restore` rollback above. A secret rotated after the deploy is lost with the kept
   copy, so that app's developer rotates it again.
   Pre-deploy backups live in `/var/lib/yapp-predeploy/<release they were made under>` (root's
-  only); the newest and the previous release's are kept, and a re-deploy of the current
-  release keeps them as they are. The rollback refuses while anyone but the server or the
+  only); the newest and the previous release's are kept, for 14 days, and a re-deploy of the
+  current release keeps them as they are. After those 14 days, going back past a migration
+  means restoring a nightly archive (section 8) made under the older release, and losing
+  everything since. The rollback refuses while anyone but the server or the
   backup is connected to the database, and pauses the nightly backup while it runs.
 - **The server is gone:** create a new one (steps 3–5), give it a backup key added
   append-only (8.3, with the new server's key in place of `yapp-restore`'s), and restore
@@ -442,8 +449,15 @@ database. The team's data must go in **before** that, while the database is stil
   them, run `box/setup.sh` again, then `sudo systemctl restart livekit` when nobody is in a
   call. Don't copy the file by hand: LiveKit doesn't start with its webhook before `setup.sh`
   has added `LIVEKIT_WEBHOOK_API_KEY` to `/etc/livekit/keys.env`.
-- **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
-  14 days. Caddy's logs show which route was asked for, with "…" for every id,
+- **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `journalctl -t postgres`,
+  `/var/log/caddy/`. Kept 14 days: journald closes its file every day and deletes it after
+  14, and Caddy starts a new one every midnight and deletes the old ones 12 or 13 days later.
+  A server set up before `box/setup-cleaning.sh` gets this once, by hand, after its first
+  deploy of a release that has it: `sudo
+  /opt/yapp/current/deployment/hetzner/box/setup-cleaning.sh`, then the Caddyfile (above)
+  **with `--restart`**, when nobody minds a moment without a connection: at a mere reload Caddy keeps
+  its old rule for a file it already writes. What was logged before is gone 14 days later. `systemctl
+  list-timers yapp-clean-old.timer` and `journalctl -u yapp-clean-old` say when it last ran and what went. Caddy's logs show which route was asked for, with "…" for every id,
   secret and query string (the Caddyfile says which).
 
 ## 11. Moving to a new domain
@@ -492,7 +506,7 @@ the server moves from `chat.example.org` to `chat.example.com`.
    The same release is signed once for each.
 
 **Taking the old name away.** Not before a month has passed without an app on it. Caddy
-keeps 14 days of logs, so look every two weeks:
+keeps at least 12 days of logs, so look every ten days:
 
 ```sh
 sudo sh -c 'zgrep -h "\"host\":\"chat.example.org\"" /var/log/caddy/yapp*.log*' \

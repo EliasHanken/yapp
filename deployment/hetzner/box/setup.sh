@@ -185,6 +185,8 @@ systemctl enable caddy
 "$here/box/set-names.sh" "$site" --restart
 # The word about web games, beside the updates of each name.
 "$here/box/setup-games.sh"
+# Old logs and copies go by themselves.
+"$here/box/setup-cleaning.sh"
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
 # /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server yapp-bots

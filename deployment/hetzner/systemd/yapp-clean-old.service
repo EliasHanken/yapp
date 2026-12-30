@@ -1,0 +1,15 @@
+# Deletes logs and copies past their time (threat model T49, T54): box/clean-old.sh says
+# which. Root, as the files belong to several users; it reaches those folders and no network.
+[Unit]
+Description=Delete old YAPP logs and copies
+
+[Service]
+Type=oneshot
+ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=-/var/lib/yapp-predeploy /var/log
+PrivateNetwork=true
+PrivateTmp=true

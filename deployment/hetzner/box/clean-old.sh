@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
+# Deletes what nothing else deletes, 14 days after it was last written (threat model T49,
+# T54). Run every day as root by yapp-clean-old.timer; safe to run by hand.
+#
+# - The copies box/deploy.sh makes before an update: everybody's data, readable here.
+# - PostgreSQL's and rsyslog's own log files, from before box/setup-cleaning.sh sent both
+#   to journald. logrotate would keep them for weeks, and for good once nothing is written
+#   to them any more, as it counts files and not days.
+#
+# For the offline tests, these may be set: YAPP_PREDEPLOY, YAPP_LOGS.
+set -euo pipefail
+# shellcheck source=predeploy.sh
+. "$(dirname "$0")/predeploy.sh"
+logs=${YAPP_LOGS:-/var/log}
+old=(-mtime +13)        # 14 whole days or more
+
+# What can't be deleted in one place doesn't keep the rest.
+rc=0
+find "$logs" -maxdepth 1 -type f "${old[@]}" \( -name 'syslog*' -o -name 'auth.log*' \
+    -o -name 'kern.log*' -o -name 'user.log*' -o -name 'mail.log*' -o -name 'cron.log*' \) \
+    -print -delete || rc=1
+if [ -d "$logs/postgresql" ]; then
+    find "$logs/postgresql" -maxdepth 1 -type f "${old[@]}" -print -delete || rc=1
+fi
+if [ -d "$predeploy" ]; then
+    predeploy_dir_is_roots
+    # A copy's folder is written once, when it's made: its time is the copy's.
+    find "$predeploy" -mindepth 1 -maxdepth 1 "${old[@]}" -print -exec rm -rf -- {} + || rc=1
+fi
+exit "$rc"

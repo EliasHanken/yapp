@@ -4,7 +4,7 @@
 #
 # Always: shell syntax, the cloud-init YAML and its placeholders, the firewall rules
 # (only the ports ADR-0017 allows, never SSH), the units (backups apart from the
-# server), the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
+# server), how long logs stay, the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
 # server prunes backups, and the tests in tests/. When installed, also: shellcheck, `caddy validate`, and
 # `systemd-analyze verify` (Linux).
 set -euo pipefail
@@ -114,6 +114,18 @@ assert "EnvironmentFile" not in word and "LoadCredential" not in word, "the word
 hidden = re.search(r"^InaccessiblePaths=(.*)$", word, re.M).group(1)
 assert all(f"-{path}" in hidden.split() for path in ("/var/lib/yapp", "/etc/yapp/yapp.env", "/etc/yapp/backup")), hidden
 assert re.search(r"^ReadWritePaths=(-/srv/[a-z-]+/games ?)+$", word, re.M), "it writes its own folder and no other"
+# Logs hold IP addresses: 14 days, and only closed files are ever deleted (T54).
+journald = open("systemd/journald-yapp.conf").read()
+assert "\nMaxRetentionSec=14day\n" in journald and "\nMaxFileSec=1day\n" in journald, \
+    "journald closes a file every day and deletes it after 14"
+assert "journald.conf" not in text, "one place says how long journald keeps: systemd/journald-yapp.conf"
+cleaning = open("box/setup-cleaning.sh").read()
+for what in ("journald-yapp.conf", "rsyslog.service", "log_destination = 'syslog'", "enable --now yapp-clean-old.timer"):
+    assert what in cleaning, f"setup-cleaning.sh lacks {what}"
+assert '/box/setup-cleaning.sh"' in open("box/setup.sh").read(), "a new server cleans from the start"
+clean = open("systemd/yapp-clean-old.service").read()
+assert "ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh\n" in clean \
+    and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean, "it deletes in two folders and nowhere else"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
@@ -262,6 +274,13 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
     block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
     assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
         f"{site} logs only through the filtered snippet"
+
+# A file is deleted only when the next one starts, so days are kept only if one starts every
+# day; a line is up to a day older than its file, and the look for old ones a day apart (T54).
+keep = {k: int(v) for k, v in re.findall(r"^\s*roll_(keep|keep_for) (\d+)h?$", snippet, re.M)}
+assert re.search(r"^\s*roll_at 00:00$", snippet, re.M), "a log file ends every day, also on a quiet server"
+assert keep["keep_for"] / 24 + 2 <= 14, "no line is kept longer than 14 days"
+assert keep["keep"] >= 14, "the number of files doesn't cut the days short"
 
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
