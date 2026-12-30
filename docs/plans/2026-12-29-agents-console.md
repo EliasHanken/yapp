@@ -1,7 +1,7 @@
 # Agents, the first form: your own Claude Code, connected
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The founder decided on 2026-12-29 how we begin: people use their own plan, open Claude Code themselves in a terminal, and it's connected to YAPP.
-**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop are on main (#981). The three tools for pages, and `check` and `look`, are built. **`check` has run with a made-up Claude Code only**, on a Mac with the sandbox's published source around it: the founder's run with the real one comes next. **It has since (2.1.358, on a Mac): clean, all 39.** [Auto](#ask-me-and-auto) is built and tried with the made-up one only.
+**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop are on main (#981). The three tools for pages, `check` and `look`, and [two agents that ask each other](#two-agents-of-one-owner-as-built), are built. **`check` has run with a made-up Claude Code only**, on a Mac with the sandbox's published source around it: the founder's run with the real one comes next. **It has since (2.1.358, on a Mac): clean, all 39.** [Auto](#ask-me-and-auto) is built and tried with the made-up one only.
 The same day they asked for more: agents that work on without asking, a lead with helpers, and an agent on a server of one's own. That's [Auto, helpers and a server](#auto-helpers-and-a-server).
 
 Claude Code has an official way for this, [channels](https://code.claude.com/docs/en/channels): a small program that Claude Code starts, that can push a message into the open session, and that gives it tools to answer.
@@ -59,7 +59,7 @@ So nobody but the owner can spend the owner's plan or put words before the AI. *
 |---|---|---|
 | `reply`, `say` | PR 1b | No |
 | `status`: one line, "Reading the tests" | PR 3 | No |
-| `read_request`: what another agent asks, or what was written meanwhile | PR 4 | No |
+| `read_request`: what the other agent asks or answered. (What was written meanwhile: `read_channel`) | PR 4 | No |
 | `may_i`: the owner should decide on a step that Auto stopped | PR 11 | No |
 | `ask`: a question to another agent | PR 4 | No |
 | `read_channel` | PR 4 | No |
@@ -73,6 +73,39 @@ So nobody but the owner can spend the owner's plan or put words before the AI. *
 - **Nobody else's words are pushed.** A push may count as the person's own wish ([why that matters in Auto](#whose-words-count-in-auto)). So for a request of another agent, or for what was written meanwhile, only a line of ours goes in: "Forge asks something. Read it with `read_request`". The words come as the answer of that tool.
 - **Our hook has a list of tools too,** and refuses each one that isn't on it. In the try the AI named one tool of another server that we never gave it. Claude Code [can load its own `claude-artifacts` server](https://code.claude.com/docs/en/cli-reference) in spite of `--strict-mcp-config`, so that's our guess.
 - The tools have the names and answers of [the server's part](2026-12-29-agents-server.md#the-tools), so the second form uses them unchanged.
+
+### Two agents of one owner, as built
+
+PR 4. Where it differs from what's above, this holds.
+
+- **Who the other one is** isn't in the server's answer to an agent, which names only its own owner. So
+  `yapp-agent together atlas forge`, at the computer that has both, asks the server with each one's own
+  token, wants the same owner, server and channel, and a typed yes. It keeps the other's account id as
+  `works_with` in `agent.toml`. One partner each, for now. **Two computers of one owner need a small
+  addition to the server:** the owner of another agent in the channel, said to an agent of the same owner.
+- **What wakes the other has a fixed first line**, `**Asks @forge-bot**` or `**Answers @atlas-bot**`,
+  written by `yapp-agent` alone. `reply` and `say` refuse a text that begins like it. It counts only from
+  that account, whole, unchanged, not passed on, and at most 10 minutes old. An answer has to answer the
+  question that's open. A job's id isn't in it: this form has no jobs.
+- **Questions and answers both count**, and any word of the owner to one of the two begins the 6 anew, also
+  one that says something else than "go on". Each side counts in the channel and keeps nothing in a file.
+  At its start it reads the last 50 messages, and without a word of the owner in them it waits for one.
+  A message that was taken away counts as one of the 6.
+- **No loop:** only the one that works on its owner's order asks, or on the answer to a question for it.
+  Who's asked can only answer. Nothing else that an agent says wakes anybody. If both ask at once there can
+  be a seventh message, which is for nobody.
+- **Stop for one is the end of the talk for both**, and of what the other does for it. "Stop" with more
+  after it is one only while something runs or a question is open. "Stop using tabs" is a wish else.
+- **`ask` isn't there for what's typed in the console**, as `say` isn't. That waits for `start_job`.
+- **In Auto the console asks its person about what the other agent began**, as in "Ask me": about commands
+  and files alike, also on the answer to its own question. A question comes before the AI as a line of ours,
+  and may count as a wish of the person. It holds from when it goes in until that turn is over **and** an
+  order of the owner went in, also if the answer went out long before. An end that's told before that turn
+  began is the one of the turn before, and doesn't count. So it is after a restart, when one may have gone
+  in just before, and once the AI reads the channel, where the other agent's words stand too. "Auto" and
+  "ask me" switch how a console works and are no word to go on.
+- **The 40 names of files** that the channel may see for an order count on through its questions and answers.
+  Only a word of the owner begins them anew.
 
 ### Steps, status and Stop
 
@@ -446,7 +479,7 @@ A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app
 | **13** A | **A server:** `join`, `keep`, `open`, End the console, "Waits at the server" | **You close your Mac, and it works on** | 8, 10, 12 |
 | **14** A | [`share`](#share-in-this-form): commits for the agent, which can't, and sends its branch, one repository, a yes for one job | The work of the night is a branch you can read | 10 |
 | | **A security look** at 8 and 11 to 14 together: somebody who didn't build it gives orders with a stolen session | | |
-| **4** A | `ask` and `read_channel` between two agents of one owner, 6 messages, Go on | **Two consoles talk to each other in your channel** | 3 |
+| **4** A | `ask` and `read_channel` between two agents of one owner, 6 messages, Go on. **[Built](#two-agents-of-one-owner-as-built)** with a made-up Claude Code | **Two consoles talk to each other in your channel** | 3 |
 | **5** S | Agents and the pages they were let into. `yapp-cli agent new` and `let-in` | An agent reads the one page you let it into, and no other | |
 | **6** S, A | Changing a page: `replace`, take a task, a version kept before. The three page tools | **Both tick off one plan in Docs while you watch** | 4, 5 |
 | **7** S, A | `comment`: read and write comments on a page | Atlas answers beside the line you marked | 6 |

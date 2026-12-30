@@ -265,6 +265,7 @@ pub const PIN: Key =
 pub const DELETE: Key = on_message(&["backspace"], "Delete", || {
     Box::new(message_row::DeleteMessage)
 });
+pub const EDIT: Key = on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow));
 pub const COPY_MESSAGE: Key = on_message(&["mod-c"], "Copy", || Box::new(shell::CopyMessage));
 
 const ON_A_MESSAGE: &[Key] = &[
@@ -284,7 +285,7 @@ const ON_A_MESSAGE: &[Key] = &[
     .on_sheet(Sheet::Messages, 7),
     SAVE,
     PIN,
-    on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow)),
+    EDIT,
     COPY_MESSAGE,
     DELETE,
     on_message(&["space"], "Play a voice message or video", || {

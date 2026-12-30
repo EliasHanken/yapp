@@ -6,6 +6,8 @@ use std::time::Duration;
 use yapp_bot::types::BotMessageDto;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names, mentions};
 
+use crate::config::Partner;
+
 /// How old an order may be. One that waited longer isn't what its owner has in mind now.
 pub const TOO_OLD: Duration = Duration::from_secs(10 * 60);
 
@@ -18,6 +20,8 @@ pub struct Me {
     /// What people read of the owner.
     pub owner_name: String,
     pub channel: ChannelId,
+    /// The other agent of the same owner that it works with.
+    pub partner: Option<Partner>,
 }
 
 impl Me {
@@ -28,7 +32,7 @@ impl Me {
 
 /// Whether `text` names the bot `username`: `@atlas-bot`, or that without the ending that every bot
 /// gets.
-fn is_named(username: &str, text: &str) -> bool {
+pub fn is_named(username: &str, text: &str) -> bool {
     let short = username.strip_suffix("-bot");
     mentions(text, username) || short.is_some_and(|name| mentions(text, name))
 }
@@ -176,6 +180,7 @@ pub(crate) mod tests {
             owner: UserId::new(),
             owner_name: "Mira".into(),
             channel: ChannelId::new(),
+            partner: None,
         }
     }
 

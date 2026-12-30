@@ -11,7 +11,7 @@ use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
 use yapp_agent::{check, claude};
-use yapp_agent::{look, mcp, setup, start};
+use yapp_agent::{look, mcp, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
 #[derive(Parser)]
@@ -42,6 +42,15 @@ enum Todo {
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
     },
+    /// Let two agents of yours on this computer ask each other, in the channel they both speak in.
+    /// Close their consoles first.
+    Together {
+        /// Their names, such as "atlas forge".
+        first: String,
+        second: String,
+    },
+    /// End that: the agent asks no other any more, and takes no question of one.
+    Apart { agent: String },
     /// Try the walls around the AI on this computer, with your own Claude Code, once for each of
     /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
     /// gave way, or what couldn't be tried.
@@ -110,6 +119,16 @@ async fn run(todo: Todo) -> Result<ExitCode> {
                 out: stdout(),
             };
             setup::run(said, &Own::of_all()?, &mut talk).await?;
+        }
+        Todo::Together { first, second } => {
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            together::join(&Own::of_all()?, [&first, &second], &mut talk).await?;
+        }
+        Todo::Apart { agent } => {
+            println!("{}", together::part(&Own::of_all()?, &agent)?);
         }
         Todo::Prepare {
             agent,
