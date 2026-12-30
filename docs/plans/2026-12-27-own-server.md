@@ -71,6 +71,7 @@ Compose can come later beside this, if people ask for it.
   checks it against the SHA-256 GitHub lists, and goes on with the copy inside, so the scripts always match the
   server. That is the trust `install.sh` has. It's weaker than our own deploys, where a person copies the digest
   from the build: someone who can change our releases can change both.
+  Whoever wants the stronger check gives the digest from the build along (`YAPP_SHA256`).
 - `box/setup.sh` skips what is only ours when there's no `ops` user: the folder for app updates and the
   word about games.
 - Differences are drop-ins beside the shared units, so an update never overwrites them: LiveKit's API answers

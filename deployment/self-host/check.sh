@@ -32,6 +32,12 @@ release() { newest | cut -d' ' -f1,2; }
 expect "0.0.10 is newer than 0.0.9, and the app's releases don't count" "server-v0.0.10 ten" "$(release)"
 expect "a version asked for" "server-v0.0.8 eight" "$(YAPP_VERSION=0.0.8 release)"
 expect "a version that isn't there" "" "$(YAPP_VERSION=0.0.7 release)"
+hex=$(printf '%064d' 7)
+{ printf '['; asset 0.0.10 x86_64 "$hex"; printf ']'; } > "$scratch/listed"
+cp "$scratch/curl" "$scratch/all"; cp "$scratch/listed" "$scratch/curl"
+expect "the SHA-256 someone copied fits" server-v0.0.10 "$(YAPP_SHA256=$hex; find_release; echo "$tag")"
+expect_has "it doesn't fit" "Nothing was installed" "$( (YAPP_SHA256=${hex/7/8}; find_release) 2>&1)"
+cp "$scratch/all" "$scratch/curl"
 echo aarch64 > "$scratch/uname"
 expect "the machine's own kind" "server-v0.0.10 ten-arm" "$(release)"
 

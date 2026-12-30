@@ -74,6 +74,8 @@ find_release() { # sets tag, sha and url
     [ -n "$found" ] || stop "there's no server${YAPP_VERSION:+ $YAPP_VERSION} for this kind of machine at https://github.com/$repo/releases"
     read -r tag sha url <<<"$found"
     [[ $sha =~ ^[0-9a-f]{64}$ ]] || stop "GitHub lists no SHA-256 for $tag, so nothing was installed."
+    # From the build's summary, by someone who doesn't want to trust the release page alone.
+    [ "${YAPP_SHA256:-$sha}" = "$sha" ] || stop "$tag on the release page isn't the one you gave the SHA-256 of. Nothing was installed."
 }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

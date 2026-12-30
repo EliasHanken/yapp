@@ -4,7 +4,7 @@ For someone who has rented a small Linux server and wants YAPP on it. You type a
 everything: the certificate, the database, calls and a backup every night. YAPP is pre-alpha: don't run it where a
 security flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
 
-**How well tried is this?** On 2026-12-27, on empty Ubuntu 24.04 and 26.04 machines (x86-64, containers with systemd):
+**How well tried is this?** On 2026-12-27 and 30, with servers up to 0.0.13, on empty Ubuntu 24.04 and 26.04 machines (x86-64, containers with systemd):
 setting up, stopping half-way and going on, updating, going back, and restoring a backup on the same machine and on
 a new one. The certificates came from a test authority, not from Let's Encrypt. Not tried: a rented server with a
 public name, ARM, and a real call. Please [open an issue](https://github.com/EliasHanken/yapp/issues) about
@@ -12,8 +12,8 @@ anything that doesn't match.
 
 ## Before you start
 
-1. **Rent a server** with Ubuntu 24.04 or newer, and nothing else on it. How many people a small one takes hasn't been
-   settled; for a group of friends, 2 CPU cores and 4 GB of memory is what our own server has.
+1. **Rent a server** with Ubuntu 24.04 or newer, and nothing else on it. Our own server
+   has 2 CPU cores and 4 GB of memory; [crowd.md](benchmarks/crowd.md) has what a small one was measured to carry.
 2. **Get a name**, such as `example.org`, and make two A records that point at the server's IPv4 address:
 
    | Name | For |
@@ -74,8 +74,10 @@ It installs Postgres, [Caddy](https://caddyserver.com) (which gets and renews th
 ports in `ufw` if that is on and you say yes. SSH, your users and your names' records are left alone. On a machine that
 already has Postgres, Caddy or a YAPP set up by hand, it stops before changing anything.
 
-The download is checked against the SHA-256 that GitHub lists for it. That finds a damaged file, not someone who has
-taken over our releases.
+The download is checked against the SHA-256 that the release page lists for it. That finds a damaged file, not one that
+someone swapped on that page. To check for that too, copy the SHA-256 from the summary of
+[the run that built it](https://github.com/EliasHanken/yapp/actions/workflows/server-release.yml), and give it along:
+`sudo YAPP_SHA256=<sha256> bash yappctl setup`, or `sudo YAPP_SHA256=<sha256> yappctl update`.
 
 Settings are in `/etc/yapp/yapp.env`. It is written once, so what you change stays; then
 `sudo systemctl restart yapp-server`. [self-hosting.md](self-hosting.md) explains each. What the scripts underneath said
