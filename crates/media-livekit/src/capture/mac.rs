@@ -206,15 +206,7 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
                     picker.addObserver(ProtocolObject::from_ref(&**observer));
                 }
                 if opens {
-                    let config =
-                        SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
-                    config.setAllowedPickerModes(
-                        SCContentSharingPickerMode::SingleWindow
-                            | SCContentSharingPickerMode::SingleDisplay,
-                    );
-                    // What a share shows is changed in YAPP, never from the menu bar.
-                    config.setAllowsChangingSelectedContent(false);
-                    picker.setDefaultConfiguration(&config);
+                    set_up(&picker);
                     picker.setActive(true);
                 }
                 picker.present();
@@ -233,6 +225,23 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
         Err(NoAnswer::TimedOut) => Err(CaptureError::Failed(
             "nothing was picked in the system's picker".into(),
         )),
+    }
+}
+
+/// What the system's picker offers, each time it opens.
+fn set_up(picker: &SCContentSharingPicker) {
+    // SAFETY: plain setters on a fresh configuration and on the picker.
+    unsafe {
+        let config = SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
+        config.setAllowedPickerModes(
+            SCContentSharingPickerMode::SingleWindow | SCContentSharingPickerMode::SingleDisplay,
+        );
+        // What a share shows is changed in YAPP, never from the menu bar.
+        config.setAllowsChangingSelectedContent(false);
+        picker.setDefaultConfiguration(&config);
+        // One, unless it's said: with a share on, macOS then shows that one with only Stop, and
+        // nothing to pick. How many there may be is for YAPP to say.
+        picker.setMaximumStreamCount(None);
     }
 }
 
@@ -983,6 +992,20 @@ mod tests {
         assert!(!may_be_a_display(SCShareableContentStyle::Window));
         assert!(may_be_a_display(SCShareableContentStyle::Display));
         assert!(may_be_a_display(SCShareableContentStyle::None));
+    }
+
+    /// Else macOS offers nothing to pick for a second share, nor to switch one. Setting it up
+    /// shows nothing.
+    #[test]
+    fn the_picker_opens_also_while_something_is_shared() {
+        // SAFETY: plain getters, and what's set stays in this program.
+        unsafe {
+            let picker = SCContentSharingPicker::sharedPicker();
+            set_up(&picker);
+            assert_eq!(picker.maximumStreamCount(), None);
+            let config = picker.defaultConfiguration();
+            assert!(!config.allowsChangingSelectedContent());
+        }
     }
 
     #[test]
