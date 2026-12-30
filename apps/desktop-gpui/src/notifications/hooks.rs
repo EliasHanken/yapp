@@ -96,7 +96,10 @@ impl Shell {
         }
         let username = self.client.username().to_owned();
         let arrivals: Vec<Arrival> = (new.iter())
-            .map(|m| arrival(m, &username, self.client.is_blocked(m.author.id)))
+            .map(|m| Arrival {
+                in_sight: self.reads_in_the_thread(m),
+                ..arrival(m, &username, self.client.is_blocked(m.author.id))
+            })
             .collect();
         let situation = self.notice_situation();
         let Some(notices) = self.notifications.as_mut() else {
@@ -105,6 +108,13 @@ impl Shell {
         let posts = notices.messages(&place, &arrivals, &situation, Instant::now());
         self.ask_for_attention(&posts, Some(channel), cx);
         deliver(posts, &mut **cx);
+    }
+
+    /// Whether `m` is a reply, sent to the channel too, that you see come in the open thread.
+    fn reads_in_the_thread(&self, m: &MessageView) -> bool {
+        self.window_active
+            && self.thread_in_sight()
+            && (self.thread.as_ref()).is_some_and(|open| m.thread_root == Some(open.root))
     }
 
     /// Calls ringing you changed: notify the new ones, take away those that stopped.
@@ -384,8 +394,10 @@ impl Shell {
         Situation {
             me: self.client.user_id(),
             focused: self.window_active,
-            // Under a page or a panel, the channel's messages aren't on screen.
-            open: self.channel.filter(|_| !self.chat_put_away()),
+            // Under a page or a panel, or with a thread in their place, the channel's messages
+            // aren't on screen.
+            open: (self.channel)
+                .filter(|_| !self.chat_put_away() && !self.thread_covers_the_chat()),
             dnd: self.client.my_status() == Status::DoNotDisturb,
             prefs: self.client.notification_prefs(),
         }
@@ -441,6 +453,7 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
         mentions_you: m.mentions(username),
         call_record: m.call.is_some(),
         silent: m.silent,
+        in_sight: false,
         content: Content {
             // As it shows: a notification has no bold or links, so no markup either.
             text: yapp_client_core::format::rendered(&m.body).text,

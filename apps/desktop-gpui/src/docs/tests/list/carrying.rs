@@ -14,15 +14,23 @@ use crate::form::testing::run_jobs_until;
 
 const HERE: &str = "doc-landing: Move here";
 const OPENS: Duration = Duration::from_millis(700);
+/// Long enough at rest for what came under the pointer to have the frame.
+const SEEN: Duration = Duration::from_millis(350);
 
 impl Fx<'_> {
     fn middle(&mut self, of: &'static str) -> Point<Pixels> {
         self.o.cx.debug_bounds(of).expect(of).center()
     }
 
-    /// The button goes down on `row`, and the pointer moves on with it.
+    /// The button goes down on `row`, beside a toast that lies over it, and the pointer moves on
+    /// with it.
     fn picks(&mut self, row: &'static str) {
-        let at = self.middle(row);
+        let mut at = self.middle(row);
+        let toast = self.o.cx.debug_bounds("toast");
+        // As wide as its words and the shortcut in it, which aren't the same everywhere.
+        if let Some(toast) = toast.filter(|toast| toast.contains(&at)) {
+            at.x = toast.left() - px(40.0);
+        }
         self.o.cx.simulate_mouse_move(at, None, Modifiers::none());
         self.o
             .cx
@@ -171,18 +179,16 @@ fn onto_the_name_of_its_workspace_it_goes_to_the_top(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_cant_take_it_says_why_and_letting_go_there_does_nothing(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
-    let work = f.shell(|s, _, _| s.workspaces[0].id);
     {
         let mut kept = f.kept.lock().unwrap();
         let officers = kept.add_in(f.ws, None, DocKind::Folder, "Officers", "");
-        kept.add_in(work, None, DocKind::Page, "Plans", "");
         for versions in &mut kept.docs {
             let doc = &mut versions[0].summary;
             doc.may_change = Some(doc.id != officers.summary.id);
         }
     }
     f.at_docs();
-    f.keys("home down down right right right");
+    f.keys("home down right right right");
     f.sees("TreeItem", "The first. Ada, just now");
     let before: Vec<_> = ["Raids", "Bosses", "House rules"]
         .map(|d| f.in_what(d))
@@ -192,8 +198,6 @@ fn what_cant_take_it_says_why_and_letting_go_there_does_nothing(cx: &mut TestApp
         ("doc-Bosses", "doc-Raids", "It’s here already"),
         ("doc-House rules", "docs-top-Gamers", "It’s here already"),
         ("doc-House rules", "doc-Officers", "You can only read here"),
-        ("doc-House rules", "doc-Plans", "It stays in Gamers"),
-        ("doc-House rules", "docs-top-Work", "It stays in Gamers"),
     ] {
         f.picks(row);
         f.carries_over(to);
@@ -377,6 +381,7 @@ fn where_others_see_it_its_asked_in_the_words_of_move(cx: &mut TestAppContext) {
     f.sees("TreeItem", "Raids. Folder, Empty, only some see it");
     f.drags("doc-House rules", "doc-Raids");
     assert!(f.warns("Whoever sees the new place sees it there"));
+    assert_eq!(f.in_what("House rules"), None, "nobody said yes yet");
 }
 
 /// Who doesn't manage the workspace opens nothing up, also not what they closed off.
@@ -412,13 +417,38 @@ fn undo_is_there_after_move_from_the_menu(cx: &mut TestAppContext) {
     assert_eq!(f.in_what("House rules"), None);
 }
 
-/// Bosses was moved from Raids to the top; then `meanwhile` happens, and Undo is pressed.
-fn undone_too_late(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx), says: &str) {
+/// Bosses was moved from Raids to the top, and Undo is still there.
+fn moved_to_the_top(cx: &mut TestAppContext) -> Fx<'_> {
     let mut f = with_raids(cx, true);
     f.at_docs();
     f.keys("down right");
     f.drags("doc-Bosses", "docs-top-Gamers");
     f.is_told("Moved to the top of Gamers.");
+    f
+}
+
+#[gpui::test]
+fn an_undo_thats_refused_once_youre_elsewhere_says_so(cx: &mut TestAppContext) {
+    let mut f = moved_to_the_top(cx);
+    f.goes_to(0);
+    f.click("open-docs");
+    f.sees("Group", "Work");
+    f.kept.lock().unwrap().lost = true;
+    f.undoes();
+    f.is_told("Bosses isn’t moved back. ");
+}
+
+#[gpui::test]
+fn an_undo_in_a_community_you_lost_says_so(cx: &mut TestAppContext) {
+    let mut f = moved_to_the_top(cx);
+    f.loses_gamers();
+    f.undoes();
+    f.is_told("Bosses isn’t moved back: you’re not in its community any more.");
+}
+
+/// Bosses was moved from Raids to the top; then `meanwhile` happens, and Undo is pressed.
+fn undone_too_late(cx: &mut TestAppContext, meanwhile: impl FnOnce(&mut Fx), says: &str) {
+    let mut f = moved_to_the_top(cx);
     meanwhile(&mut f);
     f.undoes();
     f.is_told(&format!("Bosses isn’t moved back: {says}."));
@@ -515,6 +545,78 @@ impl Fx<'_> {
     }
 }
 
+/// What was said of the last move lies over the top of the list for a while.
+#[gpui::test]
+fn it_can_be_let_go_through_a_toast(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.at_docs();
+    f.keys("down right");
+    f.drags("doc-Bosses", "doc-House rules");
+    f.is_told("Moved to House rules.");
+    f.sees("TreeItem", "House rules. Ada, just now, 1 inside");
+    let toast = f.o.cx.debug_bounds("toast").unwrap();
+    let top = f.o.cx.debug_bounds("docs-top-Gamers").unwrap();
+    let under = top.intersect(&toast).center();
+    assert!(top.contains(&under) && toast.contains(&under));
+    f.picks("doc-Bosses");
+    f.moves_to(under);
+    assert!(f.notes("Move here"));
+    f.lets_go_there(under);
+    f.comes_to_be_in("Bosses", None);
+}
+
+/// Goer is held over Raids, with the pointer at rest, and then the strip comes that says there's
+/// no connection: Raids is further down, and something else is there.
+fn held_as_the_strip_comes(cx: &mut TestAppContext) -> (Fx<'_>, Point<Pixels>) {
+    let mut f = with_raids(cx, true);
+    f.has_officers_and_goer();
+    f.at_docs();
+    f.shell(|s, _, cx| {
+        let offline = yapp_client_core::ConnectionState::Offline { retry_in_ms: 800 };
+        s.connection_is(offline, cx);
+    });
+    f.picks("doc-Goer");
+    let raids = f.o.cx.debug_bounds("doc-Raids").unwrap();
+    let at = raids.center();
+    f.moves_to(at);
+    assert_eq!(f.framed(&["doc-Raids"]), Some("doc-Raids"));
+    let is_over = |f: &mut Fx| {
+        let raids = f.o.cx.debug_bounds("doc-Raids").unwrap();
+        raids.contains(&at)
+    };
+    let mut waited = Duration::ZERO;
+    while is_over(&mut f) {
+        f.holds_for(Duration::from_millis(16));
+        waited += Duration::from_millis(16);
+        assert!(waited < Duration::from_secs(5), "the strip never came");
+    }
+    (f, at)
+}
+
+#[gpui::test]
+fn let_go_just_as_the_rows_moved_it_goes_nowhere(cx: &mut TestAppContext) {
+    let (mut f, at) = held_as_the_strip_comes(cx);
+    // It's drawn again by then, and a hand is never quite still.
+    f.holds_for(Duration::from_millis(48));
+    f.moves_to(at + point(px(1.0), px(0.0)));
+    assert!(!f.notes("Move here"));
+    f.lets_go_there(at + point(px(1.0), px(0.0)));
+    // Nothing was on its way to the server: the next is moved, and only that.
+    f.drags("doc-Officers", "doc-Raids");
+    f.comes_to_be_in("Officers", Some("Raids"));
+    assert_eq!(f.in_what("Goer"), None);
+}
+
+#[gpui::test]
+fn after_the_rows_moved_it_goes_where_the_frame_is(cx: &mut TestAppContext) {
+    let (mut f, at) = held_as_the_strip_comes(cx);
+    f.holds_for(SEEN);
+    let rows = ["doc-Raids", "doc-House rules"];
+    assert_eq!(f.framed(&rows), Some("doc-House rules"));
+    f.lets_go_there(at);
+    f.comes_to_be_in("Goer", Some("House rules"));
+}
+
 #[gpui::test]
 fn as_rows_go_the_frame_is_on_what_came_under_the_pointer_and_there_it_goes(
     cx: &mut TestAppContext,
@@ -532,6 +634,7 @@ fn as_rows_go_the_frame_is_on_what_came_under_the_pointer_and_there_it_goes(
     f.kept.lock().unwrap().docs.remove(0);
     f.hears_of_it();
     f.gone("TreeItem", "House rules. Ada, just now");
+    f.holds_for(SEEN);
     assert_eq!(f.framed(&rows), Some("doc-Officers"));
     f.lets_go_there(at);
     f.comes_to_be_in("Goer", Some("Officers"));

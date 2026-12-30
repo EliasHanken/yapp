@@ -2,6 +2,7 @@
 resolver = "3"
 # In order, one on a line, so that branches which each add one fit together.
 members = [
+    "apps/agent",
     "apps/cli",
     "apps/desktop",
     "apps/desktop-gpui",
@@ -25,6 +26,7 @@ members = [
     "crates/helper-program",
     "crates/lab",
     "crates/marks",
+    "crates/mcp-lines",
     "crates/media-livekit",
     "crates/official-bots",
     "crates/ogg-opus",

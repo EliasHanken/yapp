@@ -782,6 +782,7 @@ pub async fn give(
     let role = custom_role(&mut tx, workspace, id).await?;
     ensure_covers(&standing, role.turns_on())?;
     let level = member(&mut tx, workspace, target).await?;
+    crate::apps::agents::ensure_none(&mut tx, &[target.as_uuid()]).await?;
     if target != actor {
         // Handed on, managing roles would outlast being taken from whoever handed it on.
         let hands_on = role.turns_on().has(Switch::ManageRoles);

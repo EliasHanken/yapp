@@ -641,6 +641,10 @@ pub struct ChannelDto {
         skip_serializing_if = "crate::channel_access::ChannelAccessDto::is_open"
     )]
     pub access: crate::channel_access::ChannelAccessDto,
+    /// The repository on GitHub (`owner/name`) that `#123` in its messages means, if someone
+    /// chose one (`channel.repository.v1`). Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1272,6 +1276,9 @@ pub struct ErrorDetail {
     /// With `invalid_page`: all that's wrong with it, 20 at most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<PageProblem>,
+    /// With `words_changed`: the lines of the page that come nearest to the words, 3 at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1392,6 +1399,11 @@ pub enum ErrorCode {
     /// its widget or panel by someone who may look but not use commands, or whoever used it
     /// was timed out or left since. Answer them alone (`ephemeral`). `403`.
     PrivateOnly,
+    /// An agent named words of a page that don't stand there, or more than once: `near` says what
+    /// comes nearest. Read it again. `409`.
+    WordsChanged,
+    /// An agent wants a task of a page that somebody else has: the message says who. `409`.
+    TaskTaken,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1507,6 +1519,10 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A channel's repository on GitHub was chosen, changed or taken away
+    /// (`channel.repository.v1`); `detail` is its name, or empty. Only those who can read the
+    /// channel see it.
+    ChannelRepositoryChanged,
     /// Kept `target` out of a channel: which, for how long and why.
     ChannelBanAdded,
     /// Let `target` back into a channel.
@@ -1580,6 +1596,17 @@ pub enum AuditAction {
     /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
     /// title.
     DocRestored,
+    /// Someone brought an agent (`agents.v1`); the target is it, `detail` its name, version and
+    /// scopes.
+    AgentAdded,
+    /// An agent was let into a page: `detail` is the agent's name and the page's title. Only those
+    /// who see the page see this.
+    AgentLetIn,
+    /// An agent was taken out of a page: the same.
+    AgentTakenOut,
+    /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
+    /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
+    DocCommentDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

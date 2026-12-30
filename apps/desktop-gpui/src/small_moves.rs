@@ -7,6 +7,8 @@
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
+//!
+//! Longer than those is what shows the message you were brought to ([`found`]).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -22,6 +24,8 @@ use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 
+mod found;
+pub(crate) use self::found::Found;
 pub(crate) mod glide;
 #[cfg(test)]
 mod tests;

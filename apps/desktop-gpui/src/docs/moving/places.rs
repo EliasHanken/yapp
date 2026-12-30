@@ -134,8 +134,6 @@ pub(in crate::docs) enum Cant {
     Change,
     /// Others would see it there, or not see it any more, and that's not yours to say.
     WhoSees,
-    /// That's in another workspace than the one it's in, which is this.
-    OutOf(String),
 }
 
 impl Cant {
@@ -147,7 +145,6 @@ impl Cant {
             Cant::TooDeep => format!("Only {MAX_DOC_DEPTH} levels fit"),
             Cant::Change => "You can only read here".into(),
             Cant::WhoSees => "You can’t change who sees it".into(),
-            Cant::OutOf(workspace) => format!("It stays in {workspace}"),
         }
     }
 }

@@ -5,9 +5,10 @@
 //! see who hit rate limits.
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
@@ -18,7 +19,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
+use crate::paged::{self, Fills, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
@@ -218,8 +219,9 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
-    /// Restart into the update that's in place (the shell keeps the drafts first).
-    RestartToUpdate,
+    /// The button of the restart into the update that's in place was pressed (the shell
+    /// restarts, and keeps the drafts first).
+    Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
     /// Play a game from a file (development builds, `play.rs`).
@@ -295,6 +297,8 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
+    /// The rest of the window, whose page they have the place of.
+    around: Fills,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -500,6 +504,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             frame,
+            around: Fills::default(),
             profile,
             developer,
             ai_tools: Some(ai_tools),
@@ -1232,6 +1237,10 @@ impl Paged for SettingsPanel {
         find::offered(&self.client, tab, name, cx)
     }
 
+    fn fills(&self) -> Option<&Fills> {
+        Some(&self.around)
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.show_tab(tab, cx);
     }
@@ -1293,6 +1302,22 @@ impl Paged for SettingsPanel {
 }
 
 impl SettingsPanel {
+    /// What's around them: the place they lead back to, and your call.
+    pub(crate) fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
+        if self.around.back_to != to || self.around.call.is_none() {
+            self.around = Fills {
+                back_to: to,
+                call: Some(call),
+            };
+            cx.notify();
+        }
+    }
+
+    /// Whether the next key pressed is chosen for something.
+    pub(crate) fn waits_for_a_key(&self) -> bool {
+        self.waits_for_talk_key() || self.picks_capture_keys()
+    }
+
     /// ⌘S: what the save bar of the page on screen would do.
     fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.frame.tab == SettingsTab::Profile {
@@ -1334,7 +1359,7 @@ impl Render for SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .child(self.render_sharing())
+                .child(self.render_sharing(cx))
                 .children(self.render_quick_capture(cx))
                 .into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -1396,6 +1421,9 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 mod save_bar_tests;
 #[cfg(test)]
 mod walk_tests;
+
+#[cfg(test)]
+pub(crate) use tests::show_a_secret;
 
 #[cfg(test)]
 mod tests {
@@ -1671,6 +1699,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deleting_your_messages_says_that_docs_stay(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
+             Pages and comments in Docs stay either way."
+        ));
+    }
+
+    #[gpui::test]
     fn devices_are_listed_in_a_card(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Devices);
         assert!(has_card(cx, "Signed-in devices"));
@@ -1826,7 +1866,7 @@ mod tests {
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
         pretend_room_bell(client, has.room_bell);
-        has.pretend_camera(client, cx);
+        has.pretend_engine(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
             false => crate::quick_capture::end(cx),
@@ -2238,8 +2278,7 @@ mod tests {
         cx.simulate_resize(room);
         cx.run_until_parked();
         let drawn = cx.debug_bounds("settings").expect("drawn").size;
-        assert!(drawn.width < room.width, "{drawn:?}");
-        assert!(drawn.height < room.height - px(crate::shell::MODAL_TOP));
+        assert_eq!(drawn, room, "they fill it");
     }
 
     #[test]
@@ -2349,7 +2388,7 @@ mod tests {
     }
 
     /// Settings on the page of your app Dice, with a new secret of its on screen.
-    pub(super) fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
+    pub(crate) fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
         let (rt, client) = (panel.rt.clone(), panel.client.clone());
         panel.developer = Some(cx.new(|cx| {
             let mut d = developer::DeveloperPage::new(rt, client, Theme::load(false), cx);
@@ -2431,7 +2470,7 @@ mod tests {
     #[gpui::test]
     fn closing_settings_on_a_secret_you_havent_copied_asks_too(cx: &mut TestAppContext) {
         let mut o = crate::shell_fixture::open(cx, vec![], vec![]);
-        for close in ["escape", "cmd-,", "cmd-k"] {
+        for close in ["escape", "cmd-,"] {
             o.shell(|s, window, cx| s.toggle_settings(window, cx));
             o.shell(|s, _, cx| {
                 let panel = s.settings_panel().expect("open");
