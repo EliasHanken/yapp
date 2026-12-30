@@ -45,6 +45,13 @@ fn red(s: &Shell, channel: ChannelId) -> u32 {
     channels.find(|c| c.id == channel).unwrap().mentions
 }
 
+/// How many mentions the page lists.
+fn rows(cx: &mut VisualTestContext) -> usize {
+    let tree = a11y_tree::tree(cx);
+    let names = (tree.with_role("ListItem").into_iter()).filter_map(|n| n.label.as_deref());
+    names.filter(|name| name.contains("mentioned you")).count()
+}
+
 /// Messages from Mira in `channel`: two naming you, and one naming you in the thread
 /// under the first.
 fn mentions(channel: ChannelId) -> Vec<MessageDto> {
@@ -233,6 +240,13 @@ impl Opened<'_> {
         assert!(run_jobs_until(&self.rt, self.cx, shows), "no toast");
     }
 
+    /// Undo, and wait until the page lists `count`: what's put back is stored first.
+    fn undo(&mut self, count: usize) {
+        self.cx.simulate_keystrokes("cmd-z");
+        let is = |cx: &mut VisualTestContext| rows(cx) == count;
+        assert!(run_jobs_until(&self.rt, self.cx, is), "not {count} rows");
+    }
+
     /// Wait until design's red count is `count`: what you read is written first.
     fn wait_until_red(&mut self, count: u32) {
         let (shell, design) = (self.shell.clone(), self.design);
@@ -265,14 +279,7 @@ impl Opened<'_> {
     }
 
     fn rows(&mut self) -> usize {
-        let tree = self.tree();
-        let rows = tree.with_role("ListItem").into_iter();
-        rows.filter(|n| {
-            n.label
-                .as_deref()
-                .is_some_and(|l| l.contains("mentioned you"))
-        })
-        .count()
+        rows(self.cx)
     }
 
     /// The name of the row the keys are on.
@@ -349,8 +356,7 @@ fn done_takes_the_red_count_along_and_undo_puts_both_back(cx: &mut TestAppContex
     assert_eq!(o.toast().as_deref(), Some("Done"));
     assert!(o.has("For you, open, 3 new"));
 
-    o.press("cmd-z");
-    assert_eq!(o.rows(), 3);
+    o.undo(3);
     assert!(o.on().ends_with("@offline two"), "back, and the keys on it");
     assert_eq!(o.red(), 2);
 }
@@ -526,8 +532,7 @@ fn a_mention_in_a_doc_is_done_undone_and_refused_as_one_in_a_message(cx: &mut Te
     o.wait_for_toast();
     assert_eq!((o.rows(), o.toast().as_deref()), (4, Some("Done")));
     assert!(o.has("For you, open, 5 new"));
-    o.press("cmd-z");
-    assert_eq!(o.rows(), 5);
+    o.undo(5);
     assert!(
         o.on().ends_with("@offline which one?"),
         "back, and the keys on it"
@@ -564,9 +569,8 @@ fn done_with_all_seen_finishes_mentions_in_docs_too_and_so_does_undo(cx: &mut Te
     assert_eq!(o.toast(), Some(format!("Done with {seen}")));
     let now = client.inbox();
     assert_eq!((now.new.len(), now.seen.len()), (new, 0));
-    o.press("cmd-z");
+    o.undo(5);
     assert_eq!(client.inbox().seen.len(), seen);
-    assert_eq!(o.rows(), 5);
 }
 
 #[gpui::test]
