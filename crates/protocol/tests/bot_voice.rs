@@ -15,7 +15,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::bot_voice::{
-    AppVoiceRoomDto, AppVoiceRoomsResponse, BotVoiceRoomDto, BotVoiceRooms, HereRequest,
+    AppVoiceRoomDto, AppVoiceRoomsResponse, BotVoiceRoomDto, BotVoiceRooms, CantPlay, HereRequest,
     HereResponse, PlaceEnded, PlaceRequest, PlaceResponse, SpeakPass,
 };
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
@@ -117,13 +117,35 @@ fn golden_what_a_bot_hears() {
 
 #[test]
 fn golden_what_an_admin_sees() {
-    let room = |n, allowed, bot_can_enter| AppVoiceRoomDto {
+    let room = |n, allowed, why_not: Option<CantPlay>| AppVoiceRoomDto {
         channel_id: ChannelId::from_uuid(uid(n)),
         allowed,
-        bot_can_enter,
+        bot_can_enter: why_not.is_none(),
+        why_not,
     };
-    let rooms = vec![room(3, true, true), room(4, false, false)];
+    let rooms = vec![
+        room(3, true, None),
+        room(4, false, Some(CantPlay::Private)),
+        room(5, true, Some(CantPlay::Role)),
+        room(6, true, Some(CantPlay::KeptOut)),
+        room(7, true, Some(CantPlay::Lockdown)),
+    ];
     check("app_voice_rooms_response", &AppVoiceRoomsResponse { rooms });
+}
+
+#[test]
+fn a_reason_nobody_told_us_of_yet_is_still_a_no() {
+    let mut said = serde_json::json!({
+        "channel_id": uid(3), "allowed": true, "bot_can_enter": false, "why_not": "full_moon",
+    });
+    let room: AppVoiceRoomDto = serde_json::from_value(said.clone()).unwrap();
+    assert_eq!(
+        (room.bot_can_enter, room.why_not),
+        (false, Some(CantPlay::Unknown))
+    );
+    said.as_object_mut().unwrap().remove("why_not");
+    let room: AppVoiceRoomDto = serde_json::from_value(said).unwrap();
+    assert_eq!((room.bot_can_enter, room.why_not), (false, None));
 }
 
 fn company() -> VoiceCompanyDto {
@@ -230,8 +252,8 @@ fn neither_a_pass_nor_whats_played_is_written_out() {
 }
 
 #[test]
-fn both_the_server_and_the_app_name_it() {
+fn nothing_names_it_until_the_server_can_do_it() {
     assert_eq!(BOTS_VOICE, "bots.voice.v1");
-    assert!(FEATURES.contains(&BOTS_VOICE));
-    assert!(app_features().contains(&BOTS_VOICE));
+    assert!(!FEATURES.contains(&BOTS_VOICE));
+    assert!(!app_features().contains(&BOTS_VOICE));
 }

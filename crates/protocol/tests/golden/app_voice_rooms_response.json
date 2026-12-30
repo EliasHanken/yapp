@@ -8,7 +8,26 @@
     {
       "allowed": false,
       "bot_can_enter": false,
-      "channel_id": "01900000-0000-7000-8000-000000000004"
+      "channel_id": "01900000-0000-7000-8000-000000000004",
+      "why_not": "private"
+    },
+    {
+      "allowed": true,
+      "bot_can_enter": false,
+      "channel_id": "01900000-0000-7000-8000-000000000005",
+      "why_not": "role"
+    },
+    {
+      "allowed": true,
+      "bot_can_enter": false,
+      "channel_id": "01900000-0000-7000-8000-000000000006",
+      "why_not": "kept_out"
+    },
+    {
+      "allowed": true,
+      "bot_can_enter": false,
+      "channel_id": "01900000-0000-7000-8000-000000000007",
+      "why_not": "lockdown"
     }
   ]
 }

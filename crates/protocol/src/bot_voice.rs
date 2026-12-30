@@ -134,8 +134,29 @@ pub struct AppVoiceRoomDto {
     pub channel_id: ChannelId,
     /// The app may play sound there.
     pub allowed: bool,
-    /// Its bot can enter the room. Allowed or not, it plays nothing in one it can't.
+    /// Its bot may enter the room and speak there. Allowed or not, it plays nothing in one where
+    /// it may not.
     pub bot_can_enter: bool,
+    /// What keeps it from that. `None` while it may, and from a server that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<CantPlay>,
+}
+
+/// What keeps a bot from entering a room and speaking there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CantPlay {
+    /// The room is private, and the bot isn't in it.
+    Private,
+    /// Only some roles may join or speak there, and it has none of them.
+    Role,
+    /// Someone keeps it out of the room, or one of those who hold its token or made its app.
+    KeptOut,
+    /// The workspace is locked down, and the app came in the hour before that, or since.
+    Lockdown,
+    /// A reason a newer server knows.
+    #[serde(other)]
+    Unknown,
 }
 
 impl fmt::Debug for PlaceRequest {
