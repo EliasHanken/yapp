@@ -19,10 +19,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
-use tokio::time::sleep_until;
+use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{
     AppId, ChannelId, GameId, GameLabel, GamePlayerId, GameTableId, ProgramTableId, UserId,
@@ -540,12 +540,12 @@ impl Tables {
                 continue;
             }
             // What only its own table's limit holds back holds up no other table.
-            if let Some(wait) = there.sends.until(next.bytes, now) {
+            if let Some(wait) = there.sends.until(next.bytes, now.into_std()) {
                 let until = Place::HeldBack((now + wait, next.came));
                 turns.put_at(&table, there, Some(until));
                 continue;
             }
-            if let Some(wait) = turns.sends.wait_for(next.bytes, now) {
+            if let Some(wait) = turns.sends.wait_for(next.bytes, now.into_std()) {
                 break Some(now + wait);
             }
             turns.reached = there.mark.max(turns.reached);
@@ -570,7 +570,7 @@ impl Tables {
                 return;
             };
             tokio::select! {
-                () = sleep_until(until.into()) => {}
+                () = sleep_until(until) => {}
                 () = self.sooner.notified() => {}
             }
         }
@@ -801,7 +801,7 @@ impl There {
         let mark = voice.mark;
         voice.mark += next.bytes as u64;
         self.reached = mark.max(self.reached);
-        self.sends.take(next.bytes, now);
+        self.sends.take(next.bytes, now.into_std());
         let here = self.here();
         if self.program_hears(&here, next.from, said.to)
             && let Some(at) = &self.program
@@ -1483,7 +1483,8 @@ mod tests {
     }
 
     /// What waited for its turn goes with whoever said it, and holds up nobody after that.
-    #[tokio::test]
+    /// The clock stands still but for the wait, so nothing gathers while a slow machine works.
+    #[tokio::test(start_paused = true)]
     async fn whoever_goes_takes_what_they_were_about_to_say_along() {
         let table = GameTableId::new();
         let tables = Tables::that_send(2, 40 * 1024, ALL_SEND);
@@ -1499,6 +1500,8 @@ mod tests {
         b.hears();
         c.hears();
         b.at.pass(large()).await;
+        // Time enough for one more, if it still waited.
+        sleep(Duration::from_secs(5)).await;
         assert_eq!((b.hears().len(), c.hears().len()), (0, 1));
     }
 

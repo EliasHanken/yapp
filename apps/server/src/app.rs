@@ -178,6 +178,8 @@ pub struct Config {
     /// (`soundboard.v1`): never two at once in a room, whatever this says.
     pub sounds_per_user: (usize, Duration),
     pub sounds_per_room: (usize, Duration),
+    /// Reactions one person may throw in a call (`voice.react.v1`).
+    pub call_reactions_per_user: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
@@ -217,6 +219,9 @@ pub struct Config {
     /// a few accounts can't spend it all.
     pub crash_reports_per_user_per_day: usize,
     pub crash_reports_per_day: usize,
+    /// Answers about calls an account may send (`call_answers`). Our app asks once a week, on
+    /// each device; more would let one account outvote the rest on a small server.
+    pub call_answers_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// How long someone in a conversation's call is left in peace before it may ring them
@@ -362,6 +367,7 @@ impl Default for Config {
             voice_moves_per_person: (3, Duration::from_secs(60)),
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
+            call_reactions_per_user: (yapp_protocol::thrown::MOST, yapp_protocol::thrown::EVERY),
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
@@ -383,6 +389,7 @@ impl Default for Config {
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
+            call_answers_per_user: (2, Duration::from_secs(24 * 60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             ring_rests: Default::default(),
             trusted_proxies: Default::default(),
@@ -457,6 +464,7 @@ pub struct AppState {
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
+    pub call_reaction_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub doc_edit_limiter: Arc<LoginLimiter>,
@@ -472,6 +480,7 @@ pub struct AppState {
     pub crash_report_daily: Arc<LoginLimiter>,
     pub crash_report_ceiling: Arc<LoginLimiter>,
     pub crash_reports_seen: Arc<crate::crash_reports::Seen>,
+    pub call_answer_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -652,6 +661,10 @@ impl AppState {
                 config.sounds_per_user.0,
                 config.sounds_per_user.1,
             )),
+            call_reaction_limiter: Arc::new(LoginLimiter::new(
+                config.call_reactions_per_user.0,
+                config.call_reactions_per_user.1,
+            )),
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
@@ -694,6 +707,10 @@ impl AppState {
                 Duration::from_secs(24 * 60 * 60),
             )),
             crash_reports_seen: Arc::default(),
+            call_answer_limiter: Arc::new(LoginLimiter::new(
+                config.call_answers_per_user.0,
+                config.call_answers_per_user.1,
+            )),
             bot_limiter: Arc::default(),
             webhook_limiter: Arc::new(LoginLimiter::new(
                 config.webhook_posts.0,
@@ -917,10 +934,12 @@ impl AppState {
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
+            RateLimitKind::CallReactions => &self.call_reaction_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::Games => &self.game_seat_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
+            RateLimitKind::CallAnswers => &self.call_answer_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -1131,6 +1150,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route("/v1/voice/reaction", post(crate::voice::thrown::throw))
         .route("/v1/games", get(crate::games::http::list))
         .route(
             "/v1/games/seat",
@@ -1262,6 +1282,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/crash-reports",
             post(crate::crash_reports::file_crash_report),
+        )
+        .route(
+            "/v1/call-answers",
+            post(crate::call_answers::take_call_answer),
         )
         .route(
             "/v1/reports/{id}/resolve",
@@ -1985,6 +2009,7 @@ async fn spawn_inner(
     crate::recovery::by_operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
+    crate::call_answers::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::games::players::spawn_sweeper(state.clone());
@@ -2011,6 +2036,7 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());
+    crate::docs::search::spawn_filling(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.

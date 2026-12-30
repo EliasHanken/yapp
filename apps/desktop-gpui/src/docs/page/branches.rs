@@ -10,7 +10,7 @@ use super::super::editor::Subject;
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder};
-use super::{DocsAsk, DocsPage, Place, Shows};
+use super::{DocsAsk, DocsPage, Inside, Place, Shows};
 use crate::icons::Icon;
 use crate::keys;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
@@ -86,11 +86,19 @@ impl DocsPage {
         self.go_on(doc);
     }
 
-    /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
+    /// `doc`'s row was pressed: a page is read, a folder shows what's in it. One that was found by
+    /// words in its text opens at those.
     pub(super) fn press(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         match is_folder(&doc) && self.shows() == Shows::Folders {
             true => self.toggle(doc.id, cx),
-            false => self.go_to(Some(doc), cx),
+            false => {
+                let wanted = self.wanted_in(doc.id);
+                self.go_to(Some(doc), cx);
+                let live = self.inside.as_ref().and_then(Inside::live).cloned();
+                if let (Some(live), Some(wanted)) = (live, wanted) {
+                    live.update(cx, |live, cx| live.show_found(wanted, cx));
+                }
+            }
         }
     }
 

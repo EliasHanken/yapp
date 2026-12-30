@@ -455,7 +455,8 @@ async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: P
     until("it's being taken in", || !files_under(&incoming).is_empty()).await;
     under_way.abort();
     assert!(under_way.await.unwrap_err().is_cancelled());
-    assert_eq!(files_under(&incoming).len(), 0);
+    // Its file is made on a thread of its own: one still at that removes it when it's done.
+    until("it's gone again", || files_under(&incoming).is_empty()).await;
     assert_eq!(files_under(&objects).len(), 0);
 
     // It's stored, and its row can't be written yet.
@@ -470,15 +471,7 @@ async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: P
     assert!(under_way.await.unwrap_err().is_cancelled());
     assert_eq!(files_under(&objects).len(), 1, "not without its row");
     lock.commit().await.unwrap();
-    let start = Instant::now();
-    loop {
-        let (files, rows) = files_and_rows(&c, dir.path()).await;
-        if (files.len(), &files) == (1, &rows) {
-            break;
-        }
-        assert!(start.elapsed() < PATIENCE, "files {files:?}, rows {rows:?}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    assert_eq!(until_each_has_its_row(&c, dir.path()).await, 1);
 
     // And wherever else it waits, however often that is on this machine: each round gives
     // up one step later than the last, until one is let finish.
@@ -493,11 +486,10 @@ async fn an_upload_given_up_at_any_moment_leaves_no_file_without_its_row(pool: P
         };
         assert_eq!(answer.is_ok(), taken, "{what:?}");
     }
-    // What was under way when its uploader left ends by itself.
+    // What was under way when its uploader left ends by itself, on a busy machine later.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let (files, rows) = files_and_rows(&c, dir.path()).await;
-    assert_eq!(files, rows, "stored files, and rows");
-    assert_eq!(files_under(&incoming).len(), 0);
+    until("the last one is gone", || files_under(&incoming).is_empty()).await;
+    until_each_has_its_row(&c, dir.path()).await;
 }
 
 /// Long enough for a busy machine.
@@ -529,6 +521,19 @@ async fn give_up_after<T>(steps: usize, work: impl Future<Output = T>) -> Option
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     done
+}
+
+/// Until each stored file has its row, and each row its file: how many there are.
+async fn until_each_has_its_row(c: &Ctx, dir: &Path) -> usize {
+    let start = Instant::now();
+    loop {
+        let (files, rows) = files_and_rows(c, dir).await;
+        if files == rows {
+            return files.len();
+        }
+        assert!(start.elapsed() < PATIENCE, "files {files:?}, rows {rows:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// The names of the stored files, and of the rows about them.

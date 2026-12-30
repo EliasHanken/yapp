@@ -157,6 +157,8 @@ pub(crate) struct TextEditor {
     noted: Vec<Noted>,
     /// Words somebody is about to say something about, in characters. Empty once they're gone.
     held_words: Option<Range<usize>>,
+    /// The words the page was opened for, in characters: marked for as long as the caret stays.
+    found_words: Option<Range<usize>>,
     /// Who may be named in it, once that's known, and where those who are stand in view.
     nameable: Option<super::nameable::Nameable>,
     names_at: Vec<named::NameAt>,
@@ -236,6 +238,7 @@ impl TextEditor {
             flags_at: Vec::new(),
             noted: Vec::new(),
             held_words: None,
+            found_words: None,
             nameable: None,
             names_at: Vec::new(),
             place: None,
@@ -521,6 +524,7 @@ impl TextEditor {
             noted.words = edit.stretch(noted.words.clone());
         }
         self.held_words = self.held_words.take().map(|words| edit.stretch(words));
+        self.found_words = self.found_words.take().map(|words| edit.stretch(words));
         // What's typed there goes on after it.
         self.place = self.place.map(|at| edit.place(at, Stays::Before));
         if let Some(held) = &mut self.held {
@@ -614,7 +618,7 @@ impl TextEditor {
     /// `edit` was made here: tell it, and show where.
     fn wrote(&mut self, edit: DocEdit, cx: &mut Context<Self>) {
         (self.ends_row, self.along, self.reveal) = (false, None, true);
-        self.joiner = None;
+        (self.joiner, self.found_words) = (None, None);
         self.stop_dragging();
         if !edit.is_empty() {
             cx.emit(Edited(edit));

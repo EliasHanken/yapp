@@ -300,6 +300,8 @@ fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) 
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
     let bar = "Sharing a terminal in lounge";
     call.yours_is(YourTerminal::On { watchers: vec![] });
+    // Away from its tile, which says it in the call.
+    crate::one_sign::shell_tests::elsewhere(&mut call.app);
     let tree = call.tree();
     let said = tree.labelled(bar).description.clone();
     assert_eq!(said.as_deref(), Some("Nobody's watching yet."));
@@ -308,8 +310,6 @@ fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) 
     call.yours_is(YourTerminal::On {
         watchers: vec![mira],
     });
-    // Also on another page.
-    call.app.shell(|s, window, cx| s.open_friends(window, cx));
     let tree = call.tree();
     let said = tree.labelled(bar).description.clone();
     assert_eq!(said.as_deref(), Some("Mira is watching."));
@@ -605,6 +605,8 @@ fn your_own_terminal_is_a_tile_that_says_who_watches(cx: &mut TestAppContext) {
     assert_eq!(terminal.label.as_deref(), Some("Your terminal"));
     let lines = labels(&tree, "Paragraph");
     assert_eq!(lines, ["$ cargo test", "all passed"], "as they see it");
+    let watched = call.app.cx.debug_bounds("watched-by");
+    assert!(watched.is_some(), "large, it says how many watch");
     assert!(!tree.has("Button", "Stop watching"));
 
     for over in [

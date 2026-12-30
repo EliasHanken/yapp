@@ -329,6 +329,9 @@ pub enum ClientEvent {
         /// `None` for one this device doesn't know yet.
         name: Option<yapp_domain::SoundName>,
     },
+    /// Someone in your call, maybe you, threw a reaction at a spot there: show it there for a
+    /// moment. Nothing keeps it.
+    ReactionThrown(yapp_protocol::thrown::ReactionThrownDto),
     /// The server's games were fetched ([`ClientHandle::games`]): do as
     /// [`ClientHandle::forget_gone_games`] says.
     GamesChanged,
@@ -1057,6 +1060,7 @@ impl ClientHandle {
             alone: Default::default(),
             custom_emoji: Default::default(),
             soundboard: Default::default(),
+            thrown: Default::default(),
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
@@ -1073,12 +1077,14 @@ impl ClientHandle {
             server_reminders: Default::default(),
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
+            server_call_answers: Default::default(),
             server_profile_extras: Default::default(),
             extras,
             server_welcome: Default::default(),
             server_docs: Default::default(),
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
+            server_doc_search: Default::default(),
             server_agents: Default::default(),
             server_agents_write: Default::default(),
             server_live_docs: Default::default(),

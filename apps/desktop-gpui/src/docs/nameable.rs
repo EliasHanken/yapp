@@ -12,7 +12,7 @@ use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::http::MemberDto;
 
 use crate::job::Jobs;
-use crate::mention_pills::{Named, Pill, pills};
+use crate::mention_pills::{Named, Pill, outside_links, pills};
 
 /// Usernames, in lowercase.
 type Usernames = Rc<HashSet<String>>;
@@ -71,15 +71,7 @@ impl Nameable {
 
     /// The same where `text` is read: a name in a link is the link's.
     pub(super) fn pills_in(&self, text: &str, segments: &[Segment]) -> Vec<Pill> {
-        let mut all = self.pills(text);
-        let links = segments.iter().filter(|s| s.style.link.is_some());
-        let links: Vec<_> = links.map(|s| s.range.clone()).collect();
-        all.retain(|pill| {
-            let apart =
-                |l: &std::ops::Range<usize>| l.end <= pill.range.start || pill.range.end <= l.start;
-            links.iter().all(apart)
-        });
-        all
+        outside_links(self.pills(text), segments)
     }
 }
 
