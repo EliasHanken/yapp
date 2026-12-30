@@ -378,12 +378,6 @@ impl Shell {
         ))
     }
 
-    /// On the voice bar throughout your call, wherever you are in the app: turns your
-    /// camera on and off.
-    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        self.camera_button_in("voice-bar-camera", cx)
-    }
-
     /// Why your camera stopped or couldn't start, at the top of the main area until you
     /// close it.
     pub(crate) fn render_camera_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

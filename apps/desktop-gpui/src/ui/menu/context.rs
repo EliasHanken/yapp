@@ -46,6 +46,8 @@ pub enum Opener {
 pub enum Edge {
     Left,
     Right,
+    /// The left one, over it instead of under it.
+    LeftAbove,
     /// The right one, over it instead of under it: for what lies at the window's bottom.
     RightAbove,
 }
@@ -320,13 +322,17 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         // it's drawn in, its edges lined up.
         let under = match edge {
             Edge::Left => Anchor::TopLeft,
+            Edge::LeftAbove => Anchor::BottomLeft,
             Edge::Right => Anchor::TopRight,
             Edge::RightAbove => Anchor::BottomRight,
         };
         let (anchor, offset, at) = match from {
             Opener::Pointer(at) => (Anchor::TopLeft, point(px(0.0), px(0.0)), Some(at)),
             Opener::Button | Opener::Keys => {
-                let apart = if edge == Edge::RightAbove { -4.0 } else { 4.0 };
+                let apart = match edge {
+                    Edge::Left | Edge::Right => 4.0,
+                    Edge::LeftAbove | Edge::RightAbove => -4.0,
+                };
                 (under, point(px(0.0), px(apart)), None)
             }
         };
@@ -334,6 +340,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         Some(
             match edge {
                 Edge::Left => div().left_0().top_full(),
+                Edge::LeftAbove => div().left_0().bottom_full(),
                 Edge::Right => div().right_0().top_full(),
                 Edge::RightAbove => div().right_0().bottom_full(),
             }

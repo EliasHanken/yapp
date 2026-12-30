@@ -19,6 +19,7 @@ use crate::ui::tooltip::Tooltip;
 use crate::voice::describe;
 
 const SCALE: Scale = Scale {
+    least: 0,
     most: PersonVolume::MOST,
     step: 5,
     usual: PersonVolume::USUAL,

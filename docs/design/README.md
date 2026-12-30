@@ -128,7 +128,8 @@ comes up.
 By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
 stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a right-click opens the
 choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
-are the choices Settings has, made with the same calls.
+are the choices Settings has, made with the same calls. In the call box the camera has an arrow
+beside it that opens the same menu, over the box; the two are as wide as each other button there.
 
 ### Arranging a call's tiles
 

@@ -19,6 +19,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 
+use crate::call_box::in_the_row;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::lit_faces::Face;
@@ -740,11 +741,9 @@ impl Shell {
             self.render_microphone("voice-bar", cx),
             self.render_headphones("voice-bar", cx),
         ]
-        .into_iter()
-        .chain(self.render_voice_bar_camera(cx))
-        .chain(self.render_share("voice-bar-share", cx))
-        .map(|button| button.w_auto().flex_1());
-        let controls: Vec<_> = controls.collect();
+        .map(in_the_row);
+        let camera = self.render_camera_in_box(cx);
+        let share = self.render_share("voice-bar-share", cx).map(in_the_row);
         Some(
             div()
                 .id("voice-bar")
@@ -766,7 +765,9 @@ impl Shell {
                         .gap(px(5.0))
                         .px(px(5.0))
                         .py(px(4.0))
-                        .children(controls),
+                        .children(controls)
+                        .children(camera)
+                        .children(share),
                 ),
         )
     }

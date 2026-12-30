@@ -19,7 +19,7 @@ use yapp_protocol::share::ShareSlot;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
 use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
-use crate::call_menu::CallMenu;
+use crate::call_menu::{CallMenu, MenuFrom};
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
@@ -564,28 +564,32 @@ impl Shell {
         };
         let button = IconButton::new("stage-more", Icon::More, words)
             .look(Look::open(
-                self.call_bar.menu.open_for() == Some(Button::More),
+                self.call_bar.menu.open_for() == Some(MenuFrom::Bar(Button::More)),
             ))
             .ring_outside()
             .build(&self.theme)
             .debug_selector(|| "stage-more".into())
             .on_click(cx.listener(|this, click, window, cx| {
-                this.press_more(click, window, cx);
+                this.press_choices(MenuFrom::Bar(Button::More), click, window, cx);
             }));
         div()
             .relative()
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
             .children(unread.and_then(|_| self.render_unread_dot()))
-            .children(self.render_call_menu(Button::More, waiting, cx))
+            .children(self.render_call_menu(MenuFrom::Bar(Button::More), waiting, cx))
             .children(self.render_sound_panel(cx))
             .into_any_element()
     }
 
-    /// Before each draw: a closed menu gives the keys back, and so does one whose bar has
+    /// Before each draw: a closed menu gives the keys back, and so does one whose button has
     /// gone from the screen.
     pub(crate) fn settle_call_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.call_in_view();
+        let (bar, camera) = (self.call_in_view(), self.camera_beside_the_page());
+        let shown = |from| match from {
+            MenuFrom::Bar(_) => bar,
+            MenuFrom::BoxCamera => camera,
+        };
         self.call_bar.menu.settle(shown, window, cx);
     }
 }

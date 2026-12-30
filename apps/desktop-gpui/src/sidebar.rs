@@ -14,7 +14,6 @@ use gpui::{
     StyleRefinement, Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::YourCamera;
 
 use crate::icons::Icon;
 use crate::profile_card::Opener;
@@ -536,9 +535,7 @@ impl Shell {
         let microphone = self
             .render_microphone("rail-call", cx)
             .when(talks, |b| b.border_color(c.success));
-        let camera = (self.client.camera() != YourCamera::Off)
-            .then(|| self.render_voice_bar_camera(cx))
-            .flatten();
+        let camera = self.render_camera_in_rail(cx);
         let leave = self.render_leave_voice("rail-call-leave", cx);
         Some(
             div()

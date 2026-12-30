@@ -4,19 +4,35 @@
 
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ConnectionState;
+use yapp_client_core::call::YourCamera;
+
+use crate::call_bar::Button;
+use crate::call_menu::MenuFrom;
+use crate::camera::camera_shown;
 
 use crate::icons::{Icon, icon};
 use crate::running::pages;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::theme::Theme;
+use crate::ui::focus::reachable;
+use crate::ui::look::Look;
 use crate::ui::pill;
 use crate::ui::row::Row;
+use crate::ui::tooltip::Tooltip;
+
+#[cfg(test)]
+mod tests;
 
 /// The frame's padding.
 const INSET: f32 = 3.0;
+/// How wide the arrow beside the camera is. The two together are as wide as each button
+/// beside them, and the camera keeps an icon button's width.
+const ARROW: f32 = 18.0;
 
 impl Shell {
     /// Your call as the box has it; one you left by yourself has its place until you've seen
@@ -50,6 +66,87 @@ impl Shell {
                 .p(Theme::space(2))
                 .child(frame)
         })
+    }
+
+    /// The camera among the box's buttons, as wide as each of them: it turns yours on and
+    /// off, and the arrow beside it opens the camera's menu (`call_menu.rs`), as a right-click
+    /// or ⇧F10 on the camera does.
+    pub(crate) fn render_camera_in_box(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (camera, menu) = self.box_camera(cx)?;
+        let arrow = self
+            .has_choices(Button::Camera)
+            .then(|| self.render_camera_arrow(cx));
+        Some(
+            in_the_row(camera)
+                .debug_selector(|| "voice-bar-camera-place".into())
+                .relative()
+                .children(arrow)
+                .children(menu),
+        )
+    }
+
+    /// The camera in the rail, while others see it: there's no room for the arrow.
+    pub(crate) fn render_camera_in_rail(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.client.camera() == YourCamera::Off {
+            return None;
+        }
+        let (camera, menu) = self.box_camera(cx)?;
+        Some(div().relative().child(camera).children(menu))
+    }
+
+    /// Whether the camera is in the box or the rail now.
+    pub(crate) fn camera_beside_the_page(&self) -> bool {
+        self.camera_action(camera_shown()).is_some()
+            && !self.picture_alone()
+            && (self.sidebar_is() != Sits::Away || self.client.camera() != YourCamera::Off)
+    }
+
+    /// The camera button, and its menu while that's open.
+    fn box_camera(&self, cx: &mut Context<Self>) -> Option<(Stateful<Div>, Option<AnyElement>)> {
+        let from = MenuFrom::BoxCamera;
+        let button = self.camera_button_in("voice-bar-camera", cx)?;
+        Some(match self.has_choices(Button::Camera) {
+            true => (
+                self.opens_choices(from, button, cx),
+                self.render_call_menu(from, &[], cx),
+            ),
+            false => (button, None),
+        })
+    }
+
+    fn render_camera_arrow(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        const SAYS: &str = "Camera and blur";
+        let from = MenuFrom::BoxCamera;
+        let t = self.theme;
+        let c = t.colors;
+        let open = self.call_bar.menu.open_for() == Some(from);
+        let paint = Look::open(open).paint(&c);
+        div()
+            .id("voice-bar-camera-choices")
+            .debug_selector(|| "voice-bar-camera-choices".into())
+            .role(Role::Button)
+            .aria_label(SAYS)
+            .aria_expanded(open)
+            .map(reachable)
+            .tooltip(Tooltip::builder(SAYS, t))
+            .flex_none()
+            .w(px(ARROW))
+            .h(px(t.layout.icon_button))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when_some(paint.fill, |d, fill| d.bg(fill))
+            .when(!open, |d| d.hover(|s| s.bg(c.hover)))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .cursor_pointer()
+            // The menu opens over it.
+            .child(icon(Icon::Fold, 12.0, paint.ink))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                this.press_choices(from, click, window, cx)
+            }))
     }
 
     /// "Run Tidepool", with how many reports wait, for those who help with that.
@@ -91,6 +188,13 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// `button` in its place in the box's row of buttons. The places are equally wide, and it
+/// fills its own but for what's added beside it.
+pub(crate) fn in_the_row(button: Stateful<Div>) -> Div {
+    let button = button.w_auto().flex_1();
+    div().flex().flex_1().min_w_0().child(button)
 }
 
 /// The bar's frame.

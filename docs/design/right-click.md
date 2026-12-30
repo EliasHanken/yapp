@@ -52,7 +52,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 
 ## Voice channel
 
-Right-click on the voice channel in the sidebar ✅ or its name in the header ✅. On its call bar is to build: there a right-click on the microphone, headphones or camera opens that button's own choices ✅.
+Right-click on the voice channel in the sidebar ✅ or its name in the header ✅. On its call bar is to build: there a right-click on the microphone, headphones or camera opens that button's own choices ✅. In the call box the camera has them too, by a right-click or the arrow beside it ✅.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|

@@ -1,9 +1,11 @@
 //! The menu of your call's bar: what waits in More, and the choices of the microphone, the
 //! sound and the camera. A right-click, ↓ or ⇧F10 on one of those buttons opens its own; in
-//! More they open beside their names. The choices are the ones
-//! Settings has, made with the same calls, so both always say the same.
+//! More they open beside their names. The camera's opens from the call box too
+//! (`call_box.rs`). The choices are the ones Settings has, made with the same calls, so both
+//! always say the same.
 //!
-//! A choice is ticked and the menu stays, so a camera and its effect take one visit. What
+//! A choice is ticked and the menu stays, so a camera, its blur and how strong that is take
+//! one visit. What
 //! does something closes it.
 
 use gpui::{
@@ -12,22 +14,39 @@ use gpui::{
 };
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, Camera, CameraEffect, ChatPlace, ChosenCamera, DeviceChoice,
-    DeviceKind, OnlySoundSupport, YourCamera,
+    AudioDevice, AudioDeviceId, BlurStrength, Camera, CameraEffect, ChatPlace, ChosenCamera,
+    DeviceChoice, DeviceKind, OnlySoundSupport, YourCamera,
 };
 
 use crate::call_bar::{Button, Waiting};
 use crate::camera_choice;
-use crate::effects_picker::{LIGHT_BLUR, STRONG_BLUR};
+use crate::effects_picker::STRENGTH;
 use crate::icons::Icon;
 use crate::only_sound;
 use crate::settings::{device_error, device_rows};
 use crate::shell::Shell;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, MenuSlider, ShowMenu};
 use yapp_protocol::share::ShareSlot;
 
 /// Wide enough for a device's name.
 const WIDTH: f32 = 270.0;
+
+/// Which of your call's buttons it is: the bar and the call box can both be on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuFrom {
+    Bar(Button),
+    /// The camera in the call box, or in the rail while the sidebar is away.
+    BoxCamera,
+}
+
+impl MenuFrom {
+    fn button(self) -> Button {
+        match self {
+            MenuFrom::Bar(button) => button,
+            MenuFrom::BoxCamera => Button::Camera,
+        }
+    }
+}
 
 /// A row of the menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +67,9 @@ enum Pick {
     Device(DeviceKind, Option<AudioDeviceId>),
     Camera(Option<ChosenCamera>),
     Effect(CameraEffect),
+    /// Blur, as strong as you last had it.
+    Blur,
+    Strength(BlurStrength),
     /// Whether noise around you is taken out.
     Noise(bool),
 }
@@ -67,13 +89,13 @@ enum Act {
     Tidy,
     Chat(ChatPlace),
     VoiceSettings,
-    CameraPreview,
+    CameraWindow,
 }
 
 /// The menu's state, kept with the bar's.
 pub(crate) struct CallMenu {
     /// Open for the button it opened from.
-    menu: ContextMenu<Button>,
+    menu: ContextMenu<MenuFrom>,
     /// The cameras there were when it last looked; `None` before that.
     cameras: Option<Result<Vec<Camera>, String>>,
     /// How much noise was taken out before it was turned off here, to go back to.
@@ -90,22 +112,29 @@ impl CallMenu {
     }
 
     /// The button it's open for.
-    pub fn open_for(&self) -> Option<Button> {
+    pub fn open_for(&self) -> Option<MenuFrom> {
         self.menu.target().copied()
     }
 
     /// The bar has these buttons now: a menu whose button went away closes.
     pub fn fits(&mut self, buttons: &[Button]) {
-        if self.open_for().is_some_and(|from| !buttons.contains(&from)) {
-            self.menu.dismiss();
+        if let Some(MenuFrom::Bar(from)) = self.open_for()
+            && !buttons.contains(&from)
+        {
+            self.dismiss();
         }
     }
 
-    /// With each draw, before the bar's: closed where the bar isn't `shown`, and a closed
-    /// one gives the keys back.
-    pub fn settle(&mut self, shown: bool, window: &mut Window, cx: &mut App) {
-        if !shown {
-            self.menu.dismiss();
+    /// Close it; [`Self::settle`] gives the keys back.
+    pub fn dismiss(&mut self) {
+        self.menu.dismiss();
+    }
+
+    /// With each draw, before the bar's: closed where what it opened from isn't `shown`, and
+    /// a closed one gives the keys back.
+    pub fn settle(&mut self, shown: impl Fn(MenuFrom) -> bool, window: &mut Window, cx: &mut App) {
+        if self.open_for().is_some_and(|from| !shown(from)) {
+            self.dismiss();
         }
         self.menu.settle(window, cx);
     }
@@ -129,38 +158,49 @@ impl Shell {
         el: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let el = el
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                    this.look_for_devices(cx);
-                    let menu = &mut this.call_bar.menu.menu;
-                    menu.right_clicked(button, press, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                this.look_for_devices(cx);
-                this.call_bar.menu.menu.keyed(button, window, cx);
-            }));
+        let from = MenuFrom::Bar(button);
         div()
             .relative()
             .flex_none()
-            .child(el)
-            .children(self.render_call_menu(button, &[], cx))
+            .child(self.opens_choices(from, el, cx))
+            .children(self.render_call_menu(from, &[], cx))
             .into_any_element()
     }
 
-    /// More was pressed: it opens, or closes.
-    pub(crate) fn press_more(
+    /// `el`, the button `from`, opens its choices with a right-click, ↓ or ⇧F10. What it's
+    /// in, `relative`, has to hold [`Self::render_call_menu`].
+    pub(crate) fn opens_choices(
+        &self,
+        from: MenuFrom,
+        el: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, press: &MouseDownEvent, window, cx| {
+                this.look_for_devices(cx);
+                let menu = &mut this.call_bar.menu.menu;
+                menu.right_clicked(from, press, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+            this.look_for_devices(cx);
+            this.call_bar.menu.menu.keyed(from, window, cx);
+        }))
+    }
+
+    /// More, or the arrow beside the camera, was pressed: its menu opens, or closes.
+    pub(crate) fn press_choices(
         &mut self,
+        from: MenuFrom,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.look_for_devices(cx);
         let menu = &mut self.call_bar.menu.menu;
-        menu.button_clicked(Button::More, click, window, cx);
+        menu.button_clicked(from, click, window, cx);
     }
 
     /// The menu opens: look again which devices there are. That opens none of them.
@@ -189,22 +229,28 @@ impl Shell {
         cx.notify();
     }
 
-    /// The menu, if it's open for `button`; `waiting` is what More holds.
+    /// The menu, if it's open for `from`; `waiting` is what More holds.
     pub(crate) fn render_call_menu(
         &self,
-        button: Button,
+        from: MenuFrom,
         waiting: &[Waiting],
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = &self.call_bar.menu;
-        if state.open_for() != Some(button) {
+        if state.open_for() != Some(from) {
             return None;
         }
-        let menu = match button {
+        let menu = match from.button() {
             Button::More => self.more_menu(waiting),
             button => self.choices(button)?,
         };
-        state.menu.render(
+        // The box is at the foot of the window, and narrower than the menu.
+        let edge = match from {
+            MenuFrom::Bar(_) => Edge::Right,
+            MenuFrom::BoxCamera => Edge::LeftAbove,
+        };
+        state.menu.render_along(
+            edge,
             menu,
             |this: &mut Self| &mut this.call_bar.menu.menu,
             Self::call_menu_chose,
@@ -397,14 +443,31 @@ impl Shell {
         }
         menu = menu.separator();
         let effect = self.client.camera_effect();
-        for (choice, name) in effects(effect) {
-            let pick = Choice::Pick(Pick::Effect(choice));
-            menu = menu.item(MenuItem::new(pick, name).checked(choice == effect));
-        }
-        menu.separator().item(
-            MenuItem::new(Choice::Do(Act::CameraPreview), "Preview and backgrounds…")
-                .icon(Icon::Show),
-        )
+        let row = |pick, name, now| MenuItem::new(Choice::Pick(pick), name).checked(now);
+        let none = effect == CameraEffect::None;
+        menu = menu
+            .item(row(Pick::Effect(CameraEffect::None), "No effect", none))
+            .item(row(
+                Pick::Blur,
+                "Blur",
+                matches!(effect, CameraEffect::Blur(_)),
+            ));
+        menu = match effect {
+            CameraEffect::None => menu,
+            CameraEffect::Blur(strength) => menu.slider(MenuSlider::new(
+                "Blur strength",
+                Icon::Camera,
+                STRENGTH,
+                strength.get(),
+                |at| Choice::Pick(Pick::Strength(BlurStrength::new(at))),
+            )),
+            // Another one is chosen where you see them.
+            CameraEffect::Background(_) | CameraEffect::YourPicture(_) => {
+                menu.item(row(Pick::Effect(effect), "Your background", true))
+            }
+        };
+        menu.separator()
+            .item(MenuItem::new(Choice::Do(Act::CameraWindow), CAMERA_WINDOW).icon(Icon::Show))
     }
 
     /// The cameras to choose between, as Settings lists them.
@@ -456,7 +519,7 @@ impl Shell {
             Some(Act::Tidy) => self.tidy_tiles(cx),
             Some(Act::Chat(place)) => self.place_chat(place, window, cx),
             Some(Act::VoiceSettings) => self.open_voice_settings(window, cx),
-            Some(Act::CameraPreview) => self.open_camera_dialog(window, cx),
+            Some(Act::CameraWindow) => self.open_camera_dialog(window, cx),
             None => {}
         }
     }
@@ -468,11 +531,21 @@ impl Shell {
                 (self.client).change_camera_settings(|settings| settings.camera = camera)
             }
             Pick::Effect(effect) => self.client.set_camera_effect(effect),
+            Pick::Blur => self.blur_camera(self.client.effect_settings().blur),
+            Pick::Strength(strength) => self.blur_camera(strength),
             Pick::Noise(false) => {
                 self.call_bar.menu.noise = self.client.noise_suppression();
                 self.client.set_noise_suppression(NoiseSuppression::Off);
             }
             Pick::Noise(true) => self.client.set_noise_suppression(self.call_bar.menu.noise),
+        }
+    }
+
+    /// Blur your camera's background. A drag says how strong many times over.
+    fn blur_camera(&self, strength: BlurStrength) {
+        let blur = CameraEffect::Blur(strength);
+        if self.client.camera_effect() != blur {
+            self.client.set_camera_effect(blur);
         }
     }
 
@@ -506,6 +579,9 @@ impl Shell {
         .detach();
     }
 }
+
+/// The way to the camera's window (`camera_dialog.rs`), with what's in it.
+const CAMERA_WINDOW: &str = "Camera window: blur, backgrounds…";
 
 /// Under the microphones, on macOS: Settings says more about it.
 const FLAT_SOUND: &str = "A Bluetooth headset sounds flat while its microphone is in use.";
@@ -545,44 +621,5 @@ fn device_now(present: &[AudioDevice], choice: &DeviceChoice) -> String {
         .unwrap_or_default()
 }
 
-/// The effects to choose here: the plain ones, and the background you have `now`. Others
-/// are chosen where you see them.
-fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
-    let mut all = vec![
-        (CameraEffect::None, "No effect"),
-        (LIGHT_BLUR, "Light blur"),
-        (STRONG_BLUR, "Strong blur"),
-    ];
-    if !all.iter().any(|(effect, _)| *effect == now) {
-        let name = match now {
-            CameraEffect::Blur(_) => "Blur",
-            _ => "Your background",
-        };
-        all.push((now, name));
-    }
-    all
-}
-
 #[cfg(test)]
 pub(crate) mod shell_tests;
-#[cfg(test)]
-mod tests {
-    use yapp_client_core::call::{BlurStrength, BuiltinBackground};
-
-    use super::*;
-
-    #[test]
-    fn the_effect_you_have_is_always_among_them() {
-        let names = |now| {
-            effects(now)
-                .into_iter()
-                .map(|(_, name)| name)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(STRONG_BLUR).len(), 3);
-        let dusk = CameraEffect::Background(BuiltinBackground::Dusk);
-        assert_eq!(names(dusk)[3], "Your background");
-        assert_eq!(names(CameraEffect::Blur(BlurStrength::MOST))[3], "Blur");
-        assert!(effects(dusk).iter().any(|(effect, _)| *effect == dusk));
-    }
-}
