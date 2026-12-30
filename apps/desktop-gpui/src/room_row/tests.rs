@@ -569,7 +569,8 @@ fn the_card_says_switch_while_youre_in_another_call(cx: &mut TestAppContext) {
     assert_eq!(card, ["Switch", "Switch muted"]);
 }
 
-/// Its icon says "voice" either way, so the row says "private" too.
+/// Its icon says "voice" either way, so the row says "private" too: before the name, as "private,
+/// open" would sound as if everybody could come in.
 #[gpui::test]
 fn a_private_voice_room_is_told_from_an_open_one(cx: &mut TestAppContext) {
     let mut home = workspace("Home", WorkspaceRole::Member, &["lounge", "office"]);
@@ -577,8 +578,11 @@ fn a_private_voice_room_is_told_from_an_open_one(cx: &mut TestAppContext) {
         channel.medium = ChannelMedium::Voice;
     }
     home.channels[1].kind = yapp_domain::ChannelKind::Private;
-    let o = open(cx, vec![home], Vec::new());
+    let office = home.channels[1].id;
+    let mut o = open(cx, vec![home], Vec::new());
     let tree = a11y_tree::tree(o.cx);
-    tree.labelled("Voice channel lounge");
-    tree.labelled("Voice channel office, private");
+    tree.labelled("Voice channel lounge, open");
+    tree.labelled("Private voice channel office");
+    o.shell(|s, _, cx| s.select_channel(office, cx));
+    a11y_tree::tree(o.cx).labelled("Private voice channel office, open");
 }

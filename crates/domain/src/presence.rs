@@ -37,6 +37,14 @@ pub enum Status {
     Unknown,
 }
 
+impl Status {
+    /// Whether friends may see what someone who shows like this is doing (`doing.v1`): not
+    /// on Do Not Disturb, and not when they show as offline.
+    pub fn shows_doing(self) -> bool {
+        matches!(self, Status::Online | Status::Idle)
+    }
+}
+
 impl Presence {
     pub const ALL: [Presence; 4] = [
         Presence::Online,
@@ -91,6 +99,15 @@ mod tests {
     #[test]
     fn invisible_looks_offline() {
         assert_eq!(Presence::Invisible.shown(true), Status::Offline);
+    }
+
+    #[test]
+    fn friends_see_what_you_do_only_while_you_are_online_or_idle() {
+        assert!(Status::Online.shows_doing());
+        assert!(Status::Idle.shows_doing());
+        for hidden in [Status::DoNotDisturb, Status::Offline, Status::Unknown] {
+            assert!(!hidden.shows_doing(), "{hidden:?}");
+        }
     }
 
     #[test]

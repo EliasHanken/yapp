@@ -22,6 +22,7 @@ use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
 use crate::places::Place;
 use crate::presence;
+use crate::recovery;
 use crate::voice;
 
 /// `GET /v1/gateway`. An address with too many connections that haven't signed in yet is
@@ -210,6 +211,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
+    let wants_doing = features.iter().any(|f| f == version::DOING);
     let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
@@ -298,6 +300,19 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
             resume(socket, state, &session, &hello, &readable, wants_threads).await?;
+            if wants_account {
+                let made = recovery::by_operator::made_lately(&state.pool, user).await;
+                let made = made.map_err(|e| {
+                    tracing::error!(error = %e, "reading whether a recovery code was made failed");
+                    close::SERVER_RESTART
+                })?;
+                if let Some(at) = made {
+                    let frame = ServerFrame::RecoveryCodeMade { at };
+                    send_frame(socket, &frame, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
+            }
             if wants_presence {
                 // After resume, so it's fresh; changes from here on are queued behind it.
                 // The hub leaves out anyone blocked since `watchers` was read.
@@ -309,6 +324,19 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+            }
+            if wants_doing {
+                // Like presence: what changes from here on is queued behind it. One frame for
+                // each friend who does something, since a long one ends an app's connection.
+                for now in hub.doings_for(conn, user) {
+                    send_frame(
+                        socket,
+                        &ServerFrame::FriendDoing(now),
+                        state.config.send_timeout,
+                    )
+                    .await
+                    .map_err(|_| close::BAD_FRAME)?;
+                }
             }
             if wants_moderation {
                 // Like presence: counted after registering, so changes since are queued

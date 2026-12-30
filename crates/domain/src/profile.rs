@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::text::{LineError, single_line};
+use crate::text::{LineError, only_whats_drawn, single_line};
 
 /// Longest status sentence, in Unicode scalar values.
 pub const MAX_STATUS_TEXT_CHARS: usize = 80;
@@ -37,6 +37,48 @@ impl StatusText {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Longest name of what someone is doing, in Unicode scalar values.
+pub const MAX_DOING_NAME_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DoingNameError {
+    #[error("a name can't be empty")]
+    Empty,
+    #[error("a name is at most {MAX_DOING_NAME_CHARS} characters")]
+    TooLong,
+    #[error("a name is one line, with no hidden characters")]
+    Control,
+}
+
+/// The name of what someone is doing, such as the game they play: trimmed, 1 to
+/// [`MAX_DOING_NAME_CHARS`] characters, one line, with no hidden characters, as a
+/// [`StatusText`]. It's for that person's friends only, so its `Debug` doesn't say it:
+/// nothing can write it into a log by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoingName(String);
+
+impl DoingName {
+    pub fn parse(input: &str) -> Result<Self, DoingNameError> {
+        match single_line(input, MAX_DOING_NAME_CHARS) {
+            Ok(name) if only_whats_drawn(&name).trim().is_empty() => Err(DoingNameError::Empty),
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(DoingNameError::Empty),
+            Err(LineError::Control) => Err(DoingNameError::Control),
+            Err(LineError::TooLong) => Err(DoingNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for DoingName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DoingName(..)")
     }
 }
 
@@ -171,6 +213,24 @@ mod tests {
             "no text-direction tricks"
         );
         assert!(StatusText::parse("👨\u{200D}👩\u{200D}👧 away").is_ok());
+    }
+
+    #[test]
+    fn a_doing_name_is_one_short_line_and_never_printed() {
+        let name = DoingName::parse("  Counter-Strike 2 ").unwrap();
+        assert_eq!(name.as_str(), "Counter-Strike 2");
+        assert!(!format!("{name:?}").contains("Counter"), "not in a log");
+        assert!(DoingName::parse(&"x".repeat(64)).is_ok());
+        assert_eq!(
+            DoingName::parse(&"x".repeat(65)),
+            Err(DoingNameError::TooLong)
+        );
+        for blank in [" \n ", "\u{3164}", "\u{3164} \u{3164}"] {
+            assert_eq!(DoingName::parse(blank), Err(DoingNameError::Empty));
+        }
+        for tricky in ["Hades\nII", "Hades\u{0}", "\u{202E}sedaH", "Ha\u{200B}des"] {
+            assert_eq!(DoingName::parse(tricky), Err(DoingNameError::Control));
+        }
     }
 
     #[test]

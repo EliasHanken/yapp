@@ -205,6 +205,7 @@ impl Render for ConfirmDialog {
             .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .role(Role::AlertDialog)
             .aria_label(title.clone())
+            // What it does is said with the question, wherever in here the keys are.
             .aria_description(self.ask.detail.clone())
             .on_action(cx.listener(|this, _: &Yes, window, cx| cx.emit(this.enter(window))))
             .on_action(cx.listener(|_, _: &No, _, cx| cx.emit(Answer::No)))
@@ -244,6 +245,7 @@ impl Render for ConfirmDialog {
                     }))
                     .child(
                         button::danger_button("confirm-yes", self.ask.action, &t)
+                            .debug_selector(|| "confirm-yes".to_owned())
                             .track_focus(&self.action)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Yes))),
                     ),
@@ -291,6 +293,16 @@ mod tests {
             window.focus(&dialog.focus_handle(cx), cx);
         });
         (cx, answers)
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_hears_what_it_does_with_the_question(cx: &mut TestAppContext) {
+        let (cx, _) = dialog(cx);
+        let tree = a11y_tree::tree(cx);
+        let question = tree.one("AlertDialog");
+        assert_eq!(question.label.as_deref(), Some(ask().title.as_str()));
+        assert_eq!(question.description.as_deref(), Some(ask().detail.as_str()));
+        assert_eq!(tree.times_said(&ask().detail), 1);
     }
 
     #[gpui::test]

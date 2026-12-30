@@ -692,8 +692,12 @@ impl DocsPage {
     fn render_nothing_yet(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let Some(spot) = self.new_goes() else {
+            let title = "No docs yet";
             let hint = "When someone writes one, you find it here.";
-            return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
+            return empty_state(Icon::Book, title, Some(hint.into()), &t)
+                .id("docs-none")
+                .role(Role::Status)
+                .aria_label(title)
                 .into_any_element();
         };
         let title = "Nothing written yet";

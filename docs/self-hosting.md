@@ -587,6 +587,34 @@ account, turn it off for them; the server log records it by account id:
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
 
+Someone who forgot their password uses one of their recovery codes. If they have none left,
+you can make them one:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'
+```
+
+**Check first who's asking.** Whoever has this code has the account, and a message from a new
+address or an unknown number is no proof. Call them on a number you already had, or meet them.
+If they're still signed in somewhere, the command says so: ask them there. It also says when they
+asked for the account to be deleted, as using the code keeps it. Give them the code in a call or in
+person, not where others can read it.
+
+They enter it in the app under **Forgot password?** and choose a new password. It works once, for
+24 hours. It ends sooner if you make another, or if they change their password, save new recovery
+codes or get back in with a recovery code of their own. Using it does what every recovery code
+does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are removed.
+The recovery codes they had end too, and the app asks them to save new ones. The code is shown only
+there, so don't run the command where its output is kept.
+
+**If someone tells you they never asked for a code** and can't change their password, run the
+command again: that ends the one you gave away.
+
+The server needs no restart (after an update, restart it first, so that it knows about these codes).
+Within about ten seconds its log records each code you made, by account id, also one that has
+already ended. The app tells the person that you did, on every device where they're signed in, once
+it's in front.
+
 Someone who lost a device can remove its passkey themselves, and using a recovery code
 removes them all. If they can do neither, `yapp-server admin passkeys-off <username>`, run
 the same way, removes every passkey of theirs. Either way, devices that are signed in stay

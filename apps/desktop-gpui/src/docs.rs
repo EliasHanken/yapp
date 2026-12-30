@@ -82,7 +82,7 @@ use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::thread_summary::ago;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::toast::OnUndo;
 
 /// The community whose docs they are; `None` while you're in none, for your copies alone.
@@ -539,7 +539,7 @@ impl Shell {
             .selected(open)
             .build(&t)
             .role(Role::Button)
-            .aria_label("Docs")
+            .aria_label(named("Docs", open))
             .debug_selector(|| "open-docs".to_owned())
             .on_click(cx.listener(|this, _, window, cx| this.open_docs(window, cx)))
             .into_any_element()

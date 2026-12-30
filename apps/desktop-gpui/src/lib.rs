@@ -189,6 +189,7 @@ mod rail;
 #[cfg(test)]
 mod reach_tests;
 mod reactions;
+mod recovery_code_made;
 mod recovery_sheet;
 mod reminders;
 mod remote;
@@ -272,6 +273,8 @@ mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;
+#[cfg(test)]
+mod what_is_open_tests;
 mod whats_new;
 mod workspace_apps;
 mod workspace_banner;

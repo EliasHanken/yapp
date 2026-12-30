@@ -223,6 +223,8 @@ fn an_empty_bin_says_what_it_is_for(cx: &mut TestAppContext) {
     f.kept.lock().unwrap().bin.clear();
     f.at_bin();
     f.sees("Note", EMPTY);
+    let tree = a11y_tree::tree(f.o.cx);
+    assert_eq!(tree.times_said("Then it’s gone for good."), 1);
     assert!(f.binned().is_empty());
 }
 

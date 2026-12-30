@@ -1,6 +1,6 @@
 # Listen together
 
-**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1, 3 and 4 are built, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
+**Status: approved by the founder** (2026-12-26), with all the picks below. Slices 1, 3 and 4 are built, of 5 all but the tab, and of 6 who listens. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
 sizes are guesses.
 
@@ -41,9 +41,11 @@ On the Mac only what plays now is listed, and the first time ever the Mac asks w
   one call is refused in the next.
 - **What opened it shares nothing:** the second of two clicks and a key still held do nothing in it. A double-click on a row
   shares only if both clicks were on that row.
+- **On Windows what's paused is listed too,** below what plays, as Windows says which programs have a sound open. There the
+  list also says that programs it starts are heard too (section 4).
 - **Safari isn't in the list, nor a player that isn't an app** (section 4), so on a Mac the dialog says that it can't be shared, and
   nothing more: whether the sound of its window comes along isn't known.
-- **Where none can be shared** (Windows until slice 5, Linux, a Mac before 14.4) the row is there, says "Not from this
+- **Where none can be shared** (Linux, a Mac before 14.4, Windows before 10 version 2004) the row is there, says "Not from this
   computer", and opens why, and that you can still listen. On a server from before, it says that the server needs an update.
 - **It takes the right to share and to speak.** Without them there is no row.
 
@@ -243,6 +245,16 @@ Windows alike, instead of the Mac's own.
 program, so we go up to the topmost with the same file name. The rules of `programs.rs` hold: not YAPP, not what
 YAPP was started from, never the desktop. All asked again as it starts.
 
+Tried on 27 December 2026 on one Windows 11 PC, through this code, with a quiet player made for it. Not yet with a browser, a
+real player, or in a call heard by ear.
+- **Of another program that played at the same time nothing was heard.** What the picked one started was, under another file name
+  too, unless the one in between had closed. Two processes of one program gave one row, and both were heard.
+- **A YAPP started from it ends it,** and the program isn't in the list any more. Quitting the program ends it too.
+- **The program's volume in Windows' mixer changes what others hear,** the output's volume (80 %) didn't. Muting wasn't tried.
+- **On a Bluetooth headset, that PC's usual output, only silence came,** though the player's own meter in Windows showed sound; on
+  a screen's output the same player came as loud as it played. Why isn't known. After five seconds of it the app says that nothing
+  comes, and to try another output. The sound of a shared window is taken the same way, so it's likely the same there.
+
 **Protected music** may come out silent, and we don't work around that.
 
 ## 5. Protocol, server and media
@@ -275,8 +287,8 @@ screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The ser
 - **In the app:** the buttons are in `desktop-gpui`'s `only_sound.rs` and `listen_together.rs`; under them `client-core`'s
   `call/only_sound.rs` and `call/listening.rs`; in `media-livekit`,
   `OwnSound::share_program` and `ShareSounds::listen`. Where the sound comes from is `ScreenSource::program_sound`, and what there
-  is `ScreenSource::programs`: a tone on the drawn test screens, taps on the Mac (section 4), and "not on this system yet"
-  elsewhere (#715).
+  is `ScreenSource::programs`: a tone on the drawn test screens, taps on the Mac, process loopback on Windows (section 4), and
+  "not on this system yet" on Linux.
 
 - **An app from 0.0.4 to 0.0.8 on a new server** sees and hears nothing, and has no Listen. One from 0.0.6 that watches
   Ada's screen while her music is on hears the music with it, and isn't listed as listening. Up to 0.0.3 it plays unasked, as any share's sound.
@@ -321,7 +333,7 @@ this, someone who knows the law should look.
 | 2 | The room gets quieter while someone talks aside to you, with the same part | half a day |
 | 3 | Server and protocol: who shares only sound and who listens, rules, threat model. Nobody sees it yet. Built | 1 day |
 | 4 | Sharing only sound on the Mac, Listen everywhere (Linux too), the sign, keys, menus. Built | 2 days |
-| 5 | Sharing only sound on Windows: the list of programs, the picker's tab | 1–2 days |
+| 5 | Sharing only sound on Windows: the list of programs, built, and the picker's tab, not yet | 1–2 days |
 | 6 | "Bo and Mira listen": built. The ♪ on a screen share before you watch it (`ShareDto.sound`): not yet | half a day |
 
 Order: 0.0.8's share sound first. Slice 4 is best after the call stage's slice 3 (one sign, menus on tiles), and can go

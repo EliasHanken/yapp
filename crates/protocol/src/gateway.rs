@@ -301,6 +301,10 @@ pub enum ServerFrame {
     /// hears of it.
     #[serde(rename = "friend.waved")]
     FriendWaved { from: UserId },
+    /// What a friend of yours is doing changed (`doing.v1`, [`crate::doing`]). Sent to
+    /// nobody but that person's friends.
+    #[serde(rename = "friend.doing")]
+    FriendDoing(crate::doing::FriendDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -312,6 +316,15 @@ pub enum ServerFrame {
     /// person what's new or gone in it. Sent only to your own devices that speak it.
     #[serde(rename = "passkeys.changed")]
     PasskeysChanged,
+    /// Whoever runs the server made a recovery code for your account, at `at` (#847): ask
+    /// the person once whether they wanted it, as somebody else may have asked. Changing
+    /// the password ends it. Sent when it's made, and for a week as you connect, used or
+    /// not; to your own devices that speak `account.v1`.
+    #[serde(rename = "recovery.code_made")]
+    RecoveryCodeMade {
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -678,8 +691,10 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "friend.waved",
+    "friend.doing",
     "inbox.changed",
     "passkeys.changed",
+    "recovery.code_made",
     "account.export",
     "emoji.changed",
     "stickers.changed",

@@ -42,7 +42,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
@@ -139,14 +139,12 @@ impl YourPlace {
 
 /// `name` as a screen reader hears it, with what's `more`; `open` if that's on screen.
 fn said(name: &str, open: bool, more: Option<String>) -> SharedString {
-    let open = open.then(|| "open".to_owned());
-    let parts = [Some(name.to_owned()), open, more];
-    parts
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ")
-        .into()
+    let name = named(name, open);
+    match more {
+        Some(more) => format!("{name}, {more}"),
+        None => name,
+    }
+    .into()
 }
 
 impl Shell {
