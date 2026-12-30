@@ -309,6 +309,12 @@ numbered tiles, so a wrong crop is obvious.
   keyboard's Ø can be picked, and its Shift+2, which types ", is still 2.
 - **No automated test takes a key.** Two, marked `#[ignore]`, take Ctrl+Alt+Shift with F23
   and F24 for a moment on a real computer: `cargo test -p yapp-global-keys -- --ignored`.
+- **The overlay:** GPUI's pop-ups are above everything there, YAPP's window open or not. But
+  it takes a window's place from the main display's corner, so on another display an overlay
+  would open in the middle, and the frame Windows gives it would leave a gap. So each is
+  laid over its display once it's open (`quick_capture/windows.rs`).
+- **Our own windows** are kept out of every capture from the moment they open, so out of
+  the next picture and out of what people watching see.
 
 [rhk]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 [gs]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html
