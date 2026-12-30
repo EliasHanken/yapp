@@ -32,7 +32,8 @@ pub enum Scope {
     /// Add and remove its own reactions.
     #[serde(rename = "reactions:write")]
     ReactionsWrite,
-    /// Play sound in the voice rooms an admin allows it in. It can't hear them.
+    /// Play sound in the voice rooms an admin allows it in. It can't hear them, and it does learn
+    /// who is there and when they talk.
     #[serde(rename = "voice:speak")]
     VoiceSpeak,
     /// Set the content of its widgets.

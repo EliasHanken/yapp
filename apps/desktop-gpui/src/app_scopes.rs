@@ -12,7 +12,10 @@ pub fn scope_meaning(scope: &str) -> &str {
         "messages:read" => "Read messages in the channels it can see",
         "messages:write" => "Post messages, and edit and delete its own",
         "reactions:write" => "Add and remove its own reactions",
-        "voice:speak" => "Play sound in the voice rooms you allow, without hearing them",
+        "voice:speak" => {
+            "Play sound in the voice rooms you allow, and see who's there and when they talk, \
+             without hearing them"
+        }
         "widgets" => "Show panels on a tab beside the chat, and widgets in Details",
         other => other,
     }
@@ -45,6 +48,12 @@ pub fn reads(scopes: &[String]) -> Vec<&'static str> {
             "what's typed into its commands, and who presses its buttons",
         ),
         ("games", "what people do in its game, without their names"),
+        // From our API it hears whether anyone is there and listens. The media server tells
+        // everything that's connected to a room the rest.
+        (
+            "voice:speak",
+            "who's in the voice rooms you allow it in, and when they talk",
+        ),
     ];
     let reads = reads.into_iter().filter(|(scope, _)| has(scope));
     let presses = presses.then_some("who presses its buttons");
@@ -94,7 +103,11 @@ mod tests {
             ["what people do in its game, without their names"]
         );
         let plays = scopes(&["voice:speak"]);
-        assert!(reads(&plays).is_empty());
+        assert_eq!(
+            reads(&plays),
+            ["who's in the voice rooms you allow it in, and when they talk"]
+        );
+        assert!(scope_meaning("voice:speak").contains("see who's there and when they talk"));
         assert!(cannot(&plays).contains(&"listen in on calls"));
         assert!(reads(&[]).is_empty());
         assert_eq!(reads(&scopes(&["widgets"])), ["who presses its buttons"]);

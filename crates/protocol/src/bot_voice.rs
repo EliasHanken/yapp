@@ -13,7 +13,9 @@
 //!   [`MAX_BOTS_IN_ROOM`] bots are, or it plays in [`MAX_ROOMS_OF_BOT`] rooms.
 //! - `DELETE /v1/bot/voice/{channel}`: leave. `204`, also when it wasn't there.
 //! - `POST /v1/bot/voice/{channel}/here` ([`HereRequest`], [`HereResponse`]): which of these
-//!   people are in the room now.
+//!   people are in the room now, so that it can take a command only from those. It learns that
+//!   only of people who have to do with it: who used it in the last minute or waits for its
+//!   answer, or listens to it there. [`MAX_ASKS_A_MINUTE`] times a minute.
 //!
 //! On its gateway it hears [`VoiceRoom`](crate::bot_gateway::BotServerFrame::VoiceRoom) and
 //! [`VoiceEnded`](crate::bot_gateway::BotServerFrame::VoiceEnded). The sound goes to the media
@@ -42,6 +44,8 @@ pub const MAX_BOTS_IN_ROOM: usize = 2;
 pub const MAX_ROOMS_OF_BOT: usize = 4;
 /// The most people one [`HereRequest`] may ask about.
 pub const MAX_HERE: usize = 100;
+/// How often a bot may ask who is there.
+pub const MAX_ASKS_A_MINUTE: u32 = 30;
 /// What a bot names its track: apps look for no other.
 pub const TRACK_NAME: &str = "only-sound";
 
@@ -81,7 +85,8 @@ pub struct HereRequest {
     pub ids: Vec<UserId>,
 }
 
-/// Those of them who are in the room.
+/// Those of them who are in the room, and used the bot just now or listen to it there. Who did
+/// neither is left out, as if they weren't in the room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HereResponse {
     pub ids: Vec<UserId>,
