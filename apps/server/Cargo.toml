@@ -133,6 +133,8 @@ futures-util = "0.3"
 proptest = "1"
 tempfile = "3"
 socket2 = "0.6"
+# Tests of how much goes in a second stop the clock.
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
 # Signs as a passkey would, in tests (support/authenticator.rs); already in the tree.
