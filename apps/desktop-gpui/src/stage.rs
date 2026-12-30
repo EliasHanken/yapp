@@ -882,7 +882,7 @@ impl Shell {
                 this.person_right_clicked(menu_for.clone(), place, press, window, cx)
             }),
         );
-        self.face_with_menu_key(place, person, cx)
+        self.face_with_menu_key(place, person, MenuPlace::Stage(person.id), cx)
     }
 
     /// What the label of `state`'s tile says after the name, in the order it does.
@@ -1080,7 +1080,7 @@ impl Shell {
             .children(over)
             .children(label)
             .children(sound);
-        self.face_with_menu(element, &tile_person, cx)
+        self.face_with_menu(element, &tile_person, MenuPlace::Stage(who), cx)
             .into_any_element()
     }
 
@@ -1115,6 +1115,7 @@ impl Shell {
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
                 let who = person.id;
+                let place = MenuPlace::SmallFace(who);
                 let element = div()
                     .id(SharedString::from(format!("strip-{who}")))
                     .debug_selector(move || format!("strip-{who}"))
@@ -1124,7 +1125,6 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            let place = MenuPlace::Stage(menu_for.id);
                             this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
@@ -1140,7 +1140,8 @@ impl Shell {
                     .children(self.aside_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
-                self.face_with_menu(element, &person, cx).into_any_element()
+                self.face_with_menu(element, &person, place, cx)
+                    .into_any_element()
             })
             .collect();
         let count = match people.len() {
