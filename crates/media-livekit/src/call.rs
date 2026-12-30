@@ -127,6 +127,9 @@ pub(crate) struct LiveKitCall {
     unheard: unheard::Looking,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
+    /// Starts a microphone or speakers again that went away.
+    #[cfg(target_os = "windows")]
+    lost: Option<crate::lost::Watching>,
 }
 
 /// Whether each device asked for at connect is the one in use.
@@ -312,6 +315,10 @@ impl LiveKitCall {
             .as_mut()
             .and_then(|opened| opened.playout.take())
             .map(|follower| playout::watch(follower, events.clone()));
+        #[cfg(target_os = "windows")]
+        let lost = devices
+            .as_ref()
+            .and_then(|opened| crate::lost::watch(opened.platform.clone(), events.clone()));
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = yapp_client_core::spawning::spawn(
@@ -402,6 +409,8 @@ impl LiveKitCall {
             aside,
             for_you,
             unheard,
+            #[cfg(target_os = "windows")]
+            lost,
             room,
             microphone,
             follower,
@@ -442,6 +451,10 @@ impl LiveKitCall {
         self.noise_watch.abort();
         for task in [&self.watcher, &self.playout].into_iter().flatten() {
             task.abort();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(lost) = &self.lost {
+            lost.stop();
         }
         self.ears.stop_all();
     }
@@ -591,15 +604,26 @@ impl Call for LiveKitCall {
         Box::pin(sharing)
     }
 
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        let room = self.room.clone();
+        let switching = self.sharers[slot.index()].switch(room, target, hide_app);
+        Box::pin(switching)
+    }
+
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
         let stopping = self.sharers[slot.index()].stop(self.room.clone());
         Box::pin(stopping)
     }
 
-    fn share_sound(&self, on: bool) {
+    fn share_sound(&self, on: bool, switched: u64) {
         let room = self.room.clone();
         match on {
-            true => self.own_sound.turn_on(room),
+            true => self.own_sound.turn_on(room, switched),
             false => self.own_sound.turn_off(room),
         }
     }
@@ -1121,7 +1145,7 @@ async fn follow(
                 if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
                     // The share is over, and its sound with it: not once more until that's
                     // been dealt with.
-                    share_sound.offer(None);
+                    drop(share_sound.offer(None));
                 }
                 for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
@@ -1360,6 +1384,8 @@ mod reused_place_tests;
 mod share_sound_tests;
 #[cfg(test)]
 mod sounds_tests;
+#[cfg(test)]
+mod switch_tests;
 #[cfg(test)]
 mod two_shares_tests;
 #[cfg(test)]

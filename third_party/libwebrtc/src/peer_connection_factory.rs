@@ -257,6 +257,10 @@ pub mod native {
         /// Device selection by GUID (preferred - stable across device changes)
         fn set_playout_device_by_guid(&self, guid: &str) -> bool;
         fn set_recording_device_by_guid(&self, guid: &str) -> bool;
+        /// YAPP patch: play on the system's default device for calls (Windows only).
+        fn set_playout_device_to_default(&self) -> bool;
+        /// YAPP patch: record from the system's default device for calls (Windows only).
+        fn set_recording_device_to_default(&self) -> bool;
 
         // Recording control (for device switching while active)
         fn stop_recording(&self) -> bool;
@@ -288,6 +292,11 @@ pub mod native {
         fn set_adm_recording_silent(&self, silent: bool);
         /// YAPP patch: whether that's asked for now.
         fn adm_recording_silent(&self) -> bool;
+        /// YAPP patch: whether playing was asked for and not stopped since, also where the
+        /// device couldn't be opened: libwebrtc doesn't try that again by itself.
+        fn adm_playout_asked(&self) -> bool;
+        /// YAPP patch: the same, for recording.
+        fn adm_recording_asked(&self) -> bool;
 
         // ADM playout control
         // When disabled (default), playout uses synthetic mode - remote audio is
@@ -371,6 +380,14 @@ pub mod native {
             self.handle.set_recording_device_by_guid(guid)
         }
 
+        fn set_playout_device_to_default(&self) -> bool {
+            self.handle.set_playout_device_to_default()
+        }
+
+        fn set_recording_device_to_default(&self) -> bool {
+            self.handle.set_recording_device_to_default()
+        }
+
         fn stop_recording(&self) -> bool {
             self.handle.stop_recording()
         }
@@ -441,6 +458,14 @@ pub mod native {
 
         fn adm_recording_silent(&self) -> bool {
             self.handle.adm_recording_silent()
+        }
+
+        fn adm_playout_asked(&self) -> bool {
+            self.handle.adm_playout_asked()
+        }
+
+        fn adm_recording_asked(&self) -> bool {
+            self.handle.adm_recording_asked()
         }
 
         fn set_adm_playout_enabled(&self, enabled: bool) {
