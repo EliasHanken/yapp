@@ -338,12 +338,12 @@ impl Channel {
         self.again = true;
         let is_stop = |one: &&BotMessageDto| {
             let word = self.weigh(one);
-            since.counts(one) && can_stop(word) && says_stop(&one.body, &self.me).is_some()
+            since.counts(one) && can_stop(word) && says_stop(&one.body).is_some()
         };
         let stop = before.iter().filter(is_stop).max_by_key(|one| one.seq);
         let asks = before.iter().rfind(|one| {
             let can = since.counts(one) && can_stop(self.weigh(one));
-            can && says_mode(&one.body, &self.me) == Some(Mode::AskMe)
+            can && says_mode(&one.body, &self.me.username) == Some(Mode::AskMe)
         });
         let misses = since.misses_some(before);
         // Whatever a Stop does: it ends with the next order, and this would be lost then.
@@ -411,12 +411,12 @@ impl Channel {
         let say = |text: &str| vec![Do::Say(id, text.to_owned())];
         let word = self.weigh(message);
         if can_stop(word)
-            && let Some(alone) = says_stop(&message.body, &self.me)
+            && let Some(alone) = says_stop(&message.body)
             && (alone || self.is_busy())
         {
             return self.stops(id, now);
         }
-        if let Some(mode) = says_mode(&message.body, &self.me)
+        if let Some(mode) = says_mode(&message.body, &self.me.username)
             && match mode {
                 Mode::Auto => word == Word::Order && right,
                 // It only narrows, so it counts as a Stop does.
@@ -689,10 +689,12 @@ impl Channel {
             Ok(Some(message)) => match self.weigh(message) {
                 Word::Order if right => return self.give(message, now),
                 Word::Order => vec![Do::Say(id, NOT_RIGHT.to_owned())],
-                Word::Changed if says_stop(&message.body, &self.me).is_some() => {
+                Word::Changed if says_stop(&message.body).is_some() => {
                     return self.stops(id, now);
                 }
-                Word::Changed if says_mode(&message.body, &self.me) == Some(Mode::AskMe) => {
+                Word::Changed
+                    if says_mode(&message.body, &self.me.username) == Some(Mode::AskMe) =>
+                {
                     self.switches(message, Mode::AskMe)
                 }
                 left => self.leave(id, left),
