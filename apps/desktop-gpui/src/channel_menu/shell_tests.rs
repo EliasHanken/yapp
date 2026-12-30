@@ -26,16 +26,7 @@ fn in_plans(cx: &mut TestAppContext, role: Role, moderation: bool) -> (Opened<'_
 /// The rows of `channel`'s menu, opened with the Menu key.
 fn rows(o: &mut Opened<'_>, channel: ChannelId) -> Vec<String> {
     let shell = o.shell.clone();
-    (o.cx).update(|window, cx| {
-        shell.update(cx, |s, cx| {
-            s.channel_keyed(
-                channel,
-                crate::channel_menu::opening::Place::Sidebar,
-                window,
-                cx,
-            )
-        })
-    });
+    (o.cx).update(|window, cx| shell.update(cx, |s, cx| s.channel_keyed(channel, window, cx)));
     o.cx.run_until_parked();
     let tree = a11y_tree::tree(o.cx);
     let items = tree.nodes.iter().filter(|n| n.role == "MenuItem");

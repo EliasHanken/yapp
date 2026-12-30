@@ -18,13 +18,13 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, DOCS,
-    DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
-    FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
-    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
-    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME,
-    WELCOME_TO_DO,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_AGAIN, CALLS_DIRECT,
+    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
+    DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
+    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
+    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
+    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -114,6 +114,8 @@ pub(crate) struct Shared {
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
+    /// Which channel has which repository on GitHub.
+    pub(crate) repositories: crate::channel_repository::Repositories,
     /// The channels someone keeps you out of.
     pub(crate) kept_out: crate::channel_bans::KeptOut,
     pub(crate) access: crate::channel_access::Access,
@@ -128,6 +130,7 @@ pub(crate) struct Shared {
     pub(crate) rings: crate::rings::Rings,
     /// Who declined the calls you're in.
     pub(crate) declines: crate::declines::Declines,
+    pub(crate) rings_again: crate::ring_again::RingsAgain,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
     /// Your time alone in it, after which you leave.
@@ -182,6 +185,8 @@ pub(crate) struct Shared {
     pub(crate) server_doc_access: std::sync::atomic::AtomicBool,
     /// Whether it has agents (`agents.v1`).
     pub(crate) server_agents: std::sync::atomic::AtomicBool,
+    /// Whether they may change pages (`agents.write.v1`).
+    pub(crate) server_agents_write: std::sync::atomic::AtomicBool,
     /// Whether it has docs live (`docs.live.v1`).
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
@@ -204,6 +209,8 @@ pub(crate) struct Shared {
     pub(crate) server_camera: std::sync::atomic::AtomicBool,
     /// Whether it knows terminals shared in calls (`terminal.v1`).
     pub(crate) server_terminal: std::sync::atomic::AtomicBool,
+    /// Whether it takes whose terminal you watch in the request's body (`terminal.watching.v1`).
+    pub(crate) server_terminal_watching: std::sync::atomic::AtomicBool,
     /// Whether it has personal AI tokens and AI tools (`mcp.v1`).
     pub(crate) server_mcp: std::sync::atomic::AtomicBool,
     /// Whether it has the Developer page's routes (`apps.dev.v1`).
@@ -397,6 +404,7 @@ impl Shared {
         self.tones.take_directory(&dir);
         self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
+        self.repositories.take_directory(&self.cache, &dir);
         self.kept_out.take_directory(&dir);
         self.soundboard.take_directory(&dir);
         self.game_seats.take_directory(&dir);
@@ -663,7 +671,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 live_docs::comments::mentions_changed(sh);
             }
             LiveDocs::connected(sh, ready.features.iter().any(|f| f == DOCS_LIVE));
-            for channel in sh.interactions.reconnected() {
+            let kept = ready.features.iter().any(|f| f == ANSWER_KEPT);
+            for channel in sh.interactions.connected(kept) {
                 crate::interactions::changed(&sh.events, channel);
             }
             sh.server_threads.store(
@@ -700,6 +709,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
             sh.link_cards.connected(link_cards);
+            let repositories = ready.features.iter().any(|f| f == CHANNEL_REPOSITORY);
+            sh.repositories.connected(repositories);
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
@@ -708,6 +719,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
+            sh.rings_again
+                .connected(ready.features.iter().any(|f| f == CALLS_AGAIN));
             sh.sections.connected(&ready.features);
             sh.access.connected(&ready.features);
             sh.server_welcome.store(
@@ -724,6 +737,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_agents.store(
                 ready.features.iter().any(|f| f == AGENTS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_agents_write.store(
+                ready.features.iter().any(|f| f == AGENTS_WRITE),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_trees.store(
@@ -763,6 +780,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_terminal.store(
                 ready.features.iter().any(|f| f == TERMINAL),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_terminal_watching.store(
+                ready.features.iter().any(|f| f == TERMINAL_WATCHING),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_mcp.store(
@@ -1147,8 +1168,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
         }
         ServerFrame::EphemeralMessage(answer) => {
-            let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
-            crate::interactions::changed(&sh.events, channel);
+            let now = std::time::Instant::now();
+            if let Some(channel) = sh.interactions.ephemeral(answer, now) {
+                crate::interactions::changed(&sh.events, channel);
+            }
         }
         ServerFrame::TypingStarted {
             channel_id,
@@ -1313,6 +1336,13 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         } => {
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
+        }
+        ServerFrame::CallRung {
+            channel_id,
+            user_id,
+        } => {
+            crate::voice::learn_unknown(sh, [user_id]);
+            crate::declines::rung_again(sh, channel_id, user_id, Instant::now());
         }
         ServerFrame::CallDirect { channel_id, direct } => {
             sh.calls.direct_said(channel_id, direct);

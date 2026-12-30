@@ -20,17 +20,18 @@ use crate::camera::{
     previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
+use crate::camera_pane::{PANE_HEIGHT, PANE_WIDTH};
 use crate::ended_unseen::Shown;
 use crate::lifecycle::PutAway;
 use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
-use crate::shell::{ModalKind, Shell};
+use crate::shell::{Modal, ModalKind, Shell};
 use crate::stage::{TileAction, TileId, TileSize, under_the_bar};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::menu::ShowMenu;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
-use crate::watching::{Drawn, your_preview};
+use crate::watching::{Drawn, your_camera_preview};
 
 #[cfg(test)]
 pub(crate) mod shell_tests;
@@ -138,20 +139,32 @@ impl Shell {
             view => view,
         };
         self.client.show_cameras(view);
-        let yours = match enlarged {
-            Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
-            Some(_) | None => tile
-                .filter(|_| self.your_camera_on())
-                .map(|usual| {
-                    self.stage_look
-                        .shown
-                        .of(TileId::Person(me))
-                        .unwrap_or(usual)
-                })
-                .map(|(width, height)| Drawn::Tile(width, height)),
-        };
-        self.client
-            .show_your_camera(your_preview(yours, false, scale));
+        let yours = your_camera_preview(self.your_camera_drawn(area), scale);
+        self.client.show_your_camera(yours);
+    }
+
+    /// How big your own camera is drawn in a window of `area`: not at all while your tile
+    /// is scrolled out of sight along what's large.
+    pub(crate) fn your_camera_drawn(&self, area: (f32, f32)) -> Option<Drawn> {
+        let me = self.client.user_id();
+        if self.enlarged_camera_here() == Some(me) {
+            return Some(Drawn::Enlarged(area.0, area.1));
+        }
+        if !self.your_camera_on() {
+            return None;
+        }
+        // Its window lies over whatever else shows you.
+        if self.modal_is(ModalKind::Camera) {
+            return Some(Drawn::Enlarged(PANE_WIDTH, PANE_HEIGHT));
+        }
+        let seen = self.stage_look.seen_along();
+        if seen.is_some_and(|seen| !seen.contains(&me)) {
+            return None;
+        }
+        let shown = &self.stage_look.shown;
+        let usual = shown.told().filter(|_| self.call_tiles_in_view())?;
+        let (width, height) = shown.of(TileId::Person(me)).unwrap_or(usual);
+        Some(Drawn::Tile(width, height))
     }
 
     /// A new picture of `user`'s camera is waiting. Taken and drawn only while it is on
@@ -185,10 +198,18 @@ impl Shell {
     fn take_camera_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let enlarged = self.call_in_view() && self.enlarged_camera == Some(user);
         let on_screen = enlarged || self.call_tiles_in_view();
-        let Some(frame) = on_screen.then(|| self.client.camera_frame(user)).flatten() else {
+        let dialog = match user == self.client.user_id() {
+            true => self.modal_view::<CameraDialog>(ModalKind::Camera),
+            false => None,
+        };
+        let wanted = on_screen || dialog.is_some();
+        let Some(frame) = wanted.then(|| self.client.camera_frame(user)).flatten() else {
             return false;
         };
-        self.camera_videos.put(user, frame, cx)
+        if let Some(dialog) = dialog {
+            dialog.update(cx, |dialog, cx| dialog.call_got(frame.clone(), cx));
+        }
+        on_screen && self.camera_videos.put(user, frame, cx)
     }
 
     /// The camera button was pressed.
@@ -307,15 +328,17 @@ impl Shell {
         self.your_camera.changed(now, &mut self.ended_unseen);
     }
 
+    /// Let go of a preview's camera, under another dialog too. Its dialog stays.
+    pub(crate) fn end_camera_previews(&self, cx: &mut Context<Self>) {
+        for dialog in self.open_dialogs().filter_map(Modal::shows::<CameraDialog>) {
+            dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
+        }
+    }
+
     /// The app went `away` from your sight: turn your camera off, and say so when you're
     /// back. A preview closes too; it says so itself.
     pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.modal_view::<CameraDialog>(ModalKind::Camera) {
-            dialog.update(cx, |dialog, cx| dialog.close_preview(cx));
-        }
-        if let Some(settings) = self.settings_panel() {
-            settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
-        }
+        self.end_camera_previews(cx);
         if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
             // The news of it may not have been here yet.
             self.your_camera_changed();
@@ -490,7 +513,7 @@ impl Shell {
                     self.render_large_button("only-picture", id, TileAction::OnlyThis, cx),
                     self.render_large_button("camera-shrink", id, TileAction::Back, cx),
                 ],
-                ends: None,
+                ends: Vec::new(),
             })
         });
         let place = MenuPlace::Stage(user);

@@ -1,11 +1,10 @@
-//! Video settings for this device (camera slice 7): your camera and what's done to its
-//! picture, with a preview; how big a picture is sent; and how cameras show. The page
-//! opens no camera: only Start preview does, for you alone, and leaving the page closes
-//! it.
+//! Video settings for this device: which camera and effect you have, with the button that
+//! opens the camera's window (`camera_dialog.rs`), where they're chosen; how big a picture
+//! is sent; and how cameras show. The page itself opens no camera.
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    Context, Div, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Role, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
@@ -13,9 +12,7 @@ use yapp_client_core::call::{CameraQuality, CameraSettings};
 
 use super::find::Findable as _;
 use super::{helper_text, section};
-use crate::camera_choice::CameraChoice;
-use crate::camera_pane::CameraPane;
-use crate::effects_picker::EffectsPicker;
+use crate::effects_picker::name_of;
 use crate::form;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
@@ -29,12 +26,7 @@ struct Switch {
     of: fn(&mut CameraSettings) -> &mut bool,
 }
 
-const SWITCHES: [Switch; 3] = [
-    Switch {
-        label: "Mirror my view",
-        about: "You see yourself as in a mirror. Others never do.",
-        of: |s| &mut s.mirror,
-    },
+const SWITCHES: [Switch; 2] = [
     Switch {
         label: "Show others' cameras",
         about: "Off, you see faces and names only, and no video is received.",
@@ -64,58 +56,24 @@ fn on_this_device(can: bool, os: &str) -> &'static str {
     }
 }
 
+/// The camera's window was asked for.
+pub(super) struct OpenCamera;
+
 pub(super) struct VideoPage {
     theme: Theme,
     client: ClientHandle,
-    pane: Entity<CameraPane>,
-    camera: Entity<CameraChoice>,
-    effects: Entity<EffectsPicker>,
-    /// The Stop button comes and goes with the preview.
-    _pane_changes: Subscription,
 }
 
+impl EventEmitter<OpenCamera> for VideoPage {}
+
 impl VideoPage {
-    pub(super) fn new(
-        rt: crate::job::Jobs,
-        client: ClientHandle,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let pane = cx.new(|_| CameraPane::new(rt.clone(), client.clone(), theme));
-        let camera = cx.new(|cx| CameraChoice::new(rt.clone(), client.clone(), theme, cx));
-        let effects = cx.new(|cx| EffectsPicker::new(rt, client.clone(), theme, cx));
-        VideoPage {
-            theme,
-            client,
-            _pane_changes: cx.observe(&pane, |_, _, cx| cx.notify()),
-            pane,
-            camera,
-            effects,
-        }
+    pub(super) fn new(client: ClientHandle, theme: Theme) -> Self {
+        VideoPage { theme, client }
     }
 
     pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        self.pane.update(cx, |p, cx| p.set_theme(theme, cx));
-        self.camera.update(cx, |p, cx| p.set_theme(theme, cx));
-        self.effects.update(cx, |p, cx| p.set_theme(theme, cx));
         cx.notify();
-    }
-
-    /// The page is shown: look which cameras there are now.
-    pub(super) fn opened(&self, cx: &mut Context<Self>) {
-        self.camera.update(cx, |c, cx| c.look(cx));
-    }
-
-    /// The page is no longer shown, or nobody can see the app: let go of the camera.
-    pub(super) fn left(&self, cx: &mut Context<Self>) {
-        // Detached: it closes whether or not anyone waits.
-        self.pane.update(cx, |pane, cx| pane.close(cx));
-    }
-
-    #[cfg(test)]
-    pub(super) fn start_preview(&self, cx: &mut Context<Self>) {
-        self.pane.update(cx, |pane, cx| pane.open(cx));
     }
 
     fn change(&self, change: impl FnOnce(&mut CameraSettings), cx: &mut Context<Self>) {
@@ -193,12 +151,32 @@ impl VideoPage {
     }
 }
 
+/// What's chosen now, to read: it's changed in the camera's window.
+fn now(what: &'static str, chosen: String, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(what)
+        .role(Role::Group)
+        .aria_label(format!("{what}: {chosen}"))
+        .flex()
+        .gap(Theme::space(3))
+        .child(
+            div()
+                .w(px(72.0))
+                .flex_none()
+                .text_color(t.colors.muted)
+                .child(what),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(chosen))
+}
+
 impl Render for VideoPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let settings = self.client.camera_settings();
         let can = self.client.has_camera();
-        let previewing = self.pane.read(cx).is_open();
+        let camera = settings.camera.as_ref();
+        let camera = camera.map_or("System default", |camera| camera.name.as_str());
+        let effect = name_of(self.client.camera_effect());
         div()
             .id("video-page")
             .role(Role::Group)
@@ -209,27 +187,21 @@ impl Render for VideoPage {
             .when(can, |d| {
                 d.child(
                     section(&t, "Camera")
-                        .child(self.camera.clone())
-                        .child(self.pane.clone())
-                        .when(previewing, |d| {
-                            d.child(
-                                div().flex().child(
-                                    button::secondary_button("camera-stop", "Stop preview", &t)
-                                        .on_click(cx.listener(|this, _, _, cx| this.left(cx))),
-                                ),
-                            )
-                        })
+                        .child(now("Camera", camera.to_owned(), &t))
+                        .child(now("Effect", effect.to_owned(), &t).findable("Effect"))
+                        .child(
+                            div().flex().child(
+                                button::secondary_button(
+                                    "video-open-camera",
+                                    "Open your camera…",
+                                    &t,
+                                )
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenCamera))),
+                            ),
+                        )
                         .child(helper_text(
-                            "The preview is for you alone: nothing is sent. Another camera is \
-                             used in a call the next time you turn yours on.",
-                            &t,
-                        )),
-                )
-                .child(
-                    section(&t, "Effect")
-                        .child(self.effects.clone())
-                        .child(helper_text(
-                            "Done on this device, before anything is sent.",
+                            "See yourself, and pick your camera, a blur or a background. It turns \
+                             nothing on in a call.",
                             &t,
                         )),
                 )
@@ -265,10 +237,9 @@ mod tests {
 
     #[gpui::test]
     fn without_a_camera_only_others_cameras_are_a_choice(cx: &mut TestAppContext) {
-        let (rt, client, _dir) = offline_client();
-        let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
-        let (page, cx) =
-            cx.add_window_view(move |_, cx| VideoPage::new(handle, shown, Theme::load(true), cx));
+        let (_rt, client, _dir) = offline_client();
+        let shown = client.clone();
+        let (page, cx) = cx.add_window_view(move |_, _| VideoPage::new(shown, Theme::load(true)));
         let tree = a11y_tree::tree(cx);
         let row = tree.one("CheckBox");
         assert_eq!(row.label.as_deref(), Some("Show others' cameras"));
@@ -291,12 +262,8 @@ mod tests {
         }
         let d = CameraSettings::default();
         assert_eq!(
-            (
-                settings.mirror,
-                settings.show_others,
-                settings.preview_first
-            ),
-            (!d.mirror, !d.show_others, !d.preview_first)
+            (settings.show_others, settings.preview_first),
+            (!d.show_others, !d.preview_first)
         );
     }
 }

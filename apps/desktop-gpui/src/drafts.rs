@@ -86,6 +86,15 @@ impl DraftStore {
         let _ = self.saves.send(Save::Flush(done));
         landed
     }
+
+    /// The disk hangs: nothing is saved from here on, and nothing says so.
+    #[cfg(test)]
+    pub(crate) fn pretend_stuck(&mut self) {
+        let (saves, never_read) = mpsc::unbounded_channel();
+        // Dropped, it would say that nobody is there.
+        std::mem::forget(never_read);
+        self.saves = saves;
+    }
 }
 
 /// A message taken back (Undo Send) and what has been typed since, as one draft: the
@@ -329,6 +338,7 @@ mod tests {
                         slow_mode_s: 0,
                         room: None,
                         access: Default::default(),
+                        repository: None,
                     }],
                     lockdown: None,
                     timed_out_until: None,

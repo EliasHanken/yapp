@@ -2,14 +2,20 @@
 //! without the other, and an app from before it finds one. Against a real LiveKit; skipped
 //! unless one is running (tests/calls.rs's header says how).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use livekit::webrtc::prelude::I420Buffer;
 use livekit::webrtc::stats::RtcStats;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_with, turn};
+use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_sharing, placed_with, turn};
 use super::*;
+use crate::capture::test_screens::NotesHiding;
+use crate::capture::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, TestScreens,
+};
 use crate::{Headless, Pace};
 
 /// How long each amount of what is sent is measured over.
@@ -62,7 +68,10 @@ async fn two() -> Option<Two> {
     let ada = placed_in(channel, silent()).await?;
     let you = placed_in(channel, silent()).await?;
     for (slot, screen) in [(ShareSlot::First, 1), (ShareSlot::Second, 2)] {
-        let started = ada.call.share(slot, ShareTarget::Screen(screen)).await;
+        let started = ada
+            .call
+            .share(slot, ShareTarget::Screen(screen), true)
+            .await;
         let sound = started.unwrap().sound;
         assert_eq!(
             sound.is_some(),
@@ -212,6 +221,36 @@ async fn the_right_to_share_covers_both() {
     call.over().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn each_share_is_told_for_itself_whether_to_hide_this_app() {
+    let Some(media) = super::reconnect_tests::livekit() else {
+        return;
+    };
+    let _turn = turn().await;
+    let channel = ChannelId::new();
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::SecondScreen,
+    ];
+    let pass = pass(&media, channel, &sources);
+    let screens = Arc::new(NotesHiding::default());
+    let ada = placed_sharing(media, channel, pass, silent(), screens.clone()).await;
+    let (first, second) = (ShareTarget::Screen(1), ShareTarget::Screen(2));
+    for (slot, target, hide_app) in [
+        (ShareSlot::First, first, true),
+        (ShareSlot::Second, second, false),
+        (ShareSlot::First, first, false),
+        (ShareSlot::Second, second, true),
+    ] {
+        let started = ada.call.share(slot, target, hide_app).await.unwrap();
+        assert_eq!(screens.told().last(), Some(&(target, hide_app)), "{slot:?}");
+        assert_eq!(started.leaves_app_out, hide_app, "{slot:?}");
+        assert_eq!(started.shows_this_app, !hide_app, "{slot:?}");
+    }
+    Box::new(ada.call).hang_up().await;
+}
+
 /// LiveKit holds what has no source to the pass too.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_no_second_share_gets_in() {
@@ -224,10 +263,103 @@ async fn without_the_right_no_second_share_gets_in() {
     let pass = pass(&media, channel, &sources);
     let ada = placed_with(media, channel, pass, silent()).await;
     let screen = ShareTarget::Screen(1);
-    let refused = ada.call.share(ShareSlot::Second, screen).await;
+    let refused = ada.call.share(ShareSlot::Second, screen, true).await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(!ada.carried("UNKNOWN").await);
-    ada.call.share(ShareSlot::First, screen).await.unwrap();
+    ada.call
+        .share(ShareSlot::First, screen, true)
+        .await
+        .unwrap();
     assert!(ada.comes_to_carry("SCREEN_SHARE", true).await);
+    Box::new(ada.call).hang_up().await;
+}
+
+/// Gives pictures at once, but the system says that it started only once it `answers`.
+#[derive(Debug, Clone, Default)]
+struct SlowToAnswer {
+    answers: Arc<AtomicBool>,
+}
+
+impl ScreenSource for SlowToAnswer {
+    fn support(&self) -> yapp_client_core::call::ShareSupport {
+        TestScreens::default().support()
+    }
+
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: bool,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl OpenSource for SlowToAnswer {
+    fn size(&self) -> FrameSize {
+        FrameSize {
+            width: 640,
+            height: 360,
+        }
+    }
+
+    fn shows_this_app(&self) -> bool {
+        false
+    }
+
+    fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
+        // Not for ever: a test that fails would wait for it.
+        let until = Instant::now() + T;
+        while !self.answers.load(Ordering::SeqCst) && Instant::now() < until {
+            out.frame(I420Buffer::new(640, 360));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(Capture::new(()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_seen_after_stop_while_the_capture_is_still_starting() {
+    let Some(media) = super::reconnect_tests::livekit() else {
+        return;
+    };
+    let _turn = turn().await;
+    let channel = ChannelId::new();
+    let sources = [MediaSource::ScreenShare, MediaSource::SecondScreen];
+    let pass = pass(&media, channel, &sources);
+    let you = placed_in(channel, silent())
+        .await
+        .expect("LiveKit is there");
+    let screens = SlowToAnswer::default();
+    let ada = placed_sharing(media, channel, pass, silent(), Arc::new(screens.clone())).await;
+    let name = ada.call.room.local_participant().identity().to_string();
+    for slot in ShareSlot::BOTH {
+        screens.answers.store(false, Ordering::SeqCst);
+        let starting = tokio::spawn(ada.call.share(slot, ShareTarget::Screen(1), true));
+        let came = Came::default();
+        you.call.watch(&name, slot, came.frames());
+        assert!(eventually(async || came.so_far() > 5).await, "{slot:?}");
+
+        let stopped = ada.call.stop_sharing(slot);
+        // What was on its way by then still comes, on a busy machine for a while. The capture
+        // goes on giving pictures all this time.
+        let mut quiet = false;
+        for _ in 0..8 {
+            let before = came.so_far();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            quiet = came.so_far() == before;
+            if quiet {
+                break;
+            }
+        }
+        assert!(quiet, "{slot:?}: seen after Stop");
+
+        screens.answers.store(true, Ordering::SeqCst);
+        stopped.await;
+        let ended = starting.await.unwrap();
+        assert!(matches!(ended, Err(CallError::ShareCancelled)), "{ended:?}");
+        you.call.unwatch(&name, slot);
+    }
+    Box::new(you.call).hang_up().await;
     Box::new(ada.call).hang_up().await;
 }

@@ -913,7 +913,7 @@ fn holding_it_moves_nothing(cx: &mut TestAppContext) {
                 cx.notify();
             });
             c.o.cx.run_until_parked();
-            for what in ["user-bar", "aside", "aside-hold", "aside-end", tile, row] {
+            for what in ["your-call", "aside", "aside-hold", "aside-end", tile, row] {
                 let at = c.o.cx.debug_bounds(what).expect(what);
                 let was = before.get_or_insert_with(std::collections::HashMap::new);
                 let was = *was.entry(what).or_insert(at);

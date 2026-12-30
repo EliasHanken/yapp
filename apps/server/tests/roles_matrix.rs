@@ -72,6 +72,7 @@ enum Door {
     CancelEvent,
     SetVoiceSettings,
     SetLinkCards,
+    ChooseRepository,
     SetTone,
     SetSoundboard,
     SetGames,
@@ -120,7 +121,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 63] = {
+const DOORS: [(Door, Power, StatusCode); 64] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -185,6 +186,7 @@ const DOORS: [(Door, Power, StatusCode); 63] = {
         (D::SetNote, P::ManageWordFilter, DONE),
         (D::SeeWebhooks, P::ManageWebhooks, OK),
         (D::MakeWebhook, P::ManageWebhooks, StatusCode::CREATED),
+        (D::ChooseRepository, P::ManageWebhooks, DONE),
         (D::MovePeople, P::MovePeople, OK),
         (D::Disconnect, P::DisconnectFromVoice, NONE),
         (D::Mute, P::MuteInVoice, DONE),
@@ -415,6 +417,11 @@ impl Ctx {
                 json!({ "everyone_moves": false }),
             ),
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
+            ChooseRepository => (
+                put,
+                format!("/v1/channels/{general}/repository"),
+                json!({ "repository": "acme/app" }),
+            ),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
             SetSoundboard => (put, format!("{ws}/soundboard"), json!({ "enabled": false })),
             SetGames => (put, format!("{ws}/games"), json!({ "enabled": false })),
