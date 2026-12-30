@@ -37,17 +37,55 @@ pub enum BackgroundError {
     TooBig,
     #[error("that picture is over 8192 pixels on a side")]
     TooManyPixels,
-    #[error("that isn't a picture YAPP can read: {0}")]
-    Unreadable(String),
+    #[error("that picture takes too much memory to open. Try a smaller one")]
+    TooMuchMemory,
+    #[error("YAPP can't read this kind of picture. Try a JPEG or PNG")]
+    OtherKind,
+    /// Cut short, or not what its checksums say.
+    #[error("that picture is damaged")]
+    Damaged,
+    #[error("that file isn't there any more")]
+    Gone,
+    #[error("YAPP couldn't open that file")]
+    NotOpened,
     #[error("you have six pictures already: remove one first")]
     TooMany,
-    #[error("couldn't keep the background: {0}")]
-    NotKept(String),
+    #[error("YAPP couldn't keep that picture. Check that there's room on your disk")]
+    NotKept,
+}
+
+// What the system and the decoder say of it is for the log.
+impl BackgroundError {
+    fn of_file(error: &std::io::Error) -> Self {
+        tracing::info!(%error, "couldn't read a background");
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::Gone,
+            _ => Self::NotOpened,
+        }
+    }
+
+    fn of_picture(error: &image::ImageError) -> Self {
+        tracing::info!(%error, "a background isn't a picture that can be used");
+        match error {
+            image::ImageError::Unsupported(_) => Self::OtherKind,
+            image::ImageError::Limits(_) => Self::TooMuchMemory,
+            _ => Self::Damaged,
+        }
+    }
+
+    pub(super) fn not_kept(error: &dyn std::fmt::Display) -> Self {
+        tracing::warn!(%error, "couldn't keep a background");
+        Self::NotKept
+    }
 }
 
 /// The picture at `from`, made ready to [`keep`].
 pub(crate) fn import(from: &Path) -> Result<Vec<u8>, BackgroundError> {
-    let unreadable = |e: std::io::Error| BackgroundError::Unreadable(e.to_string());
+    let unreadable = |e: std::io::Error| BackgroundError::of_file(&e);
+    // Asked of its path: Windows opens no folder.
+    if fs::metadata(from).map_err(unreadable)?.is_dir() {
+        return Err(BackgroundError::OtherKind);
+    }
     let file = fs::File::open(from).map_err(unreadable)?;
     if file.metadata().map_err(unreadable)?.len() > MAX_BACKGROUND_BYTES {
         return Err(BackgroundError::TooBig);
@@ -61,13 +99,13 @@ pub(crate) fn import(from: &Path) -> Result<Vec<u8>, BackgroundError> {
     let mut png = Vec::new();
     DynamicImage::ImageRgb8(picture)
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|e| BackgroundError::NotKept(e.to_string()))?;
+        .map_err(|e| BackgroundError::not_kept(&e))?;
     Ok(png)
 }
 
 /// A file's bytes as a 1280×720 picture, cropped to fill.
 fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
-    let unreadable = |e: image::ImageError| BackgroundError::Unreadable(e.to_string());
+    let unreadable = |e: image::ImageError| BackgroundError::of_picture(&e);
     if bytes.len() as u64 > MAX_BACKGROUND_BYTES {
         return Err(BackgroundError::TooBig);
     }
@@ -77,12 +115,10 @@ fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
         return Err(BackgroundError::TooManyPixels);
     }
     if decoder.total_bytes() > DECODED_BYTES {
-        return Err(BackgroundError::Unreadable(
-            "it takes too much memory".into(),
-        ));
+        return Err(BackgroundError::TooMuchMemory);
     }
     if yapp_picture_size::measure(bytes) == Err(NotShown::Damaged) {
-        return Err(BackgroundError::Unreadable("it's damaged".into()));
+        return Err(BackgroundError::Damaged);
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_BACKGROUND_SIDE);
@@ -147,12 +183,11 @@ pub(crate) fn thumbnail(path: &Path, size: (u32, u32)) -> Option<BackgroundPictu
 
 /// Your kept background.
 pub(crate) fn load(path: &Path) -> Result<BackgroundPicture, BackgroundError> {
-    let bytes = fs::read(path).map_err(|e| BackgroundError::Unreadable(e.to_string()))?;
+    let bytes = fs::read(path).map_err(|e| BackgroundError::of_file(&e))?;
     // Ours, but read like any file: the same checks.
     let picture = prepare(&bytes)?;
     let (w, h) = picture.dimensions();
-    BackgroundPicture::new(w, h, picture.into_raw())
-        .ok_or_else(|| BackgroundError::Unreadable("empty".into()))
+    BackgroundPicture::new(w, h, picture.into_raw()).ok_or(BackgroundError::Damaged)
 }
 
 /// A small picture of `builtin`, `width`×`height`, for choosing it by.
@@ -379,11 +414,20 @@ mod tests {
     fn a_damaged_picture_is_refused() {
         use yapp_picture_notes::Kind;
         use yapp_picture_notes::samples::{cut_off, plain};
-        let damaged = BackgroundError::Unreadable("it's damaged".into());
         for kind in [Kind::WebP, Kind::Gif] {
-            assert_eq!(prepare(&cut_off(kind)), Err(damaged.clone()));
+            assert_eq!(prepare(&cut_off(kind)), Err(BackgroundError::Damaged));
             assert!(prepare(plain(kind)).is_ok(), "{kind:?}");
         }
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let whole = encoded(400, 400, format);
+            let header = prepare(&whole[..20]);
+            assert_eq!(header, Err(BackgroundError::Damaged), "{format:?}");
+        }
+        let mut png = encoded(400, 400, ImageFormat::Png);
+        let middle = png.len() / 2;
+        assert_eq!(prepare(&png[..middle]), Err(BackgroundError::Damaged));
+        png[middle] ^= 0xff;
+        assert_eq!(prepare(&png), Err(BackgroundError::Damaged), "a checksum");
     }
 
     #[test]
@@ -430,20 +474,21 @@ mod tests {
         bytes.extend(png_chunk(b"IHDR", &header));
         bytes.extend(png_chunk(b"IDAT", &[]));
         bytes.extend(png_chunk(b"IEND", &[]));
-        let too_much = BackgroundError::Unreadable("it takes too much memory".into());
-        assert_eq!(prepare(&bytes), Err(too_much));
+        assert_eq!(prepare(&bytes), Err(BackgroundError::TooMuchMemory));
     }
 
     #[test]
     fn something_that_is_not_a_picture_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("notes.txt");
-        fs::write(&from, b"not a picture at all").unwrap();
-        assert!(matches!(import(&from), Err(BackgroundError::Unreadable(_))));
-        assert!(matches!(
-            import(&dir.path().join("gone.png")),
-            Err(BackgroundError::Unreadable(_))
-        ));
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        for bytes in [&b"not a picture at all"[..], heic, b""] {
+            let from = dir.path().join("notes.png");
+            fs::write(&from, bytes).unwrap();
+            assert_eq!(import(&from), Err(BackgroundError::OtherKind));
+        }
+        assert_eq!(import(dir.path()), Err(BackgroundError::OtherKind));
+        let gone = import(&dir.path().join("gone.png"));
+        assert_eq!(gone, Err(BackgroundError::Gone));
     }
 
     #[test]

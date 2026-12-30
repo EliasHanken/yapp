@@ -438,7 +438,10 @@ async fn no_camera_background_is_kept_after_signing_out(pool: PgPool) {
     let alice = alice_at(config()).await;
     alice.import_camera_background(&picture).await.unwrap();
     assert!(its_file(&config(), &alice, BACKGROUND).exists());
-    for _ in 1..MOST_PICTURES {
+    for red in 1..MOST_PICTURES as u8 {
+        // Each another, or it's the one there already.
+        let another = image::RgbImage::from_pixel(4, 4, image::Rgb([red, 0, 0]));
+        another.save(&picture).unwrap();
         alice.add_camera_picture(&picture).await.unwrap();
     }
     assert_eq!(alice.camera_pictures().await.len(), MOST_PICTURES);

@@ -323,7 +323,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),
         ("blur", Video, "Effect"),
-        ("mirror", Video, "Mirror my view"),
+        ("mirror", Video, "Camera"),
         ("screenshot", Sharing, QUICK_CAPTURE),
         ("hide yapp", Sharing, HIDE_YAPP),
         ("confidential", Sharing, HIDE_YAPP),

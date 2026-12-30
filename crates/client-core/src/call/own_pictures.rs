@@ -106,7 +106,7 @@ fn kept(cache_path: &Path) -> std::io::Result<Vec<OwnPicture>> {
 
 /// Whether the picture `id` can be kept: not if it would be one too many.
 fn room_for(cache_path: &Path, id: PictureId) -> Result<(), BackgroundError> {
-    let kept = kept(cache_path).map_err(|e| BackgroundError::NotKept(e.to_string()))?;
+    let kept = kept(cache_path).map_err(|e| BackgroundError::not_kept(&e))?;
     match kept.iter().filter(|picture| picture.id != id).count() < MOST_PICTURES {
         true => Ok(()),
         false => Err(BackgroundError::TooMany),
@@ -138,8 +138,19 @@ fn clear_left_behind(cache_path: &Path) {
 fn keep(cache_path: &Path, id: PictureId, bytes: &[u8]) -> Result<(), BackgroundError> {
     room_for(cache_path, id)?;
     clear_left_behind(cache_path);
-    backgrounds::keep(&path(cache_path, id), bytes)
-        .map_err(|e| BackgroundError::NotKept(e.to_string()))
+    backgrounds::keep(&path(cache_path, id), bytes).map_err(|e| BackgroundError::not_kept(&e))
+}
+
+/// Keeps `bytes` as one more picture, or finds the one that's the same already.
+fn keep_one_more(cache_path: &Path, bytes: &[u8]) -> Result<PictureId, BackgroundError> {
+    let kept = kept(cache_path).map_err(|e| BackgroundError::not_kept(&e))?;
+    let same = |id| std::fs::read(path(cache_path, id)).is_ok_and(|file| file == bytes);
+    if let Some(same) = kept.iter().find(|picture| same(picture.id)) {
+        return Ok(same.id);
+    }
+    let id = PictureId::new();
+    keep(cache_path, id, bytes)?;
+    Ok(id)
 }
 
 impl ClientHandle {
@@ -161,22 +172,30 @@ impl ClientHandle {
     /// [`CameraEffect::YourPicture`]: decoded here, cropped to fill 1280×720, kept as our
     /// own copy in the app's data folder (the original isn't kept or watched; its name,
     /// path and metadata go nowhere). At most 20 MB and 8192 pixels a side, and at most
-    /// [`MOST_PICTURES`] of them. A moving one stands still, at its first picture.
+    /// [`MOST_PICTURES`] of them. A moving one stands still, at its first picture. One you
+    /// have already is that one.
     pub async fn add_camera_picture(&self, path: &Path) -> Result<PictureId, BackgroundError> {
-        let id = PictureId::new();
-        self.keep_camera_picture(id, path).await?;
-        Ok(id)
+        self.keep_camera_picture(PictureId::new(), path, keep_one_more)
+            .await
     }
 
     /// [`Self::add_camera_picture`] in place of the first, and choose it: for the picker
     /// that knows of only one. On an error your choice stays as it was.
     pub async fn import_camera_background(&self, path: &Path) -> Result<(), BackgroundError> {
-        self.keep_camera_picture(PictureId::FIRST, path).await?;
+        let first = |cache: &Path, bytes: &[u8]| keep(cache, PictureId::FIRST, bytes);
+        self.keep_camera_picture(PictureId::FIRST, path, first)
+            .await?;
         self.set_camera_effect(CameraEffect::YourPicture(PictureId::FIRST));
         Ok(())
     }
 
-    async fn keep_camera_picture(&self, id: PictureId, path: &Path) -> Result<(), BackgroundError> {
+    /// Prepare the picture at `path` and `keep` it, if there's room for `id`.
+    async fn keep_camera_picture<T: Send + 'static>(
+        &self,
+        id: PictureId,
+        path: &Path,
+        keep: impl FnOnce(&Path, &[u8]) -> Result<T, BackgroundError> + Send + 'static,
+    ) -> Result<T, BackgroundError> {
         let from = path.to_owned();
         let cache = self.shared.cache_path.clone();
         let into = cache.clone();
@@ -187,11 +206,11 @@ impl ClientHandle {
         };
         let picture = tokio::task::spawn_blocking(import)
             .await
-            .map_err(|e| BackgroundError::Unreadable(format!("importing stopped: {e}")))??;
+            .map_err(|e| BackgroundError::not_kept(&e))??;
         // Counted and kept in one go: only one of these runs at a time.
-        let keep = move || Ok(keep(&cache, id, &picture));
+        let keep = move || Ok(keep(&cache, &picture));
         (self.shared.kept_files.unless_ended(keep).await)
-            .map_err(|e| BackgroundError::NotKept(e.to_string()))?
+            .map_err(|e| BackgroundError::not_kept(&e))?
     }
 
     /// Delete the picture `id`. If it's the one behind you, strong blur is chosen instead,
@@ -202,7 +221,11 @@ impl ClientHandle {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         };
-        self.shared.kept_files.unless_ended(remove).await?;
+        let removed = self.shared.kept_files.unless_ended(remove).await;
+        if let Err(error) = &removed {
+            tracing::warn!(%error, "couldn't remove a background");
+        }
+        removed?;
         if self.camera_effect() == CameraEffect::YourPicture(id) {
             self.set_camera_effect(CameraEffect::Blur(BlurStrength::STRONG));
         }
@@ -262,6 +285,17 @@ mod tests {
         keep(&cache, PictureId::FIRST, b"another").unwrap();
         let first = std::fs::read(path(&cache, PictureId::FIRST)).unwrap();
         assert_eq!(first, b"another");
+    }
+
+    #[test]
+    fn a_picture_you_have_already_takes_no_second_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("u1.sqlite3");
+        let beach = keep_one_more(&cache, b"beach").unwrap();
+        let hills = keep_one_more(&cache, b"hills").unwrap();
+        assert_ne!(beach, hills);
+        assert_eq!(keep_one_more(&cache, b"beach"), Ok(beach));
+        assert_eq!(ids(&cache), [beach, hills]);
     }
 
     #[test]

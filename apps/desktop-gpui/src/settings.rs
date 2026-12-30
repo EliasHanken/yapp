@@ -226,6 +226,8 @@ pub enum SettingsEvent {
     Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Open the camera's window (Settings › Video).
+    YourCamera,
     /// Play a game from a file (development builds, `play.rs`).
     TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
@@ -436,7 +438,10 @@ impl SettingsPanel {
         // It may have been turned off in Windows since.
         crate::startup::look(cx);
         let voice = voice::VoicePage::new(theme, cx);
-        let video = cx.new(|cx| video::VideoPage::new(rt.clone(), client.clone(), theme, cx));
+        let video = cx.new(|_| video::VideoPage::new(client.clone(), theme));
+        subs.push(cx.subscribe(&video, |_, _, _: &video::OpenCamera, cx| {
+            cx.emit(SettingsEvent::YourCamera)
+        }));
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
             &recovery.password,
@@ -1083,15 +1088,10 @@ impl SettingsPanel {
             )
     }
 
-    /// Let go of the camera the Video page's preview holds, if any.
-    pub(crate) fn close_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.left(cx));
-    }
-
-    /// Start preview, on the Video page.
+    /// The button on the Video page.
     #[cfg(test)]
-    pub(crate) fn start_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.start_preview(cx));
+    pub(crate) fn open_your_camera(&mut self, cx: &mut Context<Self>) {
+        self.video.update(cx, |_, cx| cx.emit(video::OpenCamera));
     }
 
     fn show_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1103,7 +1103,6 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
-        self.close_camera_preview(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1115,9 +1114,6 @@ impl SettingsPanel {
         self.frame.turn_to(tab);
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
-        }
-        if tab == SettingsTab::Video {
-            self.video.update(cx, |p, cx| p.opened(cx));
         }
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
