@@ -15,13 +15,17 @@ set -euo pipefail
 . "$(dirname "$0")/predeploy.sh"
 logs=${YAPP_LOGS:-/var/log}
 old=(-mtime +13)        # 14 whole days or more
+rsyslogs=(-name 'syslog*' -o -name 'auth.log*' -o -name 'kern.log*' -o -name 'user.log*'
+    -o -name 'mail.log*' -o -name 'cron.log*')
+
+# One at a time: the timer and somebody by hand would stumble over each other's files.
+exec 9< "$0"
+flock -n 9 || { echo "it's already running"; exit 0; }
 
 # What can't be deleted in one place doesn't keep the rest.
 rc=0
 if [ "${YAPP_CLEAN_LOGS:-}" = yes ]; then
-    find "$logs" -maxdepth 1 -type f "${old[@]}" \( -name 'syslog*' -o -name 'auth.log*' \
-        -o -name 'kern.log*' -o -name 'user.log*' -o -name 'mail.log*' -o -name 'cron.log*' \) \
-        -print -delete || rc=1
+    find "$logs" -maxdepth 1 -type f "${old[@]}" \( "${rsyslogs[@]}" \) -print -delete || rc=1
 fi
 if [ "${YAPP_CLEAN_LOGS:-}" = yes ] && [ -d "$logs/postgresql" ]; then
     find "$logs/postgresql" -maxdepth 1 -type f "${old[@]}" -print -delete || rc=1

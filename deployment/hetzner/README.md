@@ -439,6 +439,11 @@ A list that does both is designed, not built:
 ## 10. Routine
 
 - **Updates:** security updates install by themselves. Reboots are by hand, announced in
+- **To a release from before the daily cleaning** (one without `box/clean-old.sh`): its timer
+  then fails every day, and the copies made before an update stay. Until you're on a newer
+  release again, run it once a week from the one you left, which is still there:
+  `sudo /opt/yapp/releases/<newer>/deployment/hetzner/box/clean-old.sh`. It leaves the machine's
+  old log files alone; journald's own 14 days go on without it.
   the team channel: `ssh ops@yapp-1 'test -f /var/run/reboot-required && cat
   /var/run/reboot-required.pkgs'`, then `sudo reboot`.
 - **The server's unit:** `box/deploy.sh` and `box/rollback.sh` install

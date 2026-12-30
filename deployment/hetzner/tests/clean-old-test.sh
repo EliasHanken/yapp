@@ -4,6 +4,7 @@
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib.sh
 . tests/lib.sh
+fake flock
 real=$(cd -P "$scratch" && pwd -P)     # macOS's /var and /tmp are links themselves
 YAPP_PREDEPLOY_OWNERS="0 $(id -u)"
 export YAPP_PREDEPLOY_OWNERS YAPP_PREDEPLOY="$real/predeploy" YAPP_LOGS="$real/log" YAPP_CLEAN_LOGS=yes
@@ -29,6 +30,9 @@ for days in 13.9 14.1; do
 done
 left() { (cd "$real" && find log predeploy -type f | sort | tr '\n' ' '); }
 logs() { left | tr ' ' '\n' | grep -c '^log/'; }
+before=$(left)
+FAKE_EXIT_flock=1 box/clean-old.sh > "$scratch/said" || expect "a second one at once isn't an error" 0 $?
+expect "and leaves it to the first" "$before" "$(left)"
 YAPP_CLEAN_LOGS='' box/clean-old.sh > "$scratch/said"
 expect "the machine's logs stay unless asked for" 10 "$(logs)"
 expect_has "it says what it deleted" "server-v14.1" "$(cat "$scratch/said")"

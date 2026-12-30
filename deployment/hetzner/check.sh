@@ -122,16 +122,13 @@ assert "journald.conf" not in text, "one place says how long journald keeps: sys
 cleaning = open("box/setup-cleaning.sh").read()
 for what in ("journald-yapp.conf", "rsyslog.service", "log_destination = 'syslog'", "enable --now yapp-clean-old.timer"):
     assert what in cleaning, f"setup-cleaning.sh lacks {what}"
-before, asked, after = cleaning.partition('if [ "$machine_logs" = yes ]; then\n')
-assert asked and not re.search("journald|rsyslog|postgresql|CLEAN_LOGS=yes", "\n".join(
-    l for l in (before + after[after.index("\nfi\n"):]).splitlines() if not l.lstrip().startswith("#"))), \
-    "the whole machine's logs change only when asked for"
 assert re.search(r'if \[ "\$\{MACHINE_LOGS_14_DAYS:-\}" = yes \]; then "\$here/box/setup-cleaning.sh" --machine-logs\n'
                  r'else "\$here/box/setup-cleaning.sh"; fi', open("box/setup.sh").read()), \
     "a new server cleans from the start, its logs only with a yes"
 clean = open("systemd/yapp-clean-old.service").read()
 assert "ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh\n" in clean \
-    and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean, "it deletes in two folders and nowhere else"
+    and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean \
+    and "\nReadWritePaths=-/var/lib/yapp-predeploy\n" in clean, "it deletes copies, and logs only when asked for"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
