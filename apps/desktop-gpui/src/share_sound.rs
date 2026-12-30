@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui::{Context, Div, Role, Stateful, StatefulInteractiveElement as _};
 use yapp_client_core::call::{OwnShareSound, ScreenShare, ShareSoundState, ShareTarget, SoundOf};
+use yapp_protocol::share::ShareSlot;
 
 use crate::icons::Icon;
 use crate::shell::Shell;
@@ -111,9 +112,10 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
 }
 
 /// In place of the switch: YAPP's own window, one macOS doesn't name (before 15.2), or on
-/// Windows one of a program that would bring the call along. Whole screens always have a
-/// sound.
+/// Windows one of a program that would bring the call along.
 const WITHOUT: &str = "This window's sound can't be shared";
+/// Whole screens always have a sound; should one not, it isn't called a window.
+const SCREEN_WITHOUT: &str = "This screen's sound can't be shared";
 
 /// One person has one sound, so the second of two shares goes without.
 pub(crate) const SECOND_IS_SILENT: &str = "The second one goes without its sound.";
@@ -156,8 +158,13 @@ pub(crate) fn without_sound(
     share: &ScreenShare,
     sound: Option<&OwnShareSound>,
 ) -> Option<&'static str> {
-    let on = matches!(share, ScreenShare::On(_));
-    (possible && on && sound.is_none()).then_some(WITHOUT)
+    let ScreenShare::On(target) = share else {
+        return None;
+    };
+    (possible && sound.is_none()).then_some(match target {
+        ShareTarget::Screen(_) => SCREEN_WITHOUT,
+        ShareTarget::Window(_) | ShareTarget::SystemPicker => WITHOUT,
+    })
 }
 
 /// Said once it's on.
@@ -190,7 +197,12 @@ impl Shell {
     /// The switch was pressed: `on` from now on, or off. The first time a share gets its sound
     /// you're told all that goes along; after that it's behind the sign's info button.
     pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.client.send_share_sound(on);
+        let shown = self.your_share.switches;
+        if on && self.client.share_switches(ShareSlot::First) != shown {
+            // It shows something else by now, whose sound you haven't seen named.
+            return cx.notify();
+        }
+        self.client.send_share_sound(on, shown);
         let sound = (self.client.your_share_sound())
             .filter(|_| on)
             .map(|sound| sound.of);
@@ -283,6 +295,8 @@ mod tests {
             state: ShareSoundState::Off,
         };
         assert_eq!(without_sound(true, &on, None), Some(WITHOUT));
+        let screen = ScreenShare::On(ShareTarget::Screen(1));
+        assert_eq!(without_sound(true, &screen, None), Some(SCREEN_WITHOUT));
         assert_eq!(without_sound(true, &on, Some(&sound)), None, "the switch");
         assert_eq!(without_sound(false, &on, None), None, "no share has any");
         assert_eq!(without_sound(true, &ScreenShare::Off, None), None);
