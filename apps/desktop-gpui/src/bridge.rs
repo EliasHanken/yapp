@@ -248,6 +248,19 @@ mod tests {
         };
         let real = made(&[]);
         assert!(!real.contains("Test"), "{real}");
+        // Somebody at the machine tries its own screens: still nothing says or hears anything.
+        let own_screens = call_engine(|name| match name {
+            "YAPP_TEST_SCREEN" => Some("real".to_owned()),
+            "YAPP_SOUNDS" => Some("off".to_owned()),
+            _ => None,
+        });
+        let own_screens = format!("{:?}", own_screens.unwrap());
+        assert!(!own_screens.contains("TestScreens"), "{own_screens}");
+        assert_eq!(
+            own_screens.contains("headless"),
+            cfg!(debug_assertions),
+            "{own_screens}"
+        );
         let screen = made(&["YAPP_TEST_SCREEN"]);
         let both = made(&["YAPP_TEST_SCREEN", "YAPP_TEST_CAMERA"]);
         let no_sounds = made(&["YAPP_SOUNDS"]);

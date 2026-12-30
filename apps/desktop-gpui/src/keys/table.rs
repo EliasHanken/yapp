@@ -429,6 +429,13 @@ pub const SHARE: Key = Key::new(
     || Box::new(call_controls::ToggleShare),
 )
 .on_sheet(Sheet::Call, 4);
+/// O for "other": another window, for those who watch already.
+pub const SWITCH_SHARE: Key = Key::new(
+    &["mod-shift-o"],
+    "Show another screen or window in your share",
+    SHELL,
+    || Box::new(call_controls::SwitchShare),
+);
 pub const STOP_EVERYTHING: Key =
     Key::new(&["mod-."], "Stop everything you're sending", SHELL, || {
         Box::new(call_controls::StopEverything)
@@ -481,6 +488,7 @@ const IN_A_CALL: &[Key] = &[
     DEAFEN,
     CAMERA,
     SHARE,
+    SWITCH_SHARE,
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,

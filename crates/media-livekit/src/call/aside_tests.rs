@@ -548,7 +548,7 @@ impl Scene {
     }
 
     async fn share_sound(&mut self) {
-        self.you.call.share_sound(true);
+        self.you.call.share_sound(true, 0);
         let me = name(&self.you);
         for one in &self.listeners {
             let call = &one.placed.call;
@@ -1053,7 +1053,7 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
         .share(ShareSlot::First, WINDOW, true)
         .await
         .unwrap();
-    (scene.you.call.own_sound).offer(Some(Arc::new(NoSound)));
+    drop((scene.you.call.own_sound).offer(Some(Arc::new(NoSound))));
     scene.share_sound().await;
     tokio::time::sleep(ON_ITS_WAY).await;
     scene.choose(&["Bo"]).await;

@@ -90,6 +90,9 @@ fn source() -> Result<Source, String> {
     // Drawn ones and made-up programs, never this computer's.
     let drawn = std::env::var(crate::dev_screen::VAR).ok();
     let engine = match crate::dev_screen::mode(drawn.as_deref())? {
+        Some(crate::dev_screen::Mode::Real) => {
+            return Err(format!("{}=real isn't for looking", crate::dev_screen::VAR));
+        }
         Some(mode) => engine.with_screens(mode.screens()),
         None => engine,
     };

@@ -159,6 +159,7 @@ pub(crate) fn measure(
             identity: who.to_owned(),
             // The caller knows which voices should come ([`voice_packets`]).
             voice: None,
+            besides_voice: 0,
             reception: tally.reception(),
         })
         .collect();
@@ -201,6 +202,24 @@ pub(crate) fn voice_packets(
         }
     }
     packets
+}
+
+/// Of each person the bytes that came of what's in `tracks`, which name whose each is (by its
+/// id). Bytes and not packets: the media server sends empty ones on its own to find out how
+/// much gets through.
+pub(crate) fn bytes_of(
+    lists: &[&[RtcStats]],
+    tracks: &HashMap<String, String>,
+) -> HashMap<String, u64> {
+    let mut bytes = HashMap::new();
+    for stats in lists.iter().flat_map(|list| list.iter()) {
+        if let RtcStats::InboundRtp(received) = stats
+            && let Some(who) = tracks.get(&received.inbound.track_identifier)
+        {
+            *bytes.entry(who.clone()).or_insert(0) += received.inbound.bytes_received;
+        }
+    }
+    bytes
 }
 
 /// One audio stream heard, since the last sample.
@@ -453,6 +472,19 @@ mod tests {
         assert_eq!(packets, HashMap::from([("ada".to_owned(), 13)]));
     }
 
+    #[test]
+    fn what_comes_of_someone_besides_their_voice_is_counted_together() {
+        let list = [
+            heard(1, "camera", 5_000, 10, 0, 0.0),
+            heard(2, "share", 300, 3, 0, 0.0),
+            heard(3, "voice", 100, 7, 0, 0.0),
+        ];
+        let tracks = [("camera", "ada"), ("share", "ada")];
+        let tracks = tracks.map(|(track, who)| (track.to_owned(), who.to_owned()));
+        let bytes = bytes_of(&[&list[..1], &list[1..]], &tracks.into());
+        assert_eq!(bytes, HashMap::from([("ada".to_owned(), 5_300)]));
+    }
+
     fn sent(bytes: u64) -> RtcStats {
         RtcStats::OutboundRtp(OutboundRtpStats {
             rtc: rtc("OT1"),
@@ -600,6 +632,7 @@ mod tests {
             vec![MeasuredPerson {
                 identity: "bob".into(),
                 voice: None,
+                besides_voice: 0,
                 reception: stats.received,
             }]
         );
