@@ -244,6 +244,7 @@ impl Render for ConfirmDialog {
                     }))
                     .child(
                         button::danger_button("confirm-yes", self.ask.action, &t)
+                            .debug_selector(|| "confirm-yes".to_owned())
                             .track_focus(&self.action)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Yes))),
                     ),

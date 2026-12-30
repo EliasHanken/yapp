@@ -49,7 +49,7 @@ impl Shell {
 mod tests {
     use std::rc::Rc;
 
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, px, size};
 
     use super::*;
     use crate::a11y_tree;
@@ -95,6 +95,11 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(a11y_tree::tree(cx).has("Button", "Change my password"));
+        // Its words are many: the buttons are in sight in the smallest window too.
+        cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+        cx.run_until_parked();
+        let yes = cx.debug_bounds("confirm-yes").expect("the button");
+        assert!(yes.bottom() < px(400.0), "{yes:?}");
         cx.update(|window, cx| {
             shell.update(cx, |s, cx| {
                 s.answered(Answer::Yes, window, cx);
