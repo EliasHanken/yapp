@@ -37,7 +37,7 @@ end.
 | `init-backup-repo.sh` | Creates the Borg repository with the admin key, and exports its key | The founder's Mac, once |
 | `prune-backups.sh`, `prune-look.py` | `borg check`, a look for odd or missing archives, then 14 daily and 8 weekly stay, another look, then compact; admin key only | The founder's Mac, weekly |
 | `prune-reminder.ics` | A calendar entry for that, every week | The founder's calendar, once |
-| `box/setup-cleaning.sh`, `box/clean-old.sh`, `systemd/yapp-clean-old.*`, `systemd/journald-yapp.conf` | All logs into journald for 14 days; every day, the copies from before an update and old log files past 14 days go | On the server as root; `setup.sh` runs it |
+| `box/setup-cleaning.sh`, `box/clean-old.sh`, `systemd/yapp-clean-old.*`, `systemd/journald-yapp.conf` | Every day, the copies from before an update past 14 days go; with `--machine-logs`, all logs into journald for 14 days | On the server as root; `setup.sh` runs it |
 | `check.sh`, `tests/` | Offline checks, and tests with fake `borg` and `pg_dump` | `scripts/check.sh` and CI |
 | `.github/workflows/server-release.yml` | Builds the server on Ubuntu 24.04 and publishes `server-v<version>` | GitHub Actions, started by hand |
 
@@ -142,10 +142,14 @@ rsync -aR deployment/hetzner scripts ops@yapp-1:/tmp/yapp-setup/
 ssh ops@yapp-1
 sudo rm -rf /opt/yapp-setup && sudo mv /tmp/yapp-setup /opt/yapp-setup
 sudo chown -R root:root /opt/yapp-setup && sudo chmod -R u=rwX,go=rX /opt/yapp-setup
-printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\n' \
+printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nACME_EMAIL=%s\nMACHINE_LOGS_14_DAYS=yes\n' \
   chat.example.org media.example.org ops@example.org > site.conf
 sudo /opt/yapp-setup/deployment/hetzner/box/setup.sh site.conf
 ```
+
+`MACHINE_LOGS_14_DAYS=yes` is for a machine that is YAPP's alone, like this one: every program's
+logs are then kept 14 days, and rsyslog is off. Leave it out where other things run too; then
+giving the logs an end is yours (threat model T54).
 
 The scripts live in `/opt/yapp-setup` (root's, readable by all), not in a home
 directory, because the `yapp` and `yapp-backup` users run some of them.
@@ -417,7 +421,8 @@ A list that does both is designed, not built:
   `--restore` rollback above. A secret rotated after the deploy is lost with the kept
   copy, so that app's developer rotates it again.
   Pre-deploy backups live in `/var/lib/yapp-predeploy/<release they were made under>` (root's
-  only); the newest and the previous release's are kept, for 14 days, and a re-deploy of the
+  only); the newest and the previous release's are kept, for 14 days (`<release>.migration` beside
+  each, the number of its newest migration, stays longer), and a re-deploy of the
   current release keeps them as they are. After those 14 days, going back past a migration
   means restoring a nightly archive (section 8) made under the older release, and losing
   everything since. The rollback refuses while anyone but the server or the
@@ -494,9 +499,9 @@ A list that does both is designed, not built:
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `journalctl -t postgres`,
   `/var/log/caddy/`. Kept 14 days: journald closes its file every day and deletes it after
   14, and Caddy starts a new one every midnight and deletes the old ones 12 or 13 days later.
-  A server set up before `box/setup-cleaning.sh` gets this once, by hand, after its first
-  deploy of a release that has it: `sudo
-  /opt/yapp/current/deployment/hetzner/box/setup-cleaning.sh`, then the Caddyfile (above)
+  That is with `MACHINE_LOGS_14_DAYS=yes` in `site.conf`. A server set up before
+  `box/setup-cleaning.sh` gets it once, by hand, after its first deploy of a release that has
+  it: `sudo /opt/yapp/current/deployment/hetzner/box/setup-cleaning.sh --machine-logs`, then the Caddyfile (above)
   **with `--restart`**, when nobody minds a moment without a connection: at a mere reload Caddy keeps
   its old rule for a file it already writes. What was logged before is gone 14 days later. `systemctl
   list-timers yapp-clean-old.timer` and `journalctl -u yapp-clean-old` say when it last ran and what went. Caddy's logs show which route was asked for, with "…" for every id,

@@ -122,7 +122,13 @@ assert "journald.conf" not in text, "one place says how long journald keeps: sys
 cleaning = open("box/setup-cleaning.sh").read()
 for what in ("journald-yapp.conf", "rsyslog.service", "log_destination = 'syslog'", "enable --now yapp-clean-old.timer"):
     assert what in cleaning, f"setup-cleaning.sh lacks {what}"
-assert '/box/setup-cleaning.sh"' in open("box/setup.sh").read(), "a new server cleans from the start"
+before, asked, after = cleaning.partition('if [ "$machine_logs" = yes ]; then\n')
+assert asked and not re.search("journald|rsyslog|postgresql|CLEAN_LOGS=yes", "\n".join(
+    l for l in (before + after[after.index("\nfi\n"):]).splitlines() if not l.lstrip().startswith("#"))), \
+    "the whole machine's logs change only when asked for"
+assert re.search(r'if \[ "\$\{MACHINE_LOGS_14_DAYS:-\}" = yes \]; then "\$here/box/setup-cleaning.sh" --machine-logs\n'
+                 r'else "\$here/box/setup-cleaning.sh"; fi', open("box/setup.sh").read()), \
+    "a new server cleans from the start, its logs only with a yes"
 clean = open("systemd/yapp-clean-old.service").read()
 assert "ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh\n" in clean \
     and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean, "it deletes in two folders and nowhere else"
@@ -177,6 +183,8 @@ assert deploy.index('rm -rf -- "${predeploy:?}/$under"') > made and deploy.index
 for line in deploy[:made].splitlines():
     if "rm -rf" in line and not line.lstrip().startswith("trap "):
         assert "-name '.new.*'" in line, f"before the backup, only unfinished .new.* copies are deleted: {line.strip()}"
+assert '"$predeploy/$under.migration"' in deploy and '! -name "$keep_previous.migration"' in deploy, \
+    "which migration a copy ended with is kept beside it"
 assert '[ "$current" = "$dest" ]' in deploy and '! -name "$keep_previous"' in deploy, \
     "a re-deploy keeps the backup; the previous release's copy is kept"
 assert 'backup="$predeploy/$(basename "$previous")"' in rollback, "rollback takes the copy made under the release it goes back to"
