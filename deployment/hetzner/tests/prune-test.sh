@@ -164,6 +164,24 @@ echo yes | remove "$good_id" >/dev/null || true
 echo yes | remove "" >/dev/null || true
 expect "nothing goes without a yes, nor a good one, nor without an id" "list list list" "$(ran)"
 before=$(count)
+# A name that goes on after a NUL byte would reach Borg as the name before it.
+good=$(python3 -c 'import json, os; print(json.load(open(os.environ["REPO"]))["archives"][0]["name"])')
+change "add(2, '$good' + chr(0) + 'x'); add(4, 'l' * 70 + ' the end')"
+nul_id=$(id_of -2) long_id=$(id_of -1)
+said=$(echo yes | remove "$nul_id" || true)
+expect_has "a name with a NUL byte is refused, with what to do" "borg delete --glob-archives" "$said"
+expect "and nothing goes" $((before + 2)) "$(count)"
+real_python=$(command -v python3)
+cat > "$scratch/bin/python3" <<PYTHON
+#!/usr/bin/env bash
+case "\$*" in *"prune-look.py pick"*) printf '%s\0x\0' "$good" ;; *) exec "$real_python" "\$@" ;; esac
+PYTHON
+chmod +x "$scratch/bin/python3"
+said=$(echo yes | remove "$nul_id" || true)
+rm "$scratch/bin/python3"
+expect "nor if only the shell notices" $((before + 2)) "$(count)"
+expect_has "a long name is shown to its end" "the end'" "$(echo no | remove "$long_id" || true)"
+change "del r['archives'][-2:]"
 said=$(echo yes | remove "$odd_id")
 expect_has "it shows which" "'--force x\x1b[2K'" "$said"
 expect "one goes" $((before - 1)) "$(count)"

@@ -129,6 +129,8 @@ clean = open("systemd/yapp-clean-old.service").read()
 assert "ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh\n" in clean \
     and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean \
     and "\nReadWritePaths=-/var/lib/yapp-predeploy\n" in clean, "it deletes copies, and logs only when asked for"
+assert "\nRuntimeDirectory=yapp-clean-old\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes\n" in clean, \
+    "only root can hold the cleaning's lock"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does

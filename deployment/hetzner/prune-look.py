@@ -172,8 +172,14 @@ def pick(start):
     those = [a for a in found if a["id"].startswith(start) and odd_by_itself(a, now)]
     if not re.fullmatch("[0-9a-f]{8,64}", start) or len(those) != 1 or not those[0]["name"]:
         sys.exit("that isn't the start of one odd archive's id")
-    print(shown(those[0]), file=sys.stderr)
-    sys.stdout.write(those[0]["name"] + "\0")
+    name = those[0]["name"]
+    if "\0" in name:
+        # Borg would get only what's before it, which can be a good archive's name.
+        sys.exit(f"its name has a NUL byte, which no command can be given: {ascii(name)}\n"
+                 "Use `borg delete --glob-archives` with `?` in its place, first with "
+                 "`--dry-run --list` to see that it's this one alone.")
+    print(f"{shown(those[0])}\nIts whole name: {ascii(name)}", file=sys.stderr)
+    sys.stdout.write(name + "\0")
     return 0
 
 

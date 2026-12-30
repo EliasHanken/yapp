@@ -4,7 +4,14 @@
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib.sh
 . tests/lib.sh
-fake flock
+# Says what it was asked to lock: the folder behind descriptor 9.
+cat > "$scratch/bin/flock" <<'FLOCK'
+#!/usr/bin/env bash
+python3 -c 'import os; s = os.fstat(9); print(oct(s.st_mode), s.st_ino)' > "$LOCKED"
+exit "${FAKE_EXIT_flock:-0}"
+FLOCK
+chmod +x "$scratch/bin/flock"
+export LOCKED="$scratch/locked" YAPP_CLEAN_LOCK="$scratch/lock"
 real=$(cd -P "$scratch" && pwd -P)     # macOS's /var and /tmp are links themselves
 YAPP_PREDEPLOY_OWNERS="0 $(id -u)"
 export YAPP_PREDEPLOY_OWNERS YAPP_PREDEPLOY="$real/predeploy" YAPP_LOGS="$real/log" YAPP_CLEAN_LOGS=yes
@@ -31,8 +38,12 @@ done
 left() { (cd "$real" && find log predeploy -type f | sort | tr '\n' ' '); }
 logs() { left | tr ' ' '\n' | grep -c '^log/'; }
 before=$(left)
-FAKE_EXIT_flock=1 box/clean-old.sh > "$scratch/said" || expect "a second one at once isn't an error" 0 $?
-expect "and leaves it to the first" "$before" "$(left)"
+if FAKE_EXIT_flock=1 box/clean-old.sh > "$scratch/said" 2>&1; then expect "a run that can't have its turn fails" failed passed; fi
+expect "and deletes nothing" "$before" "$(left)"
+expect_has "and says so" "nothing was deleted" "$(cat "$scratch/said")"
+expect "the lock is a folder nobody else can open" \
+    "$(python3 -c 'import os, sys
+print("0o40700", os.stat(sys.argv[1]).st_ino if os.path.exists(sys.argv[1]) else "missing")' "$YAPP_CLEAN_LOCK")" "$(cat "$LOCKED")"
 YAPP_CLEAN_LOGS='' box/clean-old.sh > "$scratch/said"
 expect "the machine's logs stay unless asked for" 10 "$(logs)"
 expect_has "it says what it deleted" "server-v14.1" "$(cat "$scratch/said")"

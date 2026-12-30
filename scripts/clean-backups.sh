@@ -16,13 +16,20 @@ days=${2:-70}
 [ -d "$dir" ] || { echo "no folder at $dir" >&2; exit 1; }
 [[ $days =~ ^[1-9][0-9]*$ ]] && [ "$days" -ge 7 ] || { echo "DAYS is a number, 7 or more" >&2; exit 1; }
 
-fresh=$(find "$dir" -mindepth 2 -maxdepth 2 -type f -name SHA256SUMS -size +0 -mtime -3)
+cd -- "$dir"
+fresh=$(find . -mindepth 2 -maxdepth 2 -type f -name SHA256SUMS -size +0 -mtime -3)
 [ -n "$fresh" ] || {
     echo "no finished backup from the last 3 days in $dir: nothing deleted. Is the backup still running?" >&2
     exit 1; }
 # `-mtime +N`: more than N whole days.
-find "$dir" -mindepth 2 -maxdepth 2 -type f -name db.dump -mtime +$((days - 1)) | while IFS= read -r dump; do
-    old=$(dirname "$dump")
-    echo "deleting $old"
+find . -mindepth 2 -maxdepth 2 -type f -name db.dump -mtime +$((days - 1)) -print0 | while IFS= read -r -d '' dump; do
+    old=${dump%/db.dump}
+    name=${old#./}
+    # Only a real folder right in this one, whatever its name holds.
+    if [ "$old" != "./$name" ] || [[ $name == */* || $name == .. ]] || [ -L "$old" ] || [ ! -d "$old" ]; then
+        printf 'stopped: not a backup right in %q: %q\n' "$dir" "$old" >&2
+        exit 1
+    fi
+    printf 'deleting %q\n' "$name"
     rm -rf -- "$old"
 done

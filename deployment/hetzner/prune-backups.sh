@@ -73,6 +73,8 @@ if [ "${2:-}" = --remove ]; then
     borg list --json > "$tmp/now"
     look pick "$3" < "$tmp/now" > "$tmp/name"
     IFS= read -r -d '' name < "$tmp/name"
+    # The shell ends a name at a NUL byte: it has to be all of what was shown.
+    printf '%s\0' "$name" | cmp -s - "$tmp/name" || stop "that name can't be given to Borg. Nothing was deleted"
     read -r -p "Delete this one? Type yes: " answer
     [ "$answer" = yes ] || { echo "nothing deleted"; exit 1; }
     # Without a name this would mean the whole repository.
