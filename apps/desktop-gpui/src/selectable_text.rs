@@ -21,9 +21,10 @@ use gpui::{
 use yapp_client_core::format::Segment;
 
 use crate::mention_pills::{self, Named, Pill, PillColors};
-use crate::rich_text::{Edit, RichColors, edited, recolor, styled_runs};
+use crate::rich_text::{Edit, RichColors, code_ranges, edited, recolor, styled_runs};
 use crate::text_layout::{
-    Layout, MeasureKey, TextMetrics, colored_runs, lay_out, rows_of_words, selection_quads,
+    Layout, MeasureKey, TextMetrics, code_quads, colored_runs, lay_out, rows_of_letters,
+    rows_of_words, selection_quads,
 };
 use crate::text_model::word_range;
 use crate::theme::Theme;
@@ -431,20 +432,11 @@ impl Element for SelectableText {
             window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut pill_rows = Vec::new();
-        for (ix, (range, _, _)) in self.pills.iter().enumerate() {
-            let rows = selection_quads(
-                &layout,
-                range.clone(),
-                bounds.origin,
-                bounds.size.width,
-                gpui::transparent_black(),
-            );
-            pill_rows.extend(
-                rows.into_iter()
-                    .map(|row| (ix, mention_pills::pill_bounds(row.bounds))),
-            );
-        }
+        let named = self.pills.iter().map(|(range, ..)| (range.clone(), ()));
+        let pill_rows: Vec<_> = rows_of_letters(&layout, &named.collect::<Vec<_>>())
+            .into_iter()
+            .map(|(ix, row)| (ix, mention_pills::pill_bounds(row + bounds.origin)))
+            .collect();
         // Over the text's own target, so the pointer shows a hand on them.
         let people = match self.on_mention {
             Some(_) => (pill_rows.iter())
@@ -454,21 +446,14 @@ impl Element for SelectableText {
             None => Vec::new(),
         };
         let links: Vec<(usize, Hitbox)> = match self.on_link {
-            Some(_) => (self.links.iter().enumerate())
-                .flat_map(|(ix, link)| {
-                    let rows = selection_quads(
-                        &layout,
-                        link.range.clone(),
-                        bounds.origin,
-                        bounds.size.width,
-                        gpui::transparent_black(),
-                    );
-                    rows.into_iter().map(move |row| (ix, row.bounds))
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
-                .collect(),
+            Some(_) => {
+                let links = self.links.iter().map(|link| (link.range.clone(), ()));
+                rows_of_letters(&layout, &links.collect::<Vec<_>>())
+                    .into_iter()
+                    .map(|(ix, row)| (ix, row + bounds.origin))
+                    .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
+                    .collect()
+            }
             None => Vec::new(),
         };
         let rows: Vec<_> = links.iter().map(|(ix, h)| (*ix, h.bounds)).collect();
@@ -494,6 +479,13 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         let layout = &prepaint.layout;
+        // Under all the rest: what came or went, a mention, what's selected.
+        if let Some((segments, colors)) = &self.styles {
+            let code = code_ranges(segments);
+            for quad in code_quads(layout, code, bounds.origin, colors.code_fill) {
+                window.paint_quad(quad);
+            }
+        }
         if let Some((edits, t)) = &self.edits {
             let c = t.colors;
             for (ix, row) in rows_of_words(layout, edits) {
@@ -670,9 +662,98 @@ impl Element for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use gpui::{
+        Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, hsla, point, px, size,
+    };
 
-    use super::{links_in, pill_hit};
+    use super::{SelectableText, links_in, pill_hit};
+    use crate::mention_pills::{Named, PillColors, pills};
+    use crate::rich_text::RichColors;
+    use crate::theme::Theme;
+
+    struct Message(&'static str);
+
+    impl Render for Message {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let ink = hsla(0., 0., 0., 1.);
+            let shown = yapp_client_core::format::rendered(self.0);
+            let colors = RichColors::of(&t, ink);
+            let named = pills(&shown.text, "mira");
+            div().size_full().child(
+                SelectableText::read_only(shown.text, ink)
+                    .formatted(shown.segments, colors)
+                    .mentions(named, &t),
+            )
+        }
+    }
+
+    /// The boxes in `color` that are drawn.
+    fn boxes(cx: &mut VisualTestContext, color: Hsla) -> Vec<Bounds<ScaledPixels>> {
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let quads = quads.iter();
+        let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+        let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+        // One with round corners is drawn in several pieces.
+        boxes.dedup();
+        boxes
+    }
+
+    /// Code has a box on each row it's on, whatever is beside it, and no other words have one.
+    #[gpui::test]
+    fn code_has_a_box_on_each_of_its_rows(cx: &mut TestAppContext) {
+        let message = "Ask @mira: `cargo run --bin apples` or `this`, [there](https://a.example)";
+        let (view, cx) = cx.add_window_view(|_, _| Message(message));
+        let t = Theme::load(false);
+        let (code, pill) = (t.colors.code, PillColors::of(Named::You, &t).fill);
+        let wide = |boxes: &[Bounds<ScaledPixels>]| -> f32 {
+            boxes.iter().map(|b| b.size.width.as_f32()).sum()
+        };
+        cx.simulate_resize(size(px(900.), px(600.)));
+        let on_one_row = boxes(cx, code);
+        assert_eq!(on_one_row.len(), 2, "{on_one_row:?}");
+        assert!(on_one_row[0].right() < on_one_row[1].left());
+        let named = boxes(cx, pill);
+        assert_eq!(named.len(), 1);
+        assert!(named[0].right() < on_one_row[0].left(), "beside it");
+        let mut most = 0;
+        for width in (90..620).step_by(5) {
+            cx.simulate_resize(size(px(width as f32), px(600.)));
+            let rows = boxes(cx, code);
+            // None is wider for being on more rows, but for how far each reaches past its letters
+            // and a pixel each, for a box begins and ends at one.
+            let more = (rows.len() as f32 - 2.) * 2. * 2. * cx.update(|w, _| w.scale_factor());
+            let off = wide(&rows) - wide(&on_one_row) - more;
+            assert!(off.abs() <= rows.len() as f32, "{width}: {off} {rows:?}");
+            most = most.max(rows.len());
+        }
+        assert!(most > 3, "on several rows: {most}");
+        view.update(cx, |message, cx| {
+            message.0 = "Ask @mira: cargo run\n```\napples\n```";
+            cx.notify();
+        });
+        assert_eq!(boxes(cx, code), [], "a block has its own box");
+    }
+
+    /// At any width a mention has one box, over its letters: none is left at the end of the row
+    /// above.
+    #[gpui::test]
+    fn a_mention_that_wraps_leaves_no_box_on_the_row_above(cx: &mut TestAppContext) {
+        let message = "Thermos is washed, list is done. @mira how many apples are there";
+        let (_, cx) = cx.add_window_view(|_, _| Message(message));
+        let color = PillColors::of(Named::You, &Theme::load(false)).fill;
+        let mut tops = std::collections::HashSet::new();
+        for width in (70..520).step_by(3) {
+            cx.simulate_resize(size(px(width as f32), px(600.)));
+            let boxes = boxes(cx, color);
+            assert_eq!(boxes.len(), 1, "{width}: {boxes:?}");
+            assert!(boxes[0].size.width.as_f32() > 10., "{width}: {boxes:?}");
+            tops.insert(boxes[0].top().as_f32() as i32);
+        }
+        assert!(tops.len() > 2, "on several rows: {tops:?}");
+    }
 
     #[test]
     fn a_link_in_several_styles_is_one_link() {

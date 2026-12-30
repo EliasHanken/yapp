@@ -332,7 +332,8 @@ async fn publish(
     )
     .at_most(encoding.max_fps as u32)
     .with_preview(preview)
-    .with_own_windows(started.shows_this_app, shows_us);
+    .with_own_windows(started.shows_this_app, shows_us)
+    .while_wanted(wanted.clone());
     // Starting capture waits for ScreenCaptureKit's answer: not on an async worker.
     let capture = tokio::task::spawn_blocking(move || start_if_wanted(opened, out, &*wanted))
         .await

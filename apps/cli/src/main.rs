@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// List everything that needs you, in every workspace (Activity): mentions, replies,
+    /// List everything that needs you, in every workspace (For you): mentions, replies,
     /// conversations, threads, requests, due reminders and reports. `*` marks what counts.
     Inbox {
         /// Machine-readable output.

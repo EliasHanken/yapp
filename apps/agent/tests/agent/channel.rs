@@ -7,6 +7,7 @@ use crate::made_up_console::{Console, words};
 use crate::setup::Env;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use yapp_agent::folder::gits_below;
 use yapp_agent::own::Own;
 use yapp_domain::ClientMessageId;
 
@@ -476,4 +477,53 @@ async fn a_console_in_another_mode_says_so_in_the_channel(pool: PgPool) {
         .await;
     let told = team.last(&pool, order).await.1;
     assert!(told.contains("in another mode"), "{told}");
+}
+
+/// The last step of a turn made it, so no other comes that would be refused.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    // As on Linux, where the sandbox can't keep a command from making one.
+    team.console = None;
+    let gits = gits_below(&team.env.home.shop(), None).unwrap();
+    fs::write(team.own.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
+    fs::remove_file(team.own.read_up_to()).unwrap();
+    team.again().await;
+    let git = team.env.home.shop().join("docs/.git");
+    let named = |said: &Value| {
+        let said = said["systemMessage"].as_str().unwrap_or_default();
+        assert!(said.contains("docs/.git is new"), "{said}");
+    };
+
+    // After a command.
+    let order = "@atlas make the docs";
+    team.first_order(order).await;
+    let there = git.clone();
+    let said = team.with(move |console| {
+        console.step("Bash", "default").unwrap();
+        assert_eq!(console.tells("PostToolUse", "Bash"), json!({}));
+        console.step("Bash", "default").unwrap();
+        fs::create_dir_all(there).unwrap();
+        console.tells("PostToolUse", "Bash")
+    });
+    named(&said.await);
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("A new git folder turned up"), "{told}");
+
+    // And at the end of a turn, if it came after that.
+    fs::remove_dir(&git).unwrap();
+    team.with(|console| console.tells("Stop", "")).await;
+    let order = "@atlas once more";
+    team.write(&team.env.session, order, None).await;
+    let said = team.with(move |console| {
+        console.push();
+        console.tells("UserPromptSubmit", "");
+        console.step("Read", "default").unwrap();
+        fs::create_dir_all(git).unwrap();
+        assert_eq!(console.tells("PostToolUse", "Read"), json!({}));
+        console.tells("Stop", "")
+    });
+    named(&said.await);
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("A new git folder turned up"), "{told}");
 }
