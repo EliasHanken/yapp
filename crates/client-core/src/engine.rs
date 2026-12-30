@@ -1343,7 +1343,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             rest_s,
         } => {
             crate::voice::learn_unknown(sh, [user_id]);
-            let rest = Duration::from_secs(rest_s);
+            let rest = crate::ring_again::rest(rest_s);
             crate::declines::rung_again(sh, channel_id, user_id, Instant::now(), rest);
         }
         ServerFrame::CallDirect { channel_id, direct } => {

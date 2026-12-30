@@ -79,3 +79,29 @@ impl ClientHandle {
         crate::declines::rung_again(&self.shared, channel, user, at, rest);
     }
 }
+
+/// The longest pause we take a server's word for: more than any it asks for.
+const LONGEST_REST: Duration = Duration::from_secs(60 * 60);
+
+/// How long someone is left in peace, as a server said it. One that says too much can't end
+/// the app: a moment that far away is none.
+pub(crate) fn rest(said: u64) -> Duration {
+    Duration::from_secs(said).min(LONGEST_REST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_without_end_is_an_hour() {
+        assert_eq!(rest(10), Duration::from_secs(10));
+        assert_eq!(rest(0), Duration::ZERO);
+        assert_eq!(rest(u64::MAX), LONGEST_REST);
+        assert!(
+            Instant::now()
+                .checked_add(RINGS_FOR + rest(u64::MAX))
+                .is_some()
+        );
+    }
+}
