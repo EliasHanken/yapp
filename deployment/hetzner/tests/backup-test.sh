@@ -46,6 +46,7 @@ days_ago() { date -u -d "$1 days ago" +%Y-%m-%dT0315 2>/dev/null || date -u -v-"
 sed -i.bak "s|^exit|[ \"\$1\" != list ] \|\| echo \"yapp-\$OLDEST\"\n&|" "$scratch/bin/borg"
 expect_lacks "11 weeks are fine" "prune-backups.sh" "$(OLDEST=$(days_ago 77) run 2>&1)"
 expect_has "a day more isn't" "prune-backups.sh" "$(OLDEST=$(days_ago 78) run 2>&1)"
+expect_has "a name that isn't ours isn't believed" "couldn't tell" "$(OLDEST=2099-x run 2>&1)"
 
 [ "$fail" = 0 ] && echo "backup-nightly: ok"
 exit "$fail"

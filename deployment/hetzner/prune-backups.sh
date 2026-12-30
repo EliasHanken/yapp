@@ -9,13 +9,17 @@
 #   BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg \
 #   deployment/hetzner/prune-backups.sh ~/.ssh/yapp-borg-admin
 #
-# Borg asks for the repository's passphrase (from the password manager). Pruning in
-# normal mode makes permanent anything a hacked server marked deleted in append-only
-# mode, and by which archives there are, a hacked server could steer which ones go. So
-# first: `borg check`, then the archives are looked through for nights that are missing,
-# double or yet to come (prune-look.py), you see what would go, and you confirm it. If a
-# server may have been compromised, don't prune: follow Borg's append-only recovery notes
-# instead (https://borgbackup.readthedocs.io/en/stable/usage/notes.html).
+# It asks for the repository's passphrase (from the password manager) once.
+#
+# **`borg compact` makes final whatever a hacked server marked deleted**, which until then
+# Borg can bring back. So everything is looked at before it: `borg check` finds data that
+# is missing, prune-look.py finds archives that are missing (also compared with what the last
+# clearing left, kept in $YAPP_PRUNE_LEFT on this computer), double, or from the future. You
+# see which go, and exactly those are deleted, not whatever Borg would choose by then. Then
+# both looks once more, and only then compact. If anything changed meanwhile, it stops.
+#
+# If a server may have been compromised, don't prune: follow Borg's append-only recovery
+# notes instead (https://borgbackup.readthedocs.io/en/stable/usage/notes.html).
 set -euo pipefail
 
 admin_key=${1:?usage: prune-backups.sh ADMIN_PRIVATE_KEY}
@@ -26,25 +30,56 @@ mode=$(stat -c %a "$admin_key" 2>/dev/null || stat -f %Lp "$admin_key")   # GNU,
 [ "$mode" = 600 ] || { echo "$admin_key must be 0600 (is $mode)" >&2; exit 1; }
 export BORG_RSH="ssh -i $admin_key -o IdentitiesOnly=yes"
 export BORG_REMOTE_PATH=${BORG_REMOTE_PATH:-borg-1.2}
-look() { python3 "$(dirname "$0")/prune-look.py"; }
-prune() { borg prune --list --keep-daily 14 --keep-weekly 8 --glob-archives 'yapp-*' "$@"; }
+if [ -t 0 ] && [ -z "${BORG_PASSPHRASE+set}${BORG_PASSCOMMAND+set}" ]; then
+    read -rsp "The repository's passphrase: " BORG_PASSPHRASE; echo
+    export BORG_PASSPHRASE
+fi
+left=${YAPP_PRUNE_LEFT:-$HOME/.config/yapp-deploy/backups-left.json}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+look() { python3 "$here/prune-look.py" "$@"; }
+here=$(cd "$(dirname "$0")" && pwd)
+plan="$tmp/plan"
+# An archive's name can hold what a terminal obeys, and Borg prints it as it is.
+quiet_borg() { borg "$@" 2>&1 | look plain; }
+stop() { echo "stopped: $*" >&2; exit 1; }
 
 echo "==> check (this reads every segment; it can take a while)"
-borg check
+quiet_borg check || stop "the check found something. Nothing was deleted"
 echo "==> the archives"
-yes=yes
-archives=$(borg list --json)
-look <<<"$archives" || yes="prune anyway"
-echo "==> what would go"
-prune --dry-run
+borg list --json > "$tmp/now"
+yes=yes rc=0
+look look "$left" "$plan" < "$tmp/now" || rc=$?
+case $rc in
+    0) ;;
+    3) yes="prune anyway" ;;
+    *) stop "couldn't read the list of archives" ;;
+esac
 # Never by itself when something looks odd.
 if [ "${YAPP_PRUNE_YES:-}" != yes ] || [ "$yes" != yes ]; then
-    read -r -p "Does this look right? Type $yes to prune: " answer
+    read -r -p "Does this look right? Type $yes to delete those that say GOES: " answer
     [ "$answer" = "$yes" ] || { echo "nothing pruned"; exit 1; }
 fi
-echo "==> prune: 14 daily, 8 weekly"
-prune
+
+borg list --json > "$tmp/now"
+look still "$plan" all < "$tmp/now" || stop "that isn't what you looked at any more. Nothing was deleted"
+# Remembered before it's done: what is left half-way isn't missed the next time.
+( umask 077; mkdir -p "$(dirname "$left")" )
+look keep "$plan" "$left"
+names=()
+look names "$plan" > "$tmp/names"
+while IFS= read -r name; do names+=("$name"); done < "$tmp/names"
+if [ "${#names[@]}" != 0 ]; then
+    echo "==> delete ${#names[@]}"
+    # Borg 1 deletes by name, and a name is one archive's alone. The first goes with `::`:
+    # without any name this would mean the whole repository.
+    quiet_borg delete "::${names[0]:?}" "${names[@]:1}"
+fi
+echo "==> look again, before anything is final"
+quiet_borg check --archives-only || stop "the check found something. Not compacted, so Borg can still bring everything back"
+borg list --json > "$tmp/now"
+look still "$plan" left < "$tmp/now" || stop "something else changed. Not compacted, so Borg can still bring everything back"
 # Without a threshold Borg leaves deleted data where little of it lies together.
 echo "==> compact (now it's really gone)"
-borg compact --threshold 0
+quiet_borg compact --threshold 0
 echo "done. Again in a week."

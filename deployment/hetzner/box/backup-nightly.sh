@@ -50,7 +50,10 @@ fi
 # The person who prunes may have forgotten. With a prune a week no archive gets older than
 # 11 weeks (prune-backups.sh), so an older one means what people deleted is still in there.
 limit=$(date -u -d '77 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-77d +%Y-%m-%d)   # GNU, then BSD
-oldest=$(borg list --short --first 1 --glob-archives 'yapp-*') || exit 0      # tonight's is made
-if [[ -n $oldest && ${oldest#yapp-} < $limit ]]; then
+nightly='^yapp-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}$'
+oldest=$(borg list --short --first 1) || oldest=     # tonight's archive is made either way
+if ! [[ $oldest =~ $nightly ]]; then
+    echo "warning: couldn't tell how old the oldest archive is" >&2
+elif [[ ${oldest#yapp-} < $limit ]]; then
     echo "warning: $oldest is older than 11 weeks: run prune-backups.sh on the founder's Mac" >&2
 fi

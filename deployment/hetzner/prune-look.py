@@ -1,51 +1,172 @@
 #!/usr/bin/env python3
-"""Looks through the archives (`borg list --json` on standard input) before
-prune-backups.sh prunes: one a night for the last two weeks and one a week before that, none
-twice and none from the future. Says what they are, and what is odd; exits with 1 then.
+"""prune-backups.sh's eyes: reads `borg list --json` on standard input, says what is odd, and
+decides which archives go. Nothing the list says is trusted, as the server that made the
+archives chose their names and times, and may be somebody else's by now.
 
-Borg goes by each archive's own time, which the server that made it chose. So one from the
-future, or a second one for a night, can push out a good one."""
-import datetime, json, sys
+  look LEFT PLAN   Shows the archives and what would go, and writes that down in PLAN. LEFT
+                   has what the last clearing left. Exits with 3 if something is odd.
+  still PLAN all   Before deleting: every archive looked at is there, the same one.
+  still PLAN left  Before compacting: every archive meant to stay is, and what was to go went.
+  keep PLAN LEFT   Remembers what this clearing leaves, for the next one.
+  names PLAN       The names of those that go, a line each.
+  plain            Passes on Borg's own words without anything a terminal would obey.
 
-DAILY = 14                                  # as many nights as prune-backups.sh keeps
+Any other exit than 0 and 3 means: stop."""
+import datetime, json, os, re, sys
+
+DAILY, WEEKLY = 14, 8                       # how many nights stay, and weeks before those
+NIGHTLY = re.compile(r"yapp-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}")     # box/backup-nightly.sh
+ODD = 3
 
 
-def odd(archives, now):
-    """What looks odd about `archives`, a list of (name, time), in words."""
-    said = []
-    for name, _ in archives:
-        if not name.startswith("yapp-"):
-            said.append(f"{name} isn't one of the nightly ones: it would stay for good")
-    times = sorted(t for name, t in archives if name.startswith("yapp-"))
-    if not times:
-        return said + ["there are no backups"]
-    for t in times:
-        if t > now + datetime.timedelta(hours=1):
-            said.append(f"one is from the future: {t:%Y-%m-%d %H:%M}")
-    nights = [t.date() for t in times if t <= now + datetime.timedelta(hours=1)]
+def archives(listed):
+    """The repository's id and its archives, oldest first."""
+    found = [{"id": a["id"], "name": a["name"], "time": datetime.datetime.fromisoformat(a["time"])}
+             for a in listed["archives"]]
+    for a in found:
+        if not re.fullmatch("[0-9a-f]{64}", a["id"]):
+            sys.exit("an archive's id isn't one")
+    return listed["repository"]["id"], sorted(found, key=lambda a: a["time"])
+
+
+def shown(a):
+    """An archive as a person may read it: `ascii` leaves nothing a terminal would obey."""
+    return f"{a['time']:%a %Y-%m-%d %H:%M}  {a['id'][:8]}  {ascii(a['name'][:60])}"
+
+
+def odd_by_itself(a, now):
+    if not NIGHTLY.fullmatch(a["name"]):
+        return f"not a nightly one, it stays for good: {shown(a)}"
+    if a["time"] > now + datetime.timedelta(hours=1):
+        return f"from the future: {shown(a)}"
+    return None
+
+
+def nightly(found, now):
+    return [a for a in found if not odd_by_itself(a, now)]
+
+
+def odd(repository, found, before, now):
+    """What looks odd, in words. `before` is what the last clearing left, or None."""
+    said = [line for a in found if (line := odd_by_itself(a, now))]
+    nights = [a["time"].date() for a in nightly(found, now)]
+    if not nights:
+        said.append("there are no backups")
+    if before is None:
+        said.append("nothing on this computer says what the last clearing left, so nobody can "
+                    f"tell whether older ones are gone. The oldest is from {nights[0] if nights else 'never'}: "
+                    "is that when the backups began?")
+    elif before["repository"] != repository:
+        said.append("this isn't the repository of the last clearing")
+    else:
+        there = {(a["id"], a["name"]) for a in found}
+        said += [f"gone since the last clearing: {shown(a)}" for a in before["left"]
+                 if (a["id"], a["name"]) not in there]
     for night in sorted({n for n in nights if nights.count(n) > 1}):
         said.append(f"more than one from {night}")
     # A week that has any archive keeps its last one, so two can be 13 days apart.
     recent = now.date() - datetime.timedelta(days=DAILY - 1)
-    for before, after in zip(nights, nights[1:] + [now.date()]):
-        gap = (after - before).days
-        if gap > (1 if after > recent else 13):
-            said.append(f"none between {before} and {after}")
+    for earlier, later in zip(nights, nights[1:] + [now.date()]):
+        if (later - earlier).days > (1 if later > recent else 13):
+            said.append(f"none between {earlier} and {later}")
     return said
 
 
-def main():
-    archives = [(a["name"], datetime.datetime.fromisoformat(a["time"]))
-                for a in json.load(sys.stdin)["archives"]]
-    for name, time in archives:
-        print(f"  {time:%a %Y-%m-%d %H:%M}  {name}")
-    said = odd(archives, datetime.datetime.now())
+def to_go(found, now):
+    """What `borg prune --keep-daily 14 --keep-weekly 8` would take: the last one of each of the
+    newest days stays, then the last one of each of the weeks before. Only nightly ones count,
+    and only they go."""
+    candidates = nightly(found, now)[::-1]
+    stay = set()
+    for period, most in (("%Y-%m-%d", DAILY), ("%G-%V", WEEKLY)):
+        last, kept = None, 0
+        for a in candidates:
+            if kept == most:
+                break
+            if (this := a["time"].strftime(period)) != last:
+                last = this
+                if a["id"] not in stay:
+                    stay.add(a["id"])
+                    kept += 1
+    return [a for a in candidates[::-1] if a["id"] not in stay]
+
+
+def read(path):
+    with open(path) as f:
+        kept = json.load(f)
+    for a in [*kept.get("all", []), *kept.get("go", []), *kept["left"]]:
+        a["time"] = datetime.datetime.fromisoformat(a["time"])
+    return kept
+
+
+def write(path, what):
+    """All of it or nothing, for its owner alone."""
+    fresh = f"{path}.new"
+    with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(what, f, default=lambda time: time.isoformat())
+    os.replace(fresh, path)
+
+
+def look(left_file, plan_file):
+    now = datetime.datetime.now()
+    repository, found = archives(json.load(sys.stdin))
+    said = odd(repository, found, read(left_file) if os.path.exists(left_file) else None, now)
+    go = to_go(found, now)
+    gone = {a["id"] for a in go}
+    for a in found:
+        print(f"  {'GOES ' if a['id'] in gone else 'stays'}  {shown(a)}")
+    print(f"{len(go)} of {len(found)} would go")
     for line in said:
         print(f"ODD: {line}")
     if said:
-        print("If you can't explain it, don't prune: the server may have been broken into.")
-    sys.exit(bool(said))
+        print("If you can't explain it, don't go on: the server may have been broken into, and "
+              "this would make final what somebody deleted there.")
+    write(plan_file, {"repository": repository, "all": found, "go": go,
+                      "left": [a for a in found if a["id"] not in gone]})
+    return ODD if said else 0
+
+
+def still(plan_file, which):
+    now = datetime.datetime.now()
+    plan = read(plan_file)
+    repository, found = archives(json.load(sys.stdin))
+    there = {(a["id"], a["name"]) for a in found}
+    known = {a["id"] for a in plan["all"]}
+    said = [f"gone or changed: {shown(a)}" for a in plan[which] if (a["id"], a["name"]) not in there]
+    if repository != plan["repository"]:
+        said.append("another repository")
+    if which == "left":
+        said += [f"it didn't go: {shown(a)}" for a in plan["go"] if (a["id"], a["name"]) in there]
+    # Tonight's may have come meanwhile.
+    said += [line for a in found if a["id"] not in known and (line := odd_by_itself(a, now))]
+    for line in said:
+        print(f"CHANGED MEANWHILE: {line}")
+    return 1 if said else 0
+
+
+def plain():
+    while words := os.read(0, 65536):
+        os.write(1, bytes(b for b in words if b in b"\t\n" or 32 <= b < 127))
+    return 0
+
+
+def main(what, *args):
+    if what == "look":
+        return look(*args)
+    if what == "still":
+        return still(*args)
+    if what == "keep":
+        plan = read(args[0])
+        write(args[1], {"repository": plan["repository"], "left": plan["left"]})
+        return 0
+    if what == "names":
+        for a in read(args[0])["go"]:
+            print(a["name"])
+        return 0
+    if what == "plain":
+        return plain()
+    sys.exit(__doc__)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(*sys.argv[1:] or [""]))

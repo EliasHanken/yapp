@@ -35,7 +35,7 @@ end.
 | `box/restore-backup.sh` | Restores a Borg archive into an empty server | On a new or throwaway server |
 | `storagebox-authorized-keys.sh` | The Storage Box's `authorized_keys`: servers forced to `borg serve --append-only`, the founder's admin key not | The founder's Mac |
 | `init-backup-repo.sh` | Creates the Borg repository with the admin key, and exports its key | The founder's Mac, once |
-| `prune-backups.sh`, `prune-look.py` | `borg check`, a look for odd archives, then prune to 14 daily and 8 weekly, then compact; admin key only | The founder's Mac, weekly |
+| `prune-backups.sh`, `prune-look.py` | `borg check`, a look for odd or missing archives, then 14 daily and 8 weekly stay, another look, then compact; admin key only | The founder's Mac, weekly |
 | `prune-reminder.ics` | A calendar entry for that, every week | The founder's calendar, once |
 | `box/setup-cleaning.sh`, `box/clean-old.sh`, `systemd/yapp-clean-old.*`, `systemd/journald-yapp.conf` | All logs into journald for 14 days; every day, the copies from before an update and old log files past 14 days go | On the server as root; `setup.sh` runs it |
 | `check.sh`, `tests/` | Offline checks, and tests with fake `borg` and `pg_dump` | `scripts/check.sh` and CI |
@@ -318,19 +318,26 @@ database. The team's data must go in **before** that, while the database is stil
      deployment/hetzner/prune-backups.sh ~/.ssh/yapp-borg-admin
    ```
 
-   It runs `borg check`, lists the archives, shows what would go, and asks you to confirm.
-   Then it keeps 14 daily and 8 weekly and compacts. **Done every week, what somebody
+   It asks for the passphrase once, runs `borg check`, lists the archives with those that go
+   (14 daily and 8 weekly stay), and asks you to confirm. Then it deletes exactly those, looks
+   again, and compacts. **Done every week, what somebody
    deletes is out of the last backup after 11 weeks at the latest** (10 weeks, and up to one
    until you run it). Each week you skip adds one; past 11 weeks, `journalctl -u
    yapp-backup` says so every night.
 
    No timer on the server can do this: its key may only add, so that whoever breaks in
-   can't take the backups away. Pruning makes permanent anything a hacked server marked
-   deleted, and a hacked server could add archives with made-up times to push out good ones.
-   So the script says `ODD:` when a night is missing or double, or an archive comes from the
-   future, and then takes only `prune anyway`. A night the server was down, or a backup you
-   started by hand, explains itself. If a server might have been compromised, **don't
-   prune**: follow Borg's append-only recovery notes (linked above) first.
+   can't take the backups away. **But compacting makes final what a hacked server marked
+   deleted**; until then [Borg can bring it
+   back](https://borgbackup.readthedocs.io/en/stable/usage/notes.html). So the script looks
+   before it, and says `ODD:` when an archive is gone since the last clearing, a night is
+   missing or double, or one comes from the future or has a strange name. It then takes only
+   `prune anyway`. A night the server was down, or a backup you started by hand, explains
+   itself. **If one is gone and you didn't delete it, stop:** the server may be compromised, so
+   follow Borg's append-only recovery notes. If it says `stopped:` at the second look, nothing is final yet either.
+
+   What the last clearing left is remembered in `~/.config/yapp-deploy/backups-left.json` (ids,
+   names and times). Without that file, the first time and on another computer, it can't know
+   whether old archives are gone: it says from when the oldest is, and you say whether that's right.
 
 ## 8. Restore rehearsal (before strangers arrive, then monthly)
 
