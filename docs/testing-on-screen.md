@@ -85,7 +85,8 @@ gh run download <run id> -n windows-look -D look                     # once it's
 
 In the browser it's **Actions → windows-look → Run workflow**, with the name of a file of steps
 in the branch. An older branch merges `main` first. The tour is
-[`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt).
+[`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt). Beside it, `walk.txt` goes through the
+everyday screens in the smallest window, where things get cut first.
 
 It takes seven or eight minutes, and three with other steps for the same code: the programs of the
 last three days are used again. One that fails says which line it was, and `stopped.png` is the
