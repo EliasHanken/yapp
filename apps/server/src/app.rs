@@ -219,6 +219,9 @@ pub struct Config {
     /// a few accounts can't spend it all.
     pub crash_reports_per_user_per_day: usize,
     pub crash_reports_per_day: usize,
+    /// Answers about calls an account may send (`call_answers`). Our app asks once a week, on
+    /// each device; more would let one account outvote the rest on a small server.
+    pub call_answers_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// How long someone in a conversation's call is left in peace before it may ring them
@@ -386,6 +389,7 @@ impl Default for Config {
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
+            call_answers_per_user: (2, Duration::from_secs(24 * 60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             ring_rests: Default::default(),
             trusted_proxies: Default::default(),
@@ -476,6 +480,7 @@ pub struct AppState {
     pub crash_report_daily: Arc<LoginLimiter>,
     pub crash_report_ceiling: Arc<LoginLimiter>,
     pub crash_reports_seen: Arc<crate::crash_reports::Seen>,
+    pub call_answer_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -702,6 +707,10 @@ impl AppState {
                 Duration::from_secs(24 * 60 * 60),
             )),
             crash_reports_seen: Arc::default(),
+            call_answer_limiter: Arc::new(LoginLimiter::new(
+                config.call_answers_per_user.0,
+                config.call_answers_per_user.1,
+            )),
             bot_limiter: Arc::default(),
             webhook_limiter: Arc::new(LoginLimiter::new(
                 config.webhook_posts.0,
@@ -930,6 +939,7 @@ impl AppState {
             RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::Games => &self.game_seat_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
+            RateLimitKind::CallAnswers => &self.call_answer_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -1272,6 +1282,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/crash-reports",
             post(crate::crash_reports::file_crash_report),
+        )
+        .route(
+            "/v1/call-answers",
+            post(crate::call_answers::take_call_answer),
         )
         .route(
             "/v1/reports/{id}/resolve",
@@ -1995,6 +2009,7 @@ async fn spawn_inner(
     crate::recovery::by_operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
+    crate::call_answers::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::games::players::spawn_sweeper(state.clone());

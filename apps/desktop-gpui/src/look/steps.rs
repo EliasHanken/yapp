@@ -45,6 +45,8 @@ pub(super) enum Step {
     Yours(String, Playing),
     /// `no-games`: as on a system that can't play them.
     NoGames,
+    /// `call-over`: you leave the made-up call, which took long enough to be asked about.
+    CallOver,
     /// `games-inside`: a game you play from now on stands in YAPP's window, as a stand-in.
     GamesInside,
     /// `wait 500`, in milliseconds.
@@ -181,6 +183,8 @@ fn step(line: &str) -> Result<Step, String> {
         "yours" => yours(rest)?,
         "no-games" if rest.is_empty() => Step::NoGames,
         "no-games" => return Err("no-games takes nothing".into()),
+        "call-over" if rest.is_empty() => Step::CallOver,
+        "call-over" => return Err("call-over takes nothing".into()),
         "games-inside" if rest.is_empty() => Step::GamesInside,
         "games-inside" => return Err("games-inside takes nothing".into()),
         "wait" => match rest.parse() {

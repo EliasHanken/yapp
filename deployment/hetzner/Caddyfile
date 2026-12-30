@@ -84,6 +84,8 @@
 	log_skip /v1/hooks/*
 	# A passkey page's address is a secret while it lasts: never log it (T97).
 	log_skip /passkeys/*
+	# Beside the address and the time, a line would say who answered "How was the call?" (T171).
+	log_skip /v1/call-answers
 	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
 	# here, so the server itself answers "too large" with its own message.
 	request_body {

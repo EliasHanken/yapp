@@ -1077,6 +1077,7 @@ impl ClientHandle {
             server_reminders: Default::default(),
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
+            server_call_answers: Default::default(),
             server_profile_extras: Default::default(),
             extras,
             server_welcome: Default::default(),
