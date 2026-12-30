@@ -13,6 +13,7 @@ use yapp_domain::UserId;
 use super::arrange::Way;
 use super::tile_size::{Detail, TileSize};
 use crate::icons::Icon;
+use crate::one_sign::Said;
 use crate::share::Another;
 use crate::share_sound::SoundSwitch;
 use crate::watchers::{Watchers, YOUR_NAME_SHOWS};
@@ -120,6 +121,8 @@ pub(crate) struct Brings {
     pub switches: bool,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
+    /// What it says besides its name, if it's yours.
+    pub said: Vec<Said>,
     /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
     /// it has any isn't known.
     pub volume: Option<ShareVolume>,
@@ -225,6 +228,7 @@ impl Brings {
             another: None,
             switches: false,
             sound: None,
+            said: Vec::new(),
             volume: None,
             quieter: true,
             bigger: None,
@@ -297,6 +301,9 @@ impl Brings {
             Detail::All => [
                 Some(TileAction::Large),
                 self.pops_out.then_some(TileAction::PopOut),
+                self.sound
+                    .as_ref()
+                    .map(|sound| TileAction::Sound(!sound.on)),
                 self.switches.then_some(TileAction::Switch),
                 another,
                 (self.yours && self.game.is_none()).then_some(TileAction::Hide),
@@ -394,6 +401,7 @@ mod tests {
             another: None,
             switches: false,
             sound: None,
+            said: Vec::new(),
             volume: None,
             quieter: true,
             bigger: None,
@@ -535,6 +543,7 @@ mod tests {
                 on,
                 state: "",
                 note: None,
+                words: true,
             };
             let yours = tile(Kind::Share, true, Shown::Small);
             rows(&Brings {

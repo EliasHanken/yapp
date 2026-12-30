@@ -328,6 +328,8 @@ pub struct Shell {
     pub(crate) over_picture: crate::watch_and_talk::over_picture::OverPicture,
     /// What the sign that you share opens (`one_sign.rs`).
     pub(crate) sign_menu: crate::one_sign::SignMenu,
+    /// Whether your tiles say what the line would.
+    pub(crate) in_sight: crate::one_sign::InSight,
     /// Those who share a sound, to choose whom to hear, and whom you do.
     pub(crate) listen_menu: crate::listen_together::ListenMenu,
     pub(crate) hearing: crate::listen_together::Hearing,
@@ -826,6 +828,7 @@ impl Shell {
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
             sign_menu: crate::ui::menu::ContextMenu::new(cx),
+            in_sight: Default::default(),
             listen_menu: crate::ui::menu::ContextMenu::new(cx),
             hearing: Default::default(),
             large_press: Default::default(),
@@ -3845,7 +3848,13 @@ impl Render for Shell {
                 let ended_unseen = self.render_ended_unseen(cx);
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
-                let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
+                self.settle_line(window, cx);
+                let sign = match self.line_is_away() {
+                    _ if self.picture_alone() || self.line_lies_over() => None,
+                    true => self.render_question_without_line(cx),
+                    false => self.render_your_sign(cx),
+                };
+                let line_over = self.render_line_over(cx);
                 let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
@@ -3856,7 +3865,7 @@ impl Render for Shell {
                 let bars = (terminal_question.into_iter())
                     .chain(alone_bar)
                     .chain(ended_unseen)
-                    .chain(sign.flatten())
+                    .chain(sign)
                     .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
@@ -3982,6 +3991,7 @@ impl Render for Shell {
                     .child(
                         div()
                             .id("main")
+                            .relative()
                             .role(Role::Main)
                             .on_mouse_down(
                                 MouseButton::Navigate(NavigationDirection::Back),
@@ -4107,7 +4117,8 @@ impl Render for Shell {
                                         .children(stage)
                                         .children(chat.map(under_stage))
                                 }
-                            }),
+                            })
+                            .children(line_over),
                     )
                     // For you, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.

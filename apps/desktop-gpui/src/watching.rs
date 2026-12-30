@@ -26,7 +26,7 @@ use yapp_protocol::share::{ShareKind, ShareSlot};
 use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{Detail, TileAction, TileId};
+use crate::stage::{Detail, TileAction, TileId, said_over};
 use crate::theme::Theme;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watchers::render_beside;
@@ -185,9 +185,12 @@ pub(crate) fn your_camera_preview(drawn: Option<Drawn>, scale: f32) -> Option<Pr
 
 /// What your tile says in place of the picture: why it shows none, if it doesn't draw
 /// your share.
-pub(crate) fn your_tile_note(shows_this_app: bool) -> Option<&'static str> {
-    shows_this_app
-        .then_some("Others see it. Not shown here, where it would show itself over and over.")
+/// `small`: on a tile, among its buttons and labels.
+pub(crate) fn your_tile_note(shows_this_app: bool, small: bool) -> Option<&'static str> {
+    shows_this_app.then_some(match small {
+        true => "Others see it. Not shown here.",
+        false => "Others see it. Not shown here, where it would show itself over and over.",
+    })
 }
 
 /// The share filling the main area: the one you enlarged (`wanted`), while it is still
@@ -442,6 +445,7 @@ impl Shell {
         share: ShareId,
         yours: bool,
         title: &str,
+        small: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -450,7 +454,7 @@ impl Shell {
         let video = self.share_videos.draw(share, Fit::Whole, cx);
         let waiting = match (video, yours) {
             (Some(video), _) if !shows_this_app => return video.into_any_element(),
-            (_, true) => your_tile_note(shows_this_app)
+            (_, true) => your_tile_note(shows_this_app, small)
                 .unwrap_or_default()
                 .to_owned(),
             (_, false) => format!("Connecting to {title}…"),
@@ -461,10 +465,15 @@ impl Shell {
             .items_center()
             .justify_center()
             .p(Theme::space(3))
+            // Clear of what a tile has over its label.
+            .when(small && shows_this_app, |d| d.pb(px(40.0)))
             .text_center()
-            .text_size(px(t.size.small))
+            .text_size(px(match small {
+                true => t.size.caption,
+                false => t.size.small,
+            }))
             .text_color(c.muted)
-            .child(waiting)
+            .child(div().min_w_0().child(waiting))
             .into_any_element()
     }
 
@@ -489,8 +498,15 @@ impl Shell {
         };
         let described = brings.as_ref().and_then(|tile| tile.described());
         let switches = brings.as_ref().is_some_and(|tile| tile.switches);
-        let watched_by = brings.and_then(|tile| tile.watched_by);
         let alone = self.picture_alone();
+        let said = brings.as_ref().filter(|_| !alone);
+        let said = said.and_then(|tile| said_over(8.0, tile, &t));
+        let sound = brings.as_ref().and_then(|tile| tile.sound.clone());
+        let sound = sound.map(|sound| {
+            let button = self.render_sound_switch("share-sound", &sound.icon_alone(), cx);
+            button.into_any_element()
+        });
+        let watched_by = brings.and_then(|tile| tile.watched_by);
         let on_it = (!alone).then(|| {
             let mut button = |name, action| self.render_large_button(name, id, action, cx);
             let put_away = match tile.yours {
@@ -504,11 +520,12 @@ impl Shell {
             ];
             let another = tile.yours && self.another_share() == Some(Another::Offered);
             let ends = [
+                sound,
                 switches.then(|| button("share-switch", TileAction::Switch)),
                 another.then(|| button("share-another", TileAction::ShareAnother)),
                 (tile.yours).then(|| button("share-stop", TileAction::StopSharing)),
             ];
-            let sound = (!tile.yours && !tile.id.slot.is_second())
+            let volume = (!tile.yours && !tile.id.slot.is_second())
                 .then(|| self.render_share_volume_button(tile.id.user, cx));
             self.render_on_large(OnLarge {
                 name: title.clone(),
@@ -516,7 +533,7 @@ impl Shell {
                 size: (self.share_videos.size(tile.id, cx)).filter(|_| !tile.yours),
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
-                buttons: sound.into_iter().chain(buttons).collect(),
+                buttons: volume.into_iter().chain(buttons).collect(),
                 ends: ends.into_iter().flatten().collect(),
             })
         });
@@ -544,9 +561,10 @@ impl Shell {
                             .when(!alone, |d| d.rounded(px(t.radius.md)))
                             .overflow_hidden()
                             .bg(c.rail)
-                            .child(self.render_share_video(tile.id, tile.yours, &title, cx))
+                            .child(self.render_share_video(tile.id, tile.yours, &title, false, cx))
                             .child(self.over_picture(TileId::Share(tile.id), Fit::Whole, cx))
-                            .children(on_it.into_iter().flatten()),
+                            .children(on_it.into_iter().flatten())
+                            .children(said),
                     ),
             )
             .into_any_element()
@@ -700,10 +718,10 @@ mod tests {
     #[test]
     fn your_tile_says_why_it_shows_nothing() {
         assert_eq!(
-            your_tile_note(true),
+            your_tile_note(true, false),
             Some("Others see it. Not shown here, where it would show itself over and over.")
         );
-        assert_eq!(your_tile_note(false), None);
+        assert_eq!(your_tile_note(false, true), None);
     }
 
     #[test]

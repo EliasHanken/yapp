@@ -12,8 +12,9 @@ use yapp_client_core::call::YourTerminal;
 
 use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
 use super::tile_menu::{MenuOf, named};
-use super::{Detail, TileSize, tile_label};
+use super::{Detail, LABEL_INSET, TileSize, tile_label};
 use crate::icons::{Icon, icon};
+use crate::one_sign::{LEAST, Said};
 use crate::pop_out::Target;
 use crate::share::PICKING;
 use crate::share_video::Fit;
@@ -45,18 +46,50 @@ pub(super) struct GreyTile {
     pub buttons: usize,
 }
 
+/// A tile of yours this wide has the button for its sound beside the others.
+const ROOM_FOR_SOUND: f32 = 220.0;
+
+/// How high a label is, with the gap over it.
+const LABEL_HIGH: f32 = 26.0;
+
+/// What `tile` says besides its name, over its label, which stands `inset` from the edges.
+pub(crate) fn said_over(inset: f32, tile: &Brings, t: &Theme) -> Option<Div> {
+    let each = |said: &Said| {
+        div()
+            .flex_none()
+            .px(Theme::space(2))
+            .py(px(2.0))
+            .rounded(px(t.radius.sm))
+            .bg(t.colors.bg.opacity(0.9))
+            .text_size(px(t.size.caption))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(said.render(t))
+    };
+    let all = div()
+        .absolute()
+        .left(px(inset))
+        .bottom(px(inset + LABEL_HIGH))
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(2.0));
+    (!tile.said.is_empty()).then(|| all.children(tile.said.iter().map(each)))
+}
+
 impl GreyTile {
-    pub(super) fn in_tile(size: TileSize) -> GreyTile {
+    /// `warned`: something may not be as you think, which needs the icon's room.
+    pub(super) fn in_tile(size: TileSize, warned: bool) -> GreyTile {
         let (detail, high) = (size.detail(), size.height);
         let labelled = detail != Detail::Sign;
         GreyTile {
             icon: match labelled {
-                true => high >= 96.0,
+                true => high >= 96.0 && !warned,
                 false => high > 40.0,
             },
             name: labelled && high >= 62.0,
-            sentence: detail == Detail::All && high > 150.0,
-            buttons: match (labelled, size.width >= 250.0) {
+            sentence: detail == Detail::All && high > 150.0 && !warned,
+            // Where the line at the top is away for the tile, it has Stop.
+            buttons: match (labelled, size.width >= LEAST.width) {
                 (false, _) => 0,
                 (true, false) => 1,
                 (true, true) => 2,
@@ -146,6 +179,10 @@ impl Shell {
                     pops_out: self.can_pop_out(out),
                     another: (share.yours).then(|| self.another_share()).flatten(),
                     switches: share.yours && self.may_switch(id.slot),
+                    said: match share.yours && !share.picking {
+                        true => self.said_on_tile(id.slot, sound.as_ref().and_then(Option::as_ref)),
+                        false => Vec::new(),
+                    },
                     sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.
@@ -323,6 +360,10 @@ impl Shell {
                 self.render_sign(Icon::Block, Some("You blocked them"), None, size)
             }
             (_, false) => self.render_sign(tile.kind.sign(), None, None, size),
+            // No room for why it isn't shown.
+            _ if !size.roomy() && self.not_drawn_for_you(tile.id) => {
+                self.render_sign(tile.kind.sign(), None, None, size)
+            }
             (_, true) => self.render_shared_picture(tile, cx),
         };
         let over = (tile.kind == Kind::Share).then(|| self.over_picture(tile.id, Fit::Whole, cx));
@@ -341,9 +382,26 @@ impl Shell {
             .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
             .child(inside)
             .children(over)
-            .children(self.render_tile_buttons(tile, detail, cx))
+            .children(self.render_tile_buttons(tile, size, cx))
             .children(label)
+            .children(
+                size.roomy()
+                    .then(|| said_over(LABEL_INSET, tile, &t))
+                    .flatten(),
+            )
             .children(by_keys)
+    }
+
+    /// Whether `id` is a share of yours that has YAPP in it, which would show itself over and
+    /// over.
+    fn not_drawn_for_you(&self, id: TileId) -> bool {
+        match id {
+            TileId::Share(share) => {
+                share.user == self.client.user_id()
+                    && self.client.your_share_shows_this_app(share.slot)
+            }
+            _ => false,
+        }
     }
 
     /// What's shared, as its kind draws it.
@@ -351,7 +409,9 @@ impl Shell {
         match tile.id {
             TileId::Terminal(user) => self.render_small_terminal(user, cx),
             TileId::Game(_) => self.render_small_game(cx),
-            TileId::Share(share) => self.render_share_video(share, tile.yours, &tile.name, cx),
+            TileId::Share(share) => {
+                self.render_share_video(share, tile.yours, &tile.name, true, cx)
+            }
             // Drawn with the people (`camera_view.rs`).
             TileId::Person(_) => div().into_any_element(),
         }
@@ -413,17 +473,28 @@ impl Shell {
     fn render_tile_buttons(
         &self,
         tile: &Brings,
-        detail: Detail,
+        size: TileSize,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let t = self.theme;
         let id = tile.id;
-        let buttons = tile.buttons(detail);
+        let detail = size.detail();
+        let mut buttons = tile.buttons(detail);
+        // On the narrowest with buttons its sound is only in the menu.
+        buttons.retain(|action| {
+            !matches!(action, TileAction::Sound(_)) || size.width >= ROOM_FOR_SOUND
+        });
         if buttons.is_empty() {
             return None;
         }
         let mut drawn: Vec<AnyElement> = Vec::new();
         for action in buttons {
+            if let (TileAction::Sound(_), Some(sound)) = (action, &tile.sound) {
+                let button = self.render_sound_switch(id.part("sound"), &sound.icon_alone(), cx);
+                let button = button.tab_stop(self.stage_look.is_stop(id));
+                drawn.push(button.into_any_element());
+                continue;
+            }
             let (glyph, label) = named(action);
             let button = IconButton::new(id.part(label), glyph, label);
             let button = match action {
@@ -555,7 +626,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let id = tile.id;
-        let has = GreyTile::in_tile(size);
+        let has = GreyTile::in_tile(size, !tile.said.is_empty());
         let small = |button: Stateful<Div>, action, cx: &mut Context<Self>| {
             button
                 .tab_stop(self.stage_look.is_stop(id))
@@ -606,6 +677,7 @@ impl Shell {
                     .text_color(c.text)
                     .child(name.clone())
             }))
+            .children(tile.said.iter().map(|said| said.render(&t)))
             .children(has.sentence.then(|| {
                 div()
                     .max_w_full()
@@ -662,7 +734,7 @@ mod tests {
 
     #[test]
     fn a_grey_tile_keeps_its_buttons_longest() {
-        let tile = |width, height| GreyTile::in_tile(TileSize { width, height });
+        let tile = |width, height| GreyTile::in_tile(TileSize { width, height }, false);
         let all = GreyTile {
             icon: true,
             name: true,
@@ -675,6 +747,13 @@ mod tests {
         assert_eq!((lower.sentence, lower.buttons), (false, 2));
         // Narrower: Stop sharing is in the menu and the bar, Show stays on the tile.
         assert_eq!(tile(201.0, 113.0).buttons, 1);
+        assert_eq!(GreyTile::in_tile(LEAST, false).buttons, 2);
+        // What may not be as you think has the icon's room, and the sentence's.
+        let warned = GreyTile::in_tile(LEAST, true);
+        assert_eq!(
+            (warned.icon, warned.sentence, warned.buttons),
+            (false, false, 2)
+        );
         let small = tile(120.0, 68.0);
         assert_eq!((small.icon, small.name, small.buttons), (false, true, 1));
         assert!(!tile(100.0, 56.0).name);

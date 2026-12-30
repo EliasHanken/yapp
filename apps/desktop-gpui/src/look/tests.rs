@@ -68,6 +68,9 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             theirs: false,
             plays: false,
             yours_plays: false,
+            unheard: false,
+            seen: false,
+            stopping: false,
             thrown: false,
         }))
     };
@@ -90,6 +93,9 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         theirs: false,
         plays: false,
         yours_plays: false,
+        unheard: false,
+        seen: false,
+        stopping: false,
         thrown: false,
     };
     assert_eq!(one("call 4 out aside"), Ok(Step::Call(both)));
