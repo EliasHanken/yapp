@@ -126,13 +126,13 @@ Each vendor fact is either cited or marked *to verify*.
 
    It must serve without redirects: the apps never follow one. `YAPP_UPDATE_SOURCE` is
    its base URL, ending in `/`. `YAPP_UPDATE_UPLOAD` is the same folder for `scp`
-   (`user@host:/path/`), with `stable/`, `beta/` and `downloads/` made in it. Once it
-   exists, set the repository variables `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and
-   `YAPP_UPDATE_NEXT_KEY` (Settings → Secrets and variables → Actions → Variables), so what
-   GitHub builds checks for updates too, and `YAPP_TEAM_ID`, your team's ID, for the Mac app. It isn't
-   secret: every signed app carries it.
-6. **What your Mac trusts**, in `~/.local/state/yapp/release.env`. None of it is secret. It is here as well as on GitHub
-   so that nobody who gets into the repository can change what an app trusts: an app built with other values isn't signed.
+   (`user@host:/path/`), with `stable/`, `beta/` and `downloads/` made in it.
+6. **What the apps are built with, and what your Mac trusts.** The update source, the two public keys and the Apple team
+   are in one committed file, `packaging/update-values.env`. All three builds read it and nothing else
+   (`scripts/update-values.sh`), so a change to it is a reviewed commit like any other. The same four are in
+   `~/.local/state/yapp/release.env` on your Mac, and a release goes on only if the two say the same. None of it is secret.
+   Compare the committed file with your own notes **before you copy anything**: your Mac's file is your own word, so type
+   or paste it from what you kept in steps 4 and 5, not from the repository.
 
    ```sh
    YAPP_TEAM_ID=<team id>
@@ -148,6 +148,16 @@ Each vendor fact is either cited or marked *to verify*.
    - Second best, instead of the command: `YAPP_UPDATE_SIGNING_KEY=<file>`, readable only by you (0600). The script reminds
      you to delete it.
    - `YAPP_UPDATE_SSH_CONFIG=<file>` too if `scp` needs a config of its own.
+   - To change a value (a new key, say): a PR that changes the committed file, then the same line on your Mac.
+   - The repository variables `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and `YAPP_UPDATE_NEXT_KEY` are no longer read. Delete
+     them, so nobody takes them for the real ones (Settings → Secrets and variables → Actions → Variables).
+7. **Settings of the repository**, both yours to turn on, and neither is needed for the script:
+   - **Protect the release tags.** Settings → Rules → Rulesets → New tag ruleset, for `desktop-v*`: tick *Restrict updates*
+     and *Restrict deletions*, and leave *Restrict creations* off, as going public makes the tag. The script checks the tag
+     as it releases; this keeps it where it is after that.
+   - **Immutable releases** (Settings → General → Releases; see "Releases that can't change"). Then a public release and
+     its tag stay as they are. The price: the script can't make a release a draft again if the look from outside fails, and
+     says so. That version then stays as it is, and the next number follows.
 
 ## Each release
 
@@ -182,8 +192,11 @@ If the app needs nothing of it, the app can go alone.
 
    It takes a few minutes, most of them Apple's, and stops at the first doubt. Started again, it goes on from what is done.
    - **Its own copy of the code**, at the release's commit, which must be on `main`:
-     `~/.local/state/yapp/releases/<version>/`. Your own checkout stays as it is.
+     `~/.local/state/yapp/releases/<version>/`. Your own checkout stays as it is. If there is a tag `desktop-v<version>`
+     already, it must be on that commit.
    - **Builds the tool that signs updates**, before any key is in reach.
+   - **Compares** `packaging/update-values.env` at that commit with your Mac's `release.env`: what all three apps were built
+     with is what you trust.
    - **Fetches what GitHub built** and checks each file: attested under its own name for this workflow and this commit of
      `main`, by a run whose jobs were all on GitHub's machines. A file swapped in the draft has no attestation, and a `trial`
      run doesn't count.
@@ -191,11 +204,14 @@ If the app needs nothing of it, the app can go alone.
    - **Signs the Mac app** (`scripts/release-macos.sh --built`, below) and puts the DMG in the draft. It notes the DMG's
      SHA-256 in `made`, in the version's folder. Started again, it takes that DMG only; without the note, only the one in a
      manifest your key signed. If neither is there and the version is out, it stops.
-   - **Asks you.** Look at the Mac app first (step 4), then type the version. Until then nobody has seen anything.
+   - **Asks you.** Right before, it shows the commit's title and date, and how many commits `main` is ahead of it: is this
+     the version you mean? Look at the Mac app first (step 4), then type the version. Until then nobody has seen anything.
    - **Signs the updates** for `stable` and `beta`: only now does it ask for the update key (step 6 of the one-time steps).
    - **Puts them on the update host** (`scripts/publish-update.sh`, below), all downloads before the first manifest, then
      fetches them as an app does and checks them.
-   - **Only then makes the release public**, and downloads each file as a visitor does.
+   - **Compares the release with what it checked, once more**: the commit, the tag, and every file, none missing and none
+     more. **Only then makes it public**, and downloads each file as a visitor does. If that isn't right, it makes the
+     release a draft again and says so. Apps are offered the update by then, with the files that were checked.
 4. **[Founder] On screen, before you type the version:**
    - In a **fresh macOS user account**, open the DMG and drag YAPP to Applications. YAPP must open with **no Gatekeeper
      warning**.
@@ -215,9 +231,21 @@ There's no need to wait for a big one. A small release is a release like any oth
   - somebody has used the app built from `main`, at least what changed;
   - if the app needs a newer server, that server runs already (above).
 - **Green before step 3:** the whole run of **desktop-release**, its last job (Attest every file) too. The script looks.
-- **An urgent fix goes through `main` too**: a small PR with the next number, reviewed and merged, then these same steps. Only
-  commits of `main` are signed. If `main` holds something that can't go out yet, take that out first, in a PR that reverts
-  it, and bring it back after. A release branch, as 0.0.7 had, no longer works.
+- **An urgent fix goes through `main` too**: a small PR with the next number, reviewed and merged, then these same steps.
+
+### If something on `main` can't ship
+
+Releases are made from `main` only: GitHub attests the branch, and the script refuses any other commit. A release branch, as
+0.0.7 had, no longer works. So:
+
+1. **Take it out**, in a PR that reverts it (`git revert <commit>`, or the Revert button of its PR). If something later was
+   built on it, revert that too, or switch the feature off in the app instead. Merge it like any other PR.
+2. **Raise the version** if a draft with this number was made already, or delete that draft first: a draft belongs to the
+   commit it was built from.
+3. **Release** `main` as it is then, with the same steps as always.
+4. **Bring it back** after the release, in a PR that reverts the revert, with what was missing.
+
+What isn't ready is better kept off `main`, or behind a switch that is off, than taken out later.
 
 ### If somebody made the draft public too early
 
@@ -233,7 +261,7 @@ is offered them: that takes the update key.
    swapped. If it already stopped with "is out, and its … isn't here", that is this case: it goes on once the release is a
    draft again.
 
-With immutable releases on, step 1 doesn't work: leave that version, and release the next number.
+With immutable releases on, step 1 doesn't work, for the script either: leave that version, and release the next number.
 
 ### `beta` and `stable`
 
@@ -251,7 +279,7 @@ founder's to turn on, and isn't yet.
 
 `release-desktop.sh` runs it, with the unsigned programs. A real release:
 
-- refuses a tree with changes, a missing `YAPP_UPDATE_SOURCE` or `YAPP_UPDATE_KEY`, and an identity without a team ID. It
+- refuses a tree with changes, and an identity of another team than the one in `packaging/update-values.env`. It
   compares the commit with the one the draft was made from;
 - takes the programs only with GitHub's attestation for this commit, from a run on GitHub's machines, and only the four programs and the symbols. It never
   starts one. `YAPP_RELEASE_BINARY` is for `--dry-run` only;
@@ -274,11 +302,10 @@ macOS may ask you to allow `codesign` to use the key in your keychain: that is t
 with the Metal Toolchain. It took 19 to 80 minutes and about 13 GB of memory:
 
 ```sh
-YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" \
-YAPP_UPDATE_SOURCE=https://<update host>/desktop/ \
-YAPP_UPDATE_KEY=<current public key> YAPP_UPDATE_NEXT_KEY=<next public key> \
-    scripts/release-macos.sh
+YAPP_SIGN_IDENTITY="Developer ID Application: <your name> (<team id>)" scripts/release-macos.sh
 ```
+
+The app gets its update values from `packaging/update-values.env`, as on GitHub: compare them with your own first.
 
 It prints the command that puts the DMG in the draft. `release-desktop.sh` doesn't take such a DMG for a finished run it
 can't find: publish the updates with `publish-update.sh`, once per channel and platform, and the draft with
@@ -317,8 +344,8 @@ notarizing, stapling and Gatekeeper commands instead of running them.
 `packaging/check.sh` runs that dry run with a stand-in binary on every
 `scripts/check.sh`, and checks that a too-big app is refused.
 
-`packaging/rehearse-release.sh` rehearses `release-desktop.sh` on a Mac, in a minute or two: the whole way, a second go, and
-every case where it must stop. GitHub, Apple, the certificate and the update host are stand-ins, and the update key is made
+`packaging/rehearse-release.sh` rehearses `release-desktop.sh` on a Mac, in some minutes: the whole way, a second go, and
+every case where it must stop. GitHub (its `main` and its tags too), Apple, the certificate and the update host are stand-ins, and the update key is made
 for it. Nothing leaves the Mac. **Run it whenever one of the release scripts changes.**
 
 ## Symbols (for crash reports, beta slice 8)

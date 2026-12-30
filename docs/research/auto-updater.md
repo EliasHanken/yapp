@@ -323,9 +323,8 @@ beta plan's.
      (`ManualReason::UnsignedBuild`), and Settings › About and updates says "unsigned build". Only a
      build made with `YAPP_UPDATER_DEV` set (dev and tests) accepts any valid signature,
      since an ad-hoc one passes `codesign --verify --strict`. A real release refuses to
-     go without the team ID, `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY`
-     (`packaging/check.sh` runs each refusal). CI builds Windows and Linux with the
-     same public values, from repository variables.
+     go without the team ID. Since 2026-12-30 every build takes the update source, the
+     keys and the team from `packaging/update-values.env` (`scripts/update-values.sh`).
    - **Publishing order:** upload the download first, then the `.json.sig`, then the
      `.json` (or both to new names and switch atomically, if the host can; *to
      verify*). The app fetches the manifest and then its signature, so a check made

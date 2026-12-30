@@ -30,16 +30,13 @@
 #   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term, yapp-game and
 #                         yapp-panel beside it, instead of building (--dry-run only: the offline checks)
 #   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
-#   YAPP_UPDATE_SOURCE    where the app looks for updates (https, ends in /); needed
-#                         for a real release
-#   YAPP_UPDATE_KEY       the public key the app trusts for updates (base64); needed
-#                         for a real release
-#   YAPP_UPDATE_NEXT_KEY  the next public key, if there is one (optional)
+#   YAPP_UPDATE_SOURCE, YAPP_UPDATE_KEY, YAPP_UPDATE_NEXT_KEY
+#                         for --dry-run only, and optional: what its app is built with
 #
-# A real release is built with YAPP_TEAM_ID, the team ID at the end of
-# YAPP_SIGN_IDENTITY, so the app requires our team's signature of every update it
-# installs (ADR-0018). A dry run has no team: its app says "unsigned build" and doesn't
-# update itself.
+# A real release takes these, and the team, from packaging/update-values.env and from nowhere
+# else (scripts/update-values.sh). The team must be the one at the end of YAPP_SIGN_IDENTITY:
+# the app requires its signature of every update it installs (ADR-0018). A dry run has no
+# team: its app says "unsigned build" and doesn't update itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -69,7 +66,7 @@ profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
 [[ $profile =~ ^[A-Za-z0-9._-]+$ ]] || { echo "YAPP_NOTARY_PROFILE: a profile name" >&2; exit 1; }
 
 # What the app is built with for updates (crates/client-core/src/updater): public
-# values, compiled in. A real release refuses to go without them.
+# values, compiled in.
 # shellcheck source=scripts/lib/update-env.sh
 . scripts/lib/update-env.sh
 # shellcheck source=scripts/lib/attested.sh
@@ -77,28 +74,20 @@ profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
 build_env=()
 update_env() { # name pattern what
     local value=${!1:-}
-    if [ -z "$value" ]; then
-        [ "$dry_run" = yes ] || [ "$1" = YAPP_UPDATE_NEXT_KEY ] \
-            || { echo "set $1 to $3 (docs/ops/releasing.md)" >&2; exit 1; }
-        return 0
-    fi
+    [ -n "$value" ] || return 0
     [[ $value =~ $2 ]] || { echo "$1: $3" >&2; exit 1; }
     build_env+=("$1=$value")
-}
-update_envs() {
-    update_env YAPP_UPDATE_SOURCE "$update_source_re" "the update source, an https URL ending in /"
-    update_env YAPP_UPDATE_KEY "$update_key_re" "the update key the app trusts (base64)"
-    update_env YAPP_UPDATE_NEXT_KEY "$update_key_re" "the next update key (base64)"
 }
 
 if [ "$dry_run" = yes ]; then
     identity=-
-    update_envs
+    update_env YAPP_UPDATE_SOURCE "$update_source_re" "the update source, an https URL ending in /"
+    update_env YAPP_UPDATE_KEY "$update_key_re" "the update key the app trusts (base64)"
+    update_env YAPP_UPDATE_NEXT_KEY "$update_key_re" "the next update key (base64)"
 else
     # A real release signs only what this run builds, or GitHub attests, from a clean tree.
     [ -z "${YAPP_RELEASE_BINARY:-}" ] \
         || { echo "YAPP_RELEASE_BINARY is for --dry-run only: unset it" >&2; exit 1; }
-    update_envs
     identity=${YAPP_SIGN_IDENTITY:-}
     [[ $identity == "Developer ID Application: "* ]] || {
         echo "set YAPP_SIGN_IDENTITY to the Developer ID Application identity" >&2
@@ -107,7 +96,11 @@ else
     # The team ID ends the identity's name: "(ABCDE12345)".
     [[ $identity =~ \(([A-Z0-9]{10})\)$ ]] \
         || { echo "YAPP_SIGN_IDENTITY doesn't end in a team ID, (ABCDE12345)" >&2; exit 1; }
-    build_env+=("YAPP_TEAM_ID=${BASH_REMATCH[1]}")
+    team=${BASH_REMATCH[1]}
+    values=$(scripts/update-values.sh --team)
+    grep -qxF "YAPP_TEAM_ID=$team" <<<"$values" \
+        || { echo "packaging/update-values.env names another team than YAPP_SIGN_IDENTITY, $team" >&2; exit 1; }
+    while IFS= read -r value; do build_env+=("$value"); done <<<"$values"
     [ -z "$(git status --porcelain)" ] \
         || { git status --short >&2; echo "the tree has changes: release from a clean checkout" >&2; exit 1; }
     grep -qF "\"$identity\"" <<<"$(security find-identity -v -p codesigning)" \

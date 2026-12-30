@@ -8,7 +8,8 @@
 #   3. Asks. Until your yes nobody has seen anything, and the update key isn't asked for.
 #   4. Signs all updates, then publishes them (scripts/publish-update.sh), every download
 #      before the first manifest, and looks at them from outside, as an app does.
-#   5. Only then makes the release on GitHub public, and looks at that as a visitor does.
+#   5. Compares the release with what was checked here once more, makes it public, and looks at
+#      that as a visitor does. If that isn't right, it makes the release a draft again.
 #
 #   scripts/release-desktop.sh <version> [--dry-run]
 #
@@ -22,8 +23,9 @@
 # once for each of the six updates; this script never sees it. That tool is built first.
 #
 # It reads ~/.local/state/yapp/release.env (or YAPP_RELEASE_ENV), lines of NAME=value. None of
-# it is secret, but it's this Mac's own word for what an app may trust, so it isn't taken from
-# GitHub:
+# it is secret. The first four are this Mac's own word for what an app may trust: all three apps
+# are built with what packaging/update-values.env says, and this goes on only if that file, at
+# the release's commit, says the same:
 #   YAPP_TEAM_ID             the Developer ID's team
 #   YAPP_UPDATE_SOURCE       the update source, the public key, and the next one
 #   YAPP_UPDATE_KEY
@@ -59,14 +61,28 @@ work=${YAPP_RELEASE_WORK:-$HOME/.local/state/yapp/releases/$version}
 
 # A field of the GitHub release, as it is now.
 release() { gh release view "$tag" --repo "$release_repo" --json "$1" --jq "$2"; }
+# Main as it is now, into `main`. The release's commit must be on it: only main is released.
+look_at_main() {
+    git fetch --quiet "https://github.com/$release_repo.git" main || refuse "main can't be fetched from GitHub"
+    main=$(git rev-parse FETCH_HEAD)
+    git merge-base --is-ancestor "$commit" "$main" || refuse "$commit isn't on main"
+}
+# The release's tag names this commit, or there is none yet: going public makes it.
+look_at_tag() {
+    local at
+    at=$(gh api "repos/$release_repo/git/matching-refs/tags/$tag" \
+        --jq ".[] | select(.ref == \"refs/tags/$tag\") | \"\(.object.type) \(.object.sha)\"") \
+        || refuse "GitHub doesn't say whether there is a tag $tag"
+    [ "$at" = "commit $commit" ] || { [ -z "$at" ] && [ "${1:-}" != needed ]; } \
+        || refuse "the tag $tag isn't at the release's commit, but at: ${at:-nothing}"
+}
 
 # ── The code of the release: a clean checkout of its own, which goes on from here ─────────
 if [ -z "${YAPP_RELEASE_COMMIT:-}" ]; then
     commit=$(release targetCommitish .targetCommitish) \
         || refuse "there is no release $tag: run the workflow desktop-release first"
     [[ $commit =~ ^[0-9a-f]{40}$ ]] || refuse "the release $tag names no commit, but \"$commit\""
-    git fetch --quiet "https://github.com/$release_repo.git" main
-    git merge-base --is-ancestor "$commit" FETCH_HEAD || refuse "$commit isn't on main"
+    look_at_main
     mkdir -p "$work"
     if [ ! -e "$work/src" ]; then
         git worktree add --quiet --force --detach "$work/src" "$commit"
@@ -83,6 +99,7 @@ say "YAPP $version, commit ${commit:0:9}"
 [ "$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)" = "$version" ] \
     || refuse "the app at $commit isn't version $version"
 [ "$(release targetCommitish .targetCommitish)" = "$commit" ] || refuse "the release's commit has changed"
+look_at_tag
 
 unset YAPP_TEAM_ID YAPP_UPDATE_SOURCE YAPP_UPDATE_KEY YAPP_UPDATE_NEXT_KEY YAPP_UPDATE_UPLOAD \
     YAPP_UPDATE_SSH_CONFIG YAPP_UPDATE_KEY_COMMAND YAPP_UPDATE_SIGNING_KEY YAPP_NOTARY_PROFILE \
@@ -108,10 +125,17 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$settings"
 # shellcheck source=scripts/lib/update-env.sh
 . scripts/lib/update-env.sh
-[[ ${YAPP_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || refuse "$settings: no YAPP_TEAM_ID"
+[[ ${YAPP_TEAM_ID:-} =~ $update_team_re ]] || refuse "$settings: no YAPP_TEAM_ID"
 [[ ${YAPP_UPDATE_SOURCE:-} =~ $update_source_re ]] || refuse "$settings: no YAPP_UPDATE_SOURCE"
 [[ ${YAPP_UPDATE_KEY:-} =~ $update_key_re ]] || refuse "$settings: no YAPP_UPDATE_KEY"
+[[ ${YAPP_UPDATE_NEXT_KEY:-} =~ $update_key_re ]] || refuse "$settings: no YAPP_UPDATE_NEXT_KEY"
 [ -n "${YAPP_UPDATE_UPLOAD:-}" ] || refuse "$settings: no YAPP_UPDATE_UPLOAD"
+# What all three apps were built with is what this Mac trusts.
+built_with=$(scripts/update-values.sh --team) || refuse "packaging/update-values.env at ${commit:0:9} isn't right"
+while IFS= read -r line; do
+    name=${line%%=*}
+    [ "${line#*=}" = "${!name}" ] || refuse "packaging/update-values.env at ${commit:0:9} has another $name than $settings"
+done <<<"$built_with"
 
 identity=$(security find-identity -v -p codesigning \
     | sed -n "s/.*\"\(Developer ID Application: .*($YAPP_TEAM_ID)\)\"\$/\1/p" | head -n1)
@@ -186,8 +210,7 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 say "what apps are offered now"
 now=$work/now
 mkdir -p "$now"
-verify_keys=(--key "$YAPP_UPDATE_KEY")
-[ -z "${YAPP_UPDATE_NEXT_KEY:-}" ] || verify_keys+=(--next-key "$YAPP_UPDATE_NEXT_KEY")
+verify_keys=(--key "$YAPP_UPDATE_KEY" --next-key "$YAPP_UPDATE_NEXT_KEY")
 
 older() { # version version: whether the first comes before the second
     awk -v a="$1" -v b="$2" 'BEGIN {
@@ -292,32 +315,57 @@ else
         tar -czf "$work/symbols-$version-macos-arm64.tar.gz" -C target/release-macos "YAPP-$version-macos-arm64.dSYM"
     fi
     finished "$mac" || refuse "$dmg isn't YAPP $version, signed by you and checked by Apple"
-    if [ "$(published_sha "$dmg")" != "$want" ]; then
+    (cd "$files" && shasum -a 256 "$dmg" > "$dmg.sha256")
+    if [ "$(published_sha "$dmg")" != "$want" ] || [ "$(published_sha "$dmg.sha256")" != "$(sha "$mac.sha256")" ]; then
         [ "$draft" = true ] || refuse "the public release has another $dmg than the one made here"
-        (cd "$files" && shasum -a 256 "$dmg" > "$dmg.sha256")
         gh release upload "$tag" "$mac" "$mac.sha256" --repo "$release_repo" --clobber
     fi
 fi
 
 # ── Your yes ──────────────────────────────────────────────────────────────────────────────
+# The release is what was checked here, all of it at one look: its commit, its tag, whether it is
+# a draft, and each file by name and SHA-256, with none missing and none more.
+look_at_release() {
+    local there line name wanted=("$zip" "$setup" "$appimage" "$targz" "$dmg" "$dmg.sha256") seen=0
+    [ "$dry_run" = yes ] || [ "$(sha "$mac")" = "$want" ] || refuse "$mac has changed"
+    there=$(release assets,isDraft,targetCommitish \
+        '"\(.targetCommitish) \(.isDraft)", (.assets[] | "\(.digest) \(.name)")') || refuse "GitHub doesn't show the release"
+    { read -r line
+      [ "${line% *}" = "$commit" ] || refuse "the release's commit has changed"
+      [ "${line##* }" = "$draft" ] || refuse "somebody else made the release public, or a draft again"
+      while read -r line name; do
+          case " ${wanted[*]} " in *" $name "*) ;; *) refuse "the release holds a file that isn't ours: $name" ;; esac
+          # A dry run makes a DMG of its own, which isn't in the release.
+          case "$dry_run $name" in "yes $dmg"*) continue ;; esac
+          [ "$line" = "sha256:$(sha "$files/$name")" ] || refuse "$name in the release isn't the one checked here"
+          seen=$((seen + 1))
+      done
+      [ "$seen" = "$([ "$dry_run" = yes ] && echo 4 || echo 6)" ] || refuse "a file is missing in the release"
+    } <<<"$there"
+    look_at_tag
+}
 if [ "$dry_run" = no ]; then
     say "ready"
     echo "Checked: Windows, Linux and Mac, all built from ${commit:0:9}. Look at the Mac app first:"
     echo "  $mac"
     [ "$draft" = true ] || echo "The release is public already; this goes on with the updates."
+    look_at_main
+    ahead=$(git rev-list --count "$commit..$main")
+    echo
+    echo "Commit ${commit:0:9}, $(git log -1 --format=%cd --date=format-local:'%Y-%m-%d %H:%M' "$commit"):"
+    echo "  $(git log -1 --format=%s "$commit" | LC_ALL=C tr -d '\000-\037\177')"
+    case "$ahead" in
+        0) echo "It is the newest on main." ;;
+        1) echo "main is 1 commit ahead of it, which isn't in this version." ;;
+        *) echo "main is $ahead commits ahead of it, which aren't in this version." ;;
+    esac
     printf 'Everybody with YAPP gets %s. Type the version to go on: ' "$version"
     answer=''
     read -r answer </dev/tty || true
     [ "$answer" = "$version" ] || refuse "nothing more was published. Start again when you're ready"
-    # It may have waited for hours.
-    [ "$(release targetCommitish .targetCommitish)" = "$commit" ] || refuse "the release's commit has changed"
 fi
-# What visitors will download is what was checked here, and nothing here has changed since.
-[ "$dry_run" = yes ] || [ "$(sha "$mac")" = "$want" ] || refuse "$mac has changed"
-for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
-    if [ "$file" = "$dmg" ] && [ "$dry_run" = yes ]; then continue; fi
-    [ "$(sha "$files/$file")" = "$(published_sha "$file")" ] || refuse "$file in the release isn't the one checked here"
-done
+# It may have waited for hours.
+look_at_release
 
 # ── Out ───────────────────────────────────────────────────────────────────────────────────
 # "stable" is what every installed app listens to; "beta" is for those who chose it.
@@ -378,8 +426,24 @@ for channel in stable beta; do
     done <<<"$updates"
 done
 
+# From going public until it has been looked at from outside, whatever ends this script makes
+# the release a draft again.
+take_back() {
+    trap - EXIT
+    echo >&2
+    if gh release edit "$tag" --repo "$release_repo" --draft=true >&2 && [ "$(release isDraft .isDraft)" = true ]; then
+        echo "The release $tag is a DRAFT AGAIN: visitors no longer see it. Apps are offered $version" >&2
+        echo "already, with the files checked here. Find out what is wrong, then start this again." >&2
+    else
+        echo "The release $tag IS STILL PUBLIC: making it a draft again failed. Do it now, by hand:" >&2
+        echo "  gh release edit $tag --repo $release_repo --draft=true" >&2
+    fi
+    exit 1
+}
+look_at_release
 if [ "$draft" = true ]; then
     say "make the release public"
+    trap take_back EXIT
     gh release edit "$tag" --repo "$release_repo" --draft=false
 fi
 say "look at the release from outside, as a visitor does"
@@ -387,10 +451,14 @@ for file in "$zip" "$setup" "$appimage" "$targz" "$dmg"; do
     # GitHub may need a moment after the release went public.
     curl --fail --silent --show-error --location --proto =https --proto-redir =https \
         --retry 5 --retry-delay 5 --retry-all-errors --output "$look/download" \
-        "https://github.com/$release_repo/releases/download/$tag/$file"
-    [ "$(sha "$look/download")" = "$(sha "$files/$file")" ] || refuse "visitors get another $file"
+        "https://github.com/$release_repo/releases/download/$tag/$file" || refuse "visitors can't download $file"
+    [ "$(sha "$look/download")" = "$(sha "$files/$file")" ] || {
+        trap take_back EXIT # also if it was public before
+        refuse "visitors get another $file"; }
     echo "ok: $file"
 done
+look_at_tag needed
+trap - EXIT
 echo
 [ -n "${YAPP_UPDATE_KEY_COMMAND:-}" ] || {
     echo "REMINDER: the update key is a file that every program you run can read. Put it in your password"

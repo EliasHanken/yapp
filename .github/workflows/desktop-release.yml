@@ -106,17 +106,14 @@ jobs:
         run: scripts/libwebrtc.sh
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
+      # Public values, compiled in: the app checks for updates with them (ADR-0018). They come
+      # from packaging/update-values.env at this commit and from nowhere else.
+      - name: The values the app checks for updates with
+        shell: bash
+        run: scripts/update-values.sh >> "$GITHUB_ENV"
       - name: Build
-        # Public values the app checks for updates with (ADR-0018, docs/ops/releasing.md),
-        # from the repository's variables. Empty until the update host exists (a warning:
-        # the app then doesn't check for updates); malformed fails the build.
-        env:
-          YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
-          YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
-          YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
         shell: bash
         run: |
-          scripts/check-update-env.sh
           cargo build --profile dist --locked -p yapp-desktop -p yapp-term
           # By itself: built together, the app would get parts of crates only the web view needs.
           cargo build --profile dist-game --locked -p yapp-game
@@ -230,16 +227,12 @@ jobs:
         run: scripts/libwebrtc.sh
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
+      # Public values, compiled in: the app checks for updates with them (ADR-0018). They come
+      # from packaging/update-values.env at this commit and from nowhere else.
+      - name: The values the app checks for updates with
+        run: scripts/update-values.sh >> "$GITHUB_ENV"
       - name: Build
-        # Public values the app checks for updates with (ADR-0018, docs/ops/releasing.md),
-        # from the repository's variables. Empty until the update host exists (a warning:
-        # the app then doesn't check for updates); malformed fails the build.
-        env:
-          YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
-          YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
-          YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
         run: |
-          scripts/check-update-env.sh
           cargo build --profile dist --locked -p yapp-desktop -p yapp-term
           # By itself: built together, the app would get parts of crates only it needs.
           cargo build --profile dist-panel --locked -p yapp-panel --bin yapp-panel
@@ -349,12 +342,6 @@ jobs:
       # image drops old versions: then this job stops, and the next one goes here.
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       CARGO_BUILD_JOBS: "3"
-      # Public values, compiled in (see the Windows build). The team is in the signature of
-      # every release; the app takes updates of that team only.
-      YAPP_UPDATE_SOURCE: ${{ vars.YAPP_UPDATE_SOURCE }}
-      YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}
-      YAPP_UPDATE_NEXT_KEY: ${{ vars.YAPP_UPDATE_NEXT_KEY }}
-      YAPP_TEAM_ID: ${{ inputs.trial && 'TRIAL00000' || vars.YAPP_TEAM_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -362,17 +349,21 @@ jobs:
       - name: Xcode, and its Metal Toolchain (from Apple)
         run: |
           xcodebuild -version
-          [ -n "$YAPP_UPDATE_SOURCE" ] && [ -n "$YAPP_TEAM_ID" ] \
-            || { echo "::error::set the repository variables YAPP_UPDATE_SOURCE, YAPP_UPDATE_KEY and YAPP_TEAM_ID (docs/ops/releasing.md)"; exit 1; }
           xcodebuild -downloadComponent MetalToolchain
       # No cache in this job: what another run may write never gets into what we sign.
       # scripts/build-macos.sh fetches libwebrtc itself and checks its SHA-256.
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
+      # Public values, compiled in: the app checks for updates with them (ADR-0018). They come
+      # from packaging/update-values.env at this commit and from nowhere else. The team is in the
+      # signature of every release, and the app takes updates of that team only; a trial gets a
+      # team that nobody has.
+      - name: The values the app checks for updates with
+        env:
+          TEAM: ${{ inputs.trial && '--trial' || '--team' }}
+        run: scripts/update-values.sh "$TEAM" >> "$GITHUB_ENV"
       - name: Build
-        run: |
-          scripts/check-update-env.sh
-          scripts/build-macos.sh "$RUNNER_TEMP/programs"
+        run: scripts/build-macos.sh "$RUNNER_TEMP/programs"
       - name: Check them, as the founder's Mac will
         run: scripts/check-macos-build.sh "$RUNNER_TEMP/programs"
       - id: pack

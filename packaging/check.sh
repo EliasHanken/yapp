@@ -10,11 +10,11 @@ say() { echo "  $*"; }
 for script in release-desktop release-macos build-macos check-macos-build lib/attested; do bash -n "scripts/$script.sh"; done
 bash -n packaging/rehearse-release.sh
 bash -n scripts/publish-update.sh
-bash -n scripts/check-update-env.sh
+bash -n scripts/update-values.sh
 bash -n scripts/linux-window-smoke.sh
 sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-desktop.sh scripts/release-macos.sh scripts/build-macos.sh scripts/check-macos-build.sh scripts/lib/attested.sh packaging/rehearse-release.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
+    shellcheck -x -S warning scripts/release-desktop.sh scripts/release-macos.sh scripts/build-macos.sh scripts/check-macos-build.sh scripts/lib/attested.sh packaging/rehearse-release.sh scripts/publish-update.sh scripts/update-values.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -72,7 +72,7 @@ assert '--runtime-file "$tools/runtime"' in workflow, "appimagetool must not fet
 assert "appimagetool" not in release, "nothing AppImage runs on the founder's Mac"
 
 # A real release builds what it signs, from a clean tree at the draft's commit.
-real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\n    update_envs\nelse', 1)[1].split("\nfi\n", 1)[0]
+real = code.split('if [ "$dry_run" = yes ]; then\n    identity=-\n', 1)[1].split("\nelse\n", 1)[1].split("\nfi\n", 1)[0]
 assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
     "outside --dry-run: no stand-in binary, and a clean tree"
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
@@ -89,10 +89,11 @@ for flag in ('--repo "$release_repo"', '--signer-workflow "$release_repo/$releas
     assert flag in attested, f"an attestation is checked with {flag}"
 assert "release_workflow=.github/workflows/desktop-release.yml\n" in attested
 one = "\n".join(l for l in open("scripts/release-desktop.sh").read().splitlines() if not l.lstrip().startswith("#"))
-order = ["cargo build", 'done < "$settings"', 'is_githubs_run "$one"', 'ours "$work/fetching/$file" "$file" ||', "! older ",
+order = ["cargo build", 'done < "$settings"', "scripts/update-values.sh --team", 'is_githubs_run "$one"', 'ours "$work/fetching/$file" "$file" ||', "! older ",
          "scripts/release-macos.sh --built", "read -r answer </dev/tty", "each_update sign", "publish download stable",
-         "each_update manifest", "--draft=false", "releases/download/"]
-assert [one.index(step) for step in order] == sorted(one.index(step) for step in order), \
+         "each_update manifest", "\nlook_at_release\nif ", "trap take_back EXIT\n    gh release edit", "--draft=false",
+         "releases/download/", "look_at_tag needed"]
+assert "--draft=false" in one and [one.index(step) for step in order] == sorted(one.index(step) for step in order), \
     "the tool built, files checked, signed, asked, updates signed, downloads out, manifests out, and only then public"
 assert "SIGNING_KEY:-$HOME" not in one, "no key file is assumed"
 # The update key goes from its command into the tool, and nowhere else.
@@ -137,7 +138,8 @@ assert appimage.index('linux-window-smoke.sh "$asset"') < appimage.index("gh rel
 
 # Updates (ADR-0018): a real release is built with our team ID and the update source and
 # keys; the update signing key never reaches the repository or CI.
-assert 'build_env+=("YAPP_TEAM_ID=' in real and "update_envs" in real, "a real release builds with the team ID and update settings"
+assert "values=$(scripts/update-values.sh --team)" in real and "update_env " not in real, \
+    "a real release takes its update values and team from packaging/update-values.env"
 assert 'env ${build_env[@]+"${build_env[@]}"} \\\n        scripts/build-macos.sh' in code
 publish = open("scripts/publish-update.sh").read()
 pcode = "\n".join(l for l in publish.splitlines() if not l.lstrip().startswith("#"))
@@ -150,11 +152,21 @@ tracked = subprocess.run(["git", "grep", "-l", "-e", "YAPP update signing key", 
                          capture_output=True, text=True).stdout.split()
 assert set(tracked) <= {"crates/update-tool/src/main.rs", "packaging/check.sh"}, \
     f"a private key in the repository? {tracked}"
-assert workflow.count("YAPP_UPDATE_KEY: ${{ vars.YAPP_UPDATE_KEY }}") == 3, "all three are built with the update key"
-assert workflow.count("scripts/check-update-env.sh\n          cargo build --profile dist") == 2, \
-    "the update values are checked before each CI build"
-assert workflow.count("YAPP_TEAM_ID") == jobs["macos"].count("YAPP_TEAM_ID") > 0, "only a macOS release has a team"
-assert "YAPP_TEAM_ID: ${{ inputs.trial && 'TRIAL00000' || vars.YAPP_TEAM_ID }}" in workflow, "a trial has a team nobody has"
+# All three builds take the update source, the keys and the team from packaging/update-values.env,
+# in the step right before they build, and nothing in .github names or sets one of them.
+for name, flag in (("windows", ""), ("linux", ""), ("macos", ' "$TEAM"')):
+    read = f'run: scripts/update-values.sh{flag} >> "$GITHUB_ENV"\n      - name: Build\n'
+    assert jobs[name].count(read) == 1 and jobs[name].count("GITHUB_ENV") == 1, f"{name} is built with packaging/update-values.env"
+assert "TEAM: ${{ inputs.trial && '--trial' || '--team' }}\n" in jobs["macos"], "a trial has a team nobody has"
+import pathlib
+for file in sorted(p for p in pathlib.Path(".github").rglob("*") if p.is_file()):
+    text = file.read_text()
+    assert not re.search(r"YAPP_(UPDATE_(SOURCE|KEY|NEXT_KEY)|TEAM_ID)\b", text, re.I), \
+        f"{file}: the update values come from packaging/update-values.env only"
+    # The only repository variable that is read is the switch of the Windows signing step.
+    used = re.findall(r"\bvars\b\s*(?:\.\s*[\w*-]+|\[[^\]]*\]?|\))", text, re.I)
+    assert used == (["vars.YAPP_WINDOWS_SIGNING"] if file.name == "desktop-release.yml" else []), \
+        f"{file} reads repository variables: {used}"
 for wf in (workflow, open(".github/workflows/ci.yml").read()):
     assert "YAPP_UPDATE_SIGNING_KEY" not in wf and "yapp-update sign" not in wf, "updates are never signed in CI"
 
@@ -272,24 +284,52 @@ app_run "yapp-term:3:-- tmux attach" yapp-term -- tmux attach
 rm -rf "$appdir"
 say "AppRun: ok"
 
-# The update values CI builds with: none is a warning, malformed or half fails.
+# The values the apps are built with: the committed file is right, and a file of any other shape
+# gives nothing at all.
 good_key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-update_env_check() { # expect(ok|fail), then environment
-    local expect=$1; shift
-    if env -u YAPP_UPDATE_SOURCE -u YAPP_UPDATE_KEY -u YAPP_UPDATE_NEXT_KEY "$@" \
-        scripts/check-update-env.sh >/dev/null 2>&1; then got=ok; else got=fail; fi
-    [ "$got" = "$expect" ] || { echo "check-update-env.sh with $*: $got, wanted $expect" >&2; exit 1; }
+next_key=BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+[ "$(scripts/update-values.sh --team | cut -d= -f1 | tr '\n' ' ')" = "YAPP_UPDATE_SOURCE YAPP_UPDATE_KEY YAPP_UPDATE_NEXT_KEY YAPP_TEAM_ID " ]
+[ "$(scripts/update-values.sh | wc -l)" -eq 3 ]
+[ "$(scripts/update-values.sh --trial | tail -n 1)" = YAPP_TEAM_ID=TRIAL00000 ]
+# install.sh asks for the signature of the same team.
+grep -qF "certificate leaf[subject.OU] = \"$(scripts/update-values.sh --team | sed -n 's/^YAPP_TEAM_ID=//p')\"" install.sh \
+    || { echo "install.sh and packaging/update-values.env name different teams" >&2; exit 1; }
+values=$(mktemp -d)
+right="# a comment
+
+YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
+YAPP_UPDATE_KEY=$good_key
+YAPP_UPDATE_NEXT_KEY=$next_key
+YAPP_TEAM_ID=ABCDE12345"
+values_check() { # expect(ok|fail), what, the file's text
+    local got=fail
+    printf '%s\n' "$3" > "$values/file"
+    if scripts/update-values.sh --team "$values/file" > "$values/out" 2>/dev/null; then got=ok; fi
+    [ "$got" = "$1" ] || { echo "update-values.sh, $2: $got, wanted $1" >&2; exit 1; }
+    [ "$got" = ok ] || [ ! -s "$values/out" ] || { echo "update-values.sh, $2: it failed and printed values" >&2; exit 1; }
 }
-update_env_check ok
-update_env_check ok YAPP_UPDATE_SOURCE= YAPP_UPDATE_KEY=
-update_env_check ok YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
-update_env_check fail YAPP_UPDATE_SOURCE=http://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
-update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop YAPP_UPDATE_KEY=$good_key
-update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=short
-update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
-update_env_check fail YAPP_UPDATE_KEY=$good_key
-update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_UPDATE_NEXT_KEY=nope
-say "check-update-env.sh: ok"
+values_check ok "four values" "$right"
+values_check ok "line ends of Windows" "${right//$'\n'/$'\r\n'}"
+values_check fail "nothing" ""
+values_check fail "http" "${right/https:/http:}"
+values_check fail "no / at the end" "${right/desktop\//desktop}"
+values_check fail "a short key" "${right/$good_key/short}"
+values_check fail "no key" "${right/YAPP_UPDATE_KEY=$good_key$'\n'/}"
+values_check fail "an empty next key" "${right/$next_key/}"
+values_check fail "the same key twice" "${right/$next_key/$good_key}"
+values_check fail "a placeholder for the team" "${right/ABCDE12345/YOUR_TEAM_ID}"
+values_check fail "a value twice" "$right
+YAPP_TEAM_ID=ABCDE12345"
+values_check fail "another name" "$right
+PATH=/tmp"
+values_check fail "another order" "YAPP_TEAM_ID=ABCDE12345
+$right"
+values_check fail "quotes" "${right/ABCDE12345/\"ABCDE12345\"}"
+values_check fail "a space before a name" "${right/YAPP_TEAM_ID/ YAPP_TEAM_ID}"
+values_check fail "a command" "${right/updates.example.org/\$(touch $values/ran).example.org}"
+[ ! -e "$values/ran" ] || { echo "update-values.sh ran what the file says" >&2; exit 1; }
+rm -rf "${values:?}"
+say "update-values.sh: ok"
 
 # The folder install.sh makes for an app that can't make it itself, in a home made here.
 homes=$(mktemp -d)
@@ -396,21 +436,16 @@ if [ "$(uname)" = Darwin ]; then
         fi
         say "release-macos.sh --built: ok"
     fi
-    # A real release refuses to go without its update settings, or without a team ID.
+    # A real release refuses to go without a team ID, or with another team than the file's.
     real_release() { # log, then environment
         local log=$1; shift
-        if env -u YAPP_RELEASE_BINARY -u YAPP_UPDATE_SOURCE -u YAPP_UPDATE_KEY -u YAPP_UPDATE_NEXT_KEY \
-            "$@" YAPP_RELEASE_OUT="$tmp/real" scripts/release-macos.sh > "$log" 2>&1; then
+        if env -u YAPP_RELEASE_BINARY "$@" YAPP_RELEASE_OUT="$tmp/real" scripts/release-macos.sh > "$log" 2>&1; then
             echo "a real release went ahead: $log" >&2; cat "$log" >&2; exit 1
         fi
     }
-    real_release "$tmp/no-source.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)"
-    grep -q "set YAPP_UPDATE_SOURCE" "$tmp/no-source.log" || { cat "$tmp/no-source.log"; exit 1; }
-    real_release "$tmp/no-key.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)" \
-        YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
-    grep -q "set YAPP_UPDATE_KEY" "$tmp/no-key.log" || { cat "$tmp/no-key.log"; exit 1; }
-    real_release "$tmp/no-team.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody" \
-        YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key
+    real_release "$tmp/no-team.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody"
     grep -q "doesn't end in a team ID" "$tmp/no-team.log" || { cat "$tmp/no-team.log"; exit 1; }
-    say "release-macos.sh --dry-run, the size gate, no stand-in for real, update settings and team ID for real: ok"
+    real_release "$tmp/other-team.log" YAPP_SIGN_IDENTITY="Developer ID Application: Nobody (ABCDE12345)" YAPP_TEAM_ID=ABCDE12345
+    grep -q "names another team" "$tmp/other-team.log" || { cat "$tmp/other-team.log"; exit 1; }
+    say "release-macos.sh --dry-run, the size gate, no stand-in for real, and our team for real: ok"
 fi

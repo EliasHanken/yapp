@@ -20,17 +20,36 @@ sim=$(mktemp -d)
 sim=$(cd "$sim" && pwd -P)
 trap 'rm -rf "${sim:?}"' EXIT
 export SIM=$sim SIM_TOOL=$tool
-mkdir "$sim/bin" "$sim/programs" "$sim/good"
+mkdir "$sim/bin" "$sim/programs" "$sim/other" "$sim/good"
+public=$("$tool" keygen "$sim/key")
+next=$("$tool" keygen "$sim/next")
+other=$("$tool" keygen "$sim/stranger")
+secret=$(grep -v '^#' "$sim/key")
 
 # The scripts as they are here, committed in a clone: a release needs a clean checkout.
 git clone --quiet --shared "$root" "$sim/src"
 for file in $(git ls-files -mo --exclude-standard scripts packaging .github); do
     mkdir -p "$sim/src/$(dirname "$file")"
-    cp "$file" "$sim/src/$file"
+    if [ -e "$file" ]; then cp "$file" "$sim/src/$file"; else rm -f "$sim/src/$file"; fi
 done
-git -C "$sim/src" add -A
-git -C "$sim/src" -c user.name=Rehearsal -c user.email=rehearsal@example.org commit --quiet --allow-empty -m rehearsal
-commit=$(git -C "$sim/src" rev-parse HEAD)
+cat > "$sim/src/packaging/update-values.env" <<X
+YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
+YAPP_UPDATE_KEY=$public
+YAPP_UPDATE_NEXT_KEY=$next
+YAPP_TEAM_ID=ABCDE12345
+X
+in_src() { git -C "$sim/src" -c user.name=Rehearsal -c user.email=rehearsal@example.org "$@"; }
+in_src add -A
+in_src commit --quiet --allow-empty -m "fix(app): a title to be shown"
+commit=$(in_src rev-parse HEAD)
+before=$(in_src rev-parse HEAD^)
+later=$(in_src commit-tree -p "$commit" -m one "$commit^{tree}")
+later=$(in_src commit-tree -p "$later" -m two "$later^{tree}")
+# GitHub's main: a repository here, which git takes for the one on github.com.
+git clone --quiet --bare --shared "$sim/src" "$sim/github.git"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$sim/github.git.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/EliasHanken/yapp.git
+main_is() { in_src push --quiet --force "$sim/github.git" "$1:refs/heads/main"; }
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml | head -n1)
 
 # ── Stand-ins ─────────────────────────────────────────────────────────────────────────────
@@ -46,6 +65,8 @@ case "$1 $2" in
         printf '{"name":"%s","digest":"sha256:%s"}\n' "$(basename "$f")" "$(shasum -a 256 "$f" | cut -d' ' -f1)"
     done | /usr/bin/jq -s --slurpfile d "$SIM/draft.json" '$d[0] + {assets: .}' | /usr/bin/jq -r "$jq" ;;
 "run list") cat "$SIM/runs" ;;
+"api repos/EliasHanken/yapp/git/matching-refs/tags/"*)
+    /usr/bin/jq --arg ref "refs/tags/${2##*/}" 'map(select(.ref | startswith($ref)))' "$SIM/tags.json" | /usr/bin/jq -r "$jq" ;;
 "api --paginate") run=${3#*/runs/}; /usr/bin/jq -r "$jq" "$SIM/jobs-${run%%/*}.json" ;;
 "release download") cp "$SIM/assets/$(arg --pattern "$@")" "$(arg --dir "$@")/" ;;
 "run download") cp "$SIM"/artifact/* "$(arg --dir "$@")/" ;;
@@ -56,10 +77,30 @@ case "$1 $2" in
         statement: {subject: [inputs | split("  ") | {name: .[1], digest: {sha256: .[0]}}]},
         signature: {certificate: {runInvocationURI: $run}}}}]' "$SIM/attested" | /usr/bin/jq -r "$jq" ;;
 "release upload") shift 3; for f; do case "$f" in --*) break ;; esac; cp "$f" "$SIM/assets/"; done ;;
-"release edit") echo PUBLIC >> "$SIM/log"; sed -i '' 's/"isDraft": true/"isDraft": false/' "$SIM/draft.json" ;;
+"release edit")
+    case " $* " in
+    *" --draft=false "*)
+        echo PUBLIC >> "$SIM/log"
+        sed -i '' 's/"isDraft": true/"isDraft": false/' "$SIM/draft.json"
+        # GitHub makes the tag, unless there is one.
+        at=$(/usr/bin/jq -r .targetCommitish "$SIM/draft.json")
+        [ ! -e "$SIM/tag-goes-wrong" ] || at=$(printf '0%.0s' {1..40})
+        grep -q "\"refs/tags/$3\"" "$SIM/tags.json" || "$SIM/bin/tag" "$3" "$at" ;;
+    *" --draft=true "*)
+        [ ! -e "$SIM/stays-public" ] || { echo "HTTP 422" >&2; exit 1; }
+        echo "DRAFT AGAIN" >> "$SIM/log"
+        sed -i '' 's/"isDraft": false/"isDraft": true/' "$SIM/draft.json" ;;
+    *) exit 9 ;;
+    esac ;;
 *) echo "gh stand-in: $*" >&2; exit 9 ;;
 esac
 GH
+cat > "$sim/bin/tag" <<'X'
+#!/bin/bash
+# A tag on GitHub: its name, its commit.
+/usr/bin/jq --arg ref "refs/tags/$1" --arg sha "$2" '. + [{ref: $ref, object: {type: "commit", sha: $sha}}]' \
+    "$SIM/tags.json" > "$SIM/tags.new" && mv "$SIM/tags.new" "$SIM/tags.json"
+X
 cat > "$sim/bin/security" <<'X'
 #!/bin/bash
 echo '  1) ABC "Developer ID Application: Nobody Here (ABCDE12345)"'
@@ -90,13 +131,18 @@ cat > "$sim/bin/scp" <<'X'
 to=${*: -1}; from=${*: -2:1}
 echo "scp ${to#*:/srv/}" >> "$SIM/log"
 cp "$from" "$SIM/host/${to#*:/srv/}"
+# The last upload: what somebody does on GitHub between that and the release going public.
+case "$to" in */beta/macos-aarch64.json) [ ! -f "$SIM/late" ] || /bin/bash -e "$SIM/late" ;; esac
 X
 cat > "$sim/bin/curl" <<'X'
 #!/bin/bash
 url=${*: -1}; out=; code=
 while [ $# -gt 0 ]; do case "$1" in --output) out=$2 ;; --write-out) code=yes ;; esac; shift; done
 case "$url" in
-*/releases/download/*) grep -q '"isDraft": false' "$SIM/draft.json" && from=$SIM/assets/${url##*/} ;;
+*/releases/download/*)
+    [ ! -e "$SIM/visitors-get-nothing" ] || exit 22
+    [ ! -e "$SIM/visitors-get-another" ] || { echo another > "$out"; exit 0; }
+    grep -q '"isDraft": false' "$SIM/draft.json" && from=$SIM/assets/${url##*/} ;;
 *) from=$SIM/host/${url#https://updates.example.org/desktop/} ;;
 esac
 if [ -f "${from:-}" ]; then cp "$from" "$out"; [ -z "$code" ] || printf 200; exit 0; fi
@@ -135,19 +181,19 @@ X
 chmod +x "$sim"/bin/*
 
 # ── A release that is right ───────────────────────────────────────────────────────────────
-public=$("$tool" keygen "$sim/key")
-next=$("$tool" keygen "$sim/next")
-"$tool" keygen "$sim/stranger" >/dev/null
-secret=$(grep -v '^#' "$sim/key")
-cat > "$sim/app.c" <<X
+programs() { # folder, the next key it is built with
+    local cc=(clang -arch arm64 -mmacosx-version-min=11.0) helper
+    cat > "$sim/app.c" <<X
 #include <stdio.h>
-int main(void) { puts("MTLB $public $next https://updates.example.org/desktop/ ABCDE12345"); return 0; }
+int main(void) { puts("MTLB $public $2 https://updates.example.org/desktop/ ABCDE12345"); return 0; }
 X
-cc=(clang -arch arm64 -mmacosx-version-min=11.0)
-"${cc[@]}" -g -c -o "$sim/app.o" "$sim/app.c"
-"${cc[@]}" -g -o "$sim/programs/yapp-gpui" "$sim/app.o"
-dsymutil "$sim/programs/yapp-gpui" -o "$sim/programs/yapp-desktop.dSYM"
-for helper in term game panel; do cp "$sim/programs/yapp-gpui" "$sim/programs/yapp-$helper"; done
+    "${cc[@]}" -g -c -o "$sim/app.o" "$sim/app.c"
+    "${cc[@]}" -g -o "$1/yapp-gpui" "$sim/app.o"
+    dsymutil "$1/yapp-gpui" -o "$1/yapp-desktop.dSYM"
+    for helper in term game panel; do cp "$1/yapp-gpui" "$1/yapp-$helper"; done
+}
+programs "$sim/programs" "$next"
+programs "$sim/other" "$other"
 unsigned=YAPP-$version-macos-arm64-unsigned.tar.gz
 dmg=YAPP-$version-macos-arm64.dmg
 zip=YAPP-$version-windows-x86_64.zip
@@ -165,10 +211,13 @@ jobs() { # file, then the group of the Windows job
       job "macOS (Apple silicon, unsigned)" '"success"' 0 '"GitHub Actions"'
       job "Attest every file" '"success"' 0 '"GitHub Actions"'; } | /usr/bin/jq -s '{jobs: .}' > "$1"
 }
-start() { # everything as GitHub leaves it, and an update host with 0.0.1
-    rm -rf "${sim:?}/work" "${sim:?}/host" "${sim:?}/assets" "${sim:?}/artifact" "${sim:?}/host-is-down"
+start() { # everything as GitHub leaves it, and an update host with 0.0.1; or with other programs
+    rm -rf "${sim:?}/work" "${sim:?}/host" "${sim:?}/assets" "${sim:?}/artifact" "${sim:?}/host-is-down" \
+        "${sim:?}/late" "${sim:?}/tag-goes-wrong" "${sim:?}/stays-public" "${sim:?}"/visitors-*
+    echo '[]' > "$sim/tags.json"
+    main_is "$later"
     mkdir -p "$sim/host/stable" "$sim/host/beta" "$sim/host/downloads" "$sim/assets" "$sim/artifact"
-    (cd "$sim/programs" && COPYFILE_DISABLE=1 tar -czf "$sim/artifact/$unsigned" -- *)
+    (cd "${1:-$sim/programs}" && COPYFILE_DISABLE=1 tar -czf "$sim/artifact/$unsigned" -- *)
     for file in windows-x86_64.zip windows-x86_64-setup.exe linux-x86_64.AppImage linux-x86_64.tar.gz; do
         echo "$file" > "$sim/assets/YAPP-$version-$file"
     done
@@ -217,11 +266,12 @@ expire() { # key: the Mac manifest on stable ran out long ago
 }
 
 failed=0
-run() { # what is typed, then arguments
-    local typed=$1; shift
+run() { # what is typed, then arguments. With whole=yes it finds the release's commit itself
+    local typed=$1 at=(YAPP_RELEASE_COMMIT="$commit"); shift
+    [ "${whole:-}" != yes ] || at=(-u YAPP_RELEASE_COMMIT)
     : > "$sim/log"; : > "$sim/seen"
     code=0
-    env -u YAPP_UPDATE_TOOL PATH="$sim/bin:$PATH" YAPP_RELEASE_COMMIT="$commit" YAPP_RELEASE_WORK="$sim/work" \
+    env -u YAPP_UPDATE_TOOL "${at[@]}" PATH="$sim/bin:$PATH" YAPP_RELEASE_WORK="$sim/work" \
         YAPP_RELEASE_ENV="$sim/release.env" python3 "$sim/type.py" "$typed" \
         "$sim/src/scripts/release-desktop.sh" "$version" "$@" > "$sim/out" 2>&1 || code=$?
 }
@@ -245,9 +295,25 @@ stopped() { # case, what it says
     grep -qF -e "$2" "$sim/out" || bad "it doesn't say: $2"
     [ "$(count '^scp ')$(count '^PUBLIC')$(count '^KEY')" = 000 ] || bad "something went out, or the key was asked for"
 }
+is_draft() { grep -q '"isDraft": true' "$sim/draft.json"; }
+held() { # case, what it says: the updates are out, and the release was never made public here
+    echo "$1"
+    [ "$code" != 0 ] || bad "it went on"
+    grep -qF -e "$2" "$sim/out" || bad "it doesn't say: $2"
+    [ "$(count '^scp ')$(count '^PUBLIC')" = 150 ] || bad "it stopped elsewhere, or made the release public"
+}
+taken_back() { # case, what it says: public for a moment, and a draft again
+    echo "$1"
+    [ "$code" != 0 ] || bad "it went on"
+    grep -qF -e "$2" "$sim/out" || bad "it doesn't say: $2"
+    grep -qF "is a DRAFT AGAIN" "$sim/out" && is_draft || bad "it isn't a draft again, or that isn't said"
+}
 
 start; run "$version"; released "the whole way"
 [ "$(count '^KEY')" = 6 ] || bad "the key was asked for $(count '^KEY') times"
+asked=$(grep -B 4 "to go on: " "$sim/out" || true)
+[[ $asked =~ Commit\ ${commit:0:9},\ 20[0-9-]+\ [0-9:]+:$'\n'"  fix(app): a title to be shown"$'\n'"main is 2 commits ahead of it" ]] \
+    || bad "the commit isn't shown right before the question"
 cp "$sim/work/files/$dmg" "$sim/good/$dmg"; cp "$sim/work/made" "$sim/good/made"
 
 run "$version"; released "again, when all is out: the same DMG" 0
@@ -319,9 +385,14 @@ start; echo "https://github.com/EliasHanken/yapp/actions/runs/8/attempts/1" > "$
 run "$version"; stopped "attested by another run" "GitHub doesn't attest"
 start; echo Invalid > "$sim/apple"
 run "$version"; stopped "Apple says no" "Invalid"
-start; rm "$sim/host/stable"/*; other=$("$tool" keygen "$sim/other-$RANDOM")
-sed -i '' "s|^YAPP_UPDATE_NEXT_KEY=.*|YAPP_UPDATE_NEXT_KEY=$other|" "$sim/release.env"
+start "$sim/other"; rm "$sim/host/stable"/*
 run "$version"; stopped "an app built with another key" "wasn't built with this YAPP_UPDATE_NEXT_KEY"
+for changed in "YAPP_UPDATE_SOURCE=https://elsewhere.example.org/desktop/" "YAPP_UPDATE_KEY=$other" \
+    "YAPP_UPDATE_NEXT_KEY=$other" YAPP_TEAM_ID=ZZZZZ99999; do
+    start; sed -i '' "s|^${changed%%=*}=.*|$changed|" "$sim/release.env"
+    run "$version"; stopped "the committed file has another ${changed%%=*} than this Mac" "has another ${changed%%=*} than"
+    [ "$(count notarytool)$(count 'run download')" = 00 ] || bad "it went on for a while"
+done
 start; offer 99.0.0 "$sim/YAPP-0.0.1-macos-arm64.dmg" macos-aarch64
 run "$version"; stopped "apps are offered a newer version" "newer than $version"
 start; offer "$version" "$sim/assets/YAPP-$version-linux-x86_64.tar.gz" windows-x86_64
@@ -345,6 +416,62 @@ run "$version"; echo "the password manager says no"
 start; run "$version" --dry-run; echo "a dry run"
 [ "$code" = 0 ] && grep -q "nothing was sent" "$sim/out" || bad "it stopped"
 [ "$(count '^scp ')$(count '^PUBLIC')$(count '^KEY')$(count '^gh release upload')$(count notarytool)" = 00000 ] || bad "something was sent, or the key was asked for"
+
+# ── The commit, the tag, and the release until it's public ────────────────────────────────
+whole=yes
+start; run "$version"; released "from the first step: the commit is on main, and has a copy of its own"
+[ "$(git -C "$sim/work/src" rev-parse HEAD)" = "$commit" ] || bad "that copy isn't at the release's commit"
+start; main_is "$before"
+run "$version"; stopped "the commit isn't on main" "$commit isn't on main"
+[ ! -e "$sim/work/src" ] && [ "$(count '^BUILD')" = 0 ] || bad "it ran code of that commit"
+whole=no
+start; main_is "$before"
+run "$version"; stopped "the commit is no longer on main when it asks" "$commit isn't on main"
+start; main_is "$commit"
+run no; stopped "nothing on main after it" "nothing more was published"
+grep -qF "It is the newest on main." "$sim/out" || bad "it doesn't say so"
+
+tag=desktop-v$version
+start; "$sim/bin/tag" "$tag" "$before"
+run "$version"; stopped "the tag is on another commit" "the tag $tag isn't at the release's commit"
+[ "$(count '^BUILD')" = 0 ] || bad "it went on for a while"
+start; "$sim/bin/tag" "$tag" "$commit"; "$sim/bin/tag" "$tag-rc.1" "$before"
+run "$version"; released "the tag is there already, on this commit"
+
+start; echo "echo evil > '$sim/assets/$zip'" > "$sim/late"
+run "$version"; held "a file swapped after the yes" "$zip in the release isn't the one checked here"
+start; echo "echo evil > '$sim/assets/$dmg.sha256'" > "$sim/late"
+run "$version"; held "the DMG's .sha256 swapped after the yes" "$dmg.sha256 in the release isn't the one checked here"
+start; echo "echo evil > '$sim/assets/evil.dmg'" > "$sim/late"
+run "$version"; held "a file added after the yes" "a file that isn't ours: evil.dmg"
+start; echo "rm '$sim/assets/$zip'" > "$sim/late"
+run "$version"; held "a file gone after the yes" "a file is missing"
+start; echo "sed -i '' 's/$commit/$before/' '$sim/draft.json'" > "$sim/late"
+run "$version"; held "another commit after the yes" "the release's commit has changed"
+start; echo "'$sim/bin/tag' '$tag' '$before'" > "$sim/late"
+run "$version"; held "a tag on another commit after the yes" "the tag $tag isn't at the release's commit"
+start; echo "sed -i '' 's/true/false/' '$sim/draft.json'" > "$sim/late"
+run "$version"; held "made public by somebody else after the yes" "somebody else made the release public"
+
+start; touch "$sim/visitors-get-another"
+run "$version"; taken_back "visitors get another file" "visitors get another $zip"
+rm "$sim/visitors-get-another"
+run "$version"; released "again, when that is mended"
+touch "$sim/visitors-get-another"
+run "$version"; taken_back "public before, and visitors get another file" "visitors get another $zip"
+start; touch "$sim/visitors-get-nothing"
+run "$version"; taken_back "visitors get nothing" "visitors can't download $zip"
+start; touch "$sim/tag-goes-wrong"
+run "$version"; taken_back "the new tag is on another commit" "the tag $tag isn't at the release's commit"
+start; touch "$sim/visitors-get-another" "$sim/stays-public"
+run "$version"; echo "it can't be made a draft again"
+[ "$code" != 0 ] && grep -qF "IS STILL PUBLIC" "$sim/out" || bad "it doesn't say so"
+
+# Last, as it changes the commit.
+sed -i '' 's/^YAPP_TEAM_ID=.*/YAPP_TEAM_ID=YOUR_TEAM_ID/' "$sim/src/packaging/update-values.env"
+in_src commit --quiet -am "a placeholder"
+commit=$(in_src rev-parse HEAD); later=$commit
+start; run "$version"; stopped "the committed file has a placeholder" "packaging/update-values.env at ${commit:0:9} isn't right"
 
 [ "$failed" = 0 ] || { echo "rehearse-release.sh: not right" >&2; exit 1; }
 echo "rehearse-release.sh: all as it should be"
