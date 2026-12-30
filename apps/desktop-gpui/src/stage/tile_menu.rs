@@ -82,6 +82,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
         TileAction::ShareAnother => (Icon::Share, crate::share::ANOTHER),
+        TileAction::CallOff => (Icon::Close, "Cancel"),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
         TileAction::Chat(place) => (Icon::Message, chat_place::named(place)),
         TileAction::LetKnow => (Icon::Profile, "Let it know me…"),
@@ -128,6 +129,10 @@ fn where_to<A: Clone + PartialEq + 'static>(moves: Moves, chosen: fn(TileAction)
 fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
     let (glyph, _) = named(action);
     match (action, &tile.sound) {
+        (TileAction::ShareAnother, _) => match tile.another {
+            Some(another) => another.row(action),
+            None => item(action, |action| action),
+        },
         // Whose sound it is: it can be more than you think.
         (TileAction::Sound(on), Some(sound)) => MenuItem::new(action, sound.in_menu())
             .icon(glyph)
@@ -376,7 +381,9 @@ impl Shell {
             (TileAction::StopWatching, TileId::Share(share)) => self.close_share(share, cx),
             (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
             (TileAction::ShareAnother, _) => self.share_another(window, cx),
-            (TileAction::StopSharing, TileId::Share(share)) => self.stop_share(share.slot, cx),
+            (TileAction::StopSharing | TileAction::CallOff, TileId::Share(share)) => {
+                self.stop_share(share.slot, cx)
+            }
             (TileAction::StopSharing, TileId::Terminal(_)) => {
                 self.client.stop_terminal();
                 cx.notify();
@@ -384,7 +391,7 @@ impl Shell {
             // The menu opens the card where it was, and a person's tile has their menu.
             (TileAction::ViewProfile | TileAction::Moves(_), _)
             | (_, TileId::Person(_) | TileId::Game(_))
-            | (TileAction::PopOut, TileId::Terminal(_)) => {}
+            | (TileAction::PopOut | TileAction::CallOff, TileId::Terminal(_)) => {}
         }
     }
 
