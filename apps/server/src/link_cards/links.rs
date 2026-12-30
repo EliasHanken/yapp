@@ -2,7 +2,7 @@
 //! repository, its name, and a number or a name in plain characters. Every request and address is built from those, so
 //! nothing someone writes ever picks where this server calls (T89).
 
-use yapp_domain::{GITHUB, Repository};
+use yapp_domain::{GITHUB, Repository, address_spans};
 use yapp_protocol::link_cards::MAX_LINK_CARDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,13 +284,8 @@ pub(super) fn may_hold_links(text: &str) -> bool {
 pub(super) fn links(text: &str) -> Vec<Item> {
     let mut found: Vec<Item> = Vec::new();
     for prose in outside_code(text) {
-        for (start, _) in prose.match_indices(GITHUB) {
-            let inside_another = (prose[..start].chars().next_back())
-                .is_some_and(|c| c.is_alphanumeric() || "/=?&%#+@-.:~".contains(c));
-            if inside_another {
-                continue;
-            }
-            let Some(item) = Item::at(&prose[start..]).map(|i| i.key()) else {
+        for address in address_spans(prose) {
+            let Some(item) = Item::at(&prose[address]).map(|i| i.key()) else {
                 continue;
             };
             if !found.contains(&item) {

@@ -785,6 +785,7 @@ impl RequestsPage {
                 let rich = crate::rich_text::RichColors::of(&t, c.text);
                 let segments = rendered.segments.clone();
                 let pills = crate::mention_pills::pills(&rendered.text, &me);
+                let pills = crate::mention_pills::outside_links(pills, &segments);
                 SelectableText::read_only(rendered.text, c.text)
                     .formatted(segments, rich)
                     .mentions(pills, &t)

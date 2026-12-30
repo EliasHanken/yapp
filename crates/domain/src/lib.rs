@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod address;
 mod channel_event;
 mod channel_use;
 mod code_block;
@@ -45,6 +46,7 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use address::address_spans;
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
