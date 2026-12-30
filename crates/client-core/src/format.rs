@@ -778,12 +778,17 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style], place: In) -> Vec<Pa
     }
 
     // Addresses by themselves. After a character that turns the direction, one may read as
-    // another than it is.
+    // another than it is; so may one with brackets or odd signs in a line that has letters
+    // written from right to left, as those are drawn in another order there.
     if !line.chars().any(turns_direction) {
+        let right_to_left_line = line.chars().any(is_right_to_left);
         for span in address_spans(line) {
+            let reordered = right_to_left_line
+                && (line[span.clone()].chars())
+                    .any(|c| "()[]{}".contains(c) || (!c.is_ascii() && !c.is_alphanumeric()));
             let is_free = |k: usize| !taken[k] && styles[base + k].link.is_none();
             let address = opened_by(&line[span.clone()]);
-            if !span.clone().all(is_free) || !opens(&address) {
+            if reordered || !span.clone().all(is_free) || !opens(&address) {
                 continue;
             }
             let address: Arc<str> = address.into();
@@ -1218,9 +1223,15 @@ mod tests {
             "\u{61c}www.a.example",
             "https://good.example\u{e0041}/x",
             "me@github.co**m**",
+            "\u{5be}(https://evil.example/{)}/https://good.example/login",
+            "\u{5be}[www.evil.example/(])/https://good.example/login",
+            "\u{5be}⁽https://evil.example/⁾/https://good.example/login",
         ] {
             assert_eq!(links(text), [], "{text:?}");
         }
+        let honest = links("\u{5e9}\u{5dc}\u{5d5}\u{5dd} https://a.example/x?y=1");
+        assert_eq!(honest.len(), 1, "{honest:?}");
+        assert!(shows_its_target(&honest[0].0, &honest[0].1));
         for (text, host) in [
             ("https://аpple.example/x", "xn--pple-43d.example"),
             ("www.аpple.example", "www.xn--pple-43d.example"),

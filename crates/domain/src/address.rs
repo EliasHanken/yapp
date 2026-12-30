@@ -160,9 +160,9 @@ fn reads_on(c: char) -> bool {
 }
 
 /// Endings of files that are written like a mail address: `icon@2x.png`, `npm@next.js`.
-const FILES: [&str; 15] = [
-    "css", "exe", "gif", "html", "jpeg", "jpg", "js", "json", "pdf", "png", "py", "svg", "ts",
-    "txt", "webp",
+const FILES: [&str; 14] = [
+    "css", "exe", "gif", "html", "jpeg", "jpg", "js", "json", "pdf", "png", "svg", "ts", "txt",
+    "webp",
 ];
 
 /// Whether mail could go to `site`: names between full stops, the last in letters. Not a
@@ -202,6 +202,7 @@ mod tests {
             found("ask ola.nordmann+x@post.example.com or mailto:a@b.example"),
             ["ola.nordmann+x@post.example.com", "a@b.example"]
         );
+        assert_eq!(found("me@post.example.py"), ["me@post.example.py"]);
         assert_eq!(found("http://[::1]:8080/x"), ["http://[::1]:8080/x"]);
         assert_eq!(found("é https://a.example/æøå"), ["https://a.example/æøå"]);
     }
@@ -293,7 +294,6 @@ mod tests {
             "icon@2x.png",
             "photo@large.PNG",
             "npm@next.js",
-            "foo@v1.example.py",
             "git@a.example:acme/app",
             "ftp://me@a.example",
             "me:secret@a.example",
