@@ -2011,6 +2011,7 @@ async fn spawn_inner(
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());
+    crate::docs::search::spawn_filling(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.

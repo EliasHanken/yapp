@@ -1,6 +1,7 @@
 //! Finding words in the text of docs (`docs.search.v1`, docs/plans/2026-12-27-docs.md, slice 20).
-//! What counts as a word, how long a search may be and how long it may take is [`crate::search`]'s,
-//! as for messages.
+//! How long a search may be and how long it may take is [`crate::search`]'s, as for messages. What
+//! counts as a word is [`yapp_domain::search_words`]' alone, for pages and searches: the database is
+//! given the words and never splits a text, which it does otherwise, and by its own locale.
 //!
 //! - **Only what they see.** The docs somebody sees are told by [`View`], and only the words of
 //!   those are read at all. So neither an answer, nor how long it takes, nor "more" says anything of
@@ -10,7 +11,8 @@
 //!   out if they aren't in it any more: what was taken out of a page is never shown.
 //! - **A few seconds behind for what's new.** The words are kept whenever the text is: at the first
 //!   letter, after every twenty edits, and once nobody writes for five seconds. Doing it at each
-//!   letter would cost all who type for the few who search just then.
+//!   letter would cost all who type for the few who search just then. Pages from before there was
+//!   search get theirs once the server has started ([`spawn_filling`]).
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -18,7 +20,7 @@ use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yapp_domain::{DocId, FoundWord, SearchWords, UserId, WorkspaceId};
+use yapp_domain::{DocId, FoundWord, SearchWords, UserId, WorkspaceId, search_words};
 use yapp_protocol::docs_search::{DocHitDto, DocSearchResponse, MAX_DOC_HITS, MAX_DOC_PIECE_CHARS};
 use yapp_protocol::http::RateLimitKind;
 
@@ -28,7 +30,7 @@ use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::http::parse_id;
-use crate::search::{STATEMENT_TIMEOUT, timed_out, to_tsquery};
+use crate::search::{MAX_QUERY_CHARS, STATEMENT_TIMEOUT, terms, timed_out};
 
 /// How many pages are read for one answer at the most: a few more than are in it, for those that
 /// lost the words just now.
@@ -39,13 +41,79 @@ const BEFORE_IT: usize = 40;
 /// Keep the words of `doc`, which says `text` now.
 pub(super) async fn keep(db: &mut PgConnection, doc: DocId, text: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO workspace_doc_words (doc_id, words) VALUES ($1, to_tsvector('simple', $2)) \
+        "INSERT INTO workspace_doc_words (doc_id, words) VALUES ($1, array_to_tsvector($2)) \
          ON CONFLICT (doc_id) DO UPDATE SET words = EXCLUDED.words",
     )
     .bind(doc.as_uuid())
-    .bind(text)
+    .bind(kept_words(text))
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// Each word of `text` once, as it's kept: no more of it than a search can ask for, as the database
+/// holds none of any length.
+fn kept_words(text: &str) -> Vec<String> {
+    let mut words = search_words(text);
+    words.iter_mut().for_each(|word| *word = no_longer(word));
+    words.sort_unstable();
+    words.dedup();
+    words
+}
+
+fn no_longer(word: &str) -> String {
+    word.chars().take(MAX_QUERY_CHARS).collect()
+}
+
+/// Every word of `query` as a word or the start of one, for the database. They're letters and
+/// digits only, so nothing in them ends the quotes.
+fn to_tsquery(query: &str) -> Result<String, AppError> {
+    let words = terms(query)?.into_iter();
+    let words = words.map(|word| format!("'{}':*", no_longer(&word)));
+    Ok(words.collect::<Vec<_>>().join(" & "))
+}
+
+/// Keep the words of pages that have none: those from before there was search.
+pub(crate) fn spawn_filling(state: AppState) {
+    tokio::spawn(async move {
+        tokio::select! {
+            () = state.shutdown.cancelled() => {}
+            filled = fill(&state.pool) => if let Err(e) = filled {
+                tracing::warn!(error = %e, "keeping the words of docs from before failed");
+            }
+        }
+    });
+}
+
+async fn fill(pool: &PgPool) -> Result<(), AppError> {
+    // The deleted ones too, as they may come back.
+    let without: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM workspace_docs d WHERE d.kind = 'page' AND NOT EXISTS \
+         (SELECT 1 FROM workspace_doc_words w WHERE w.doc_id = d.id)",
+    )
+    .fetch_all(pool)
+    .await?;
+    for doc in without.into_iter().map(DocId::from_uuid) {
+        let mut db = pool.acquire().await?;
+        // One that can't be read, or that's gone by now, isn't in the way of the others.
+        let now = match live::text_now(&mut db, doc).await {
+            Ok(now) => now,
+            Err(e) => {
+                tracing::warn!(%doc, error = %e, "a doc's words weren't kept");
+                continue;
+            }
+        };
+        // Not over what was kept meanwhile, which is newer.
+        sqlx::query(
+            "INSERT INTO workspace_doc_words (doc_id, words) \
+             SELECT id, array_to_tsvector($2) FROM workspace_docs WHERE id = $1 \
+             ON CONFLICT (doc_id) DO NOTHING",
+        )
+        .bind(doc.as_uuid())
+        .bind(kept_words(&now.text))
+        .execute(&mut *db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -67,12 +135,15 @@ async fn search(
     sqlx::query(STATEMENT_TIMEOUT).execute(&mut *tx).await?;
     let view = View::of(&mut tx, viewer, workspace).await?;
     let seen: Vec<Uuid> = view.seen().map(|doc| doc.as_uuid()).collect();
+    // Apart, so that the database looks for the words in no others: it may pick the order itself.
     let may_have: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT w.doc_id FROM workspace_doc_words w \
+        "WITH w AS MATERIALIZED \
+         (SELECT doc_id, words FROM workspace_doc_words WHERE doc_id = ANY($1)) \
+         SELECT w.doc_id FROM w \
          JOIN workspace_docs d ON d.id = w.doc_id \
          JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
          LEFT JOIN workspace_doc_texts t ON t.doc_id = d.id AND t.since IS NOT NULL \
-         WHERE w.doc_id = ANY($1) AND w.words @@ to_tsquery('simple', $2) \
+         WHERE w.words @@ $2::text::tsquery \
          ORDER BY coalesce(t.changed_at, v.changed_at) DESC, d.id LIMIT $3",
     )
     .bind(&seen)

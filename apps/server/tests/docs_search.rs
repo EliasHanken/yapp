@@ -12,7 +12,7 @@ mod tree;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, comes_true, error_code};
+use support::{Ctx, comes_true, error_code, with_docs};
 use yapp_domain::{DocEdit, DocEditId, DocId, MAX_DOC_CHARS, UserId, WorkspaceId};
 use yapp_protocol::docs::DocDto;
 use yapp_protocol::docs_search::{DocHitDto, DocSearchResponse, MAX_DOC_HITS};
@@ -256,8 +256,40 @@ async fn a_server_without_docs_has_no_such_search(pool: PgPool) {
     assert_eq!(c.get(&bob, &path).await.status(), StatusCode::NOT_FOUND);
 }
 
-/// The migration, on a server that has pages: one as it was made, and one that was typed in since
-/// its newest version.
+/// What a database would split otherwise than we do, or not at all, each with words to find it by.
+const ODD: [(&str, &str); 9] = [
+    ("Due 2026-12-30.", "2026-12-30"),
+    ("the raid/boss room", "boss"),
+    ("Zul-12 is open", "zul-12"),
+    ("see <boss list>", "boss"),
+    ("a <b and more c>", "more"),
+    (
+        "https://docs.example.com/plans?raid=1",
+        "example plans raid",
+    ),
+    ("før–etter «ØL»", "etter øl"),
+    ("BLÅBÆR og Ærlig", "blåb ærl"),
+    ("Bla\u{30a}bær caf\u{e9}", "bla\u{30a}bær café"),
+];
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_word_is_found_whatever_stands_beside_it(pool: PgPool) {
+    let f = Fx::new(pool).await;
+    for (text, q) in ODD {
+        let page = f.page(None, "Odd", text).await;
+        assert!(
+            f.found(&f.bob, q).await.contains(&page),
+            "{q:?} in {text:?}"
+        );
+    }
+    // Longer than the database holds.
+    let long = "å".repeat(5_000);
+    let page = f.page(None, "Long", &long).await;
+    assert_eq!(f.found(&f.alice, &long[..400]).await, [page]);
+}
+
+/// A server that has pages gets search: one page as it was made, one that was typed in since its
+/// newest version, and odd ones.
 #[sqlx::test(migrations = "./migrations")]
 async fn pages_from_before_are_found(pool: PgPool) {
     let f = Fx::new(pool).await;
@@ -268,12 +300,27 @@ async fn pages_from_before_are_found(pool: PgPool) {
                VALUES ($1, 0, 'typed needle', 0, now())";
     let now = sqlx::query(now).bind(typed.as_uuid());
     now.execute(&f.c.pool).await.unwrap();
-    let before = "DROP TABLE workspace_doc_words";
-    sqlx::raw_sql(before).execute(&f.c.pool).await.unwrap();
-    let migration = include_str!("../migrations/0113_doc_words.sql");
-    sqlx::raw_sql(migration).execute(&f.c.pool).await.unwrap();
+    let mut odd = Vec::new();
+    for (text, q) in ODD {
+        odd.push((f.page(None, "Odd", text).await, q));
+    }
+    let before = "DELETE FROM workspace_doc_words";
+    sqlx::query(before).execute(&f.c.pool).await.unwrap();
+    assert_eq!(f.found(&f.bob, "needle").await, []);
+
+    let c = f.c.restarted_as(with_docs()).await;
+    let f = Fx { c, ..f };
+    let all = i64::try_from(odd.len() + 2).unwrap();
+    let filled = async || {
+        let kept = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workspace_doc_words");
+        kept.fetch_one(&f.c.pool).await.unwrap() == all
+    };
+    assert!(comes_true(filled).await);
     assert_eq!(f.found(&f.bob, "needle").await, [typed, made]);
     assert_eq!(f.found(&f.bob, "old").await, []);
+    for (page, q) in odd {
+        assert!(f.found(&f.bob, q).await.contains(&page), "{q:?}");
+    }
 }
 
 /// As many of the longest pages as a workspace has, every word another one.

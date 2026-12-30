@@ -26,7 +26,7 @@ pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
 pub(crate) mod pictures;
-mod search;
+pub(crate) mod search;
 mod tree;
 mod versions;
 

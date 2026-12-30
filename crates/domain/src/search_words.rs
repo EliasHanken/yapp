@@ -1,6 +1,6 @@
 //! What's typed into a search, as words, and where a text has them. Each word is found as a word or
-//! the start of one, whatever its case: the same as the server's search in the database does
-//! (`to_tsvector('simple', …)`, words with `:*`), so that what's marked is what was found.
+//! the start of one, whatever its case. The server keeps the words of docs by the same rule, so what
+//! it finds in them is what's marked. (Messages are split by the database, nearly the same.)
 
 use std::ops::Range;
 

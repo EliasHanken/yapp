@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{KeyUpEvent, Keystroke, TestAppContext};
 use yapp_client_core::ConnectionState;
 
 use crate::docs::tests::{Fx, with_raids};
@@ -162,7 +162,10 @@ fn a_search_that_failed_is_tried_again_by_the_keyboard(cx: &mut TestAppContext) 
         assert!(went.len() < 20, "no way to it: {went:?}");
         f.keys("tab");
     }
-    f.o.press("enter");
+    f.keys("enter");
+    // A button acts as the key comes up, which `keys` leaves out.
+    let keystroke = Keystroke::parse("enter").unwrap();
+    f.o.cx.simulate_event(KeyUpEvent { keystroke });
     assert_eq!(f.focused().as_deref(), Some("Find a page"));
     f.pauses();
     f.sees("ListBoxOption", BITES);
