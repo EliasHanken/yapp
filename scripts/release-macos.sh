@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Builds the macOS release of YAPP (beta slice 2): YAPP.app, signed with the founder's
+# Makes the macOS release of YAPP (beta slice 2): YAPP.app, signed with the founder's
 # Developer ID under the hardened runtime, notarized, stapled and checked, inside a DMG
-# that is signed, notarized and stapled too. Runs on the founder's Mac (docs/ops/releasing.md).
+# that is signed, notarized and stapled too. Runs on the founder's Mac (docs/ops/releasing.md),
+# mostly as a part of scripts/release-desktop.sh.
 #
-#   YAPP_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" scripts/release-macos.sh
-#   scripts/release-macos.sh --dry-run
+#   YAPP_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
+#       scripts/release-macos.sh --built <file>
+#   scripts/release-macos.sh [--dry-run] [--built <file>]
+#
+# --built takes the unsigned programs desktop-release.yml built on GitHub
+# (YAPP-<version>-macos-arm64-unsigned.tar.gz) instead of building them here, which takes a
+# quarter of an hour to over an hour. They're signed only if GitHub attests this very file for
+# that workflow and this commit of main, and says that the run was on its own machines
+# (scripts/lib/attested.sh). Without --built, they're built here.
 #
 # Credentials never pass through this script: the signing key stays in the keychain
 # (codesign asks for it there), and notarytool reads the keychain profile the founder
@@ -14,7 +22,7 @@
 # --dry-run needs no certificate and makes no network call: it builds, bundles, checks
 # the size, signs ad hoc (`-`, under the same hardened runtime and entitlements), checks
 # the signature and makes the DMG, and prints the notarizing, stapling and Gatekeeper
-# commands instead of running them.
+# commands instead of running them, and with --built the attestation's.
 #
 # Environment:
 #   YAPP_SIGN_IDENTITY    the Developer ID Application identity (not needed for --dry-run)
@@ -22,24 +30,24 @@
 #   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term, yapp-game and
 #                         yapp-panel beside it, instead of building (--dry-run only: the offline checks)
 #   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
-#   YAPP_UPDATE_SOURCE    where the app looks for updates (https, ends in /); needed
-#                         for a real release
-#   YAPP_UPDATE_KEY       the public key the app trusts for updates (base64); needed
-#                         for a real release
-#   YAPP_UPDATE_NEXT_KEY  the next public key, if there is one (optional)
+#   YAPP_UPDATE_SOURCE, YAPP_UPDATE_KEY, YAPP_UPDATE_NEXT_KEY
+#                         for --dry-run only, and optional: what its app is built with
 #
-# A real release is built with YAPP_TEAM_ID, the team ID at the end of
-# YAPP_SIGN_IDENTITY, so the app requires our team's signature of every update it
-# installs (ADR-0018). A dry run has no team: its app says "unsigned build" and doesn't
-# update itself.
+# A real release takes these, and the team, from packaging/update-values.env and from nowhere
+# else (scripts/update-values.sh). The team must be the one at the end of YAPP_SIGN_IDENTITY:
+# the app requires its signature of every update it installs (ADR-0018). A dry run has no
+# team: its app says "unsigned build" and doesn't update itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 dry_run=no
-for arg in "$@"; do
-    case "$arg" in
-        --dry-run) dry_run=yes ;;
-        *) echo "usage: scripts/release-macos.sh [--dry-run]" >&2; exit 2 ;;
+built=''
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) dry_run=yes; shift ;;
+        --built) [ -f "${2:-}" ] || { echo "--built: no such file: ${2:-}" >&2; exit 2; }
+            built=$2; shift 2 ;;
+        *) echo "usage: scripts/release-macos.sh [--dry-run] [--built <file>]" >&2; exit 2 ;;
     esac
 done
 [ "$(uname)" = Darwin ] || { echo "release-macos.sh is for macOS" >&2; exit 1; }
@@ -58,34 +66,28 @@ profile=${YAPP_NOTARY_PROFILE:-yapp-notary}
 [[ $profile =~ ^[A-Za-z0-9._-]+$ ]] || { echo "YAPP_NOTARY_PROFILE: a profile name" >&2; exit 1; }
 
 # What the app is built with for updates (crates/client-core/src/updater): public
-# values, compiled in. A real release refuses to go without them.
+# values, compiled in.
 # shellcheck source=scripts/lib/update-env.sh
 . scripts/lib/update-env.sh
+# shellcheck source=scripts/lib/attested.sh
+. scripts/lib/attested.sh
 build_env=()
 update_env() { # name pattern what
     local value=${!1:-}
-    if [ -z "$value" ]; then
-        [ "$dry_run" = yes ] || [ "$1" = YAPP_UPDATE_NEXT_KEY ] \
-            || { echo "set $1 to $3 (docs/ops/releasing.md)" >&2; exit 1; }
-        return 0
-    fi
+    [ -n "$value" ] || return 0
     [[ $value =~ $2 ]] || { echo "$1: $3" >&2; exit 1; }
     build_env+=("$1=$value")
-}
-update_envs() {
-    update_env YAPP_UPDATE_SOURCE "$update_source_re" "the update source, an https URL ending in /"
-    update_env YAPP_UPDATE_KEY "$update_key_re" "the update key the app trusts (base64)"
-    update_env YAPP_UPDATE_NEXT_KEY "$update_key_re" "the next update key (base64)"
 }
 
 if [ "$dry_run" = yes ]; then
     identity=-
-    update_envs
+    update_env YAPP_UPDATE_SOURCE "$update_source_re" "the update source, an https URL ending in /"
+    update_env YAPP_UPDATE_KEY "$update_key_re" "the update key the app trusts (base64)"
+    update_env YAPP_UPDATE_NEXT_KEY "$update_key_re" "the next update key (base64)"
 else
-    # A real release signs only what this run builds, from a clean tree.
+    # A real release signs only what this run builds, or GitHub attests, from a clean tree.
     [ -z "${YAPP_RELEASE_BINARY:-}" ] \
         || { echo "YAPP_RELEASE_BINARY is for --dry-run only: unset it" >&2; exit 1; }
-    update_envs
     identity=${YAPP_SIGN_IDENTITY:-}
     [[ $identity == "Developer ID Application: "* ]] || {
         echo "set YAPP_SIGN_IDENTITY to the Developer ID Application identity" >&2
@@ -94,7 +96,11 @@ else
     # The team ID ends the identity's name: "(ABCDE12345)".
     [[ $identity =~ \(([A-Z0-9]{10})\)$ ]] \
         || { echo "YAPP_SIGN_IDENTITY doesn't end in a team ID, (ABCDE12345)" >&2; exit 1; }
-    build_env+=("YAPP_TEAM_ID=${BASH_REMATCH[1]}")
+    team=${BASH_REMATCH[1]}
+    values=$(scripts/update-values.sh --team)
+    grep -qxF "YAPP_TEAM_ID=$team" <<<"$values" \
+        || { echo "packaging/update-values.env names another team than YAPP_SIGN_IDENTITY, $team" >&2; exit 1; }
+    while IFS= read -r value; do build_env+=("$value"); done <<<"$values"
     [ -z "$(git status --porcelain)" ] \
         || { git status --short >&2; echo "the tree has changes: release from a clean checkout" >&2; exit 1; }
     grep -qF "\"$identity\"" <<<"$(security find-identity -v -p codesigning)" \
@@ -143,8 +149,49 @@ if [ "$dry_run" = no ]; then
     fi
 fi
 
+rm -rf "$out"
+mkdir -p "$out"
+programs="$out/programs"
 echo "==> build ($version, $arch)"
-if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
+if [ -n "$built" ]; then
+    [ -z "${YAPP_RELEASE_BINARY:-}" ] || { echo "--built or YAPP_RELEASE_BINARY, not both" >&2; exit 1; }
+    [ "$arch" = arm64 ] || { echo "GitHub builds for Apple silicon only" >&2; exit 1; }
+    [ "$(basename "$built")" = "$name-unsigned.tar.gz" ] \
+        || { echo "$built isn't $name-unsigned.tar.gz" >&2; exit 1; }
+    # Checked, unpacked and signed: one copy of our own, so all three see the same bytes.
+    ours=$out/$name-unsigned.tar.gz
+    cp "$built" "$ours"
+    if [ "$dry_run" = yes ]; then
+        attested_command "$ours" "$head"
+        step "${attested_command[@]}"
+        step gh api "repos/$release_repo/actions/runs/<its run>/jobs"
+    else
+        is_attested "$ours" "$head" "$name-unsigned.tar.gz" || {
+            echo "GitHub doesn't attest $built for $head: not signed" >&2; exit 1; }
+        is_githubs_run "$attested_run" || { echo "$built: not signed" >&2; exit 1; }
+        echo "GitHub attests it: run $attested_run of desktop-release, at $head"
+    fi
+    # Only these names, and only files and folders.
+    listed=$(tar -tzf "$ours")
+    odd=$(grep -vE '^(yapp-(gpui|term|game|panel)|yapp-desktop\.dSYM/([A-Za-z0-9_-][A-Za-z0-9._-]*/?)*)$' <<<"$listed" || true)
+    [ -z "$odd" ] || { echo "$built holds something else: $odd" >&2; exit 1; }
+    mkdir "$programs"
+    tar -xzf "$ours" -C "$programs"
+    rm "$ours"
+    # Its own values: a dry run without them, or without a team, can't compare.
+    if [ "$dry_run" = no ]; then
+        env "${build_env[@]}" scripts/check-macos-build.sh "$programs"
+    elif [ -n "${YAPP_TEAM_ID:-}" ]; then
+        scripts/check-macos-build.sh "$programs"
+    else
+        echo "note: no YAPP_TEAM_ID: what the app was built with isn't checked" >&2
+    fi
+    binary=$programs/yapp-gpui
+    helper=$programs/yapp-term
+    game=$programs/yapp-game
+    panel=$programs/yapp-panel
+    dsym=$programs/yapp-desktop.dSYM
+elif [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
     binary=$YAPP_RELEASE_BINARY
     helper=$(dirname "$binary")/yapp-term
     game=$(dirname "$binary")/yapp-game
@@ -153,32 +200,26 @@ if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
 else
     # What ships uses Metal shaders compiled at build time, which needs Xcode's Metal
     # Toolchain (docs/ops/releasing.md); compiling them at every launch is slower.
-    features=(--no-default-features)
+    shaders=()
     if ! grep -q "Status: installed" <<<"$(xcodebuild -showComponent MetalToolchain 2>/dev/null)"; then
         [ "$dry_run" = yes ] || {
             echo "Xcode's Metal Toolchain isn't installed (docs/ops/releasing.md, one-time steps)" >&2
             exit 1; }
         echo "warning: no Metal Toolchain; this dry run compiles shaders at launch instead" >&2
-        features=()
+        shaders=(--shaders-at-launch)
     fi
-    scripts/libwebrtc.sh >/dev/null
     [ ${#build_env[@]} -gt 0 ] || echo "note: built without an update source: this app won't check for updates" >&2
-    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" ${build_env[@]+"${build_env[@]}"} \
-        cargo build --profile dist --locked -p yapp-desktop -p yapp-term ${features[@]+"${features[@]}"}
-    # By itself: built together, the app would get parts of crates only the web view needs.
-    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
-        cargo build --profile dist-game --locked -p yapp-game
-    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
-        cargo build --profile dist-panel --locked -p yapp-panel --bin yapp-panel
-    binary=target/dist/yapp-desktop
-    helper=target/dist/yapp-term
-    game=target/dist-game/yapp-game
-    panel=target/dist-panel/yapp-panel
-    dsym=target/dist/yapp-desktop.dSYM
+    env ${build_env[@]+"${build_env[@]}"} \
+        scripts/build-macos.sh ${shaders[@]+"${shaders[@]}"} "$programs"
+    [ "$dry_run" = yes ] || env "${build_env[@]}" scripts/check-macos-build.sh "$programs"
+    binary=$programs/yapp-gpui
+    helper=$programs/yapp-term
+    game=$programs/yapp-game
+    panel=$programs/yapp-panel
+    dsym=$programs/yapp-desktop.dSYM
 fi
 
 echo "==> bundle"
-rm -rf "$out"
 mkdir -p "$app/Contents/MacOS"
 cp "$binary" "$app/Contents/MacOS/yapp-gpui"
 # Shares a terminal in a call; people start it in their own terminal.
@@ -201,7 +242,8 @@ for usage in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetwor
         || { echo "Info.plist has no $usage" >&2; exit 1; }
 done
 # Symbols for crash reports (beta slice 8): kept with the release, never shipped.
-if [ -n "$dsym" ] && [ -d "$dsym" ]; then cp -RL "$dsym" "$out/$name.dSYM"; fi   # cargo leaves a link
+if [ -n "$dsym" ]; then mv "$dsym" "$out/$name.dSYM"; fi
+rm -rf "$programs"
 
 echo "==> size"
 bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{ s += $1 } END { print s + 0 }')
