@@ -13,14 +13,16 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AnyView, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element,
     ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
-    IntoElement as _, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, SharedString, Size, StatefulInteractiveElement as _, Style, Styled as _, Window, div,
-    point, px, relative, size,
+    IntoElement as _, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, SharedString, Size, StatefulInteractiveElement as _, Style,
+    Styled as _, Window, div, img, point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
 
+use crate::custom_emoji::in_text::{self, Emoji, as_read};
 use crate::mention_pills::{self, Named, Pill, PillColors};
+use crate::moving_picture::moving_picture;
 use crate::rich_text::{Edit, RichColors, code_ranges, edited, recolor, styled_runs};
 use crate::text_layout::{
     Layout, MeasureKey, TextMetrics, code_quads, colored_runs, lay_out, rows_of_letters,
@@ -40,6 +42,18 @@ pub enum SelectEvent {
     Extend(usize),
     /// The button was released.
     Finish,
+}
+
+impl SelectEvent {
+    /// The same with each of its places in the text where `to` says.
+    pub(crate) fn moved(self, to: impl Fn(usize) -> usize) -> SelectEvent {
+        match self {
+            SelectEvent::Start(at) => SelectEvent::Start(to(at)),
+            SelectEvent::Select(range) => SelectEvent::Select(to(range.start)..to(range.end)),
+            SelectEvent::Extend(at) => SelectEvent::Extend(to(at)),
+            SelectEvent::Finish => SelectEvent::Finish,
+        }
+    }
 }
 
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
@@ -118,6 +132,10 @@ pub struct SelectableText {
     on_link: Option<LinkHandler>,
     /// What tells this text's numbers from others', and their hints.
     number_hints: Option<(SharedString, NumberHint)>,
+    /// The pictures in it, what tells them from others', and whether they may move.
+    emoji: Vec<Emoji>,
+    emoji_id: SharedString,
+    emoji_move: bool,
     /// Whatever it's in is to scroll to the first thing that came or went.
     shows_edit: bool,
     /// Only as wide as its words, instead of all the width there is.
@@ -145,6 +163,9 @@ impl SelectableText {
             links: Vec::new(),
             on_link: None,
             number_hints: None,
+            emoji: Vec::new(),
+            emoji_id: SharedString::default(),
+            emoji_move: false,
             hugs: false,
         }
     }
@@ -240,6 +261,55 @@ impl SelectableText {
     ) -> Self {
         self.number_hints = Some((id.into(), Rc::new(hint)));
         self
+    }
+
+    /// Draw `emoji`, in order, each over the room the text has for it. They play if they `move`.
+    /// `id` is this text's own among those around it.
+    pub(crate) fn emoji(
+        mut self,
+        emoji: Vec<Emoji>,
+        id: impl Into<SharedString>,
+        moves: bool,
+    ) -> Self {
+        (self.emoji, self.emoji_id, self.emoji_move) = (emoji, id.into(), moves);
+        self
+    }
+
+    /// The pictures, in the middle of their rooms.
+    fn pictures(
+        &self,
+        layout: &Layout,
+        letters: Pixels,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rooms: Vec<_> = self.emoji.iter().map(|e| (e.room.clone(), ())).collect();
+        let mut rows = rows_of_letters(layout, &rooms);
+        // One that had to be broken is where it begins.
+        rows.dedup_by_key(|(ix, _)| *ix);
+        let side = letters * in_text::SIZE;
+        rows.into_iter()
+            .map(|(ix, room)| {
+                let Emoji { name, image, .. } = &self.emoji[ix];
+                let selector = format!("emoji: {name}");
+                let picture = match self.emoji_move {
+                    true => {
+                        let id = SharedString::from(format!("{}-{ix}", self.emoji_id));
+                        moving_picture(id, image.clone(), |i| i.size(side)).into_any_element()
+                    }
+                    false => img(image.clone()).size(side).into_any_element(),
+                };
+                let mut picture = div()
+                    .debug_selector(move || selector.clone())
+                    .size(side)
+                    .child(picture)
+                    .into_any_element();
+                let at = room.center() - point(side / 2., side / 2.) + origin;
+                picture.prepaint_as_root(at, size(side, side).into(), window, cx);
+                picture
+            })
+            .collect()
     }
 
     /// What shows the hints: over each row of a number, nothing to see.
@@ -349,6 +419,7 @@ pub struct Prepaint {
     links: Vec<(usize, Hitbox)>,
     /// Over the numbers, for their hints.
     hint_areas: Vec<AnyElement>,
+    pictures: Vec<AnyElement>,
 }
 
 impl Element for SelectableText {
@@ -458,6 +529,7 @@ impl Element for SelectableText {
         };
         let rows: Vec<_> = links.iter().map(|(ix, h)| (*ix, h.bounds)).collect();
         let hint_areas = self.hint_areas(&rows, window, cx);
+        let pictures = self.pictures(&layout, metrics.font_size, bounds.origin, window, cx);
         Prepaint {
             layout,
             hitbox,
@@ -465,6 +537,7 @@ impl Element for SelectableText {
             people,
             links,
             hint_areas,
+            pictures,
         }
     }
 
@@ -528,6 +601,9 @@ impl Element for SelectableText {
                 cx,
             );
         }
+        for picture in &mut prepaint.pictures {
+            picture.paint(window, cx);
+        }
 
         if self.on_select.is_some() {
             window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
@@ -553,7 +629,7 @@ impl Element for SelectableText {
                 .map(|link| {
                     let text = match link.number {
                         Some(_) => link.address.clone(),
-                        None => self.text[link.range.clone()].to_owned().into(),
+                        None => as_read(&self.text, &self.emoji, link.range.clone()).into(),
                     };
                     (text, link.address.clone())
                 })
@@ -617,6 +693,7 @@ impl Element for SelectableText {
 
         let hitbox = prepaint.hitbox.clone();
         let text = self.text.clone();
+        let rooms: Vec<_> = self.emoji.iter().map(|e| e.room.clone()).collect();
         let at = offset_at.clone();
         let on_down = on_select.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -633,7 +710,9 @@ impl Element for SelectableText {
                 1 => SelectEvent::Start(offset),
                 2 => {
                     let character = place_at(e.position, Layout::character_at);
-                    SelectEvent::Select(word_range(&text, character))
+                    let mut rooms = rooms.iter();
+                    let room = rooms.find(|room| room.contains(&character)).cloned();
+                    SelectEvent::Select(room.unwrap_or_else(|| word_range(&text, character)))
                 }
                 _ => SelectEvent::Select(0..text.len()),
             };

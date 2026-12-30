@@ -3000,7 +3000,7 @@ impl Shell {
 
     /// ⌘C in the channel's list: the selected text, or with none, the keyboard's row's
     /// text (#238).
-    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if self.text_selection.is_none() {
             self.copy_cursor_row(ComposeTarget::Channel, cx);
             return;
