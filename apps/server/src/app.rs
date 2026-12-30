@@ -1035,6 +1035,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/account/activity",
             axum::routing::put(http::set_activity),
         )
+        .route("/v1/account/doing", axum::routing::put(crate::doing::set))
         .route("/v1/account/avatar", delete(http::remove_avatar))
         .route("/v1/account/banner", delete(http::remove_banner))
         .route("/v1/users/{id}/profile", get(http::user_profile))
@@ -1862,6 +1863,12 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
+    /// What the server holds of who's connected, for tests.
+    #[cfg(feature = "testing")]
+    pub fn hub(&self) -> &Hub {
+        &self.state.hub
+    }
+
     /// Stop accepting, signal open connections, and wait up to 10 s for in-flight work.
     /// Then, with no request left to start or answer a call, or to end someone's seat,
     /// the calls still going are kept for after the restart or recorded ([`crate::calls`]),

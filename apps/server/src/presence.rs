@@ -117,6 +117,24 @@ async fn users(
     })
 }
 
+/// `user`'s friends, less anyone with a block between them either way: who may see what
+/// they're doing ([`crate::doing`]). Nobody who only shares something with them. The hub
+/// corrects it as it sends, as it does [`watchers`].
+pub async fn friends(pool: &PgPool, user: UserId) -> Result<Watchers, AppError> {
+    let mut conn = pool.acquire().await?;
+    users(
+        &mut conn,
+        user,
+        concat!(
+            "SELECT s.user_id FROM \
+             (SELECT f.user_hi AS user_id FROM friendships f WHERE f.user_lo = $1 \
+              UNION SELECT f.user_lo FROM friendships f WHERE f.user_hi = $1) s WHERE ",
+            unblocked!()
+        ),
+    )
+    .await
+}
+
 /// Do `a` and `b` share something, block or not? [`sharers`] for one pair.
 pub async fn shares(conn: &mut PgConnection, a: UserId, b: UserId) -> Result<bool, AppError> {
     Ok(sqlx::query_scalar(concat!(

@@ -40,6 +40,47 @@ impl StatusText {
     }
 }
 
+/// Longest name of what someone is doing, in Unicode scalar values.
+pub const MAX_DOING_NAME_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DoingNameError {
+    #[error("a name can't be empty")]
+    Empty,
+    #[error("a name is at most {MAX_DOING_NAME_CHARS} characters")]
+    TooLong,
+    #[error("a name is one line, with no hidden characters")]
+    Control,
+}
+
+/// The name of what someone is doing, such as the game they play: trimmed, 1 to
+/// [`MAX_DOING_NAME_CHARS`] characters, one line, with no hidden characters, as a
+/// [`StatusText`]. It's for that person's friends only, so its `Debug` doesn't say it:
+/// nothing can write it into a log by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DoingName(String);
+
+impl DoingName {
+    pub fn parse(input: &str) -> Result<Self, DoingNameError> {
+        match single_line(input, MAX_DOING_NAME_CHARS) {
+            Ok(name) => Ok(Self(name)),
+            Err(LineError::Empty) => Err(DoingNameError::Empty),
+            Err(LineError::Control) => Err(DoingNameError::Control),
+            Err(LineError::TooLong) => Err(DoingNameError::TooLong),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for DoingName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DoingName(..)")
+    }
+}
+
 /// Furthest west a UTC offset goes (UTC−12:00), in minutes.
 pub const MIN_UTC_OFFSET_MINUTES: i16 = -720;
 /// Furthest east (UTC+14:00, Kiribati's Line Islands), in minutes.
@@ -171,6 +212,22 @@ mod tests {
             "no text-direction tricks"
         );
         assert!(StatusText::parse("👨\u{200D}👩\u{200D}👧 away").is_ok());
+    }
+
+    #[test]
+    fn a_doing_name_is_one_short_line_and_never_printed() {
+        let name = DoingName::parse("  Counter-Strike 2 ").unwrap();
+        assert_eq!(name.as_str(), "Counter-Strike 2");
+        assert!(!format!("{name:?}").contains("Counter"), "not in a log");
+        assert!(DoingName::parse(&"x".repeat(64)).is_ok());
+        assert_eq!(
+            DoingName::parse(&"x".repeat(65)),
+            Err(DoingNameError::TooLong)
+        );
+        assert_eq!(DoingName::parse(" \n "), Err(DoingNameError::Empty));
+        for tricky in ["Hades\nII", "Hades\u{0}", "\u{202E}sedaH", "Ha\u{200B}des"] {
+            assert_eq!(DoingName::parse(tricky), Err(DoingNameError::Control));
+        }
     }
 
     #[test]
