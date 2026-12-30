@@ -34,6 +34,9 @@ const AROUND: f32 = 12.0;
 /// The call's buttons under the picture, with the line over them.
 const BUTTONS: f32 = 55.0;
 
+/// A picture this wide has all the buttons of a share of yours beside each other.
+const ROOM_FOR_BUTTONS: f32 = 250.0;
+
 /// Where the others stand.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Strip {
@@ -94,6 +97,20 @@ impl Strip {
         match self {
             Strip::Beside(tile) | Strip::Under(tile) => tile,
         }
+    }
+}
+
+/// How large the picture is in `room`, with `along` others along it.
+fn picture_in(room: Size<Pixels>, along: usize) -> TileSize {
+    let strip = (along > 0).then(|| Strip::in_room(room, along)).flatten();
+    let (wide, high) = match strip {
+        Some(Strip::Beside(tile)) => (tile.width, 0.0),
+        Some(Strip::Under(tile)) => (0.0, tile.height),
+        None => (0.0, 0.0),
+    };
+    TileSize {
+        width: f32::from(room.width) - 2.0 * AROUND - wide,
+        height: f32::from(room.height) - 2.0 * AROUND - high,
     }
 }
 
@@ -184,6 +201,17 @@ impl Shell {
             self.follow_cameras(window);
             self.follow_your_preview(window);
         }
+        let ids: Vec<TileId> = (others.into_iter().flatten().map(OnStage::id))
+            .chain([large])
+            .collect();
+        // Along the large one they're too small to say much.
+        let along = ids.len() - 1;
+        let lay = |room| {
+            let picture = picture_in(room, along);
+            let picture = (picture.width >= ROOM_FOR_BUTTONS).then_some(picture);
+            std::iter::repeat_n(None, along).chain([picture]).collect()
+        };
+        self.tiles_laid_out(&ids, for_tiles, lay, window, cx);
         let picture = self.render_large_picture(large, cx);
         let beside = matches!(strip, Some((Strip::Beside(_), _)));
         let strip = strip.map(|(strip, others)| self.render_strip(strip, others, window, cx));

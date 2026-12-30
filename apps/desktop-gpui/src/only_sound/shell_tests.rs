@@ -570,7 +570,7 @@ fn what_keeps_it_from_being_heard_is_on_the_sign_with_the_way_out(cx: &mut TestA
     assert!(s.tree().has("Status", heard));
     sound_is(&mut s.o, on(false, Some(Unheard::NothingComes)));
     assert!(s.tree().has("Status", "The others may hear nothing of it."));
-    s.o.tab_to("About what you share");
+    s.o.tab_to("More about what you share");
     s.o.press("enter");
     assert!(s.says(match cfg!(target_os = "windows") {
         true => "try another output in Windows' sound settings",
@@ -609,7 +609,7 @@ fn your_screen_and_a_sound_have_one_line_and_a_stop_each(cx: &mut TestAppContext
     let switch = s.o.shell(|s, _, _| s.your_sound_switch());
     let note = switch.and_then(|switch| switch.note).expect("a switch");
     assert!(note.starts_with("Your sound is Player's now"), "{note}");
-    s.o.tab_to("About what you share");
+    s.o.tab_to("More about what you share");
     s.o.press("enter");
     s.o.cx.simulate_keystrokes("end enter");
     assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));

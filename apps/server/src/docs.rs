@@ -14,6 +14,7 @@
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - Only a server whose operator says so has them (`--docs`): without it none of this runs.
+//! - Search is in what the docs somebody sees say now ([`search`]).
 //! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
 //!   doesn't exist.
 
@@ -25,6 +26,7 @@ pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
 pub(crate) mod pictures;
+pub(crate) mod search;
 mod tree;
 mod versions;
 
@@ -387,6 +389,8 @@ pub async fn add(
     .execute(&mut *tx)
     .await?;
     versions::add(&mut tx, doc, 0, (&title, text.as_str()), Some(actor)).await?;
+    // From then on [`live`] does it, whenever it keeps the text.
+    search::keep(&mut tx, doc, text.as_str()).await?;
     let action = AuditAction::DocAdded;
     record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
     let view = View::at(&mut tx, actor, doc).await?;
@@ -570,6 +574,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/docs/{id}/place", put(put_place))
         .route("/v1/docs/{id}/restore", post(bin::post_restore))
         .route("/v1/workspaces/{id}/docs/bin", get(bin::get))
+        .route("/v1/workspaces/{id}/docs/search", get(search::get))
         .route("/v1/docs/{id}/access", get(access::get).put(access::put))
         .route("/v1/docs/{id}/pictures/{picture}", get(pictures::get))
         .route("/v1/docs/{id}/versions", get(get_versions))

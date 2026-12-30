@@ -99,13 +99,14 @@ pub(crate) struct MaskThread {
 }
 
 impl MaskThread {
-    /// Starts the thread, which makes its segmenter with `make` first.
-    pub(crate) fn start(make: MakeSegmenter) -> MaskThread {
+    /// Starts the thread, which makes its segmenter with `make` first. `took` says how long
+    /// it is since a moment.
+    pub(crate) fn start(make: MakeSegmenter, took: fn(Instant) -> Duration) -> MaskThread {
         let shared = Arc::new(Shared::default());
         let on_thread = shared.clone();
         let started = thread::Builder::new()
             .name("yapp-camera-mask".into())
-            .spawn(move || run(&on_thread, &make));
+            .spawn(move || run(&on_thread, &make, took));
         if let Err(e) = started {
             shared.lock().broken = Some(format!("starting its thread: {e}"));
         }
@@ -167,7 +168,7 @@ impl Drop for MaskThread {
     }
 }
 
-fn run(shared: &Shared, make: &MakeSegmenter) {
+fn run(shared: &Shared, make: &MakeSegmenter, took: fn(Instant) -> Duration) {
     let made = panic::catch_unwind(AssertUnwindSafe(|| make()))
         .unwrap_or_else(|_| Err("it panicked while loading".into()));
     let mut segmenter = match made {
@@ -196,7 +197,7 @@ fn run(shared: &Shared, make: &MakeSegmenter) {
         };
         let mut slots = shared.lock();
         slots.busy = false;
-        let took = slots.since.map_or(Duration::ZERO, |since| since.elapsed());
+        let took = slots.since.map_or(Duration::ZERO, took);
         if slots.input.is_none() {
             (slots.since, slots.captured) = (None, None);
         }

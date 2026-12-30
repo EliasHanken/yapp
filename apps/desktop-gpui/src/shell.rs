@@ -328,6 +328,8 @@ pub struct Shell {
     pub(crate) over_picture: crate::watch_and_talk::over_picture::OverPicture,
     /// What the sign that you share opens (`one_sign.rs`).
     pub(crate) sign_menu: crate::one_sign::SignMenu,
+    /// Whether your tiles say what the line would.
+    pub(crate) in_sight: crate::one_sign::InSight,
     /// Those who share a sound, to choose whom to hear, and whom you do.
     pub(crate) listen_menu: crate::listen_together::ListenMenu,
     pub(crate) hearing: crate::listen_together::Hearing,
@@ -458,6 +460,8 @@ pub struct Shell {
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     pub(crate) call_lost: Option<crate::call_lost::CallLost>,
+    /// "How was the call?"
+    pub(crate) call_question: crate::call_question::CallQuestion,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -584,6 +588,11 @@ pub struct Shell {
     pub(crate) sections: crate::sections::Sections,
     /// Over the sidebar, the rings of whoever is speaking (see `lit_faces.rs`).
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
+    /// The reactions thrown in your call (see `thrown.rs`).
+    pub(crate) thrown: crate::thrown::Thrown,
+    /// What this window threw.
+    #[cfg(test)]
+    pub(crate) threw: Vec<yapp_protocol::thrown::ThrowReactionRequest>,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
     /// The menu of the picture in it.
@@ -644,6 +653,7 @@ impl Shell {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
                 this.run_lost_call_notice(cx);
+                this.run_call_question(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
@@ -821,6 +831,7 @@ impl Shell {
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
             sign_menu: crate::ui::menu::ContextMenu::new(cx),
+            in_sight: Default::default(),
             listen_menu: crate::ui::menu::ContextMenu::new(cx),
             hearing: Default::default(),
             large_press: Default::default(),
@@ -910,6 +921,7 @@ impl Shell {
             connecting: Default::default(),
             moved: Default::default(),
             call_lost: None,
+            call_question: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -961,6 +973,9 @@ impl Shell {
             update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
+            thrown: Default::default(),
+            #[cfg(test)]
+            threw: Vec::new(),
             image_viewer: None,
             picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
@@ -1276,6 +1291,7 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 self.follow_time_alone(cx);
+                self.question_follows_call(self.last_call.is_leaving(), cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1310,6 +1326,9 @@ impl Shell {
                     self.call_details.close();
                 }
                 self.restart_may_wait(cx);
+                if self.client.voice_here().is_some() {
+                    self.question_follows_call(false, cx);
+                }
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call. A
@@ -1363,6 +1382,7 @@ impl Shell {
                 return;
             }
             Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::ReactionThrown(thrown)) => self.reaction_came(thrown, cx),
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
             Some(ClientEvent::GamesChanged) => self.games_changed(cx),
             Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
@@ -3612,6 +3632,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.thrown.begin();
         self.profile_images.set_scale(window.scale_factor());
         self.ready_your_card(window.scale_factor(), cx);
         self.watch_mute_ends(cx);
@@ -3636,6 +3657,7 @@ impl Render for Shell {
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
+        self.settle_call_question();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3835,7 +3857,13 @@ impl Render for Shell {
                 let ended_unseen = self.render_ended_unseen(cx);
                 self.settle_sign_menu(window, cx);
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
-                let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
+                self.settle_line(window, cx);
+                let sign = match self.line_is_away() {
+                    _ if self.picture_alone() || self.line_lies_over() => None,
+                    true => self.render_question_without_line(cx),
+                    false => self.render_your_sign(cx),
+                };
+                let line_over = self.render_line_over(cx);
                 let share_notes = self.render_share_notes(cx);
                 let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
@@ -3846,7 +3874,7 @@ impl Render for Shell {
                 let bars = (terminal_question.into_iter())
                     .chain(alone_bar)
                     .chain(ended_unseen)
-                    .chain(sign.flatten())
+                    .chain(sign)
                     .chain(share_notes)
                     .chain(sound_note)
                     .chain(camera_note)
@@ -3972,6 +4000,7 @@ impl Render for Shell {
                     .child(
                         div()
                             .id("main")
+                            .relative()
                             .role(Role::Main)
                             .on_mouse_down(
                                 MouseButton::Navigate(NavigationDirection::Back),
@@ -4097,7 +4126,8 @@ impl Render for Shell {
                                         .children(stage)
                                         .children(chat.map(under_stage))
                                 }
-                            }),
+                            })
+                            .children(line_over),
                     )
                     // For you, requests and Friends have neither a thread nor details, nor
                     // has a channel that went.
@@ -4174,6 +4204,7 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
+        .children(self.render_call_question(cx))
         .child(self.watch_first_clicks(cx))
     }
 }

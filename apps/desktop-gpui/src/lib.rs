@@ -36,6 +36,7 @@ mod call_delay;
 mod call_details;
 mod call_lost;
 mod call_menu;
+mod call_question;
 mod call_refusals;
 mod calls;
 mod camera;
@@ -252,6 +253,7 @@ mod thread_also;
 mod thread_follows;
 mod thread_panel;
 mod thread_summary;
+mod thrown;
 mod toasting;
 mod tone;
 mod trying_out;
@@ -378,7 +380,10 @@ pub fn run() {
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {
-            Ok(dir) => updates::start(&handle, &dir, cx),
+            Ok(dir) => {
+                updates::start(&handle, &dir, cx);
+                cx.set_global(call_question::kept::Kept::in_dir(&dir));
+            }
             Err(e) => log::warn!("updates are off: {e}"),
         }
         if let Err(e) = lifecycle::display_found(cx) {

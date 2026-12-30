@@ -1,7 +1,7 @@
 //! What's at a place in a page: what a right-click there is about besides the words.
 
 use gpui::SharedString;
-use yapp_client_core::format::{PairKind, opens, page_pairs};
+use yapp_client_core::format::{PairKind, opens, page_pairs, page_segments};
 use yapp_domain::{DocPictureId, code_blocks, mention_spans};
 
 use super::cells::{self, CellAt};
@@ -44,6 +44,7 @@ impl Under {
             let words = line[p.open.end..].split_once("](")?.0;
             Some((words.to_owned().into(), address.to_owned().into()))
         });
+        let link = link.or_else(|| address_at(line, column).filter(|_| is_words));
         Under {
             link: link.filter(|(_, address): &(_, SharedString)| opens(address)),
             picture,
@@ -52,6 +53,15 @@ impl Under {
             cell: cells::at(text, at),
         }
     }
+}
+
+/// The address that's a link by itself at the byte `at` of `line`: as it's written, and what
+/// opens.
+fn address_at(line: &str, at: usize) -> Option<(SharedString, SharedString)> {
+    let mut segments = page_segments(line).into_iter();
+    let there = segments.find(|s| s.range.contains(&at) && s.is_address(line))?;
+    let address = there.style.link?.to_string();
+    Some((line[there.range].to_owned().into(), address.into()))
 }
 
 /// The name, with its `@`, that the byte `at` of `words` is in.
@@ -79,6 +89,18 @@ mod tests {
         assert_eq!(at(text, "x`"), Under::default());
         let beside = Under::in_text(text, text.find("ada").unwrap(), false);
         assert_eq!((beside.name, beside.task), (None, Some((0, false))));
+    }
+
+    #[test]
+    fn an_address_by_itself_is_a_link() {
+        let text = "ask @ada (www.a.example/@bob), or `www.b.example`";
+        let (words, address) = at(text, "a.example").link.unwrap();
+        assert_eq!(
+            (&*words, &*address),
+            ("www.a.example/@bob", "https://www.a.example/@bob")
+        );
+        assert_eq!(at(text, "ada").link, None);
+        assert_eq!(at(text, "b.example").link, None);
     }
 
     #[test]

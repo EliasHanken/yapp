@@ -30,6 +30,7 @@ use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
+use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
@@ -61,13 +62,14 @@ pub(crate) use ring_again::Again;
 use ring_again::RingingAgain;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
+pub(crate) use shared_tile::said_over;
 use shown_size::{Next, ShownSize};
 use signs::Sign;
 pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
-pub(crate) use tile_size::{Detail, TileSize, chat_floor};
-use tile_size::{Grid, STAGE_MIN, STAGE_SHARE, stage_height, stage_share};
+pub(crate) use tile_size::{Detail, Grid, TileSize, chat_floor};
+use tile_size::{STAGE_MIN, STAGE_SHARE, stage_height, stage_share};
 
 /// What the stage shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -709,6 +711,13 @@ impl Shell {
             let sized = ids.iter().copied().zip(sizes.iter().copied());
             let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
             self.tiles_are(grid.cell(), larger, window, cx);
+            let columns = self.stage_look.columns;
+            let lay = |room| {
+                let grid = Grid::fitting(room, &bigger, columns);
+                let size = |nth| grid.fits().then(|| grid.size(nth));
+                (0..bigger.len()).map(size).collect()
+            };
+            self.tiles_laid_out(&ids, room, lay, window, cx);
         }
         let gliding = Gliding::default();
         let drawn = self.render_tiles(tiles, &sizes, live, cx);
@@ -1028,6 +1037,8 @@ impl Shell {
             None => self.render_sound_on_tile(who, size, cx),
             Some(_) => Vec::new(),
         };
+        let over =
+            (tile.ghost.is_none()).then(|| self.over_picture(TileId::Person(who), Fit::Whole, cx));
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
@@ -1066,6 +1077,7 @@ impl Shell {
                     .debug_selector(move || format!("face-{who}"))
                     .child(speaking_ring(picture, face, tile.level, ring)),
             )
+            .children(over)
             .children(label)
             .children(sound);
         self.face_with_menu(element, &tile_person, cx)
@@ -1102,8 +1114,10 @@ impl Shell {
                 let label = self.describe_in_voice(&person.display_name, state, level.is_some());
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
+                let who = person.id;
                 let element = div()
-                    .id(SharedString::from(format!("strip-{}", person.id)))
+                    .id(SharedString::from(format!("strip-{who}")))
+                    .debug_selector(move || format!("strip-{who}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .on_mouse_down(

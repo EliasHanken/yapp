@@ -306,7 +306,7 @@ impl DocsPage {
             };
             match section.entries.get(row) {
                 Some(Entry::Doc(listed)) => return Some(Over::Doc(listed.doc.id)),
-                Some(Entry::Quiet(_) | Entry::Failed(..)) => return None,
+                Some(_) => return None,
                 None => at = row - section.entries.len(),
             }
         }

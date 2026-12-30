@@ -39,6 +39,12 @@
   `UpdateParticipant`, always with the full set: LiveKit switches off what is left out.
   It counts as shared only once LiveKit has said yes. The sharer addresses each message to
   those the app server lists, and LiveKit hands it to nobody else.
+- Reactions thrown at a tile (`voice.react.v1`, #739) go through the app server, not as data
+  messages: `POST /v1/voice/reaction`, passed on as `voice.reaction` to the devices in the
+  call. So five a second each, blocks, time-outs and mutes by staff hold whatever app is used,
+  nobody needs the right to send data for it, and it works the same in a direct call. The price
+  is a request for each. *Look again* if something is to follow a pointer as it moves: that is
+  too much for a request each time.
 - Side talk (`voice.aside.v1`, T99) is a second microphone track, closed by LiveKit's track
   permissions to all but a few. Only the speaker's app sets that list, and LiveKit's API
   doesn't show it, so the app server can't check it. The server says who may be on it and

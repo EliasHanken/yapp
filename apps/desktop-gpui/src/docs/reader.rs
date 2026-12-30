@@ -12,7 +12,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_domain::DocPictureId;
+use yapp_domain::{DocPictureId, SearchWords};
 
 use super::cells;
 use super::changes;
@@ -175,6 +175,35 @@ impl Reader {
             let at = Place { block, ..s.at };
             Some(Selected { at, ..s })
         });
+    }
+
+    /// Have the words at `at` in the Markdown in view, and select them. They were found there by
+    /// `looked_for`; where only their address or their markup says them, it's their block.
+    pub(super) fn show_words(
+        &mut self,
+        at: Range<usize>,
+        looked_for: &SearchWords,
+        markdown: &str,
+    ) {
+        let after = self.blocks.partition_point(|b| b.source.start <= at.start);
+        let Some(ix) = after.checked_sub(1) else {
+            return;
+        };
+        let block = &self.blocks[ix];
+        self.places.show(ix);
+        let texts = block.texts.iter().enumerate();
+        let mut shown = texts.flat_map(|(cell, words)| {
+            let found = looked_for.places(&words.text).into_iter();
+            found.map(move |found| (cell, found.at))
+        });
+        // As many stand before it in what shows as do in the Markdown.
+        let before = markdown.get(block.source.start..at.start);
+        let before = looked_for.places(before.unwrap_or_default());
+        let last = shown.clone().last();
+        if let Some((cell, found)) = shown.nth(before.len()).or(last) {
+            let place = Place { block: ix, cell };
+            self.select(place, SelectEvent::Select(found));
+        }
     }
 
     /// How many changes it shows, and which of them was gone to.
@@ -416,7 +445,16 @@ impl Reader {
         let here = self.selected.as_ref().filter(|s| s.at == place);
         let texts = &self.blocks[place.block].texts;
         let first_edited = || texts.iter().position(|words| !words.edits.is_empty());
-        let shows_edit = self.places.is_to_show(place.block) && first_edited() == Some(place.cell);
+        let shows = self.places.is_to_show(place.block);
+        let edit = words
+            .edits
+            .first()
+            .filter(|_| first_edited() == Some(place.cell));
+        // What's gone to of a block that's to be in view: its first change, or what's selected.
+        let part = match edit {
+            Some((range, _)) => Some(range.clone()),
+            None => here.map(Selected::range),
+        };
         SelectableText::new(words.text.clone(), ink, move |event, window, cx| {
             select(Heard::Select(place, event), window, cx)
         })
@@ -424,7 +462,7 @@ impl Reader {
         .drag_active(here.is_some_and(|s| s.dragging))
         .formatted(words.segments.clone(), RichColors::of(t, ink))
         .edited(words.edits.clone(), t)
-        .showing_edit(shows_edit)
+        .showing(part.filter(|_| shows))
         .mentions(named, t)
         .on_mention(move |who, at, window, cx| name(Heard::Name(who, at), window, cx))
         .on_link(move |text, address, window, cx| link(Heard::Link(text, address), window, cx))
