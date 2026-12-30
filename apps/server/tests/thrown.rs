@@ -9,18 +9,20 @@ mod support;
 #[path = "support/voice.rs"]
 mod voice;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, Presence, ReactionEmoji, SessionId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::thrown::{MOST, ReactionThrownDto, Spot, ThrownAt};
 use yapp_server::app::Config;
+use yapp_server::hub::{Arrival, Blocks, EncodedFrame, Hub, KillSwitch, Registration};
 
 /// An app that throws reactions, and shows others'.
 const APP: &[&str] = &[
@@ -282,4 +284,85 @@ async fn five_a_second_and_no_more(pool: PgPool) {
         told(&mut p.bobs).await;
     }
     not_told(&mut p.bobs, "what was refused").await;
+}
+
+/// A reaction is small and soon over: missing one is better than losing the connection.
+#[tokio::test]
+async fn whoever_is_behind_misses_one_and_stays_connected() {
+    let hub = Hub::new(1);
+    let room = ChannelId::new();
+    let comes = || {
+        let (user, session) = (UserId::new(), SessionId::new());
+        let (tx, rx) = mpsc::channel(1);
+        let kill = KillSwitch::new();
+        hub.register(Registration {
+            conn: hub.next_conn_id(),
+            user,
+            session,
+            channels: vec![],
+            channels_as_of: Instant::now(),
+            tx,
+            kill,
+            chosen: Presence::Online.into(),
+            presence_rev: 0,
+            blocks: Blocks::default(),
+            wants_presence: false,
+            wants_voice: false,
+            wants_typing: false,
+            wants_directory: false,
+            wants_calls: false,
+            wants_threads: false,
+            wants_thread_follows: false,
+            wants_forums: false,
+            wants_moderation: false,
+            wants_reminders: false,
+            wants_account: false,
+            wants_profile_extras: false,
+            wants_dm_requests: false,
+            wants_voice_pings: false,
+            wants_friends: false,
+            wants_direct_calls: false,
+            wants_inbox: false,
+            wants_voice_host: false,
+            wants_soundboard: false,
+            wants_thrown: true,
+            wants_terminals: false,
+            wants_company: false,
+            wants_asides: false,
+            wants_passkeys: false,
+            wants_events: false,
+            wants_panels: false,
+            wants_later: false,
+            wants_games_together: false,
+            wants_live_lines: false,
+        });
+        let arrival = Arrival::new(hub.seat_turn(), false, false);
+        hub.join_voice(user, session, room, arrival).unwrap();
+        (user, session, rx)
+    };
+    let (alice, device, mut alices) = comes();
+    let (bob, _, mut bobs) = comes();
+    let throw = |emoji: &str| {
+        let thrown = ReactionThrownDto {
+            channel_id: room,
+            by: alice,
+            user_id: bob,
+            at: ThrownAt::Person,
+            spot: Spot::MIDDLE,
+            emoji: ReactionEmoji::parse(emoji).unwrap(),
+        };
+        hub.throw_reaction(device, thrown).unwrap();
+    };
+    let got = |queue: &mut mpsc::Receiver<EncodedFrame>| {
+        std::iter::from_fn(|| queue.try_recv().ok()).count()
+    };
+    // Room for one each: she reads hers, and he doesn't.
+    throw("🎉");
+    assert_eq!(got(&mut alices), 1);
+    throw("👍");
+    assert_eq!(got(&mut alices), 1, "whoever keeps up has both");
+    assert_eq!(hub.connection_count(), 2, "he's still connected");
+    assert_eq!(got(&mut bobs), 1, "the second passed him by");
+    throw("👀");
+    assert_eq!(got(&mut bobs), 1, "and he has the next");
 }
