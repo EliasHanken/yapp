@@ -46,7 +46,7 @@ use crate::watching::what_it_is;
 
 mod in_sight;
 
-pub(crate) use in_sight::{InSight, LEAST};
+pub(crate) use in_sight::{InSight, LEAST, says_it_all};
 
 /// Something of yours that others can see or hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
