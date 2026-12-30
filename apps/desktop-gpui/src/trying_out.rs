@@ -42,7 +42,7 @@ impl Shell {
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
         let (standing, roles) = (trial.standing, trial.roles.clone());
         self.client.try_out(trial.workspace, standing, roles);
-        let (aside, here) = (self.put_modal_aside(), self.channel);
+        let (aside, here) = (self.put_modal_aside(cx), self.channel);
         let (aside, channel) = match self.trying_out.take() {
             Some(first) => (first.aside, first.channel),
             None => (aside, here),
@@ -177,6 +177,7 @@ mod tests {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         }
     }
 

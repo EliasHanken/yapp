@@ -61,6 +61,15 @@ compositing at 30 fps and the test camera's own painting.
 cargo test --release -p yapp-media-livekit --lib bench_camera_effects -- --ignored --nocapture
 ```
 
+Since 2026-12-23 the edge follows the picture, which costs about 1 to 1.5 ms more a frame.
+Those numbers, and how good the edge is, are in
+[docs/research/camera-edges.md](../research/camera-edges.md); to measure the edge again
+(drawn people only, no camera):
+
+```sh
+YAPP_EDGE_PICTURES=/some/folder cargo test --release -p yapp-media-livekit --lib measure_camera_edges -- --ignored --nocapture
+```
+
 # Drawing nine cameras (camera plan slice 7)
 
 What a new picture of a camera costs the app's UI thread, before and after each video

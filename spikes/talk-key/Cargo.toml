@@ -1,0 +1,19 @@
+# The Windows trial for side talk's key in games: what slice 3 of
+# docs/plans/2026-12-26-side-talk-key-in-games.md marks "to try".
+#
+# Its own workspace on purpose, like spikes/livekit: the main workspace, check.sh and CI
+# never build it. Build it from this directory. Windows only.
+[workspace]
+resolver = "3"
+
+[package]
+name = "talk-key-spike"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+# The version the app uses (apps/desktop-gpui).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

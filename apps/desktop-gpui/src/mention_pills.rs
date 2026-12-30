@@ -4,12 +4,8 @@
 
 use std::ops::Range;
 
-use gpui::{
-    AnyElement, Bounds, Hsla, IntoElement as _, ParentElement as _, Pixels, Styled as _, div,
-    point, px,
-};
+use gpui::{Bounds, Hsla, Pixels, point, px};
 
-use crate::flags;
 use crate::theme::Theme;
 
 /// The names that mention everyone reading the channel.
@@ -89,39 +85,6 @@ pub fn pill_bounds(row: Bounds<Pixels>) -> Bounds<Pixels> {
 
 /// How round a pill's corners are.
 pub const RADIUS: f32 = crate::theme::RADIUS.xs;
-
-/// A short piece of text (a word, where a message is laid out word by word) as an
-/// element, its mentions as pills.
-pub fn word(text: &str, me: &str, t: &Theme) -> AnyElement {
-    let pills = pills(text, me);
-    let plain = |s: &str| flags::word(s).into_any_element();
-    if pills.is_empty() {
-        return plain(text);
-    }
-    let mut parts = Vec::with_capacity(pills.len() * 2 + 1);
-    let mut at = 0;
-    for pill in pills {
-        if pill.range.start > at {
-            parts.push(plain(&text[at..pill.range.start]));
-        }
-        let colors = PillColors::of(pill.named, t);
-        parts.push(
-            div()
-                .px(px(PAD_X))
-                .mx(px(-PAD_X))
-                .rounded(px(RADIUS))
-                .bg(colors.fill)
-                .text_color(colors.text)
-                .child(text[pill.range.clone()].to_owned())
-                .into_any_element(),
-        );
-        at = pill.range.end;
-    }
-    if at < text.len() {
-        parts.push(plain(&text[at..]));
-    }
-    div().flex().children(parts).into_any_element()
-}
 
 #[cfg(test)]
 mod tests {

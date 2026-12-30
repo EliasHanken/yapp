@@ -404,14 +404,14 @@ async fn a_screen_share_comes_and_goes_beside_it() {
         assert_eq!(sounds_sent(&bo), [ONLY_SOUND], "{when}");
         heard.shares.comes_to_hear(PLAYS, DRAWN_AT).await;
     };
-    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+    bo.share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     goes_on("a share began").await;
     // Its sound isn't on.
     bo.share_sound(false);
     goes_on("its sound was turned off").await;
-    bo.share(ShareSlot::First, ShareTarget::Screen(2))
+    bo.share(ShareSlot::First, ShareTarget::Screen(2), true)
         .await
         .unwrap();
     goes_on("another took its place").await;
@@ -419,7 +419,7 @@ async fn a_screen_share_comes_and_goes_beside_it() {
     goes_on("it was stopped").await;
 
     // Lost in a reconnect, it's the share alone that is over.
-    bo.share(ShareSlot::First, ShareTarget::Screen(1))
+    bo.share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     let me = bo.room.local_participant();

@@ -1,4 +1,4 @@
-//! What a row of Activity says: who, what and where on one line, the message's first
+//! What a row of For you says: who, what and where on one line, the message's first
 //! words under it, and the whole as one sentence for a screen reader. What client-core
 //! left out (words of someone you blocked, a message that isn't held here) is said in
 //! neutral words, never as a gap that gives away why.
@@ -8,8 +8,10 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{InboxAbout, InboxPlace, InboxPlaceKind, InboxRow};
+use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
+use yapp_protocol::reminders::ReminderDto;
 
 use crate::blocking::shown_name;
 use crate::channel_events::words as event_words;
@@ -51,9 +53,13 @@ pub(super) struct Words {
 }
 
 impl Words {
-    /// What `row` says at `now`.
-    pub(super) fn of(row: &InboxRow, now: OffsetDateTime) -> Words {
-        let (face, title, text) = about(&row.about, now);
+    /// What `row` says at `now`; `later`: it's of what comes later today.
+    pub(super) fn of(row: &InboxRow, later: bool, now: OffsetDateTime) -> Words {
+        let (face, title, text) = match &row.about {
+            InboxAbout::Reminder { reminder, .. } if later => reminds(reminder, "Reminder"),
+            InboxAbout::Event { event, .. } if later => comes(event, row.at),
+            about_it => about(about_it, now),
+        };
         let in_thread = match &row.about {
             InboxAbout::Message(item) => only_in_thread(&item.message),
             InboxAbout::Reminder { reminder, .. } => only_in_thread(&reminder.message),
@@ -76,6 +82,12 @@ impl Words {
             place: place.map(Into::into),
             text: text.into(),
         }
+    }
+
+    /// The place on a line of its own: "# design, Acme".
+    pub(super) fn place_alone(&self) -> Option<SharedString> {
+        let place = self.place.as_ref()?;
+        Some(place.strip_prefix("in ").unwrap_or(place).to_owned().into())
     }
 
     /// The row as one sentence, `when` it came as said aloud: "New: Mira mentioned you
@@ -110,11 +122,7 @@ fn about(about: &InboxAbout, now: OffsetDateTime) -> (Face, String, String) {
             };
             (person(&m.author), title, words_of(m))
         }
-        InboxAbout::Reminder { reminder, .. } => {
-            let m = &reminder.message;
-            let text = format!("{}: {}", shown_name(&m.author), words_of(m));
-            (Face::Icon(Icon::Pending), "Reminder due".into(), text)
-        }
+        InboxAbout::Reminder { reminder, .. } => reminds(reminder, "Reminder due"),
         InboxAbout::Event { event, .. } => {
             let tz = TimeZone::system();
             let when = (event.dates.first())
@@ -191,6 +199,22 @@ fn about(about: &InboxAbout, now: OffsetDateTime) -> (Face, String, String) {
     }
 }
 
+fn reminds(reminder: &ReminderDto, title: &str) -> (Face, String, String) {
+    let m = &reminder.message;
+    let text = format!("{}: {}", shown_name(&m.author), words_of(m));
+    (Face::Icon(Icon::Pending), title.into(), text)
+}
+
+/// An event you said you're coming to, which starts `at`.
+fn comes(event: &EventDto, at: Option<OffsetDateTime>) -> (Face, String, String) {
+    let date = event.dates.iter().find(|date| Some(date.starts_at) == at);
+    let text = match date.map_or(0, |date| date.going_count) {
+        0 | 1 => "You said you’re going".to_owned(),
+        n => format!("You said you’re going · {n} people are"),
+    };
+    (Face::Icon(Icon::Calendar), event.name.clone(), text)
+}
+
 /// News of an event you had answered: which one, and what became of it.
 /// Nobody's face: it's the event's news, not its maker's words.
 fn event_news(item: &InboxItemDto, now: OffsetDateTime) -> (Face, String, String) {
@@ -225,6 +249,24 @@ fn place_words(place: &InboxPlace, in_thread: bool) -> String {
     match in_thread {
         true => format!("in a thread {place}"),
         false => place,
+    }
+}
+
+/// How long ago that is, in as few words as do at the end of a row: "now", "5 min", "3 h", "Mon"
+/// within the week, then "24 Dec".
+pub(super) fn since(ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+    let minutes = (now_ms - ms).max(0) / 60_000;
+    let on = |says: &str| {
+        let at = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
+        at.to_zoned(tz.clone()).strftime(says).to_string()
+    };
+    match minutes {
+        0 => "now".to_owned(),
+        m if m < 60 => format!("{m} min"),
+        m if m < 24 * 60 => format!("{} h", m / 60),
+        m if m < 6 * 24 * 60 => on("%a"),
+        m if m < 300 * 24 * 60 => on("%-d %b"),
+        _ => on("%-d %b %Y"),
     }
 }
 
