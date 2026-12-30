@@ -97,6 +97,52 @@ impl Fx<'_> {
         self.waits("doc-change-at");
     }
 
+    /// The history of House rules, which Tom changed until it had `n` versions.
+    fn at_many(&mut self, n: u32) {
+        for n in 2..=n {
+            let text = format!("Text {n}.");
+            (self.kept.lock().unwrap()).save(0, "Tom", "House rules".into(), text);
+        }
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Tom, just now");
+        self.click("doc-House rules");
+        self.sees("Paragraph", &format!("Text {n}."));
+        self.click("docs-history");
+        self.sees_version(n, "Tom, ");
+    }
+
+    /// The same where people type together, so it hears of what's written.
+    fn at_many_together(&mut self, n: u32) {
+        for n in 2..=n {
+            let text = format!("Text {n}.");
+            (self.kept.lock().unwrap()).save(0, "Tom", "House rules".into(), text);
+        }
+        self.pretend_live();
+        self.click("open-docs");
+        self.sees("TreeItem", "House rules. Tom, just now");
+        self.click("doc-House rules");
+        self.opened(true, 0, &format!("Text {n}."));
+        self.at_the_history();
+        self.sees_version(n, "Tom, ");
+        self.sees_change("Change 1 of ");
+    }
+
+    /// The wheel over the list, up with more than nothing. The pointer was there already, so the
+    /// keys were used last.
+    fn scrolls_versions(&mut self, by: f32) {
+        let at = self.o.cx.debug_bounds("docs-list").unwrap().center();
+        self.o.cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(by))),
+            ..Default::default()
+        });
+        self.o.cx.run_until_parked();
+    }
+
+    fn version_row(&mut self, n: u32) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.o.cx.debug_bounds(format!("doc-version-{n}").leak())
+    }
+
     fn waits(&mut self, what: &'static str) {
         let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| cx.debug_bounds(what).is_some());
         assert!(came, "no {what}: {:#?}", self.named());
@@ -118,7 +164,7 @@ impl Fx<'_> {
         })
     }
 
-    fn is_narrow(&mut self) {
+    pub(super) fn is_narrow(&mut self) {
         let wide = px(crate::NARROWEST_WINDOW);
         self.o.cx.simulate_resize(size(wide, px(500.0)));
         self.o.cx.run_until_parked();
@@ -576,4 +622,228 @@ fn whats_new_after_the_connection_was_gone_is_in_the_open_history(cx: &mut TestA
     f.meanwhile("All new.");
     f.shell(|s, _, cx| s.docs_connected(cx));
     f.sees_version(4, "Tom, Today, ");
+}
+
+#[gpui::test]
+fn a_press_on_a_name_chooses_the_version_like_the_rest_of_its_row(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_three();
+    f.click("doc-row-by: Tom");
+    f.sees_change("Change 1 of 1. Say (removed: hi) (added: hello)");
+    assert!(f.has("Button", "Tom’s profile"), "over the version");
+    assert!(f.has("Button", "Restore"));
+}
+
+#[gpui::test]
+fn many_names_in_a_row_stay_long_enough_to_read(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.has_three();
+    {
+        let mut kept = f.kept.lock().unwrap();
+        let last = &mut kept.docs[0][2].summary;
+        let names = ["Christina Vale", "Tom", "Dominic Ash", "Evangeline Moss"];
+        last.authors = names.map(person).to_vec();
+        last.more_authors = 2;
+        let before = &mut kept.docs[0][1].summary;
+        before.authors = ["Josephine Hall", "Mo", "Kim"].map(person).to_vec();
+        before.more_authors = 3;
+    }
+    f.click("open-docs");
+    f.sees(
+        "TreeItem",
+        "House rules. Christina Vale, Tom, Dominic Ash, Evangeline Moss +2, just now",
+    );
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    f.click("docs-history");
+    f.sees_version(
+        3,
+        "Christina Vale, Tom, Dominic Ash, Evangeline Moss and 2 more, ",
+    );
+    let wide = |f: &mut Fx, name: &str| {
+        let name = format!("doc-row-by: {name}").leak();
+        f.o.cx.debug_bounds(name).map(|at| f32::from(at.size.width))
+    };
+    // Beside "Now" there's room for one, and in the next row for two.
+    assert!(wide(&mut f, "Christina Vale").unwrap() > 40.0);
+    assert_eq!(wide(&mut f, "Tom"), None, "it's one of the others");
+    assert!(wide(&mut f, "Josephine Hall").unwrap() > 40.0);
+    assert!(wide(&mut f, "Mo").unwrap() > 15.0, "a short one is whole");
+    assert_eq!(wide(&mut f, "Kim"), None);
+    (f.o.cx).simulate_resize(size(px(1000.0), px(700.0)));
+    f.o.cx.run_until_parked();
+    assert!(wide(&mut f, "Christina Vale").unwrap() > 40.0);
+    assert!(wide(&mut f, "Josephine Hall").unwrap() > 40.0);
+    assert_eq!(wide(&mut f, "Mo"), None);
+}
+
+#[gpui::test]
+fn a_history_that_couldnt_be_had_comes_once_the_connection_is_back(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_rules();
+    f.kept.lock().unwrap().broken = true;
+    f.click("docs-history");
+    f.waits("docs-retry-inside");
+    f.kept.lock().unwrap().broken = false;
+    f.shell(|s, _, cx| s.docs_connected(cx));
+    f.sees_version(1, "Ada, Today, ");
+}
+
+#[gpui::test]
+fn of_many_versions_only_those_in_sight_are_drawn(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(200);
+    let drawn = f.versions().len();
+    assert!((20..60).contains(&drawn), "{drawn}");
+    f.keys("end");
+    assert!(f.version_row(1).is_some() && f.version_row(200).is_none());
+    assert!(f.versions().len() < 60);
+}
+
+/// The one the keys are on may be scrolled away from: its menu brings it back.
+#[gpui::test]
+fn scrolled_away_from_it_stays_so_until_the_menu_key(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(80);
+    f.keys("down");
+    f.scrolls_versions(-1500.0);
+    assert!(f.version_row(79).is_none(), "it's out of sight");
+    f.keys("shift-f10");
+    assert!(f.version_row(79).is_some());
+}
+
+#[gpui::test]
+fn every_version_the_keys_go_to_is_all_in_sight(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(80);
+    let walks = [
+        (1080.0, "down"),
+        (613.3, "up"),
+        (613.3, "down"),
+        (747.7, "up"),
+    ];
+    for (high, key) in walks {
+        (f.o.cx).simulate_resize(size(px(1500.0), px(high)));
+        let first = if key == "down" { "home" } else { "end" };
+        f.keys(first);
+        for step in 0..80 {
+            let n = if key == "down" { 80 - step } else { step + 1 };
+            let at = f.version_row(n).expect("it's drawn");
+            let is_in = at.top() >= px(40.0) && at.bottom() <= px(high);
+            assert!(is_in, "{key} to {n}: {at:?} of {high}");
+            f.keys(key);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_version_the_keys_are_on_stays_in_sight_in_a_lower_window(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(80);
+    (f.o.cx).simulate_resize(size(px(1500.0), px(1000.0)));
+    f.keys(&["down"; 25].join(" "));
+    (f.o.cx).simulate_resize(size(px(1500.0), px(500.0)));
+    f.o.cx.run_until_parked();
+    let at = f.version_row(55).expect("it's drawn");
+    assert!(at.bottom() <= px(500.0), "{at:?}");
+}
+
+#[gpui::test]
+fn everyone_who_wrote_the_open_version_is_named_over_it_at_every_width(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.has_three();
+    let names = ["Christina Valentine", "Dominic Ashworth", "Evangeline Moss"];
+    {
+        let mut kept = f.kept.lock().unwrap();
+        let last = &mut kept.docs[0][2].summary;
+        last.authors = names.map(person).to_vec();
+        last.more_authors = 5;
+    }
+    f.click("open-docs");
+    f.sees(
+        "TreeItem",
+        "House rules. Christina Valentine, Dominic Ashworth, Evangeline Moss +5, just now",
+    );
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    f.click("docs-history");
+    f.sees_version(
+        3,
+        "Christina Valentine, Dominic Ashworth, Evangeline Moss and 5 more, ",
+    );
+    f.sees_change("Change 1 of ");
+    for wide in [1500.0, 1000.0, 560.0] {
+        (f.o.cx).simulate_resize(size(px(wide), px(700.0)));
+        f.o.cx.run_until_parked();
+        if wide < 900.0 {
+            f.click("doc-version-3");
+        }
+        let under = f.o.cx.debug_bounds("doc-version-names").unwrap();
+        assert!(under.right() <= px(wide), "{wide}: {under:?}");
+        for name in names {
+            let at = f.o.cx.debug_bounds(format!("doc-by: {name}").leak());
+            let at = at.expect(name);
+            let is_in = at.right() <= under.right() && at.bottom() <= under.bottom();
+            assert!(is_in && at.size.width > px(40.0), "{wide}, {name}: {at:?}");
+        }
+    }
+}
+
+/// Also when it's the one they're on already.
+#[gpui::test]
+fn the_keys_bring_back_the_version_they_go_to_after_scrolling_away(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many(80);
+    f.scrolls_versions(-1500.0);
+    assert!(f.version_row(80).is_none(), "it's out of sight");
+    f.keys("home");
+    assert!(f.version_row(80).is_some(), "home");
+    f.keys("end");
+    f.scrolls_versions(3000.0);
+    assert!(f.version_row(1).is_none(), "it's out of sight");
+    f.keys("end");
+    assert!(f.version_row(1).is_some(), "end");
+    f.scrolls_versions(3000.0);
+    let has_keys =
+        |f: &mut Fx| f.shell(|s, window, cx| s.docs_page().unwrap().read(cx).has_keys(window).0);
+    f.keys("tab");
+    assert!(!has_keys(&mut f));
+    assert!(f.version_row(1).is_none(), "nothing went to it");
+    f.keys("shift-tab");
+    assert!(has_keys(&mut f));
+    assert!(f.version_row(1).is_some(), "tab");
+}
+
+#[gpui::test]
+fn someone_who_starts_to_write_doesnt_scroll_the_versions_back(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many_together(80);
+    f.keys("home");
+    f.scrolls_versions(-1500.0);
+    let before = f.version_row(40).expect("it's drawn").top();
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Typed "));
+    assert!(f.version_row(80).is_none(), "it's still out of sight");
+    let after = f.version_row(40).expect("it's drawn").top();
+    assert!((after - before).abs() < px(80.0), "{before:?} {after:?}");
+    f.keys("home");
+    assert!(f.versions()[0].starts_with("Being written now"));
+}
+
+/// The keys are on the newest, over which another comes.
+#[gpui::test]
+fn in_sight_the_version_stays_so_as_someone_starts_to_write(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.at_many_together(80);
+    let list = f.o.cx.debug_bounds("docs-list").unwrap();
+    let last = (1..80).rev().find(|n| {
+        f.keys("down");
+        f.version_row(*n).expect("it's drawn").bottom() > list.bottom() - px(20.0)
+    });
+    let last = last.expect("the keys are at the bottom of the list");
+    f.elsewhere(1, DocEdit::replacing(0, 0, "Typed "));
+    let list = f.o.cx.debug_bounds("docs-list").unwrap();
+    let at = f.version_row(last).expect("it's drawn");
+    assert!(at.bottom() <= list.bottom(), "{at:?} in {list:?}");
+    f.keys("home");
+    assert!(f.versions()[0].starts_with("Being written now"));
 }

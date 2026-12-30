@@ -286,7 +286,7 @@ can't find: publish the updates with `publish-update.sh`, once per channel and p
 
 ### What `scripts/publish-update.sh` does
 
-It publishes one update, for one channel and platform: the macOS DMG, the Windows zip or the Linux AppImage. (0.0.4 and
+It publishes one update, for one channel and platform: the macOS DMG, the Windows zip or the Linux AppImage. (0.0.5 and
 before take only `YAPP.exe` out of the zip: whoever updates from those inside the app needs the installer once to share a
 terminal.) Publish to `stable` and to `beta`. An app follows `stable` unless its own version is a pre-release one, so with
 `beta` alone nobody on 0.0.2 or 0.0.3 would see the update.

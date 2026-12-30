@@ -200,8 +200,8 @@ impl Run {
                 self.shares = !self.shares;
                 if self.shares {
                     // Not while it reconnects.
-                    self.shares = you.share(ShareSlot::First, WINDOW).await.is_ok();
-                    you.share_sound(true);
+                    self.shares = you.share(ShareSlot::First, WINDOW, true).await.is_ok();
+                    you.share_sound(true, 0);
                 } else {
                     you.stop_sharing(ShareSlot::First).await;
                 }

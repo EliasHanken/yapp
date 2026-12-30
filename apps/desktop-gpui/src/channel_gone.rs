@@ -226,7 +226,7 @@ impl Shell {
             }
             self.leave_place(cx);
             self.text_selection = None;
-            self.highlighted = None;
+            self.found = None;
             self.forum = None;
             self.list = None;
             self.channel = None;
@@ -308,9 +308,12 @@ impl Shell {
             None => KeptOutNow::Gone,
         };
         let gone = self.gone.as_mut()?;
-        if !covered && std::mem::take(&mut gone.keyboard_left) {
+        // Beside For you the list has the keys, or gets them now.
+        if !covered && std::mem::take(&mut gone.keyboard_left) && !self.keys_to_the_list(window, cx)
+        {
             window.focus(&self.focus, cx);
         }
+        let gone = self.gone.as_mut()?;
         let t = self.theme;
         let (title, detail) = gone.went.words(kept_out);
         let call = (gone.call_ended).then(|| "Your call there ended too.".to_owned());

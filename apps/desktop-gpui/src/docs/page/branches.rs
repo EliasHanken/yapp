@@ -7,7 +7,6 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::access::AccessTarget;
 use super::super::editor::Subject;
-use super::super::moving::{self, Target};
 use super::super::naming::Naming;
 use super::super::tree::{self, Line};
 use super::super::{Spot, is_folder};
@@ -35,17 +34,17 @@ pub(super) enum DocAction {
 }
 
 impl DocsPage {
-    /// The rows of the list, of every workspace.
+    /// The rows of the list, in folders.
     pub(super) fn lines(&self) -> impl Iterator<Item = Line<'_>> {
-        (self.places.iter()).flat_map(|p| tree::lines(p.docs(), &self.opened))
+        (self.place.iter()).flat_map(|p| tree::lines(p.docs(), &self.opened))
     }
 
-    fn place(&self, workspace: WorkspaceId) -> Option<&Place> {
-        self.places.iter().find(|p| p.id == workspace)
+    pub(super) fn place(&self, workspace: WorkspaceId) -> Option<&Place> {
+        self.place.as_ref().filter(|p| p.id == workspace)
     }
 
     pub(super) fn find(&self, doc: DocId) -> Option<&DocSummaryDto> {
-        let mut all = self.places.iter().flat_map(Place::docs);
+        let mut all = self.place.iter().flat_map(Place::docs);
         all.find(|d| d.id == doc)
     }
 
@@ -70,7 +69,13 @@ impl DocsPage {
             way.push(doc.id);
         }
         let nearest = way.into_iter().rev().find(|id| shown.contains(id));
+        self.went_there &= nearest.is_some();
         self.cursor = nearest.or(shown.first().copied());
+    }
+
+    /// You're on `doc` in the list from now on.
+    pub(super) fn go_on(&mut self, doc: DocId) {
+        (self.cursor, self.went_there) = (Some(doc), true);
     }
 
     /// The keys are on `doc`, and it's shown.
@@ -78,7 +83,7 @@ impl DocsPage {
         let over = self.find(doc).map(|d| self.way_to(d));
         let over: Vec<DocId> = over.into_iter().flatten().map(|d| d.id).collect();
         self.opened.extend(over);
-        self.cursor = Some(doc);
+        self.go_on(doc);
     }
 
     /// `doc`'s row was pressed: a page is read, a folder shows what's in it.
@@ -94,7 +99,7 @@ impl DocsPage {
         if !self.opened.remove(&doc) {
             self.opened.insert(doc);
         }
-        self.cursor = Some(doc);
+        self.go_on(doc);
         cx.notify();
     }
 
@@ -124,7 +129,7 @@ impl DocsPage {
             .find(id)
             .and_then(|doc| Some(self.way_to(doc).last()?.id));
         if let Some(over) = over {
-            self.cursor = Some(over);
+            self.go_on(over);
             cx.notify();
         }
     }
@@ -282,46 +287,6 @@ impl DocsPage {
         cx.emit(DocsAsk::Name(Naming::Rename(Box::new(doc))));
     }
 
-    fn ask_where_to(&self, doc: DocSummaryDto, cx: &mut Context<Self>) {
-        let Some(place) = self.place(doc.workspace_id) else {
-            return;
-        };
-        let docs = place.docs();
-        // Where the server lets only those who manage the workspace open or hide anything.
-        let is_free = place.manages() != Some(false);
-        let may_put = |to: Option<&DocSummaryDto>| {
-            let may_change = match to {
-                Some(to) => self.may_change(to),
-                None => place.may_write(),
-            };
-            may_change && (is_free || moving::opens_and_hides_nothing(docs, &doc, to))
-        };
-        // The same servers let everyone write at the top.
-        let workspace = (&place.name[..], place.manages().is_some());
-        let targets = moving::targets(docs, &doc, workspace, may_put);
-        cx.emit(DocsAsk::Move(Box::new(doc), targets));
-    }
-
-    /// Put `doc` where someone chose, with what's in it.
-    pub(crate) fn move_to(&mut self, doc: &DocSummaryDto, to: &Target, cx: &mut Context<Self>) {
-        if self.is_asking(&format!("{} isn’t moved", doc.title), cx) {
-            return;
-        }
-        let (client, id, into) = (self.client.clone(), doc.id, to.into);
-        let job = (self.rt).spawn(async move { client.move_doc(id, into).await });
-        let (workspace, name) = (doc.workspace_id, to.name.clone());
-        // Open all the way down to it, or it would seem gone.
-        let over = into.and_then(|to| self.find(to));
-        let over = over.map_or(Vec::new(), |to| self.way_to(to));
-        let way: Vec<DocId> = over.iter().map(|d| d.id).chain(into).collect();
-        self.carry_out(job, cx, move |this, (), cx| {
-            this.opened.extend(way);
-            this.cursor = Some(id);
-            this.reload(workspace, cx);
-            cx.emit(DocsAsk::Say(format!("Moved to {name}.").into()));
-        });
-    }
-
     pub(super) fn ask_to_delete(&self, doc: &DocSummaryDto, cx: &mut Context<Self>) {
         let inside = self.inside_of(doc).len();
         cx.emit(DocsAsk::Delete(Box::new(doc.clone()), inside));
@@ -334,7 +299,7 @@ impl DocsPage {
             self.show_folders(cx);
         }
         self.opened.extend(doc.parent);
-        self.cursor = Some(doc.id);
+        self.go_on(doc.id);
         self.reload(doc.workspace_id, cx);
         cx.notify();
     }

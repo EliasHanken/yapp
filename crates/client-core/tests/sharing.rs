@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod switching;
 mod two;
 
 use std::collections::HashMap;
@@ -28,12 +29,12 @@ use support::{Env, back_online, cut_off, eventually, gone_offline};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
-    ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
-    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport, OwnShareSound,
-    PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError, ShareFrame,
-    ShareFrames, ShareId, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
-    ShareSupport, ShareTarget, ShareVolume, SoundOf, TileKind,
+    AppInShare, ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls,
+    CallEnd, CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace,
+    Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport,
+    OwnShareSound, PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError,
+    ShareFrame, ShareFrames, ShareId, SharePicking, ShareSoundState, ShareSource, ShareStarted,
+    ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf, TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -116,6 +117,11 @@ struct Placed {
     /// Each share started, in order, and those started as a second one.
     shared: Vec<ShareTarget>,
     seconds: Vec<ShareTarget>,
+    /// Each time the share there was to show something else, without this app's own windows or
+    /// not.
+    switched: Vec<(ShareSlot, ShareTarget, bool)>,
+    /// Whether each was to be without this app's own windows.
+    hidden_from: Vec<bool>,
     /// Times sharing was stopped, and a second share.
     stops: u32,
     second_stops: u32,
@@ -311,12 +317,14 @@ impl Call for FakeCall {
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        hide_app: bool,
     ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
         let cancelled = self.cancel_shares.load(Ordering::SeqCst);
         let shows_this_app = self.shares_show_us.load(Ordering::SeqCst);
         let sound = self.sound_of.lock().unwrap().clone();
         if !refused && !cancelled {
+            self.with(|c| c.hidden_from.push(hide_app));
             self.with(|c| match slot {
                 ShareSlot::First => c.shared.push(target),
                 ShareSlot::Second => c.seconds.push(target),
@@ -331,9 +339,28 @@ impl Call for FakeCall {
             }
             Ok(ShareStarted {
                 shows_this_app,
+                leaves_app_out: hide_app,
                 may_show_new_windows: false,
                 sound,
             })
+        })
+    }
+
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| c.switched.push((slot, target, hide_app)));
+        let refused = self.refuse_shares.load(Ordering::SeqCst);
+        let cancelled = self.cancel_shares.load(Ordering::SeqCst);
+        Box::pin(async move {
+            match (refused, cancelled) {
+                (true, _) => Err(CallError::Share("that window is gone".into())),
+                (_, true) => Err(CallError::ShareCancelled),
+                _ => Ok(()),
+            }
         })
     }
 
@@ -345,7 +372,7 @@ impl Call for FakeCall {
         Box::pin(said(&self.stopping))
     }
 
-    fn share_sound(&self, on: bool) {
+    fn share_sound(&self, on: bool, _: u64) {
         self.with(|c| c.sounds.push(on));
     }
 
@@ -811,7 +838,7 @@ async fn a_dropped_call_doesnt_bring_the_sound_of_your_share_back(pool: PgPool) 
     let lounge = voice_channel(&env, &alice).await;
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     let asked = || async { engine.sounds() == [true] };
     assert!(eventually(T, asked).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
@@ -1561,6 +1588,67 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_is_left_out_of_your_shares_until_you_say_otherwise(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    let screen = ShareTarget::Screen(1);
+    assert!(alice.hides_app_in_shares(), "until you change it");
+    assert_eq!(alice.app_in_your_shares(), None, "nothing is shared");
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+
+    // Whatever is chosen meanwhile, what's said is of the share that is on.
+    alice.set_hides_app_in_shares(false);
+    assert!(!alice.hides_app_in_shares(), "at once");
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+    engine.shares_show_us.store(true, Ordering::SeqCst);
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::Seen));
+    alice.set_hides_app_in_shares(true);
+    assert_eq!(
+        alice.app_in_your_shares(),
+        Some(AppInShare::Seen),
+        "it's hidden once a share is without it, not before"
+    );
+
+    // It's to be left out, and the system doesn't do it.
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::Seen));
+    assert_eq!(
+        engine.with(0, |c| c.hidden_from.clone()),
+        [true, false, true]
+    );
+    engine.report(0, CallEvent::ShareShowsThisApp(ShareSlot::First, false));
+    let left_out = || async { alice.app_in_your_shares() == Some(AppInShare::LeftOut) };
+    assert!(eventually(T, left_out).await, "a later look did");
+    alice.stop_screen_share().await;
+    assert_eq!(alice.app_in_your_shares(), None);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whether_the_app_is_in_your_shares_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let mut alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    for hides in [false, true] {
+        alice.set_hides_app_in_shares(hides);
+        alice.shutdown().await;
+        alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.hides_app_in_shares(), hides, "another run");
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     let env = env(pool).await;
     let engine = Arc::new(FakeEngine::default());
@@ -1744,24 +1832,24 @@ async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_sh
         })
     };
     join(&alice, lounge).await;
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     alice.share_screen(WINDOW).await.unwrap();
     assert!(is(ShareSoundState::Off).await, "asked for before the share");
     assert!(engine.sounds().is_empty());
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await, "not said to be on yet");
     assert_eq!(engine.sounds(), [true]);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::NotAllowed));
     assert!(is(ShareSoundState::NotAllowed).await);
-    alice.send_share_sound(false);
+    alice.send_share_sound(false, 0);
     assert!(is(ShareSoundState::Off).await);
     assert_eq!(engine.sounds(), [true, false]);
     assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW), "only that");
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
@@ -1790,7 +1878,7 @@ async fn a_share_that_can_have_no_sound_is_never_asked_for_any(pool: PgPool) {
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
     assert_eq!(alice.your_share_sound(), None);
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(alice.your_share_sound(), None);
     assert!(engine.sounds().is_empty());

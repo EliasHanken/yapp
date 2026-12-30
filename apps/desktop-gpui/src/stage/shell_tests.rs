@@ -393,7 +393,7 @@ fn who_isnt_in_your_call_says_why_where_the_words_dont_fit_too(cx: &mut TestAppC
         for sign in signs {
             assert_eq!(o.cx.debug_bounds(sign), None, "it says so in words");
         }
-        resize(&mut o, [560.0, 400.0]);
+        resize(&mut o, [crate::shell_fixture::TIGHT, 400.0]);
         let (sign, tiles) = (bounds(&mut o, wanted), bounds(&mut o, "stage-tiles"));
         assert!(tiles.contains(&sign.center()), "{sign:?} in {tiles:?}");
         for other in signs.into_iter().filter(|sign| *sign != wanted) {

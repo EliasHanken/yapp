@@ -12,13 +12,13 @@ use crate::apps::{registry, rules};
 use crate::error::AppError;
 
 /// Its one panel.
-pub(super) const PANEL: &str = "panel";
+pub(in crate::apps) const PANEL: &str = "panel";
 /// The longest the last part of an id gets, which leaves room for any username before it and
 /// one of the [`rules::endings`] after it.
 const SLUG_CHARS: usize = 24;
 
 /// What `developer` calls it, as an app may be called.
-pub(super) fn name(
+pub(in crate::apps) fn name(
     typed: &str,
     developer: &Developer,
     official: &OfficialBots,
@@ -42,7 +42,12 @@ pub(super) fn name(
 
 /// The manifest of a new app `id` called `name`: one panel called `tab`, and no more rights
 /// than asked for.
-pub(super) fn write(id: &str, name: &str, tab: &str, writes: bool) -> Result<Manifest, AppError> {
+pub(in crate::apps) fn write(
+    id: &str,
+    name: &str,
+    tab: &str,
+    writes: bool,
+) -> Result<Manifest, AppError> {
     let mut scopes = vec![Scope::Widgets.as_str()];
     if writes {
         scopes.push(Scope::MessagesWrite.as_str());
@@ -56,6 +61,28 @@ pub(super) fn write(id: &str, name: &str, tab: &str, writes: bool) -> Result<Man
         "scopes": scopes,
         "widgets": [{ "id": PANEL, "slot": "channel.panel", "title": tab }],
     });
+    read(&manifest)
+}
+
+/// The manifest of a new agent `id` called `name`, which may do what `scopes` say where it's let
+/// in. It names no events: its connection brings it none.
+pub(in crate::apps) fn write_agent(
+    id: &str,
+    name: &str,
+    scopes: &[Scope],
+) -> Result<Manifest, AppError> {
+    let scopes: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
+    read(&json!({
+        "manifest": 1,
+        "id": id,
+        "name": name,
+        "version": "1.0.0",
+        "host_api": "^1",
+        "scopes": scopes,
+    }))
+}
+
+fn read(manifest: &Value) -> Result<Manifest, AppError> {
     Manifest::from_json(&manifest.to_string()).map_err(|errors| {
         // All but the name is the server's own.
         let why = errors.errors().first().map(|e| &e.problem);
@@ -72,7 +99,10 @@ pub(super) fn write(id: &str, name: &str, tab: &str, writes: bool) -> Result<Man
 }
 
 /// `manifest`, one version on, with `scope` too. `None` if it has that already.
-pub(super) fn with_scope(manifest: &Manifest, scope: Scope) -> Result<Option<Manifest>, AppError> {
+pub(in crate::apps) fn with_scope(
+    manifest: &Manifest,
+    scope: Scope,
+) -> Result<Option<Manifest>, AppError> {
     if manifest.scopes().contains(&scope) {
         return Ok(None);
     }
@@ -91,15 +121,16 @@ pub(super) fn with_scope(manifest: &Manifest, scope: Scope) -> Result<Option<Man
 /// Ids for `developer`'s app called `name`, best first: under their username as everyone's are,
 /// or under a name nobody has if it can't start an id. The last part, which the bot's username
 /// comes from, never reads like YAPP's own: it leaves out letters that `name` was let through
-/// for.
-pub(super) fn ids(
+/// for. Then, or if none are left, it's `otherwise`.
+pub(in crate::apps) fn ids(
     name: &str,
+    otherwise: &'static str,
     developer: &Developer,
     official: &OfficialBots,
 ) -> impl Iterator<Item = String> {
     let free = |id: &str| reserved_word_in(id).is_none() && official.named_in(id).is_none();
-    let slug = Some(slug(name)).filter(|slug| developer.admin || free(slug));
-    let slug = slug.unwrap_or_else(|| PANEL.to_owned());
+    let slug = Some(slug(name, otherwise)).filter(|slug| developer.admin || free(slug));
+    let slug = slug.unwrap_or_else(|| otherwise.to_owned());
     let theirs = id_prefix(&developer.username).ok();
     let theirs = theirs.filter(|prefix| free(&format!("{prefix}.{slug}")));
     let prefix = match theirs {
@@ -110,8 +141,8 @@ pub(super) fn ids(
 }
 
 /// `name` as the last part of an id: `Who's in?` is `who-s-in`. Other alphabets have no
-/// letters for one, so it may be `panel`.
-fn slug(name: &str) -> String {
+/// letters for one, so it may be `otherwise`.
+fn slug(name: &str, otherwise: &str) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         match c {
@@ -128,7 +159,10 @@ fn slug(name: &str) -> String {
         }
     }
     if !slug.starts_with(|c: char| c.is_ascii_lowercase()) {
-        slug.insert_str(0, if slug.is_empty() { PANEL } else { "panel-" });
+        if !slug.is_empty() {
+            slug.insert(0, '-');
+        }
+        slug.insert_str(0, otherwise);
     }
     slug.truncate(SLUG_CHARS);
     slug.trim_end_matches('-').to_owned()
@@ -165,7 +199,7 @@ mod tests {
             ),
             ("aaaaaaaaaaaaaaaaaaaaaaa b", "aaaaaaaaaaaaaaaaaaaaaaa"),
         ] {
-            assert_eq!(slug(name), expected, "{name}");
+            assert_eq!(slug(name, PANEL), expected, "{name}");
         }
     }
 
@@ -174,7 +208,7 @@ mod tests {
         let official = OfficialBots::default();
         for username in ["ada", "ada_l", "9lives", "staffan", &"a".repeat(32)] {
             let ada = developer(username);
-            let ids: Vec<String> = ids("Thursday", &ada, &official)
+            let ids: Vec<String> = ids("Thursday", PANEL, &ada, &official)
                 .take(NUMBERED + 2)
                 .collect();
             for id in &ids {
@@ -200,7 +234,7 @@ mod tests {
         let ada = developer("ada");
         for typed in ["off\u{436}icial", "Off\u{436}icial news", "sup\u{436}port"] {
             let name = name(typed, &ada, &official).unwrap();
-            let id = ids(&name, &ada, &official).next().unwrap();
+            let id = ids(&name, PANEL, &ada, &official).next().unwrap();
             assert_eq!(id, "ada.panel", "{typed}");
         }
     }

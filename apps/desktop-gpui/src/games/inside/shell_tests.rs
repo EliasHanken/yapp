@@ -823,7 +823,7 @@ fn what_lay_over_it_leaves_the_keys_on_its_place(cx: &mut TestAppContext) {
         ("sounds", |s, window, cx| s.toggle_sounds(window, cx)),
         ("card", |s, window, cx| {
             let me = s.client.user();
-            let by = crate::profile_card::Opener::ProfileBar;
+            let by = crate::profile_card::Opener::YourName;
             s.open_profile_card(me, by, Default::default(), window, cx)
         }),
         ("search", |s, window, cx| s.toggle_search(window, cx)),

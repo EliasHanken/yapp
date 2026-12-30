@@ -1,5 +1,5 @@
 //! Escape, wherever focus is: it closes what's open, the topmost first, one thing per
-//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), a request being read, an enlarged share, an edit, quick reactions,
+//! press (someone being dragged, a question, a panel, the image viewer, the actions palette, what you write on your card, a profile card, a menu (Send ▾, +, Aa), your settings, the sidebar over the page, a request being read, an enlarged share, an edit, quick reactions,
 //! a recording, suggestions, a command's form, a command being written, a GIF in the draft, a reply, a thread, a text selection, a highlight, a role being tried out). Text
 //! boxes see Escape first; the composer and the edit box hand it here, so it works the same
 //! from them.
@@ -32,7 +32,11 @@ pub(crate) enum Layer {
     CallDetails,
     /// The call's sounds (`soundboard.rs`).
     Sounds,
-    /// A request being read: back to the list, or to Activity.
+    /// Your settings, in the page's place (`settings_page.rs`).
+    Settings,
+    /// The sidebar, lying over the page (`sidebar.rs`).
+    Sidebar,
+    /// A request being read: back to the list, or to For you.
     Request,
     /// A share or a camera filling the main area, the messages out of sight.
     EnlargedShare,
@@ -64,7 +68,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 29] = [
+    const TOP_FIRST: [Layer; 31] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -76,6 +80,8 @@ impl Layer {
         Layer::FormatMenu,
         Layer::CallDetails,
         Layer::Sounds,
+        Layer::Settings,
+        Layer::Sidebar,
         Layer::Request,
         Layer::EnlargedShare,
         Layer::AppPanel,
@@ -179,10 +185,12 @@ impl KeysBefore {
 impl Shell {
     /// Whether a dialog, a question, an invite or the image viewer covers the whole window.
     pub(crate) fn window_covered(&self) -> bool {
-        self.has_modal()
-            || self.confirming.is_some()
-            || self.image_viewer.is_some()
-            || self.invite_over()
+        self.has_modal() || self.covered_besides_dialogs()
+    }
+
+    /// Whether a question, an invite or the image viewer does.
+    pub(crate) fn covered_besides_dialogs(&self) -> bool {
+        self.confirming.is_some() || self.image_viewer.is_some() || self.invite_over()
     }
 
     /// Whether the open channel's messages are out of sight: behind any of those, under a
@@ -198,6 +206,10 @@ impl Shell {
         let Some(before) = &self.keys_before_enlarged else {
             return;
         };
+        // It's large still, under them.
+        if self.settings_page().is_some() {
+            return;
+        }
         // A terminal keeps them with the chat beside it, to be scrolled with; a tile has them
         // back once it's on the stage again.
         let waits = self.is_open(Layer::EnlargedShare, cx)
@@ -316,7 +328,7 @@ impl Shell {
     /// Close `layer`.
     pub(crate) fn close(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         match layer {
-            Layer::Panel => self.leave_modal(window, cx),
+            Layer::Panel | Layer::Settings => self.leave_modal(window, cx),
             Layer::ImageViewer => self.close_image_viewer(window, cx),
             Layer::Actions => self.close_actions(window, cx),
             Layer::Carried => self.put_back(window, cx),
@@ -326,6 +338,7 @@ impl Shell {
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.close_call_details(window, cx),
             Layer::Sounds => self.close_sounds(window, cx),
+            Layer::Sidebar => self.put_sidebar_back(window, cx),
             Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => {
                 let on_window = self.focus.is_focused(window) || self.game_inside.has_keys(window);

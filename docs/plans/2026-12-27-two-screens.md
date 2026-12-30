@@ -1,7 +1,7 @@
 # Two shared screens at once
 
 **Status: seen by Elias on 2026-12-27, for 0.0.11** ([#737](https://github.com/EliasHanken/yapp/issues/737)).
-Code read at 5b7e759. All of it is built and comes in slices. What it costs was measured against a real LiveKit 1.14 on one
+Code read at 5b7e759. Built in slices. What it costs was measured against a real LiveKit 1.14 on one
 Linux computer, with small made-up pictures. Two real captures at once are **not tried** on Windows or macOS, and have to be
 on both before it's released.
 
@@ -54,10 +54,33 @@ What that costs:
 
 - **Share another...** is in your own share's menu, in the menus of the Share button and of the sign that you're sharing, and
   in the search. The big Share
-  button stays Stop while you share one.
+  button stays Stop while you share one, also when only the second is left. Another then takes the first's place.
 - Each has its own tile with its own Stop and Hide. Hidden is kept on the device for the first; a second begins as that. The sign lists both, with a Stop for each and Stop for all.
 - Watching one doesn't fetch the other. Order, size, pop out and enlarge work for each.
 - The second is called "Ada's second screen" or "Ada's second window", also for the screen reader.
+
+## Switch what you share
+
+Issue #976, step 1. A share that's on can show another screen or window without ending.
+
+- **Switch** is in the line that says what you share, on your own tile and in its menu, in the menus of the Share button and of
+  the line, in the search, and on ⇧⌘O (Ctrl+Shift+O). Each of the two shares has its own; with both on, the line and the key ask which.
+- The track stays, so nobody has to watch again. The old one is shown until the first picture of the new one is there, and nothing
+  of the old one is sent after that. If the new one can't be shown, or you cancel, the old one goes on.
+- Whether the new one takes over is decided once: given up, it's never shown, and seen by everyone, it counts, however late. If
+  what was shown ends by itself meanwhile (a lock, a closed window), the share is over and the new one doesn't come.
+  If its capture only fails, it falls silent and the new one decides: the share is over only if that doesn't come either.
+- **Stop** ends picture and sound at once, also while another is on its way.
+- Sound is off after a switch until you ask for it: it would be another program's.
+- Whether YAPP is in the picture is decided anew with each switch, and the line says so.
+- What a share is called comes from what's shared now, in one place: the line, its menu, the tile and the picker's mark name the
+  same thing at any time, also before the switch's answer is here. A screen is never called a window. With two, the menus name them,
+  or say "the first share" and "the second share" where the names don't tell them apart.
+- In the app's own picker nothing is picked at first, and what's shared now can't be picked.
+- Later: a bitrate cap that follows the size of what's shown (`RtpSender::set_parameters`). Our copy of LiveKit has all but a
+  way to the sender: `transceiver()` is closed there.
+- A share's bitrate cap no longer depends on the first window's size, as a screen may take its place. A small window may use
+  more than before.
 
 ## Slices
 

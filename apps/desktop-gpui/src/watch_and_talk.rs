@@ -21,6 +21,7 @@ use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::replies;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::stage::stage_mode;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -162,7 +163,10 @@ impl Shell {
     /// was over it, and ⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
-        self.only_picture &= self.watching_large() || !self.client.voice_complete();
+        // Under your settings it stays as it was, for when you're back.
+        self.only_picture &= self.settings_page().is_some()
+            || self.watching_large()
+            || !self.client.voice_complete();
         let seen = self.thread_in_sight();
         let was_seen = std::mem::replace(&mut self.thread_was_seen, seen);
         if seen && !was_seen {
@@ -177,10 +181,22 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the window is without the workspaces and the sidebar, as of the last draw.
-    pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
+    /// How wide the open channel is with all that's beside it: the page, or what For you
+    /// leaves of it. As of the last draw.
+    pub(crate) fn room_of_the_channel(&self) -> f32 {
+        let page = self.room_of_the_page();
+        self.beside_for_you(page).unwrap_or(page)
+    }
+
+    /// How wide the page is: the window without the workspaces, and without the sidebar where
+    /// that has a place of its own. As of the last draw.
+    pub(crate) fn room_of_the_page(&self) -> f32 {
         let layout = self.theme.layout;
-        self.window_is.width - layout.rail_width - layout.sidebar_width
+        let sidebar = match self.sidebar_is() {
+            Sits::Beside => layout.sidebar_width,
+            Sits::Away | Sits::Over => 0.0,
+        };
+        self.window_is.width - layout.rail_width - sidebar
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -399,7 +415,27 @@ impl Shell {
                 .child(div().min_w_0().truncate().child(said));
             Some(line.into_any_element())
         });
-        let said: Vec<AnyElement> = said.collect();
+        // Yours, held without a key: who hears you must never be out of sight.
+        let yours = self.aside_in_words();
+        let yours = yours.filter(|_| self.aside.is_locked()).map(|yours| {
+            let line = SharedString::from(yours.says.first().cloned().unwrap_or_default());
+            div()
+                .id("picture-your-aside")
+                .debug_selector(|| "picture-your-aside".into())
+                .role(Role::Status)
+                .aria_label(line.clone())
+                .flex()
+                .items_start()
+                .gap(Theme::space(1))
+                .text_color(match yours.wrong {
+                    true => c.warning,
+                    false => c.accent_text,
+                })
+                .child(icon(Icon::TalkAside, 14.0, c.accent_text))
+                .child(div().min_w_0().child(line))
+                .into_any_element()
+        });
+        let said: Vec<AnyElement> = yours.into_iter().chain(said).collect();
         (!said.is_empty()).then(|| {
             div()
                 .absolute()

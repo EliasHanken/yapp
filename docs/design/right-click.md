@@ -94,6 +94,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 |---|---|---|---|
 | Open | Message ✅ | everyone | |
 | | View profile ✅ | everyone | |
+| | Ring Mira again ✅ | everyone in a conversation's call, on the tile of someone who isn't in it | Rings only them. Not while the call's first ring goes on; dimmed while it rings them, and for a while after they didn't answer or declined. The tile has it as a button too, where there's room |
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |
@@ -150,7 +151,7 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
 
-✅ In Docs it's the same menu, without Mention and Keep out of… (no channel is open): on the picture of someone who has the page open, on their name at their cursor, on a name in the text, and on who wrote a comment or a version. A click there shows their card; on the picture of someone who writes, it also goes to where they are. On a name in the text it also has Text…, which opens the text's own menu there. With words selected, a right-click on a name has the text's menu at once, with View profile in it. By keyboard: the Menu key or ⇧F10 on a picture or on who wrote a comment, and on a version for the first who wrote it.
+✅ In Docs it's the same menu, without Mention and Keep out of… (no channel is open): on the picture of someone who has the page open, on their name at their cursor, on a name in the text, and on who wrote a comment or a version. A click there shows their card (in the list of versions it chooses the version, and the names over that have the card); on the picture of someone who writes, it also goes to where they are. On a name in the text it also has Text…, which opens the text's own menu there. With words selected, a right-click on a name has the text's menu at once, with View profile in it. By keyboard: the Menu key or ⇧F10 on a picture or on who wrote a comment, and on a version for the first who wrote it.
 
 A double-click on someone under People in Details opens your messages with them, as Message does ✅. The first click shows their card. All double-clicks are listed in [the design guide](README.md#interaction-rules).
 

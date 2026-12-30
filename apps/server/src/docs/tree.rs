@@ -11,6 +11,8 @@
 //! - **Moving** is for those who may change both places. Only those who may [`Power::ManageSettings`]
 //!   open or hide a doc by it: the others take nothing out of a place that's for some only, and
 //!   into one only what's theirs.
+//! - **An agent** sees what its owner let it into and what's in that, down to anything with a setting
+//!   of its own; and of that only what its owner sees now. It changes nothing.
 //! - **The owner and admins** always see and change every doc, so nobody can lock them all out.
 //!
 //! A doc somebody doesn't see is never counted or named to them, here or in an error.
@@ -80,6 +82,18 @@ struct Who {
     roles: HashSet<Uuid>,
     /// The owner or an admin.
     runs_it: bool,
+    /// It's an agent. Then nothing above opens anything to it.
+    agent: Option<Box<Agent>>,
+}
+
+/// What an agent goes by.
+#[derive(Debug, Clone, Default)]
+struct Agent {
+    /// The docs it was let into, and whether to write there.
+    let_into: HashMap<DocId, bool>,
+    owner: Who,
+    /// What its owner may do in the workspace.
+    standing: Option<Standing>,
 }
 
 impl Who {
@@ -176,11 +190,28 @@ impl Tree {
     }
 
     fn sees(&self, who: &Who, doc: DocId) -> bool {
+        if let Some(agent) = &who.agent {
+            return self.let_into(agent, doc).is_some() && self.sees(&agent.owner, doc);
+        }
         self.items.contains_key(&doc)
             && self.up_from(doc).all(|at| {
                 let seen_by = self.items.get(&at).and_then(|i| i.seen_by.as_ref());
                 seen_by.is_none_or(|named| who.is_among(named))
             })
+    }
+
+    /// What `agent` was let into that has `doc` in it, or is it. Not past something with a setting
+    /// of its own: whoever let it in outside said nothing of that.
+    fn let_into(&self, agent: &Agent, doc: DocId) -> Option<DocId> {
+        for at in self.up_from(doc) {
+            if agent.let_into.contains_key(&at) {
+                return Some(at);
+            }
+            if self.items.get(&at)?.seen_by.is_some() {
+                return None;
+            }
+        }
+        None
     }
 
     /// Whether everyone in the workspace sees `doc`.
@@ -298,23 +329,65 @@ impl View {
         user: UserId,
         workspace: WorkspaceId,
     ) -> Result<(Standing, Who), AppError> {
-        let standing = Standing::of(&mut *db, user, workspace).await?;
-        let roles: Vec<Uuid> = sqlx::query_scalar(concat!(
-            "SELECT wr.id FROM memberships m JOIN workspace_roles wr \
-             ON wr.workspace_id = m.workspace_id AND ",
-            holds_role!("m", "wr"),
-            " WHERE m.workspace_id = $1 AND m.user_id = $2"
-        ))
-        .bind(workspace.as_uuid())
+        let (standing, who, is_agent) = View::member(&mut *db, user, workspace).await?;
+        if !is_agent {
+            return Ok((standing, who));
+        }
+        // One whose owner isn't known, or isn't there any more, sees nothing at all.
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT owner_id FROM agents WHERE bot_id = $1")
+                .bind(user.as_uuid())
+                .fetch_optional(&mut *db)
+                .await?;
+        let owner = UserId::from_uuid(owner.ok_or(AppError::NotFound)?);
+        let (owners, owner, _) = View::member(&mut *db, owner, workspace).await?;
+        let let_into: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT doc_id, may = 'write' FROM agent_places \
+             WHERE bot_id = $1 AND doc_id IS NOT NULL",
+        )
         .bind(user.as_uuid())
         .fetch_all(db)
         .await?;
+        let agent = Agent {
+            let_into: (let_into.into_iter())
+                .map(|(doc, writes)| (DocId::from_uuid(doc), writes))
+                .collect(),
+            owner,
+            standing: Some(owners),
+        };
+        let who = Who {
+            id: user.as_uuid(),
+            agent: Some(Box::new(agent)),
+            ..Who::default()
+        };
+        Ok((standing, who))
+    }
+
+    /// A member as if they were a person, and whether they're an agent.
+    async fn member(
+        db: &mut PgConnection,
+        user: UserId,
+        workspace: WorkspaceId,
+    ) -> Result<(Standing, Who, bool), AppError> {
+        let standing = Standing::of(&mut *db, user, workspace).await?;
+        let (is_agent, roles): (bool, Vec<Uuid>) = sqlx::query_as(concat!(
+            "SELECT m.only_let_in, ARRAY(SELECT wr.id FROM workspace_roles wr \
+             WHERE wr.workspace_id = m.workspace_id AND ",
+            holds_role!("m", "wr"),
+            ") FROM memberships m WHERE m.workspace_id = $1 AND m.user_id = $2"
+        ))
+        .bind(workspace.as_uuid())
+        .bind(user.as_uuid())
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::NotFound)?;
         let who = Who {
             id: user.as_uuid(),
             roles: roles.into_iter().collect(),
             runs_it: standing.level().is_at_least(Level::Admin),
+            agent: None,
         };
-        Ok((standing, who))
+        Ok((standing, who, is_agent))
     }
 
     fn with(workspace: WorkspaceId, standing: Standing, who: Who, tree: Tree) -> View {
@@ -386,13 +459,23 @@ impl View {
         self.tree.items.len()
     }
 
+    /// `doc` and everything in it, whoever sees it.
+    pub(super) fn whole(&self, doc: DocId) -> Vec<DocId> {
+        std::iter::once(doc).chain(self.tree.inside(doc)).collect()
+    }
+
+    /// Whether the person `now` is for saw another part of `docs` when the tree was as it is here.
+    pub(super) fn differs_for(&self, now: &View, docs: impl IntoIterator<Item = DocId>) -> bool {
+        let mut docs = docs.into_iter();
+        docs.any(|doc| self.tree.sees(&now.who, doc) != now.seen.contains(&doc))
+    }
+
     pub(super) fn seen(&self) -> impl Iterator<Item = DocId> {
         self.seen.iter().copied()
     }
 
-    /// They always see and change every doc.
-    pub(super) fn runs_it(&self) -> bool {
-        self.who.runs_it
+    pub(super) fn is_agent(&self) -> bool {
+        self.who.agent.is_some()
     }
 
     /// They may change the workspace's settings.
@@ -408,26 +491,67 @@ impl View {
         self.tree.parent(doc)
     }
 
+    /// Whether `doc`, or something it's in, is for some only.
+    pub(super) fn is_closed(&self, doc: DocId) -> bool {
+        !self.tree.seen_by_around(Some(doc)).is_empty()
+    }
+
+    /// `doc` and what it's in, from the inside out.
+    pub(super) fn up_from(&self, doc: DocId) -> impl Iterator<Item = DocId> {
+        self.tree.up_from(doc)
+    }
+
+    /// If this is an agent's: what it was let into that `doc` is in, or is.
+    pub(super) fn let_into(&self, doc: DocId) -> Option<DocId> {
+        self.item(doc).ok()?;
+        self.tree.let_into(self.who.agent.as_deref()?, doc)
+    }
+
     /// They may change `doc`: its title, its text and what's directly in it. `None` is the top
-    /// of the tree.
+    /// of the tree. Never an agent, which has [`Self::agent_may_change`].
     pub(super) fn may_change(&self, doc: Option<DocId>) -> Result<(), AppError> {
-        let nearest = match doc {
-            Some(doc) => {
-                self.item(doc)?;
-                self.tree.changers(doc)
-            }
-            None => None,
-        };
+        if let Some(doc) = doc {
+            self.item(doc)?;
+        }
+        match self.who.agent {
+            Some(_) => Err(AppError::Forbidden),
+            None => self.may_change_as(&self.who, &self.standing, doc),
+        }
+    }
+
+    /// If this is an agent's: it may change what the page `doc` says. It was let in to write, by the
+    /// nearest place it was let into, and its owner may change that page themselves.
+    pub(super) fn agent_may_change(&self, doc: DocId) -> Result<(), AppError> {
+        let kind = self.item(doc)?.kind;
+        let agent = self.who.agent.as_deref().ok_or(AppError::Forbidden)?;
+        // It isn't told of folders.
+        if !kind.is_page() {
+            return Err(AppError::NotFound);
+        }
+        let place = self.tree.let_into(agent, doc);
+        let writes = place.and_then(|place| agent.let_into.get(&place));
+        match (writes, &agent.standing) {
+            (Some(true), Some(owners)) => self.may_change_as(&agent.owner, owners, Some(doc)),
+            _ => Err(AppError::Forbidden),
+        }
+    }
+
+    /// `who`, with this `standing`, may change `doc`, which they see.
+    fn may_change_as(
+        &self,
+        who: &Who,
+        standing: &Standing,
+        doc: Option<DocId>,
+    ) -> Result<(), AppError> {
+        let nearest = doc.and_then(|doc| self.tree.changers(doc));
         let changers = nearest.map_or(DocChangers::Everyone, |item| item.changers);
         match (changers, nearest) {
             // Whatever is said there.
-            _ if self.runs_it() => self.standing.may_act(),
-            (DocChangers::Everyone, _) => self.standing.may_act_as_anyone(),
-            (DocChangers::Some, Some(item)) if self.is_among(&item.changed_by) => {
-                self.standing.may_act()
-            }
+            _ if who.runs_it => standing.may_act(),
+            (DocChangers::Everyone, _) => standing.may_act_as_anyone(),
+            (DocChangers::Some, Some(item)) if who.is_among(&item.changed_by) => standing.may_act(),
             (DocChangers::AsAbove | DocChangers::Managers, _) => {
-                self.standing.may(Power::ManageSettings)
+                standing.may(Power::ManageSettings)
             }
             (DocChangers::Some | DocChangers::Unknown, _) => Err(AppError::Forbidden),
         }
@@ -436,7 +560,10 @@ impl View {
     /// They may write about `doc`: everyone who sees it, as they'd write a message.
     pub(super) fn may_comment(&self, doc: DocId) -> Result<(), AppError> {
         self.item(doc)?;
-        self.standing.may_act_as_anyone()
+        match self.who.agent {
+            Some(_) => Err(AppError::Forbidden),
+            None => self.standing.may_act_as_anyone(),
+        }
     }
 
     /// They may say who sees and changes `doc`.
@@ -747,6 +874,44 @@ mod tests {
         set(&mut t, 3).changers = DocChangers::Managers;
         assert_eq!(t.changers(doc(3)).unwrap().changers, DocChangers::Managers);
         assert_eq!(t.changers(doc(2)).unwrap().changers, DocChangers::Everyone);
+    }
+
+    fn agent(let_into: &[u128], owner: Who) -> Who {
+        let let_into = let_into.iter().map(|n| (doc(*n), false)).collect();
+        let agent = Agent {
+            let_into,
+            owner,
+            standing: None,
+        };
+        Who {
+            agent: Some(Box::new(agent)),
+            ..who(90)
+        }
+    }
+
+    #[test]
+    fn an_agent_sees_what_it_was_let_into_and_its_owner_sees() {
+        // 1 holds 2, which holds 3; 4 stands beside them.
+        let mut t = tree(&[(1, None), (2, Some(1)), (3, Some(2)), (4, None)]);
+        let sees = |t: &Tree, who: &Who| [1, 2, 3, 4].map(|n| t.sees(who, doc(n)));
+        assert_eq!(sees(&t, &agent(&[], who(70))), [false; 4]);
+        let in_2 = agent(&[2], who(70));
+        assert_eq!(sees(&t, &in_2), [false, true, true, false]);
+        // Naming the agent itself, or a role it might have, opens nothing.
+        set(&mut t, 4).seen_by = Some(people(&[70, 90]));
+        assert_eq!(sees(&t, &in_2), [false, true, true, false]);
+        // What it's let into may be closed, and what's closed further in isn't part of it, though
+        // its owner sees it.
+        set(&mut t, 2).seen_by = Some(people(&[70]));
+        set(&mut t, 3).seen_by = Some(people(&[70]));
+        assert_eq!(sees(&t, &in_2), [false, true, false, false]);
+        assert_eq!(
+            sees(&t, &agent(&[2, 3], who(70))),
+            [false, true, true, false]
+        );
+        // An owner who's kept out keeps it out, at any height.
+        set(&mut t, 1).seen_by = Some(people(&[71]));
+        assert_eq!(sees(&t, &in_2), [false; 4]);
     }
 
     #[test]

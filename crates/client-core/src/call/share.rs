@@ -123,7 +123,8 @@ pub struct ShareSupport {
     /// share is called off while it is open. macOS's can't be: the person picks or
     /// cancels there.
     pub picker_closes: bool,
-    /// Whether a whole screen is shared without this app's own windows on it.
+    /// Whether a whole screen can be shared without this app's own windows on it
+    /// ([`crate::ClientHandle::hides_app_in_shares`]).
     pub leaves_app_out: bool,
 }
 
@@ -250,10 +251,13 @@ pub struct PreviewSize {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShareStarted {
     /// What it captures includes this app's own windows: a whole screen where they
-    /// can't be left out, or a window of this app. Drawn in the app, it would show
+    /// aren't left out, or a window of this app. Drawn in the app, it would show
     /// itself, smaller and smaller. [`super::CallEvent::ShareShowsThisApp`] says when that
     /// changes.
     pub shows_this_app: bool,
+    /// It's of a whole screen that this app's own windows were asked to be left out of.
+    /// While [`Self::shows_this_app`] says otherwise, they aren't.
+    pub leaves_app_out: bool,
     /// A window this app opens during it may be in it.
     pub may_show_new_windows: bool,
     /// What its sound would be of, if it can go with it. It doesn't until it's asked for
@@ -395,16 +399,27 @@ impl<K: Copy + Eq + Hash> FrameSlots<K> {
 pub(crate) struct ShareAsk {
     pub(crate) slot: ShareSlot,
     pub(crate) target: ShareTarget,
+    pub(crate) asks: Asks,
     /// What was taken back by then.
     taken_back: u64,
 }
 
+/// What is asked of a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// Start a share there.
+    Start,
+    /// Show something else in the one that is on.
+    Switch,
+}
+
 impl Calls {
-    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget) -> ShareAsk {
+    pub(super) fn share_ask(&self, slot: ShareSlot, target: ShareTarget, asks: Asks) -> ShareAsk {
         let taken_back = self.lock().yours(slot).taken_back;
         ShareAsk {
             slot,
             target,
+            asks,
             taken_back,
         }
     }
@@ -425,6 +440,10 @@ impl Calls {
 #[derive(Debug, Default)]
 pub(super) struct YourShare {
     pub(super) share: ScreenShare,
+    /// What it's about to show instead, while it's on.
+    pub(super) switching: Option<ShareTarget>,
+    /// Counts what came of that.
+    pub(super) switches: u64,
     /// Since when others last saw it on, as of the last lost connection.
     pub(super) since: Option<OffsetDateTime>,
     /// Counts taking back what was asked of it ([`ShareAsk`]).

@@ -207,6 +207,7 @@ pub(crate) async fn insert_channel(
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     Ok((channel, can_see))
 }
@@ -454,7 +455,7 @@ pub(crate) async fn remove_member_in(
 }
 
 /// Take `target` out of `workspace` and its private channels, revoking links they made
-/// (as `actor`'s doing) and their AI tokens for it: the part of removing, leaving and
+/// (as `actor`'s doing), their AI tokens for it and their agents in it: the part of removing, leaving and
 /// banning that changes rows. The caller has checked permission. Nothing happens if
 /// they're not in it.
 pub(crate) async fn remove_in(
@@ -463,6 +464,7 @@ pub(crate) async fn remove_in(
     workspace: WorkspaceId,
     target: UserId,
 ) -> Result<(), AppError> {
+    crate::apps::agents::remove_of(&mut *tx, actor, workspace, target).await?;
     // Lock the membership first: a concurrent add to a private channel holds it shared
     // until it commits, so the delete below then sees (and removes) what it added.
     sqlx::query("SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE")

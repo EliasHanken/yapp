@@ -25,6 +25,10 @@ pub(super) enum Step {
     Click(Press, At),
     /// `move x y`: the pointer rests there.
     Move(At),
+    /// `hold x y` or `hold @selector`: the left button goes down there and stays down, so that
+    /// a `move x y` drags. `let-go`: it comes up where the pointer is.
+    Hold(At),
+    LetGo,
     /// `scroll x y by`: the wheel there, down for a positive `by`.
     Scroll(Point<Pixels>, Pixels),
     /// `key cmd-k`; several with spaces between.
@@ -70,6 +74,14 @@ pub(super) struct MadeUpCall {
     pub out: bool,
     pub folded: bool,
     pub chip: bool,
+    /// And you hold it without a key.
+    pub held: bool,
+    /// Nobody else is there: the app leaves it soon.
+    pub alone: bool,
+    /// Whoever shares a screen shares a window beside it.
+    pub second: bool,
+    /// That second one is still being picked in the system's picker.
+    pub picking: bool,
     /// Two others watch what is shared.
     pub watched: bool,
     /// Someone else shares their screen.
@@ -147,6 +159,9 @@ fn step(line: &str) -> Result<Step, String> {
         "double-click" => Step::Click(Press::Double, place(rest)?),
         "right-click" => Step::Click(Press::Right, place(rest)?),
         "move" => Step::Move(place(rest)?),
+        "hold" => Step::Hold(place(rest)?),
+        "let-go" if rest.is_empty() => Step::LetGo,
+        "let-go" => return Err("let-go takes nothing".into()),
         "scroll" => match numbers(rest).as_deref() {
             Some(&[x, y, by]) => Step::Scroll(point(px(x), px(y)), px(by)),
             _ => return Err("scroll is `scroll x y by`".into()),
@@ -176,7 +191,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -193,6 +208,10 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         out: false,
         folded: false,
         chip: false,
+        held: false,
+        alone: false,
+        second: false,
+        picking: false,
         watched: false,
         theirs: false,
         plays: false,
@@ -209,6 +228,10 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "out" => call.out = true,
             "folded" => call.folded = true,
             "chip" => call.chip = true,
+            "held" => (call.chip, call.held) = (true, true),
+            "alone" => call.alone = true,
+            "second" => call.second = true,
+            "picking" => call.picking = true,
             "watched" => call.watched = true,
             "theirs" => call.theirs = true,
             "plays" => call.plays = true,

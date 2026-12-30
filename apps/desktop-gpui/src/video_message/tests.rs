@@ -527,7 +527,7 @@ fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_fits_a_narrow_window(cx: &mut TestAppContext) {
     let o = open(cx);
-    for (window, is_narrow) in [(1200.0, false), (560.0, true)] {
+    for (window, is_narrow) in [(1200.0, false), (crate::shell_fixture::TIGHT, true)] {
         o.cx.simulate_resize(gpui::size(gpui::px(window), gpui::px(700.0)));
         o.cx.run_until_parked();
         let mut size = |of: &'static str| o.cx.debug_bounds(of).expect("drawn").size;

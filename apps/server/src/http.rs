@@ -261,6 +261,8 @@ pub async fn delete_account(
         for id in ended {
             state.revoke_session(SessionId::from_uuid(id));
         }
+        // Their agents have no token now.
+        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
         Ok(Json(DeleteAccountResponse { delete_at }))
     })
     .await
@@ -294,6 +296,8 @@ pub async fn change_password(
         for id in changed.ended {
             state.revoke_session(id);
         }
+        // Their agents have no token now.
+        (state.bot_gateways).agents_look_again(|owner, _| owner == session.user.id);
         if changed.passkeys_removed {
             crate::passkeys::http::changed(&state, session.user.id);
         }
@@ -664,6 +668,7 @@ pub async fn recover(
         for id in recovered.ended {
             state.revoke_session(id);
         }
+        (state.bot_gateways).agents_look_again(|owner, _| owner == recovered.user.id);
         // The account's sign-in delay was for its old password.
         state
             .login_backoff
@@ -1334,6 +1339,7 @@ pub async fn edit_message(
         gif,
         components: None,
         poll: None,
+        notifies: true,
     };
     let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {
@@ -1469,7 +1475,8 @@ pub async fn set_presence(
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
     state.limit(RateLimitKind::Presence, session.user.id)?;
-    presence::set(&state, session.user.id, req.presence).await?;
+    // Stored and told, or friends would go on seeing what someone hides now.
+    to_the_end(async move { presence::set(&state, session.user.id, req.presence).await }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2301,6 +2308,19 @@ pub async fn decline_call(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     calls::decline(&state, session.user.id, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/channels/{id}/call/ring/{user_id}`: ring one person of the call you're in
+/// again ([`yapp_protocol::calls`]).
+pub async fn ring_again(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let user = parse_id::<UserId>(&user)?;
+    calls::ring_again(&state, session.user.id, user, channel).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

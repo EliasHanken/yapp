@@ -13,7 +13,8 @@ use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, docs, dropdown, emoji_picker, form, gif_shelf,
     image_viewer, listen_together, message_row, paged, panels, quick_capture, search, settings,
-    sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message, watch_and_talk,
+    sidebar, sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message,
+    watch_and_talk, your_place,
 };
 
 /// Every key there is, by group.
@@ -88,10 +89,14 @@ pub const SETTINGS: Key = Key::new(&["mod-,"], "Settings", SHELL, || {
 pub const DETAILS: Key = Key::new(&["mod-i"], "Show or hide details", SHELL, || {
     Box::new(shell::ToggleInspector)
 });
+/// In a small window, where it can't be beside the page, it goes over it and away again.
+pub const SIDEBAR: Key = Key::new(&["mod-shift-b"], "Show or hide the sidebar", SHELL, || {
+    Box::new(sidebar::ToggleSidebar)
+});
 pub const UNDO: Key = Key::new(&["mod-z"], "Undo what you just did", SHELL, || {
     Box::new(shell::UndoToast)
 });
-/// Out of an open submenu or menu first, then out of a request or to Activity.
+/// Out of an open submenu or menu first, then out of a request or to For you.
 pub const BACK: Key = Key::new(GOES_BACK, "Back to where you came from", SHELL, || {
     Box::new(GoBack)
 });
@@ -109,6 +114,10 @@ pub const BACK_SIGNING_IN: Key = Key::new(
     || Box::new(GoBack),
 );
 
+/// Before the workspaces' numbers, as your picture is over their icons.
+pub const YOUR_PLACE: Key = Key::new(&["mod-0"], "Your place", SHELL, || {
+    Box::new(your_place::OpenYourPlace)
+});
 /// Its nth key opens the nth workspace.
 pub const WORKSPACE: Key = Key::each(
     &[
@@ -119,6 +128,13 @@ pub const WORKSPACE: Key = Key::each(
     |index| Box::new(shell::SwitchWorkspace { index }),
 );
 
+pub const FIND_SETTING: Key = Key::new(
+    &["mod-f"],
+    "Find a page or a setting, in Settings",
+    paged::KEY_CONTEXT,
+    || Box::new(paged::FindOnPages),
+);
+
 const ANYWHERE: &[Key] = &[
     SEARCH,
     ACTIONS,
@@ -126,6 +142,7 @@ const ANYWHERE: &[Key] = &[
     BACK,
     BACK_IN_PAGES,
     BACK_SIGNING_IN,
+    SIDEBAR,
     DETAILS,
     UNDO,
     Key::new(
@@ -134,12 +151,8 @@ const ANYWHERE: &[Key] = &[
         paged::KEY_CONTEXT,
         || Box::new(paged::SaveChanges),
     ),
-    Key::new(
-        &["mod-f"],
-        "Find a page or a setting, in Settings",
-        paged::KEY_CONTEXT,
-        || Box::new(paged::FindOnPages),
-    ),
+    FIND_SETTING,
+    YOUR_PLACE,
     WORKSPACE,
     Key::anywhere(&["cmd-q"], "Quit YAPP", || Box::new(shell::Quit)),
 ];
@@ -416,6 +429,13 @@ pub const SHARE: Key = Key::new(
     || Box::new(call_controls::ToggleShare),
 )
 .on_sheet(Sheet::Call, 4);
+/// O for "other": another window, for those who watch already.
+pub const SWITCH_SHARE: Key = Key::new(
+    &["mod-shift-o"],
+    "Show another screen or window in your share",
+    SHELL,
+    || Box::new(call_controls::SwitchShare),
+);
 pub const STOP_EVERYTHING: Key =
     Key::new(&["mod-."], "Stop everything you're sending", SHELL, || {
         Box::new(call_controls::StopEverything)
@@ -468,6 +488,7 @@ const IN_A_CALL: &[Key] = &[
     DEAFEN,
     CAMERA,
     SHARE,
+    SWITCH_SHARE,
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
@@ -489,10 +510,10 @@ const IN_A_CALL: &[Key] = &[
     ),
 ];
 
-// Reading: Activity, Events, Catch up, pictures, shared terminals and lines on a panel.
+// Reading: For you, Events, Catch up, pictures, shared terminals and lines on a panel.
 
-pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
-pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in Activity");
+pub const DONE: Key = Key::heard(&["e"], "Done with it, in For you");
+pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in For you");
 
 pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
 pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
@@ -1202,6 +1223,8 @@ const USUAL_IN_LISTS: &[Key] = &[
     found_below(docs::MOVE_CONTEXT),
     found_above(docs::FIND_CONTEXT),
     found_below(docs::FIND_CONTEXT),
+    found_above(crate::friends::FIND_CONTEXT),
+    found_below(crate::friends::FIND_CONTEXT),
     found_above(paged::FINDER_CONTEXT),
     found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),

@@ -37,6 +37,7 @@ use yapp_domain::{
     DocEdit, DocEditId, DocEditPart, DocId, DocText, DocTitle, SessionId, Stays, UserId,
     WorkspaceId,
 };
+use yapp_protocol::agents::ChangeDocRequest;
 use yapp_protocol::docs::{DocDto, SaveDocRequest};
 use yapp_protocol::docs_live::{
     DOC_EDITS_KEPT_DAYS, DocCursorRequest, DocEditedDto, DocSelection, EditDocRequest,
@@ -657,6 +658,30 @@ macro_rules! in_turn {
         }
         done
     }};
+}
+
+mod changes;
+pub(crate) use changes::Writer;
+
+/// Make the changes `req` names in `doc`, as the agent `writer`, all of them or none: the number of
+/// the page's edit with them in it. The caller asked [`yapp_domain::check_changes`].
+pub(crate) async fn change(
+    state: &AppState,
+    writer: &Writer,
+    doc: DocId,
+    req: &ChangeDocRequest,
+) -> Result<u64, AppError> {
+    // First without waiting: only those who may change it hold others up.
+    let view = View::now_at(state, writer.bot, doc).await?;
+    view.agent_may_change(doc)?;
+    let changed = in_turn!(state, doc, live => {
+        changes::change_held(state, writer, doc, req, &mut live)
+    })?;
+    match changed {
+        changes::Changed::Done(number) => Ok(number),
+        // Looking for what comes near keeps nobody waiting any more.
+        changes::Changed::Refused(why, text) => Err(changes::refusal(why, &text)),
+    }
 }
 
 /// Put `req`'s edit into `doc`, from `user`'s device `session`. Answers with every edit after the

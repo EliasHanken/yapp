@@ -155,7 +155,9 @@ fn a_page_a_thousand_have_open_is_told_in_frames_that_fit() {
         .collect();
     let began = Instant::now();
     crowd.time_goes_by();
-    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
+    // Under a second by itself, and over 5 on a busy Windows machine beside the other tests. The
+    // limit is for work that grows out of hand, such as frames written for each person anew.
+    assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
 
     let (mut people, mut cursors) = (None, HashSet::new());
     for frame in told(&mut yours) {

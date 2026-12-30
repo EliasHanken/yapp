@@ -188,14 +188,15 @@ fn nothing_new_goes_in_what_stands_as_deep_as_it_can(cx: &mut TestAppContext) {
 fn with_no_pages_a_member_is_told_that_everyone_writes(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.kept.lock().unwrap().only_writes = true;
-    let says = "Pages stay when the chat has moved on. Everyone in Work can read and change them.";
+    let says =
+        "Pages stay when the chat has moved on. Everyone in Gamers can read and change them.";
     assert_eq!(f.says_of_nothing(), [says]);
 }
 
 #[gpui::test]
 fn with_no_pages_who_manages_is_told_they_may_say_otherwise(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
-    let says = "Pages stay when the chat has moved on. Everyone in Work can read and change them, \
+    let says = "Pages stay when the chat has moved on. Everyone in Gamers can read and change them, \
                 unless you say otherwise.";
     assert_eq!(f.says_of_nothing(), [says]);
 }
@@ -204,7 +205,7 @@ fn with_no_pages_who_manages_is_told_they_may_say_otherwise(cx: &mut TestAppCont
 fn with_no_pages_on_an_older_server_everyone_only_reads(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.kept.lock().unwrap().is_older = true;
-    let says = "Pages stay when the chat has moved on. Everyone in Work can read them, unless you \
+    let says = "Pages stay when the chat has moved on. Everyone in Gamers can read them, unless you \
                 say otherwise.";
     assert_eq!(f.says_of_nothing(), [says]);
 }

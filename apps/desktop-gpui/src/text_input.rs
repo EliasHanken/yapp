@@ -36,7 +36,7 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, Task, TextRun,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, Task, TextRun, TruncateFrom,
     UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
@@ -53,7 +53,8 @@ mod undo_tests;
 mod word_tests;
 
 use crate::text_layout::{
-    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
+    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, code_quads, lay_out, runs_for,
+    selection_quads,
 };
 use crate::text_model::{
     BULLET, Mask, line_for_offset, line_starts, normalize_pasted, whole, word_range,
@@ -62,7 +63,7 @@ use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
 use self::history::{Change, History, How, Selected, Through};
-use crate::rich_text::{RichColors, styled_runs, underlined};
+use crate::rich_text::{RichColors, code_ranges, styled_runs, underlined};
 use crate::ui::in_view::has_keys_at;
 
 actions!(
@@ -1243,7 +1244,7 @@ struct PrepaintState {
     content_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
-    /// The code blocks' boxes, behind their rows.
+    /// The code blocks' boxes, behind their rows, and those behind code among words.
     blocks: Vec<PaintQuad>,
     /// The ghost after the text, shaped, and where it starts in content coordinates.
     ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
@@ -1293,6 +1294,22 @@ fn text_runs(
     }
 }
 
+/// Whether only the hint of a message box shows, which stays on one line: it names the channel,
+/// and a narrow box has no room for more.
+fn is_short_hint(input: &TextInput) -> bool {
+    input.formatting.is_some() && input.content.is_empty()
+}
+
+/// `text` on one line, cut with "…" where it's wider than `width`.
+fn cut_to(text: SharedString, width: Pixels, window: &Window) -> SharedString {
+    let font = window.text_style().font();
+    let size = TextMetrics::of(window).font_size;
+    let runs = runs_for(text.len(), font.clone(), gpui::black(), None);
+    let mut wrapper = window.text_system().line_wrapper(font, size);
+    let (cut, _) = wrapper.truncate_line(text, width, "…", &runs, TruncateFrom::End);
+    cut
+}
+
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1317,6 +1334,10 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         if !input.multiline {
             style.size.height = window.line_height().into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        if is_short_hint(input) {
+            style.size.height = TextMetrics::of(window).line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
         // Height follows the wrapped text, up to `max_rows` rows.
@@ -1360,7 +1381,11 @@ impl Element for TextElement {
         let marked_range =
             (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
-        let (text, color) = display(input);
+        let (mut text, color) = display(input);
+        let short_hint = is_short_hint(input);
+        if short_hint {
+            text = cut_to(text, bounds.size.width, window);
+        }
         let shown_len = input.shown(input.content.len());
         let runs = text_runs(
             input,
@@ -1369,7 +1394,7 @@ impl Element for TextElement {
             window.text_style().font(),
             marked_range.as_ref(),
         );
-        let wrap = multiline.then_some(bounds.size.width);
+        let wrap = (multiline && !short_hint).then_some(bounds.size.width);
         let metrics = TextMetrics::of(window);
         let (lines, content_height) = lay_out(text, &runs, wrap, metrics, window);
         let line_height = window.line_height();
@@ -1385,12 +1410,21 @@ impl Element for TextElement {
                 (format::code_blocks(&input.content).into_iter())
                     .map(|b| {
                         let rows = input.shown(b.range.start)..input.shown(b.range.end);
-                        (rows, rich.code_fill)
+                        (rows, rich.block_fill)
                     })
                     .collect()
             }
             _ => Vec::new(),
         };
+
+        let code = (input.formatting)
+            .filter(|_| !input.content.is_empty() && !input.masked)
+            .map(|rich| {
+                (
+                    code_ranges(&format::segments(&input.content)),
+                    rich.code_fill,
+                )
+            });
 
         let cursor_pos = layout.position_for(cursor);
         let caret = Bounds::new(cursor_pos, size(px(CARET), line_height));
@@ -1415,9 +1449,12 @@ impl Element for TextElement {
             window.request_autoscroll(caret + origin);
         }
 
-        let blocks = (block_rows.into_iter())
+        let mut blocks: Vec<_> = (block_rows.into_iter())
             .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
             .collect();
+        if let Some((code, fill)) = code {
+            blocks.extend(code_quads(&layout, code, origin, fill));
+        }
         let (selections, cursor) = if selected_range.is_empty() {
             let quad = fill(
                 Bounds::new(origin + caret.origin, caret.size),
@@ -1673,6 +1710,29 @@ mod tests {
         assert_eq!(field.size.height, px(23.));
     }
 
+    /// "Message #kitchen-and-garden" where there's little room beside it.
+    #[gpui::test]
+    fn a_message_boxs_hint_is_one_line_cut_with_dots(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let hint: SharedString = "Message #kitchen-and-garden".into();
+        let cut = cx.update(|window, _| {
+            assert_eq!(cut_to(hint.clone(), px(2000.), window), hint);
+            cut_to(hint.clone(), px(120.), window)
+        });
+        assert!(cut.starts_with("Message") && cut.ends_with('…'), "{cut}");
+        let rich = crate::shell::rich_colors(&crate::theme::Theme::load(false));
+        let view = cx.new(|cx| Field14 {
+            input: cx.new(|cx| (TextInput::new(hint, colors(), cx).multiline(5)).formatted(rich)),
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(px(120.), px(300.)),
+            move |_, _| view.into_any_element(),
+        );
+        let field = cx.debug_bounds("field").expect("the field was drawn");
+        assert_eq!(field.size.height, px(23.), "one line");
+    }
+
     pub(super) fn colors() -> InputColors {
         InputColors {
             text: gpui::black(),
@@ -1807,7 +1867,9 @@ mod tests {
             text: gpui::black(),
             marker: gpui::black(),
             link: gpui::black(),
-            code_fill: gpui::black(),
+            code: gpui::black(),
+            code_fill: gpui::red(),
+            block_fill: gpui::blue(),
         }
     }
 
@@ -1890,6 +1952,29 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
         (input, cx)
+    }
+
+    /// While it's written code has its fill, and a block its box, as in the message.
+    #[gpui::test]
+    fn code_has_its_fill_while_it_is_written(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "run `ls -l` now");
+        let boxes = |cx: &mut gpui::VisualTestContext, color: Hsla| {
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let quads = quads.iter();
+            let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+            let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+            // One with round corners is drawn in several pieces.
+            boxes.dedup();
+            boxes.len()
+        };
+        assert_eq!(boxes(cx, rich().code_fill), 1);
+        assert_eq!(boxes(cx, rich().block_fill), 0);
+        input.update(cx, |i, cx| i.set_text("```\nls\n```", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
+        assert_eq!(boxes(cx, rich().block_fill), 1);
+        input.update(cx, |i, cx| i.set_text("run ls", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
     }
 
     #[gpui::test]

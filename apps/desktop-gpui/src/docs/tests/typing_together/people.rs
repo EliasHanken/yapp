@@ -176,10 +176,15 @@ fn who_wrote_a_version_has_a_card_and_a_menu(cx: &mut TestAppContext) {
     }
     f.click("doc-status");
     f.sees_version(1, "Ada and Tom, Today, ");
+    // Over the version, where the keys get to them too.
+    assert!(f.has("Button", "Ada’s profile"), "{:#?}", f.named());
     f.click("doc-by: Tom");
     f.has_the_card_of("Tom");
     f.has_the_menu_of("doc-by: Tom", "Tom");
+    f.has_the_menu_of("doc-row-by: Tom", "Tom");
     assert!(f.has("Heading", "History of House rules"), "nothing opened");
+    // Back in the list, the Menu key has the first one's.
+    f.click("doc-version-1");
     f.keys("shift-f10");
     f.offers_what_a_person_has();
 }
@@ -201,5 +206,21 @@ fn the_menu_key_on_a_version_has_who_wrote_that_one(cx: &mut TestAppContext) {
     f.keys("shift-f10");
     f.offers_what_a_person_has();
     f.choose("View profile");
+    f.has_the_card_of("Ada");
+}
+
+#[gpui::test]
+fn in_a_narrow_window_too_who_wrote_the_open_version_is_someone_to_press(cx: &mut TestAppContext) {
+    let mut f = at_rules_live(cx, true);
+    let ada = person("Ada");
+    f.knows(&[&ada]);
+    f.kept.lock().unwrap().docs[0][0].summary.changed_by = Some(ada);
+    f.click("doc-status");
+    f.sees_version(1, "Ada, Today, ");
+    f.is_narrow();
+    f.click("doc-row-by: Ada");
+    // That opened the version, and no card.
+    assert!(f.o.cx.debug_bounds("doc-version-1").is_none());
+    f.click("doc-by: Ada");
     f.has_the_card_of("Ada");
 }

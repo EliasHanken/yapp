@@ -175,6 +175,7 @@ fn golden_workspaces() {
                     slow_mode_s: 0,
                     room: None,
                     access: Default::default(),
+                    repository: None,
                 }],
                 lockdown: None,
                 timed_out_until: None,
@@ -316,6 +317,7 @@ fn golden_error() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -328,6 +330,7 @@ fn golden_error() {
                 limit: Some(RateLimitKind::Calls),
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -519,7 +522,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::DOCS_COMMENTS),
+        Some(&yapp_protocol::version::DOING),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -544,6 +547,8 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::CALLS_AGAIN, "calls.again.v1");
+    assert_eq!(yapp_protocol::version::DOING, "doing.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
@@ -553,6 +558,8 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
+    assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_WRITE, "agents.write.v1");
 }
 
 #[test]
@@ -594,6 +601,7 @@ fn golden_sessions_and_password_change() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -717,6 +725,7 @@ fn golden_invites_and_registration() {
                     limit: None,
                     user_id: None,
                     problems: Vec::new(),
+                    near: Vec::new(),
                 },
             },
         );
@@ -831,6 +840,7 @@ fn workspace_management_types() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     check(
         "create_workspace_request",
@@ -930,6 +940,7 @@ fn workspace_management_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -962,6 +973,7 @@ fn timed_mute_types() {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         },
     );
     check(
@@ -1203,6 +1215,42 @@ fn presence_types() {
             status_text: None,
         },
     );
+}
+
+#[test]
+fn doing_types() {
+    use yapp_protocol::doing::{DoingDto, DoingKind, FriendDoing, SetDoingRequest};
+    let playing = DoingDto {
+        kind: DoingKind::Playing,
+        name: "Counter-Strike 2".into(),
+    };
+    check(
+        "set_doing_request",
+        &SetDoingRequest {
+            doing: Some(playing.clone()),
+        },
+    );
+    check(
+        "set_doing_request_nothing",
+        &SetDoingRequest { doing: None },
+    );
+    let frame = ServerFrame::FriendDoing(FriendDoing {
+        user_id: UserId::from_uuid(uid(2)),
+        doing: Some(playing),
+    });
+    check("frame_friend_doing", &frame);
+    check(
+        "frame_friend_doing_nothing",
+        &ServerFrame::FriendDoing(FriendDoing {
+            user_id: UserId::from_uuid(uid(2)),
+            doing: None,
+        }),
+    );
+    // An older app passes over it, and nobody's log gets the name.
+    let text = serde_json::to_string(&frame).unwrap();
+    let older = ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap();
+    assert_eq!(older, None);
+    assert!(!format!("{frame:?}").contains("Counter-Strike"));
 }
 
 fn on_a_train() -> StatusTextDto {
@@ -1565,6 +1613,7 @@ fn voice_types() {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         },
     );
     check(
@@ -1775,6 +1824,7 @@ fn camera_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -1924,6 +1974,7 @@ fn voice_host_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -2011,6 +2062,17 @@ fn terminal_types() {
         app_features().contains(&TERMINAL),
         "apps show and share one"
     );
+}
+
+#[test]
+fn watching_a_terminal_names_its_person_in_the_body() {
+    use yapp_protocol::terminal::{RemoveWatcherRequest, WatchTerminalRequest};
+    use yapp_protocol::version::{TERMINAL_WATCHING, app_features};
+    let user_id = UserId::from_uuid(uid(1));
+    check("watch_terminal_request", &WatchTerminalRequest { user_id });
+    check("remove_watcher_request", &RemoveWatcherRequest { user_id });
+    assert_eq!(TERMINAL_WATCHING, "terminal.watching.v1");
+    assert!(app_features().contains(&TERMINAL_WATCHING));
 }
 
 #[test]
@@ -2316,6 +2378,15 @@ fn call_types() {
             user_id: UserId::from_uuid(uid(2)),
         },
     );
+    check(
+        "frame_call_rung",
+        &ServerFrame::CallRung {
+            channel_id: dm,
+            user_id: UserId::from_uuid(uid(2)),
+            rest_s: 60,
+        },
+    );
+    check("rate_limit_rings", &RateLimitKind::Rings);
     let record = CallRecordDto {
         started_at: datetime!(2026-12-15 09:00:00 UTC),
         ended_at: datetime!(2026-12-15 09:12:30 UTC),
@@ -2691,6 +2762,7 @@ fn poll_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -2914,6 +2986,7 @@ fn report_types() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3113,6 +3186,7 @@ fn keep_the_peace_types() {
                 slow_mode_s: 30,
                 room: None,
                 access: Default::default(),
+                repository: None,
             }],
             sign_up_allowed: false,
             lockdown: Some(lockdown),
@@ -3388,6 +3462,7 @@ fn golden_welcome() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3622,6 +3697,7 @@ fn dm_safety_types_are_frozen() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -3945,6 +4021,7 @@ fn friends_types_are_frozen() {
                     limit: None,
                     user_id: None,
                     problems: Vec::new(),
+                    near: Vec::new(),
                 },
             },
         );
@@ -4061,8 +4138,8 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES, LINES_LIVE,
-        SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES,
+        LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4075,6 +4152,8 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         "client-core opens pages"
     );
     assert!(named.contains(&DOCS_COMMENTS), "and comments on them");
+    assert!(named.contains(&AGENTS), "`yapp-cli agent` makes them");
+    assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
@@ -4269,6 +4348,7 @@ fn golden_docs() {
             docs: vec![DocInBinDto {
                 doc: folder.clone(),
                 inside: 2,
+                place_gone: true,
                 deleted_at: datetime!(2026-12-27 11:00:00 UTC),
                 deleted_by: Some(user()),
             }],
@@ -4333,6 +4413,7 @@ fn golden_docs() {
             AuditAction::DocMoved,
             AuditAction::DocAccessChanged,
             AuditAction::DocRestored,
+            AuditAction::DocCommentDeleted,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());
@@ -4372,6 +4453,7 @@ fn golden_doc_access() {
         changers: DocChangers::AsAbove,
         change_roles: Vec::new(),
         change_people: Vec::new(),
+        agents: Vec::new(),
     };
     check("doc_access_open", &open);
     check(
@@ -4384,6 +4466,7 @@ fn golden_doc_access() {
             changers: DocChangers::Some,
             change_roles: vec![writers],
             change_people: vec![user()],
+            agents: Vec::new(),
         },
     );
     check(
@@ -4546,6 +4629,7 @@ fn golden_passkeys() {
                 limit: None,
                 user_id: None,
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );
@@ -4587,6 +4671,7 @@ fn room_types() {
                     made_by: Some(UserId::from_uuid(uid(1))),
                 }),
                 access: Default::default(),
+                repository: None,
             },
         },
     );
@@ -4815,6 +4900,9 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of: datetime!(2026-12-22 14:05:00 UTC),
     }
 }
@@ -4822,7 +4910,8 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
 #[test]
 fn golden_link_cards() {
     use yapp_protocol::link_cards::{
-        LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange, SetLinkCardsRequest,
+        FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange,
+        SetLinkCardsRequest,
     };
     check("link_card_pull_request", &link_card());
     check(
@@ -4850,6 +4939,48 @@ fn golden_link_cards() {
         },
     );
     check(
+        "link_card_commit",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/commit/1a2b3c4d".into(),
+            kind: LinkCardKind::Commit,
+            number: 0,
+            state: LinkCardState::Plain,
+            name: Some("1a2b3c4".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_release",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/releases/tag/v1.2.0".into(),
+            kind: LinkCardKind::Release,
+            number: 0,
+            title: "Faster login".into(),
+            state: LinkCardState::PreRelease,
+            name: Some("v1.2.0".into()),
+            author: Some("ada".into()),
+            ..link_card()
+        },
+    );
+    check(
+        "link_card_file",
+        &LinkCardDto {
+            url: "https://github.com/acme/app/blob/main/src/login.rs#L3-L4".into(),
+            kind: LinkCardKind::File,
+            number: 0,
+            title: "src/login.rs".into(),
+            state: LinkCardState::Plain,
+            name: Some("main".into()),
+            lines: Some(FileLinesDto {
+                first: 3,
+                last: 4,
+                text: vec!["fn login() {".into(), "    go();".into()],
+            }),
+            ..link_card()
+        },
+    );
+    check(
         "frame_link_card_changed",
         &ServerFrame::LinkCardChanged(LinkCardsChange {
             channel_id: ChannelId::from_uuid(uid(3)),
@@ -4872,6 +5003,46 @@ fn golden_link_cards() {
     assert!(
         serde_json::from_str::<SetLinkCardsRequest>(r#"{"enabled":true,"x":1}"#).is_err(),
         "requests are strict"
+    );
+}
+
+#[test]
+fn golden_channel_repository() {
+    use yapp_protocol::link_cards::{NumberResponse, SetChannelRepositoryRequest};
+    assert_eq!(
+        yapp_protocol::version::CHANNEL_REPOSITORY,
+        "channel.repository.v1"
+    );
+    let chosen = SetChannelRepositoryRequest {
+        repository: Some("acme/app".into()),
+    };
+    check("set_channel_repository_request", &chosen);
+    check("number", &NumberResponse { card: None });
+    for refused in [r#"{}"#, r#"{"repository":null,"x":1}"#] {
+        let read = serde_json::from_str::<SetChannelRepositoryRequest>(refused);
+        assert!(read.is_err(), "{refused}");
+    }
+    assert_eq!(
+        serde_json::to_value(AuditAction::ChannelRepositoryChanged).unwrap(),
+        "channel_repository_changed"
+    );
+    // A channel says which it has, and an older server's says nothing.
+    let channel = serde_json::json!({
+        "id": uid(3), "workspace_id": uid(2), "name": "dev", "kind": "public", "latest_seq": 0,
+    });
+    let read: ChannelDto = serde_json::from_value(channel.clone()).unwrap();
+    assert_eq!(read.repository, None);
+    let has = ChannelDto {
+        repository: Some("acme/app".into()),
+        ..read.clone()
+    };
+    let written = serde_json::to_value(&has).unwrap();
+    assert_eq!(written["repository"], "acme/app");
+    assert!(
+        serde_json::to_value(&read)
+            .unwrap()
+            .get("repository")
+            .is_none()
     );
 }
 
@@ -5176,6 +5347,7 @@ fn golden_channel_access() {
                     },
                 ],
             },
+            repository: None,
         },
     );
     let limits = vec![LimitedTo {
@@ -5410,6 +5582,7 @@ fn aside_types() {
                 limit: None,
                 user_id: Some(mira),
                 problems: Vec::new(),
+                near: Vec::new(),
             },
         },
     );

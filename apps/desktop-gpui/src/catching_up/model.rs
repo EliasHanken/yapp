@@ -35,6 +35,8 @@ pub(crate) struct CatchingUp {
     asked: Option<Seq>,
     /// The channel was opened for one message, not to read it at its newest.
     for_one: bool,
+    /// The newest in the forum when it was last asked to be read.
+    forum_asked: Option<Seq>,
     /// "Go to the first" is loading older messages.
     pub(super) fetching: bool,
 }
@@ -43,6 +45,12 @@ impl CatchingUp {
     /// The channel just opened for one message in it.
     pub(crate) fn opened_for_one(&mut self) {
         self.for_one = true;
+    }
+
+    /// A forum's posts are on the screen, and something up to `newest` is unread in it:
+    /// whether to ask now that it's read, as drawing them again meanwhile doesn't.
+    pub(super) fn reads_forum(&mut self, newest: Seq) -> bool {
+        self.forum_asked.replace(newest) != Some(newest)
     }
 
     /// Whether the message at `seq` has been on the screen.

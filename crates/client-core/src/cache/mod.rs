@@ -34,6 +34,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
@@ -46,6 +47,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
 pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -122,6 +124,8 @@ pub(crate) struct Inner {
     left: unsent::Left,
     people_changed: people::ChangedAt,
     order: order::Order,
+    /// What you changed that the server hasn't answered, laid over what's read here.
+    over: OverTheCache,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -449,6 +453,19 @@ fn create_private_file(path: &Path) -> Result<()> {
         }
         o.open(path)?;
     }
+    Ok(())
+}
+
+/// An error if a newer YAPP wrote this cache, which is left as it is to the byte. So this comes
+/// before any setting that is kept in the file, and closing doesn't move the log into it either.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let leave_the_log = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    conn.set_db_config(leave_the_log, true)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(ClientError::IncompatibleCache { version });
+    }
+    conn.set_db_config(leave_the_log, false)?;
     Ok(())
 }
 
@@ -990,15 +1007,20 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
-        other => Err(ClientError::IncompatibleCache { version: other }),
+        // What's newer was refused before anything was written (`refuse_newer`), unless another
+        // YAPP brought it further just now.
+        newer if newer > SCHEMA_VERSION => Err(ClientError::IncompatibleCache { version: newer }),
+        no_version => Err(ClientError::Corrupt(format!(
+            "the cache says it has version {no_version}"
+        ))),
     }
 }
 
 /// A mute as stored: whether it's on, and when it ends by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Mute {
-    on: bool,
-    until: Option<OffsetDateTime>,
+pub(crate) struct Mute {
+    pub(crate) on: bool,
+    pub(crate) until: Option<OffsetDateTime>,
 }
 
 /// The mute in columns `at` (`muted`) and `at + 1` (`muted_until`) as of `now`: one whose
@@ -1098,11 +1120,13 @@ fn deleting_messages_of<T>(
 }
 
 impl Cache {
-    /// Open (creating if needed, with user-only permissions) the cache at `path`.
+    /// Open (creating if needed, with user-only permissions) the cache at `path`. A newer
+    /// YAPP's is refused ([`ClientError::IncompatibleCache`]) and left as it is.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(OPENING_PATIENCE)?;
+        refuse_newer(&conn)?;
         // Ask to write from the start: a transaction that reads first and then writes is
         // refused at once, without waiting, if another program is writing by then.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
@@ -1120,8 +1144,14 @@ impl Cache {
                 left: unsent::Left::default(),
                 people_changed: people::ChangedAt::default(),
                 order: order::Order::default(),
+                over: OverTheCache::default(),
             }),
         })
+    }
+
+    /// Your changes on their way to the server, over what's held here.
+    pub(crate) fn over(&self) -> &OverTheCache {
+        &self.inner.over
     }
 
     // ---- writes -------------------------------------------------------------------
@@ -1165,6 +1195,21 @@ impl Cache {
                 let delta = apply_in_tx(&tx, &messages)?;
                 tx.commit()?;
                 Ok(delta)
+            })
+            .await
+    }
+
+    /// The server took your mute of `channel`, or that it's off.
+    pub(crate) async fn set_mute(&self, channel: ChannelId, mute: Mute) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let until = mute.until.map(OffsetDateTime::unix_timestamp);
+                conn.execute(
+                    "UPDATE channels SET muted = ?2, muted_until = ?3 WHERE id = ?1",
+                    params![blob(channel.as_uuid()), mute.on, until],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -1770,6 +1815,7 @@ impl Cache {
     /// Your workspaces and their channels; `username` is yours, for counting mentions.
     pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut ws_stmt = conn.prepare_cached(
                 "SELECT id, name, role, standing FROM workspaces ORDER BY position",
@@ -1813,8 +1859,10 @@ impl Cache {
                     0 => 0,
                     _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
                 };
+                let id = ChannelId::from_uuid(id);
+                let mute = over.mute_of(id, mute);
                 let summary = ChannelSummary {
-                    id: ChannelId::from_uuid(id),
+                    id,
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
@@ -1835,8 +1883,26 @@ impl Cache {
         })
     }
 
+    /// The direct-message conversations by their newest message, the last one first; then
+    /// those no message is held of.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM channels c WHERE kind = 'direct' ORDER BY
+                 (SELECT created_at_ms FROM messages m WHERE m.channel_id = c.id
+                  AND m.seq IS NOT NULL AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1) DESC,
+                 position",
+            )?;
+            let ids = stmt.query_map([], |r| uuid_at(r, 0))?;
+            Ok(ids
+                .map(|id| id.map(ChannelId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Direct-message conversations, newest first, each with its other members.
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, latest_seq, last_read_seq, base_seq, muted, muted_until FROM channels
@@ -1856,8 +1922,10 @@ impl Cache {
                 })?
                 .map(|row| {
                     let (id, latest, mark, base, mute) = row?;
+                    let channel = ChannelId::from_uuid(id);
+                    let mute = over.mute_of(channel, mute);
                     Ok(DirectView {
-                        id: ChannelId::from_uuid(id),
+                        id: channel,
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
                         unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
@@ -2082,11 +2150,12 @@ impl Cache {
 
     /// The cached message with server id `message`.
     pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
-                .query_row([blob(message.as_uuid())], view::map_row)
+                .query_row([blob(message.as_uuid())], |r| view::map_row(r, &over))
                 .optional()?)
         })
     }
@@ -2110,10 +2179,13 @@ impl Cache {
 
     /// The cached message at row `local_id`, sent or not.
     pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
-            Ok(stmt.query_row([local_id], view::map_row).optional()?)
+            Ok(stmt
+                .query_row([local_id], |r| view::map_row(r, &over))
+                .optional()?)
         })
     }
 
@@ -2123,16 +2195,16 @@ impl Cache {
         author: UserId,
         key: ClientMessageId,
     ) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
                 view::SELECT_ROWS
             ))?;
             Ok(stmt
-                .query_row(
-                    params![blob(author.as_uuid()), blob(key.as_uuid())],
-                    view::map_row,
-                )
+                .query_row(params![blob(author.as_uuid()), blob(key.as_uuid())], |r| {
+                    view::map_row(r, &over)
+                })
                 .optional()?)
         })
     }
@@ -2318,6 +2390,7 @@ impl Cache {
         // Some hits are other names that start the same ("@bobby") or from people
         // skipped: read in pages until there are enough.
         let page = limit.saturating_mul(4).saturating_add(20);
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
@@ -2338,7 +2411,7 @@ impl Cache {
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
-                            message: view::map_row(r)?,
+                            message: view::map_row(r, &over)?,
                         })
                     },
                 )?;

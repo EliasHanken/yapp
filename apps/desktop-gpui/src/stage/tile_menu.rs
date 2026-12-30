@@ -81,6 +81,9 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Message => (Icon::Message, "Message"),
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
+        TileAction::Switch => (crate::share::SWITCH_ICON, crate::share::SWITCH),
+        TileAction::ShareAnother => (Icon::Share, crate::share::ANOTHER),
+        TileAction::CallOff => (Icon::Close, "Cancel"),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
         TileAction::Chat(place) => (Icon::Message, chat_place::named(place)),
         TileAction::LetKnow => (Icon::Profile, "Let it know me…"),
@@ -103,6 +106,7 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
         TileAction::Move(way) => row.shortcut(keys::STAGE_MOVE.nth(way as usize)),
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
+        TileAction::Switch => row.shortcut(keys::SWITCH_SHARE.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
         TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),
         TileAction::StopSharing | TileAction::Forget => row.danger(),
@@ -127,6 +131,10 @@ fn where_to<A: Clone + PartialEq + 'static>(moves: Moves, chosen: fn(TileAction)
 fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
     let (glyph, _) = named(action);
     match (action, &tile.sound) {
+        (TileAction::ShareAnother, _) => match tile.another {
+            Some(another) => another.row(action),
+            None => item(action, |action| action),
+        },
         // Whose sound it is: it can be more than you think.
         (TileAction::Sound(on), Some(sound)) => MenuItem::new(action, sound.in_menu())
             .icon(glyph)
@@ -374,7 +382,11 @@ impl Shell {
             (TileAction::Message, _) => self.open_conversation_with(user, cx),
             (TileAction::StopWatching, TileId::Share(share)) => self.close_share(share, cx),
             (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
-            (TileAction::StopSharing, TileId::Share(share)) => self.stop_share(share.slot, cx),
+            (TileAction::Switch, TileId::Share(share)) => self.switch_share(share.slot, window, cx),
+            (TileAction::ShareAnother, _) => self.share_another(window, cx),
+            (TileAction::StopSharing | TileAction::CallOff, TileId::Share(share)) => {
+                self.stop_share(share.slot, cx)
+            }
             (TileAction::StopSharing, TileId::Terminal(_)) => {
                 self.client.stop_terminal();
                 cx.notify();
@@ -382,7 +394,10 @@ impl Shell {
             // The menu opens the card where it was, and a person's tile has their menu.
             (TileAction::ViewProfile | TileAction::Moves(_), _)
             | (_, TileId::Person(_) | TileId::Game(_))
-            | (TileAction::PopOut, TileId::Terminal(_)) => {}
+            | (
+                TileAction::PopOut | TileAction::Switch | TileAction::CallOff,
+                TileId::Terminal(_),
+            ) => {}
         }
     }
 

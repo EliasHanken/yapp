@@ -435,3 +435,72 @@ fn a_double_click_on_yourself_is_your_card(cx: &mut TestAppContext) {
     );
     assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
 }
+
+/// The keys of the panel's people: `(what has them, the person they're on)`.
+fn keys_on(o: &mut Opened<'_>) -> (Option<String>, Option<String>) {
+    o.cx.run_until_parked();
+    let tree = crate::a11y_tree::tree(o.cx);
+    let label = |key: &Option<String>| {
+        let on = tree.nodes.iter().find(|n| Some(&n.key) == key.as_ref());
+        on.and_then(|n| n.label.clone())
+    };
+    (label(&tree.focus), label(&tree.active))
+}
+
+/// One Tab stop however many they are: the arrows go through them, Tab on to the ⋯ of the one
+/// they're on, and the keys stay with that person as others come before them.
+#[gpui::test]
+fn the_people_are_one_tab_stop(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (ann, bob, cat) = (person("Ann"), person("Bob"), person("Cat"));
+    let group = conversation(&mut o, vec![bob.clone(), cat.clone()]);
+    o.tab_to("People");
+    o.cx.simulate_keystrokes("home down");
+    let (list, on) = keys_on(&mut o);
+    assert_eq!(list.as_deref(), Some("People"));
+    let on = on.expect("someone");
+    assert!(on.starts_with("Cat (@cat), "), "{on}");
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Cat"));
+
+    // Somebody who comes before them joins.
+    o.shell(|s, _, cx| {
+        s.directs[0].others = vec![ann.clone(), bob.clone(), cat.clone()];
+        cx.notify();
+    });
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Cat"));
+    o.cx.simulate_keystrokes("up");
+    let (list, on) = keys_on(&mut o);
+    assert_eq!(list.as_deref(), Some("People"));
+    assert!(
+        on.is_some_and(|on| on.starts_with("Bob ")),
+        "from ⋯ to the row over it"
+    );
+
+    // Enter opens their card, and the Menu key their menu.
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(card_of(&mut o), Some(bob.id));
+    o.cx.simulate_keystrokes("escape shift-f10");
+    o.cx.run_until_parked();
+    let menu = o.shell(|s, _, _| s.person_menu.target().map(|m| m.user.id));
+    assert_eq!(menu, Some(bob.id));
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
+}
+
+/// Whoever had the keys on their ⋯ left: they aren't on the next one's, to press by mistake.
+#[gpui::test]
+fn the_next_person_doesnt_get_the_button_of_the_one_who_left(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (bob, cat) = (person("Bob"), person("Cat"));
+    conversation(&mut o, vec![bob.clone(), cat.clone()]);
+    o.tab_to("People");
+    o.cx.simulate_keystrokes("home tab");
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Bob"));
+    o.shell(|s, _, cx| {
+        s.directs[0].others = vec![cat.clone()];
+        cx.notify();
+    });
+    let (has, on) = keys_on(&mut o);
+    assert_eq!(has.as_deref(), Some("People"));
+    assert!(on.is_some_and(|on| on.starts_with("Cat ")));
+}

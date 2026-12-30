@@ -18,11 +18,13 @@ use yapp_client_core::call::{
 
 use crate::call_bar::{Button, Waiting};
 use crate::camera_choice;
+use crate::effects_picker::{LIGHT_BLUR, STRONG_BLUR};
 use crate::icons::Icon;
 use crate::only_sound;
 use crate::settings::{device_error, device_rows};
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use yapp_protocol::share::ShareSlot;
 
 /// Wide enough for a device's name.
 const WIDTH: f32 = 270.0;
@@ -52,6 +54,8 @@ enum Pick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
+    Switch(ShareSlot),
+    ShareAnother,
     Deafen,
     Sounds,
     Games,
@@ -292,10 +296,25 @@ impl Shell {
         menu.width(WIDTH)
     }
 
-    /// What the share button's menu has besides what a press on it does: a sound alone.
+    /// What the share button's menu has besides what a press on it does: another screen instead of
+    /// the one you share, or beside it, and a sound alone.
     fn shares(&self) -> Option<Menu<Choice>> {
-        only_sound::offered(&self.client).then(|| {
-            let menu = Menu::new("call-share", "Share").item(self.only_sound_item());
+        let another = self.another_share();
+        let sound = only_sound::offered(&self.client);
+        let switches = self.your_sign().map_or_default(|sign| sign.switches);
+        (another.is_some() || sound || !switches.is_empty()).then(|| {
+            let mut menu = Menu::new("call-share", "Share");
+            for share in switches {
+                let row = MenuItem::new(Choice::Do(Act::Switch(share.slot)), share.words);
+                menu = menu.item(row.icon(crate::share::SWITCH_ICON));
+            }
+            if let Some(another) = another {
+                menu = menu.item(another.row(Choice::Do(Act::ShareAnother)));
+            }
+            if !sound {
+                return menu;
+            }
+            let menu = menu.item(self.only_sound_item());
             match self.shares_only_sound() {
                 true => menu.separator().item(
                     MenuItem::new(Choice::Do(Act::StopOnlySound), only_sound::STOP)
@@ -424,6 +443,8 @@ impl Shell {
         };
         self.call_bar.menu.menu.close(window, cx);
         match act {
+            Some(Act::Switch(slot)) => self.switch_share(slot, window, cx),
+            Some(Act::ShareAnother) => self.share_another(window, cx),
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
             Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),
@@ -529,11 +550,15 @@ fn device_now(present: &[AudioDevice], choice: &DeviceChoice) -> String {
 fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
     let mut all = vec![
         (CameraEffect::None, "No effect"),
-        (CameraEffect::LightBlur, "Light blur"),
-        (CameraEffect::StrongBlur, "Strong blur"),
+        (LIGHT_BLUR, "Light blur"),
+        (STRONG_BLUR, "Strong blur"),
     ];
     if !all.iter().any(|(effect, _)| *effect == now) {
-        all.push((now, "Your background"));
+        let name = match now {
+            CameraEffect::Blur(_) => "Blur",
+            _ => "Your background",
+        };
+        all.push((now, name));
     }
     all
 }
@@ -542,7 +567,7 @@ fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
 pub(crate) mod shell_tests;
 #[cfg(test)]
 mod tests {
-    use yapp_client_core::call::BuiltinBackground;
+    use yapp_client_core::call::{BlurStrength, BuiltinBackground};
 
     use super::*;
 
@@ -554,9 +579,10 @@ mod tests {
                 .map(|(_, name)| name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(CameraEffect::StrongBlur).len(), 3);
+        assert_eq!(names(STRONG_BLUR).len(), 3);
         let dusk = CameraEffect::Background(BuiltinBackground::Dusk);
         assert_eq!(names(dusk)[3], "Your background");
+        assert_eq!(names(CameraEffect::Blur(BlurStrength::MOST))[3], "Blur");
         assert!(effects(dusk).iter().any(|(effect, _)| *effect == dusk));
     }
 }

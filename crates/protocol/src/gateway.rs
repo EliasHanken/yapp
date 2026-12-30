@@ -301,6 +301,10 @@ pub enum ServerFrame {
     /// hears of it.
     #[serde(rename = "friend.waved")]
     FriendWaved { from: UserId },
+    /// What a friend of yours is doing changed (`doing.v1`, [`crate::doing`]). Sent to
+    /// nobody but that person's friends.
+    #[serde(rename = "friend.doing")]
+    FriendDoing(crate::doing::FriendDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -386,6 +390,17 @@ pub enum ServerFrame {
     CallDeclined {
         channel_id: ChannelId,
         user_id: UserId,
+    },
+    /// Someone in the call rang this one person again ([`crate::calls`]): show them as rung
+    /// from now. Sent to the people in that call, on every `calls.v1` device of theirs, as it
+    /// happens; not repeated on reconnecting. Says nothing about whether it reached them.
+    #[serde(rename = "call.rung")]
+    CallRung {
+        channel_id: ChannelId,
+        user_id: UserId,
+        /// How long they're left in peace once this ring is over, in seconds, if nobody
+        /// answers it.
+        rest_s: u64,
     },
     /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
     /// [`crate::direct_calls`]): the other person just took their seat, and the server's
@@ -610,7 +625,7 @@ pub enum RingEnd {
     Declined,
     /// Nobody answered in time (30 s).
     TimedOut,
-    /// Whoever started it left the call.
+    /// Whoever rang you left the call.
     CallerLeft,
     /// The call ended, or you can't be in it any more.
     Ended,
@@ -667,6 +682,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "friend.waved",
+    "friend.doing",
     "inbox.changed",
     "passkeys.changed",
     "account.export",
@@ -682,6 +698,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "call.rung",
     "call.direct",
     "call.signal",
     "thread.reply",

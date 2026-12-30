@@ -13,9 +13,8 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::super::nameable::Nameable;
 use super::super::super::reader::COLUMN;
-use super::super::view::KEYS;
 use super::super::{DocsPage, Inside};
-use super::row::{BEFORE_NAME, Writers};
+use super::row::Writers;
 use super::when::When;
 use super::{History, Which, WithoutChanges};
 use crate::icons::Icon;
@@ -25,7 +24,6 @@ use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
-use crate::ui::in_view::follow;
 use crate::ui::load_failed::retry_button;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
@@ -36,17 +34,12 @@ use crate::ui::way_back::{self, back_to};
 const BESIDE_FROM: f32 = 900.0;
 /// In one this wide the list has its full width, and the bar over the version is one line.
 const ROOMY_FROM: f32 = 1180.0;
-const LIST: f32 = 324.0;
-const SMALL_LIST: f32 = 280.0;
-/// The line over the list that names its columns, and one with a day.
-const COLUMNS: f32 = 30.0;
-const DAY: f32 = 36.0;
 /// What's left free on both sides of a version's text: the bar beside a change stands in it.
 const MARGIN: f32 = 44.0;
 const SMALL_MARGIN: f32 = 24.0;
 
-const ONLY_ONE: &str =
-    "Each time someone changes the page, it is kept here. You can always go back.";
+/// A line of small words under the names of who wrote a version.
+const UNDER_NAMES: f32 = 18.0;
 
 /// How much room there is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,7 +144,7 @@ impl DocsPage {
         }
     }
 
-    fn when(&self, version: &DocSummaryDto, now: OffsetDateTime) -> When {
+    pub(super) fn when(&self, version: &DocSummaryDto, now: OffsetDateTime) -> When {
         When::new(version.changed_at, now, &self.tz)
     }
 
@@ -185,99 +178,6 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// The versions by day.
-    fn render_versions(
-        &self,
-        history: &History,
-        room: Room,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
-        let now = OffsetDateTime::now_utc();
-        let rows: Vec<Which> = history.rows().collect();
-        let day_of = |which: &Which| match history.summary(*which) {
-            Some(version) if *which != Which::BeingWritten => self.when(version, now),
-            _ => When::new(now, now, &self.tz),
-        };
-        let days: Vec<When> = rows.iter().map(day_of).collect();
-        let mut shown: Vec<AnyElement> = Vec::with_capacity(rows.len() * 2);
-        for (ix, (which, when)) in rows.iter().zip(&days).enumerate() {
-            let is_same_day = |other: Option<&When>| other.is_some_and(|o| o.date() == when.date());
-            if !is_same_day(ix.checked_sub(1).map(|before| &days[before])) {
-                shown.push(
-                    div()
-                        .flex_none()
-                        .h(px(DAY))
-                        .px(Theme::space(2))
-                        .pt(px(6.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(t.size.caption))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c.soft)
-                        .child(when.day())
-                        .into_any_element(),
-                );
-            }
-            let goes_on = is_same_day(days.get(ix + 1));
-            shown.push(self.render_row(history, (ix, *which, when), goes_on, room, window, cx));
-        }
-        let is_only = history.versions().len() == 1 && !history.is_being_written();
-        let only = is_only.then(|| {
-            div()
-                .pt(px(10.0))
-                .pr(Theme::space(2))
-                .pl(px(8.0 + BEFORE_NAME))
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(read_out("doc-only-version", ONLY_ONE.into()))
-        });
-        let columns = (room != Room::Narrow).then(|| {
-            div()
-                .flex_none()
-                .mx(Theme::space(2))
-                .px(Theme::space(2))
-                .h(px(COLUMNS))
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(c.line)
-                .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(div().flex_1().pl(px(BEFORE_NAME)).child("Who"))
-                .child("When")
-        });
-        let title = history.versions().first().map(|v| v.title.as_str());
-        let label = format!("Versions of {}. {KEYS}", title.unwrap_or("the page"));
-        let list = div()
-            .on_children_prepainted(follow(&history.list_scroll))
-            .id("docs-versions-scroll")
-            .size_full()
-            .flex()
-            .flex_col()
-            .px(Theme::space(2))
-            .pb(Theme::space(2))
-            .children(shown)
-            .children(only)
-            .scrolls_with(&history.list_scroll, &t);
-        div()
-            .map(|d| match room {
-                Room::Narrow => d.flex_1().min_w_0(),
-                Room::Small => d.flex_none().w(px(SMALL_LIST)),
-                Room::Full => d.flex_none().w(px(LIST)),
-            })
-            .when(room != Room::Narrow, |d| {
-                d.border_r_1().border_color(c.line)
-            })
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .children(columns)
-            .child(self.walked(Role::List, label, list.into_any_element(), window, cx))
-            .into_any_element()
-    }
-
     /// The version itself, under its bar.
     fn render_version(&self, history: &History, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let body = match (&history.failed, history.shown()) {
@@ -296,7 +196,7 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// Over the version: when it is from, the way from change to change, and Restore.
+    /// Over the version: when it is from, who wrote it, the way from change to change, and Restore.
     fn render_bar(&self, history: &History, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         // In its place before the version is here, so that nothing moves as it comes.
@@ -314,19 +214,35 @@ impl DocsPage {
                 .child(self.version_name(history))
         });
         let about = SharedString::from(self.about_version(history));
-        let about = read_out("doc-version-about", about)
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_color(c.muted);
-        let first = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(Theme::space(2))
-            .children(name)
-            .child(about);
+        let about = (!about.is_empty()).then(|| {
+            let about = read_out("doc-version-about", about);
+            about
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+        });
+        // Who wrote it has a line of its own, or in a small one as many as it takes.
+        let version = history.wanted().and_then(|which| history.summary(which));
+        let wraps = room != Room::Full;
+        let names = version.map(|version| {
+            self.names_over(&Writers::of(version), wraps, cx)
+                .debug_selector(|| "doc-version-names".to_owned())
+                .text_size(px(t.size.small))
+        });
+        let first = div().flex().flex_1().min_w_0().flex_col().justify_center();
+        let first = match name {
+            Some(name) => {
+                let line = div().flex().min_w_0().items_baseline().gap(Theme::space(2));
+                first
+                    .child(line.child(name).children(about))
+                    .children(names)
+            }
+            // The time is in the header there. The line is there before its words are.
+            None => first
+                .children(names)
+                .child(div().min_h(px(UNDER_NAMES)).children(about)),
+        };
         let changes = self.render_steps(history, cx);
         let bar = div()
             .flex_none()
@@ -350,7 +266,14 @@ impl DocsPage {
             _ => {
                 let line = || div().h(px(38.0)).flex().items_center().gap(Theme::space(2));
                 bar.py(px(3.0))
-                    .child(line().child(first).children(restore))
+                    .child(
+                        line()
+                            .h_auto()
+                            .min_h(px(38.0))
+                            .py(px(5.0))
+                            .child(first)
+                            .children(restore),
+                    )
                     .children(changes.map(|changes| line().children(changes)))
             }
         }
@@ -526,7 +449,7 @@ impl DocsPage {
 }
 
 /// Words that a screen reader gets too.
-fn read_out(id: &'static str, says: SharedString) -> Stateful<Div> {
+pub(super) fn read_out(id: &'static str, says: SharedString) -> Stateful<Div> {
     let words = div().id(id).role(Role::Note).aria_label(says.clone());
     words.child(says)
 }

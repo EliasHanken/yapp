@@ -20,7 +20,7 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, MediaEngine, MediaGrantDto, MessageDto, ProfileDto, RateLimitKind,
     SetPresenceRequest, SetRoleRequest, UpdateProfileRequest,
 };
-use yapp_protocol::interactions::{InteractionAction, OptionValue};
+use yapp_protocol::interactions::{InteractionAction, InteractionOutcome, OptionValue};
 use yapp_protocol::polls::NewPoll;
 
 fn golden(name: &str) -> Value {
@@ -153,6 +153,24 @@ fn a_status_from_a_newer_server_is_unknown() {
     assert_eq!(entry.status, Status::Unknown);
 }
 
+/// Listening to something, watching something: another day's kinds, whatever they hold.
+#[test]
+fn what_a_friend_does_in_a_newer_way_is_unknown() {
+    use yapp_protocol::doing::DoingKind;
+    let newer = [
+        serde_json::json!({ "kind": "listening", "name": "A song" }),
+        serde_json::json!({ "kind": "listening", "title": "A song", "by": ["Somebody"] }),
+    ];
+    for doing in newer {
+        let ServerFrame::FriendDoing(now) =
+            frame(golden_with("frame_friend_doing", "/d/doing", doing))
+        else {
+            panic!("friend.doing");
+        };
+        assert_eq!(now.doing.unwrap().kind, DoingKind::Unknown);
+    }
+}
+
 #[test]
 fn a_poll_choice_from_a_newer_server_is_unknown() {
     let m: MessageDto = decode(golden_with(
@@ -214,6 +232,17 @@ fn an_interaction_kind_from_a_newer_server_is_unknown() {
         panic!("still an interaction");
     };
     assert_eq!(data.action, InteractionAction::Unknown);
+}
+
+#[test]
+fn an_outcome_from_a_newer_server_is_unknown() {
+    let newer = golden_with(
+        "interaction_outcome_waiting",
+        "/outcome",
+        "handed_on".into(),
+    );
+    let outcome: InteractionOutcome = decode(newer);
+    assert_eq!(outcome, InteractionOutcome::Unknown);
 }
 
 #[test]
@@ -285,6 +314,11 @@ fn requests_refuse_values_the_server_does_not_know() {
         "set_presence_request",
         "/presence",
         "focus".into(),
+    ));
+    refused::<yapp_protocol::doing::SetDoingRequest>(golden_with(
+        "set_doing_request",
+        "/doing/kind",
+        "listening".into(),
     ));
     refused::<NewPoll>(
         golden_with("post_message_request_poll", "/poll/choice", "ranked".into())["poll"].clone(),

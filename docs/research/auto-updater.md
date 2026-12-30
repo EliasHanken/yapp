@@ -281,8 +281,9 @@ beta plan's.
 6. **The UI** (desktop; built 2026-12-17: `client-core/src/updater/service.rs` runs the
    checks and says an `UpdateStatus`, `apps/desktop-gpui/src/updates.rs` shows it).
    - The updater runs for the whole app, not per account. A build without
-     `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY` compiled in says "This build doesn't
-     check for updates." The first check is a minute after start, then on the schedule.
+     `YAPP_UPDATE_SOURCE` and `YAPP_UPDATE_KEY` compiled in says that it was built from
+     the source code and doesn't update itself, and offers the download. The first check
+     is a minute after start, then on the schedule.
    - The channel is kept in the data folder (`updates/channel`); a pre-release starts on
      beta. Switching checks the new channel at once.
    - Every state has its line and at most one action (Check now, Restart to update,
@@ -291,6 +292,10 @@ beta plan's.
    - "Restart to update" saves every composer's draft and waits for the saves, then a
      shell waits for this process to end and opens the new app (Windows starts the new
      exe at once). The download page is a constant (*to decide: a site of our own*).
+     Since 0.0.13 (#973) a press is answered at once ("Restarting…"), saving that takes over
+     3 seconds says so and can be skipped or taken back, and in a call or a share it's
+     "Restart when the call ends": 2 seconds after the last one, if no other is starting and
+     nothing is unsent, attached files included (`restarting.rs`). Signing out takes it back.
    - Settings → About and updates: the channel picker, "Check now", and the state (up to date,
      downloading, "Restart to update", "update information expired").
    - The quiet dot, and a notice over your bar while a version waits for you.

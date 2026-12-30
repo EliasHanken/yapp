@@ -1,5 +1,7 @@
 //! The questions the confirm dialog asks: each names who or what, and says what happens.
 
+use yapp_domain::DOC_BIN_DAYS;
+
 use super::Ask;
 
 /// The longest bit of a message quoted in "Delete this message?".
@@ -68,9 +70,10 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
     }
 }
 
-pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
+/// `username` too: someone else there may have the same name.
+pub fn remove_from_channel(name: &str, username: &str, channel: &str) -> Ask {
     Ask {
-        title: format!("Remove {name} from #{channel}?"),
+        title: format!("Remove {name} (@{username}) from #{channel}?"),
         detail: format!(
             "{name} can no longer read or write in this private channel. Someone in it can \
              add them again."
@@ -96,8 +99,19 @@ pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> As
     };
     Ask {
         title: format!("Delete {title}?"),
-        detail: format!("Everyone in {workspace} loses {what}. You can undo it right after."),
+        detail: format!(
+            "Everyone in {workspace} loses {what}. It stays in the bin for {DOC_BIN_DAYS} days."
+        ),
         action: "Delete",
+    }
+}
+
+/// Before a doc goes where others see it than now: `sees` says who.
+pub fn move_doc(title: &str, to: &str, sees: String) -> Ask {
+    Ask {
+        title: format!("Move {title} to {to}?"),
+        detail: sees,
+        action: "Move",
     }
 }
 
@@ -439,10 +453,22 @@ pub fn delete_webhook(name: &str, channel: &str) -> Ask {
 pub struct Unsent {
     /// A voice message.
     pub voice: bool,
+    /// Files or a GIF attached to a message that isn't sent.
+    pub files: bool,
     /// Something written in Docs.
     pub doc: bool,
     /// What was written in a page and couldn't be joined with it.
     pub copies: bool,
+}
+
+impl Unsent {
+    /// Whether something is unsent that wasn't when it was `before`.
+    pub fn goes_beyond(self, before: Unsent) -> bool {
+        (self.voice && !before.voice)
+            || (self.files && !before.files)
+            || (self.doc && !before.doc)
+            || (self.copies && !before.copies)
+    }
 }
 
 /// Signing out here, which deletes what's `unsent`.
@@ -469,22 +495,21 @@ pub fn sign_out(unsent: Unsent) -> Ask {
 
 /// Quitting (or restarting) with something that isn't sent or saved.
 pub fn quit_and_lose(unsent: Unsent) -> Ask {
-    let (title, detail) = match (unsent.voice, unsent.doc) {
-        (true, true) => (
-            "Quit and lose your voice message and what you wrote in Docs?",
-            "Neither is sent or saved yet, and they're only kept while YAPP is open.",
-        ),
-        (false, true) => (
-            "Quit and lose what you wrote in Docs?",
-            "It isn't saved yet, and it's only kept while YAPP is open.",
-        ),
-        (_, false) => (
-            "Quit and lose your voice message?",
-            "It isn't sent yet, and it's only kept while YAPP is open.",
-        ),
+    let lost = [
+        (unsent.voice, "your voice message"),
+        (unsent.files, "what you attached to a message"),
+        (unsent.doc, "what you wrote in Docs"),
+    ];
+    let lost: Vec<_> = (lost.into_iter())
+        .filter_map(|(is, what)| is.then_some(what))
+        .collect();
+    let detail = match (&lost[..], unsent.doc) {
+        ([_], true) => "It isn't saved yet, and it's only kept while YAPP is open.",
+        ([_], false) => "It isn't sent yet, and it's only kept while YAPP is open.",
+        _ => "None of it is sent or saved yet, and it's only kept while YAPP is open.",
     };
     Ask {
-        title: title.into(),
+        title: format!("Quit and lose {}?", lost.join(" and ")),
         detail: detail.into(),
         action: "Quit",
     }
@@ -661,11 +686,8 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
-        assert!(
-            remove_from_channel("Markus", "secret")
-                .title
-                .contains("#secret")
-        );
+        let removes = remove_from_channel("Markus", "markus2", "secret").title;
+        assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));
         assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));
@@ -702,13 +724,43 @@ mod tests {
 
     #[test]
     fn signing_out_names_all_that_goes_with_it() {
-        let says = |voice, doc, copies| sign_out(Unsent { voice, doc, copies }).detail;
+        let says = |voice, doc, copies| {
+            let unsent = Unsent {
+                voice,
+                doc,
+                copies,
+                ..Unsent::default()
+            };
+            sign_out(unsent).detail
+        };
         let nothing = says(false, false, false);
         for words in ["voice message", "in Docs", "Your copies"] {
             assert!(!nothing.contains(words), "{nothing}");
             assert!(says(true, true, true).contains(words));
         }
         assert!(says(false, false, true).contains("Your copies of pages in Docs are deleted too."));
+    }
+
+    #[test]
+    fn quitting_names_all_that_goes_with_it() {
+        let ask = |voice, files, doc| {
+            quit_and_lose(Unsent {
+                voice,
+                files,
+                doc,
+                copies: false,
+            })
+        };
+        let files = ask(false, true, false);
+        assert_eq!(files.title, "Quit and lose what you attached to a message?");
+        assert!(files.detail.starts_with("It isn't sent yet"));
+        assert!(ask(false, false, true).detail.starts_with("It isn't saved"));
+        let two = ask(true, false, true);
+        assert_eq!(
+            two.title,
+            "Quit and lose your voice message and what you wrote in Docs?"
+        );
+        assert!(two.detail.starts_with("None of it is sent or saved"));
     }
 
     #[test]

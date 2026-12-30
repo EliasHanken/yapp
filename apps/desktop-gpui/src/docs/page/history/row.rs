@@ -1,14 +1,15 @@
-//! A version in the list: who wrote it, each of them someone to press, and when.
+//! A version in the list: who wrote it, and when. A press anywhere on it chooses it. Those who wrote
+//! it have their menu there, and their card over the version ([`super::view`]).
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::http::UserDto;
 
-use super::super::super::person::{Someone, Wants};
+use super::super::super::person::{Someone, Wants, has_menu_of};
 use super::super::super::{authors, here};
 use super::super::{DocsAsk, DocsPage};
 use super::view::Room;
@@ -18,6 +19,7 @@ use crate::avatar::ProfileImages;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::closed_up::{Part, closed_up};
 use crate::ui::list::{self, AFTER_LEAD, Column, Held, ListRow, ROW, Wide};
 use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
@@ -38,8 +40,11 @@ pub(super) struct Writers<'a> {
     more: usize,
 }
 
+/// A name that's no longer than this isn't cut.
+const SHORT_NAME: usize = 8;
+
 /// Part of the words that say who they are.
-enum Said<'a> {
+pub(super) enum Said<'a> {
     Name(&'a UserDto),
     Words(String),
 }
@@ -52,34 +57,48 @@ impl<'a> Writers<'a> {
         }
     }
 
-    /// "Ada, Tom and Mo", or where that's too long "Ada and 2".
-    fn said(&self, is_short: bool) -> Vec<Said<'a>> {
-        let all = self.named.len() + self.more;
-        let (first, others) = match self.named {
-            [] => return vec![Said::Words("Someone".to_owned())],
-            [first, ..] if is_short && all > 1 => {
-                return vec![Said::Name(first), Said::Words(format!(" and {}", all - 1))];
-            }
-            [first, others @ ..] => (first, others),
-        };
-        let mut said = vec![Said::Name(first)];
-        for (ix, other) in others.iter().enumerate() {
-            let is_last = ix + 1 == others.len() && self.more == 0;
-            let between = if is_last { " and " } else { ", " };
-            said.extend([Said::Words(between.to_owned()), Said::Name(other)]);
+    fn count(&self) -> usize {
+        self.named.len() + self.more
+    }
+
+    /// "Ada, Tom and Mo". Of more than two at most `most` are named: "Ada, Tom and 4 more",
+    /// or where that's too long, as in the list of pages, "Ada, Tom +4".
+    pub(super) fn said(&self, most: usize, is_short: bool) -> Vec<Said<'a>> {
+        let all = self.count();
+        let most = if all <= 2 { 2 } else { most.max(1) };
+        let named = &self.named[..self.named.len().min(most)];
+        let more = all - named.len();
+        if named.is_empty() {
+            return vec![Said::Words("Someone".to_owned())];
         }
-        if self.more > 0 {
-            said.push(Said::Words(format!(" and {} more", self.more)));
+        let mut said = Vec::new();
+        for (ix, user) in named.iter().enumerate() {
+            let is_last = ix + 1 == named.len() && more == 0;
+            match (ix, is_last) {
+                (0, _) => {}
+                (_, true) => said.push(Said::Words(" and ".to_owned())),
+                (_, false) => said.push(Said::Words(", ".to_owned())),
+            }
+            said.push(Said::Name(user));
+        }
+        if more > 0 {
+            said.push(Said::Words(match is_short {
+                true => format!(" +{more}"),
+                false => format!(" and {more} more"),
+            }));
         }
         said
     }
 
     /// All of them, for a screen reader.
     fn names(&self) -> String {
-        let said = self.said(false).into_iter().map(|part| match part {
-            Said::Name(user) => shown_name(user).to_owned(),
-            Said::Words(words) => words,
-        });
+        let said = self
+            .said(usize::MAX, false)
+            .into_iter()
+            .map(|part| match part {
+                Said::Name(user) => shown_name(user).to_owned(),
+                Said::Words(words) => words,
+            });
         said.collect()
     }
 
@@ -113,7 +132,9 @@ impl DocsPage {
                 let made = if n == 1 { ". Made the page" } else { "" };
                 let newest = if is_now { ". The page now" } else { "" };
                 let says = format!("{}, {}{made}{newest}", writers.names(), when.whole());
-                let name = self.names_to_press(ix, writers, is_narrow, cx);
+                // Of many there's room for two in the wide list, but not beside "Now".
+                let most = if room == Room::Full && !is_now { 2 } else { 1 };
+                let name = self.names_in_row(ix, writers.said(most, room != Room::Full), cx);
                 (name.into_any_element(), says, format!("doc-version-{n}"))
             }
             (_, writers) => {
@@ -123,8 +144,10 @@ impl DocsPage {
                 (name, says, "doc-version-now".to_owned())
             }
         };
-        // Where there's no room for both, the name matters more.
-        let made = (which == Which::Version(1) && !is_narrow).then_some("made the page");
+        // Where there's no room for both, the names matter more.
+        let is_ones = writers.as_ref().is_some_and(|w| w.count() == 1);
+        let says_made = which == Which::Version(1) && !is_narrow && is_ones;
+        let made = says_made.then_some("made the page");
         let made = made.map(|made| div().text_color(c.muted).child(made).into_any_element());
         let time = (which != Which::BeingWritten).then(|| match is_now && is_narrow {
             true => "now".to_owned(),
@@ -154,47 +177,71 @@ impl DocsPage {
         row.build(SharedString::from(id), &t)
             .debug_selector(move || selector)
             .aria_selected(is_chosen)
+            .aria_position_in_set(ix + 1)
+            .aria_size_of_set(history.count())
             .tooltip(Tooltip::builder(tip, t))
             .on_click(cx.listener(move |this, _, _, cx| this.open_version(ix, false, cx)))
-            .when(is_chosen, |row| {
-                let at = self.version_at.clone();
-                let into_sight = self.rows.is_focused(window) && window.last_input_was_keyboard();
-                let drawn = gpui::canvas(
-                    move |now, window, _| {
-                        at.set(now);
-                        if into_sight {
-                            window.request_autoscroll(now);
-                        }
-                    },
-                    |_, _, _, _| {},
-                );
-                row.child(drawn.absolute().inset_0())
-            })
             .into_any_element()
     }
 
-    /// Who wrote the version in row `ix`, in words. A row has one place for the keys, so a screen
-    /// reader hears of them from the row, and the Menu key there has the first one's menu.
-    fn names_to_press(
-        &self,
-        ix: usize,
-        writers: &Writers<'_>,
-        is_short: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let said = writers.said(is_short).into_iter().enumerate();
+    /// Who wrote the version in row `ix`, as it's `said` there. A row has one
+    /// place for the keys, so a screen reader hears of them from the row, and the Menu key there has
+    /// the first one's menu.
+    fn names_in_row(&self, ix: usize, said: Vec<Said<'_>>, cx: &mut Context<Self>) -> Div {
+        let said = said.into_iter().enumerate();
         let said = said.map(|(n, part)| match part {
             Said::Name(user) => {
-                let name = self.name_to_press(format!("doc-by-{ix}-{n}"), user, cx);
-                name.into_any_element()
+                let name = shown_name(user);
+                let selector = format!("doc-row-by: {name}");
+                let shown = div()
+                    .id(SharedString::from(format!("doc-row-by-{ix}-{n}")))
+                    .debug_selector(move || selector)
+                    .truncate();
+                let page = cx.entity().downgrade();
+                let shown = has_menu_of(shown, user, move |someone, _, cx| {
+                    let _ = page.update(cx, |_, cx| cx.emit(DocsAsk::Someone(someone)));
+                });
+                match is_short(name) {
+                    true => Part::whole(shown.flex_none().child(name.to_owned())),
+                    false => Part::cut(StyledText::new(name.to_owned()), |name| {
+                        shown.min_w_0().child(name)
+                    }),
+                }
             }
-            // A space at an end would be lost.
-            Said::Words(words) => (div().flex_none())
-                .child(words.replace(' ', "\u{a0}"))
-                .into_any_element(),
+            Said::Words(words) => Part::whole(between(words)),
         });
-        let said: Vec<AnyElement> = said.collect();
-        div().flex().font_weight(FontWeight::MEDIUM).children(said)
+        let line = div().flex().min_w_0().font_weight(FontWeight::MEDIUM);
+        line.child(closed_up(said.collect()))
+    }
+
+    /// Who wrote the version that's shown, each of them someone to press, over it. Where all of them
+    /// don't fit in a line, they go on in the next if it `wraps`, and else the longer ones are cut.
+    pub(super) fn names_over(
+        &self,
+        writers: &Writers<'_>,
+        wraps: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let said = writers.said(usize::MAX, false).into_iter().enumerate();
+        let said = said.map(|(n, part)| match part {
+            Said::Name(user) => {
+                let name = StyledText::new(shown_name(user).to_owned());
+                Part::cut(name, |name| {
+                    let shown = self.name_for_keys(format!("doc-version-by-{n}"), user, name, cx);
+                    match wraps || is_short(shown_name(user)) {
+                        true => shown.flex_none().max_w_full(),
+                        false => shown,
+                    }
+                })
+            }
+            Said::Words(words) => Part::whole(between(words)),
+        });
+        let said: Vec<Part> = said.collect();
+        let line = div().flex().min_w_0().text_color(self.theme.colors.soft);
+        match wraps {
+            true => line.flex_wrap().children(said),
+            false => line.child(closed_up(said)),
+        }
     }
 
     /// The faces of `writers`, with the line from one to the next of the same day.
@@ -228,12 +275,67 @@ impl DocsPage {
 
     /// The Menu key in the versions: the menu of who wrote the one it's on.
     pub(in super::super) fn show_author(&mut self, cx: &mut Context<Self>) {
+        let Some(under) = self.chosen_in_sight() else {
+            return;
+        };
         let history = self.history();
         let version = history.and_then(|h| h.summary(h.chosen()?));
         let author = version.and_then(|version| authors(version).first());
         if let Some(user) = author.cloned() {
-            let wants = Wants::Menu(self.version_at.get().bottom_left());
+            let wants = Wants::Menu(under);
             cx.emit(DocsAsk::Someone(Someone { user, wants }));
         }
+    }
+}
+
+fn is_short(name: &str) -> bool {
+    name.chars().count() <= SHORT_NAME
+}
+
+/// `words` between two names. A space at an end would be lost.
+fn between(words: String) -> AnyElement {
+    (div().flex_none())
+        .child(words.replace(' ', "\u{a0}"))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_fixture::person;
+
+    #[test]
+    fn of_more_than_two_who_wrote_it_the_rest_are_counted() {
+        let four = ["Ada", "Tom", "Mo", "Kim"].map(person);
+        let said = |named: usize, more: usize, most: usize| {
+            let named = &four[..named];
+            let writers = Writers { named, more };
+            let said = writers
+                .said(most, false)
+                .into_iter()
+                .map(|part| match part {
+                    Said::Name(user) => shown_name(user).to_owned(),
+                    Said::Words(words) => words,
+                });
+            said.collect::<String>()
+        };
+        assert_eq!(said(4, 2, 2), "Ada, Tom and 4 more");
+        assert_eq!(said(4, 2, 1), "Ada and 5 more");
+        assert_eq!(said(3, 0, 2), "Ada, Tom and 1 more");
+        // Two are both named, wherever they are.
+        assert_eq!(
+            (said(2, 0, 1), said(1, 0, 1)),
+            ("Ada and Tom".into(), "Ada".into())
+        );
+        assert_eq!(said(1, 1, 2), "Ada and 1 more");
+        let writers = Writers {
+            named: &four[..],
+            more: 2,
+        };
+        let short = writers.said(1, true).pop();
+        assert!(matches!(short, Some(Said::Words(words)) if words == " +5"));
+        assert_eq!(said(0, 0, 2), "Someone");
+        assert_eq!(said(4, 0, usize::MAX), "Ada, Tom, Mo and Kim");
+        assert_eq!(said(3, 2, usize::MAX), "Ada, Tom, Mo and 2 more");
     }
 }

@@ -7,6 +7,8 @@
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
+//!
+//! Longer than those is what shows the message you were brought to ([`found`]).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -22,6 +24,8 @@ use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 
+mod found;
+pub(crate) use self::found::Found;
 pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
@@ -44,11 +48,16 @@ const MOST_SETTLING: usize = 3;
 
 /// What "just now" is told by: the time, which `look` holds still while it photographs a
 /// frame, as it does GPUI's.
-fn time() -> Instant {
+pub(crate) fn time() -> Instant {
     #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
     return crate::look::time();
     #[cfg(not(all(debug_assertions, any(test, feature = "drawing-bench"))))]
     return Instant::now();
+}
+
+/// Whether what happened `at` that time, by [`time`], did so within the last moment.
+pub(crate) fn just_now(at: Instant) -> bool {
+    time().saturating_duration_since(at) < JUST_NOW
 }
 
 /// What happened within the last moment.
@@ -196,8 +205,7 @@ impl SidePanel {
     }
 
     pub(crate) fn just_opened(&self) -> bool {
-        self.opened
-            .is_some_and(|at| time().saturating_duration_since(at) < JUST_NOW)
+        self.opened.is_some_and(just_now)
     }
 }
 
@@ -287,6 +295,21 @@ pub(crate) fn sliding(panel: AnyElement, just_opened: bool) -> AnyElement {
             })
             .into_any_element(),
         false => panel.id(id).into_any_element(),
+    }
+}
+
+/// The sidebar, laid over the page just now: it comes from the left, as [`sliding`] does from
+/// the right.
+pub(crate) fn sliding_over(sidebar: Div, just_opened: bool) -> AnyElement {
+    let sidebar = sidebar.absolute().top_0().left_0();
+    let id = "sidebar-slides";
+    match just_opened {
+        true => sidebar
+            .with_animation(id, once(SLIDE), |sidebar, at| {
+                sidebar.left(-SLIDE_FROM * (1.0 - at))
+            })
+            .into_any_element(),
+        false => sidebar.id(id).into_any_element(),
     }
 }
 

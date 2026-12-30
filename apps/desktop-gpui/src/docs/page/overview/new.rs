@@ -14,6 +14,7 @@ use crate::docs::naming::Naming;
 use crate::docs::{Spot, is_folder};
 use crate::icons::{Icon, icon};
 use crate::keys;
+use crate::remote::Remote;
 use crate::ui::button::primary_button;
 use crate::ui::list::Room;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
@@ -35,15 +36,17 @@ impl DocsPage {
             && self.way_to(doc).len() + 1 < MAX_DOC_DEPTH
     }
 
-    /// Where something new goes: what was chosen, or in the folder the keys are on, or beside the
-    /// page they are on. `None` if you can't make any.
+    /// Where something new goes: what was chosen, or in the folder you went to, or beside the page
+    /// you went to or looked for, or else at the top of the community. `None` if you can't
+    /// make any there.
     pub(super) fn new_goes(&self) -> Option<Spot> {
         let is_open = self.overview.new_menu.target().is_some();
         if let Some(spot) = self.overview.new_in.as_ref().filter(|_| is_open) {
             return Some(spot.clone());
         }
-        let at = self.cursor.and_then(|at| self.find(at));
-        if let Some(doc) = at {
+        let is_meant = self.went_there || self.overview.is_finding();
+        let at = self.cursor.filter(|_| is_meant);
+        if let Some(doc) = at.and_then(|at| self.find(at)) {
             let over = self.way_to(doc).into_iter().rev();
             let itself = Some(doc).filter(|d| is_folder(d));
             let into = itself.into_iter().chain(over);
@@ -51,14 +54,11 @@ impl DocsPage {
                 return Some(in_doc(into));
             }
         }
-        let places = self.places.iter().filter(|p| p.may_write());
-        let here = at.map(|doc| doc.workspace_id);
-        let mut places = places.collect::<Vec<_>>();
-        places.sort_by_key(|p| Some(p.id) != here);
-        places.first().map(|p| at_top(p))
+        let place = self.place.as_ref().filter(|p| p.may_write());
+        place.map(at_top)
     }
 
-    /// Everywhere it can go: the top of each workspace, and the folders.
+    /// Everywhere it can go: the top of the community, and the folders.
     fn spots(&self) -> Vec<Spot> {
         let of = |place: &Place| {
             let top = place.may_write().then(|| at_top(place));
@@ -66,28 +66,29 @@ impl DocsPage {
             let folders = folders.filter(|d| self.takes_more(d)).map(in_doc);
             top.into_iter().chain(folders).collect::<Vec<_>>()
         };
-        self.places.iter().flat_map(of).collect()
+        self.place.iter().flat_map(of).collect()
     }
 
-    /// ⌘N, or with ⇧ for a folder. It goes where New says, but never unasked into another
-    /// workspace than the keys are in.
+    /// ⌘N, or with ⇧ for a folder. It goes where New says.
     pub(super) fn new_by_key(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         if folder && !self.client.server_has_doc_trees() {
             return;
         }
-        let says_where = self.overview.new_menu.target().is_some();
-        let here = self.cursor.and_then(|at| self.find(at));
-        let here = here.map(|doc| doc.workspace_id).filter(|_| !says_where);
-        let spot = self.new_goes();
-        let is_here = |spot: &Spot| here.is_none_or(|here| here == spot.workspace);
-        let Some(spot) = spot.filter(is_here) else {
-            let place = self.places.iter().find(|p| Some(p.id) == here);
-            let place = place.map_or("here".to_owned(), |p| format!("in {}", p.name));
+        let Some(spot) = self.new_goes() else {
             let what = if folder { "folders" } else { "pages" };
-            cx.emit(DocsAsk::Say(
-                format!("You can’t make {what} {place}.").into(),
-            ));
-            return;
+            let place = self.place.as_ref();
+            let says = match place {
+                // Whether you may comes with its list.
+                Some(p) if matches!(p.docs, Remote::Loading) => {
+                    format!(
+                        "The pages of {} aren’t here yet. Try again in a moment.",
+                        p.name
+                    )
+                }
+                Some(p) => format!("You can’t make {what} in {}.", p.name),
+                None => format!("You can’t make {what} here."),
+            };
+            return cx.emit(DocsAsk::Say(says.into()));
         };
         match folder {
             true => self.new_folder(spot, window, cx),
@@ -118,7 +119,7 @@ impl DocsPage {
     }
 
     fn workspace_of(&self, spot: &Spot) -> &str {
-        let place = self.places.iter().find(|p| p.id == spot.workspace);
+        let place = self.place(spot.workspace);
         place.map_or("", |p| &p.name)
     }
 
@@ -142,9 +143,7 @@ impl DocsPage {
             let elsewhere = spots.into_iter().fold(elsewhere, |menu, at| {
                 let item = MenuItem::new(New::In(at.clone()), at.name.clone());
                 let item = match at.parent {
-                    Some(_) => item
-                        .icon(Icon::Folder)
-                        .hint(self.workspace_of(&at).to_owned()),
+                    Some(_) => item.icon(Icon::Folder),
                     None => item.icon(Icon::Book),
                 };
                 menu.item(item.checked(at == *spot))
