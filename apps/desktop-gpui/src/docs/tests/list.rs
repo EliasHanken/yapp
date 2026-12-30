@@ -1,6 +1,7 @@
 //! The list of pages: in folders, by day and by name, what's new in it, and New.
 
 mod carrying;
+mod in_text;
 mod meanwhile;
 
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px, size};

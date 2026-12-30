@@ -136,8 +136,8 @@ pub struct SelectableText {
     emoji: Vec<Emoji>,
     emoji_id: SharedString,
     emoji_move: bool,
-    /// Whatever it's in is to scroll to the first thing that came or went.
-    shows_edit: bool,
+    /// Whatever it's in is to scroll to this part of it.
+    shows: Option<Range<usize>>,
     /// Only as wide as its words, instead of all the width there is.
     hugs: bool,
 }
@@ -159,7 +159,7 @@ impl SelectableText {
             on_mention: None,
             styles: None,
             edits: None,
-            shows_edit: false,
+            shows: None,
             links: Vec::new(),
             on_link: None,
             number_hints: None,
@@ -228,9 +228,9 @@ impl SelectableText {
         self
     }
 
-    /// Ask whatever it's in to have the first of its edits in view.
-    pub fn showing_edit(mut self, shows: bool) -> Self {
-        self.shows_edit = shows;
+    /// Ask whatever it's in to have `part` of it in view.
+    pub fn showing(mut self, part: Option<Range<usize>>) -> Self {
+        self.shows = part;
         self
     }
 
@@ -497,8 +497,8 @@ impl Element for SelectableText {
             line_height: window.line_height(),
             height,
         };
-        if let Some((edits, _)) = self.edits.as_ref().filter(|_| self.shows_edit)
-            && let Some((_, first)) = rows_of_words(&layout, &edits[..1]).first()
+        if let Some(part) = &self.shows
+            && let Some((_, first)) = rows_of_words(&layout, &[(part.clone(), ())]).first()
         {
             window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
         }

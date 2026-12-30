@@ -18,6 +18,7 @@ use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
+use crate::thrown;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 use crate::watch_and_talk::chat_place;
 
@@ -47,6 +48,9 @@ impl MenuOf {
 
 pub(crate) type TileMenu = ContextMenu<MenuOf>;
 
+/// Room for what there is to know, in sentences.
+const MENU_WIDE: f32 = 300.0;
+
 /// Under the bar of what fills the main area, where its menu hangs.
 const UNDER_THE_BAR: f32 = 40.0;
 
@@ -71,6 +75,11 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Bigger(false) => (Icon::ZoomOut, "As the others"),
         TileAction::Moves(_) => (Icon::Move, "Move the tile"),
         TileAction::Move(way) => way_named(way),
+        TileAction::Reactions => (Icon::Emoji, "Throw a reaction"),
+        TileAction::Throw(nth) => (
+            Icon::Emoji,
+            thrown::offered().nth(nth).map_or("", |(_, name)| name),
+        ),
         TileAction::Tidy => (Icon::Tidy, "Tidy"),
         TileAction::OnlyThis => (Icon::FullScreen, "Only the picture"),
         TileAction::TheRestToo => (Icon::LeaveFullScreen, "Show everything"),
@@ -104,6 +113,7 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Bigger(true) => row.shortcut(keys::STAGE_BIGGER.shown()),
         TileAction::Bigger(false) => row.shortcut(keys::STAGE_AS_OTHERS.shown()),
         TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
+        TileAction::Reactions => row.submenu(reactions(chosen)),
         TileAction::Move(way) => row.shortcut(keys::STAGE_MOVE.nth(way as usize)),
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
         TileAction::Switch => row.shortcut(keys::SWITCH_SHARE.shown()),
@@ -112,6 +122,15 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::StopSharing | TileAction::Forget => row.danger(),
         _ => row,
     }
+}
+
+/// The reactions to throw at a tile.
+fn reactions<A: Clone + PartialEq + 'static>(chosen: fn(TileAction) -> A) -> Menu<A> {
+    let menu = Menu::new("throw-reaction", "Throw a reaction");
+    let offered = thrown::offered().enumerate();
+    offered.fold(menu, |menu, (nth, (emoji, name))| {
+        menu.item(MenuItem::new(chosen(TileAction::Throw(nth)), name).lead(emoji))
+    })
 }
 
 /// Where a tile can go, and all of them back.
@@ -166,20 +185,26 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
 }
 
 /// The menu of `tile`.
-fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
+fn menu(tile: &Brings, notes: Vec<String>, muted: gpui::Hsla) -> Menu<TileAction> {
     let mut menu = Menu::new("tile-menu", tile.name.clone());
+    if !notes.is_empty() {
+        menu = menu.width(MENU_WIDE);
+    }
     for (i, group) in tile.rows().into_iter().enumerate() {
         if i > 0 {
             menu = menu.separator();
+        }
+        // All there is to know of yours, over what ends it.
+        if group.contains(&TileAction::StopSharing) {
+            let notes = notes.iter();
+            menu = notes.fold(menu, |menu, note| menu.note(note.clone(), muted));
         }
         for action in group {
             // What a tile has no room for: before you watch, that your name will show; and
             // everyone by name.
             let says = match action {
                 TileAction::Watch => tile.described(),
-                TileAction::StopSharing | TileAction::StopWatching => {
-                    tile.watched_by.as_ref().map(|by| by.words(None))
-                }
+                TileAction::StopWatching => tile.watched_by.as_ref().map(|by| by.words(None)),
                 _ => None,
             };
             if let Some(words) = says {
@@ -279,16 +304,21 @@ impl Shell {
         self.tile_menu.target().filter(|open| open.id == id)?;
         self.tile_menu.render_along(
             edge,
-            menu(tile, self.theme.colors.muted),
+            menu(tile, self.notes_on(tile, cx), self.theme.colors.muted),
             |this: &mut Self| &mut this.tile_menu,
             move |this, event, window, cx| {
                 cx.notify();
                 // Where it can go opened beside it, or was only passed.
-                if let MenuEvent::Opened(_) | MenuEvent::Chose(TileAction::Moves(_)) = event {
+                if let MenuEvent::Opened(_)
+                | MenuEvent::Chose(TileAction::Moves(_) | TileAction::Reactions) = event
+                {
                     return;
                 }
-                // Set in place: the menu stays, to go on until it sounds right.
-                if let MenuEvent::Chose(action @ TileAction::Volume(_)) = event {
+                // Set in place: the menu stays, to go on until it sounds right, or to throw
+                // some more.
+                if let MenuEvent::Chose(action @ (TileAction::Volume(_) | TileAction::Throw(_))) =
+                    event
+                {
                     return this.tile_does(id, action, window, cx);
                 }
                 let at = this.tile_menu.point();
@@ -340,6 +370,7 @@ impl Shell {
             (TileAction::Bigger(bigger), _) => self.make_tile_bigger(id, bigger, cx),
             (TileAction::Move(way), _) => self.move_tile(id, way, cx),
             (TileAction::Tidy, _) => self.tidy_tiles(cx),
+            (TileAction::Throw(nth), _) => self.throw_from_menu(id, nth, cx),
             (TileAction::Watch, TileId::Share(share)) => {
                 self.open_share(share, cx);
                 self.stage_look.watched(id);
@@ -392,7 +423,7 @@ impl Shell {
                 cx.notify();
             }
             // The menu opens the card where it was, and a person's tile has their menu.
-            (TileAction::ViewProfile | TileAction::Moves(_), _)
+            (TileAction::ViewProfile | TileAction::Moves(_) | TileAction::Reactions, _)
             | (_, TileId::Person(_) | TileId::Game(_))
             | (
                 TileAction::PopOut | TileAction::Switch | TileAction::CallOff,

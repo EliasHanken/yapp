@@ -9,6 +9,7 @@ use yapp_protocol::docs::{
     DocAccessResponse, DocBinResponse, DocDto, DocInBinDto, DocVersionsResponse, DocsResponse,
     MoveDocRequest, NewDocRequest, SaveDocRequest, SetDocAccessRequest,
 };
+use yapp_protocol::docs_search::DocSearchResponse;
 use yapp_protocol::http::ErrorCode;
 
 use crate::api::{ApiError, transport};
@@ -41,6 +42,18 @@ impl ClientHandle {
         self.shared.server_doc_access.load(Ordering::Relaxed)
     }
 
+    /// Whether it finds words in their text (`docs.search.v1`). Without it there are only the names
+    /// in the list.
+    pub fn server_has_doc_search(&self) -> bool {
+        self.shared.server_doc_search.load(Ordering::Relaxed)
+    }
+
+    /// Pretend that it does.
+    #[cfg(feature = "testing")]
+    pub fn pretend_doc_search(&self) {
+        (self.shared.server_doc_search).store(true, Ordering::Relaxed);
+    }
+
     /// Pretend the server has docs, and whether in a tree and with who sees them, for an app's
     /// tests with an offline client.
     #[cfg(feature = "testing")]
@@ -54,6 +67,18 @@ impl ClientHandle {
     pub async fn docs(&self, workspace: WorkspaceId) -> Result<DocsResponse, ClientError> {
         let path = format!("/v1/workspaces/{workspace}/docs");
         Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// The pages of `workspace` that you see and whose text has every word of `query`
+    /// ([`yapp_protocol::docs_search`]).
+    pub async fn search_docs(
+        &self,
+        workspace: WorkspaceId,
+        query: &str,
+    ) -> Result<DocSearchResponse, ClientError> {
+        let path = format!("/v1/workspaces/{workspace}/docs/search");
+        let query = [("q", query.to_owned())];
+        Ok(self.shared.api.get_json_query(&path, &query).await?)
     }
 
     /// `doc` as it is now.

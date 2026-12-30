@@ -38,6 +38,7 @@ use self::saved::Version;
 use super::adding::{AddsTo, TakesPictures};
 use super::comments::{Comments, CommentsEvent};
 use super::editor::room_left;
+use super::found::Wanted;
 use super::here::{Known, Paints, Person, name_of};
 use super::marks::Rewrite;
 use super::nameable::{self, Everyone, Nameable};
@@ -122,6 +123,8 @@ pub(crate) struct Together {
     wanted: Option<DocCommentId>,
     /// Bring these words into view when it's next drawn.
     show_words: Option<usize>,
+    /// What the page was opened for, until it's drawn there.
+    wanted_words: Option<Wanted>,
     mentions: Mentions,
     /// Why the last letter wasn't taken.
     refused: Rc<Cell<Option<CantWrite>>>,
@@ -183,6 +186,7 @@ impl Together {
             shows_comments: false,
             wanted: None,
             show_words: None,
+            wanted_words: None,
             mentions: Mentions::default(),
             refused: Rc::default(),
             went_wrong: None,
@@ -477,6 +481,35 @@ impl Together {
         self.wanted = Some(thread);
         self.show_comments(true, cx);
         self.follow_comments(cx);
+    }
+
+    /// It was opened for these words: they're brought into view once it's here.
+    pub(super) fn show_found(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        self.wanted_words = Some(wanted);
+        cx.notify();
+    }
+
+    /// Go to what it was opened for, now that `editor` has the text.
+    fn go_to_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let Some(wanted) = self.wanted_words.take() else {
+            return;
+        };
+        let text = editor.read(cx).text();
+        let Some(words) = wanted.find(&text) else {
+            return;
+        };
+        if self.reads() {
+            if let Some(reader) = &mut self.reader {
+                reader.show_words(words, &wanted.words, &text);
+            }
+        } else if !editor.update(cx, |e, cx| e.show_found(words, window, cx)) {
+            // Where that is on screen is known once it was drawn.
+            self.wanted_words = Some(wanted);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
     }
 
     /// Write a comment about what's selected, or about the page. Whether that can be done here.
@@ -875,6 +908,7 @@ impl Render for Together {
         if let Some(nothing) = self.render_nothing() {
             return nothing;
         }
+        self.go_to_found(window, cx);
         if let (Some(at), Some(editor)) = (self.show_words.take(), &self.editor)
             && !self.reads()
         {

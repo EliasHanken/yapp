@@ -1736,6 +1736,8 @@ pub enum RateLimitKind {
     /// Ringing someone again whom the call rang a moment ago, or who declined it
     /// (`calls.again.v1`): it's how they are left in peace, whoever asks.
     Rings,
+    /// Throwing reactions in a call (`voice.react.v1`).
+    CallReactions,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.

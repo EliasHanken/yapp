@@ -74,6 +74,36 @@ impl TextEditor {
         cx.notify();
     }
 
+    /// Put the caret before the words at `found`, in bytes, and have them in view and marked.
+    /// Whether it could: not before the text was drawn once.
+    pub(crate) fn show_found(
+        &mut self,
+        found: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.seen.is_none() {
+            return false;
+        }
+        let place = |at| self.text.place(Count::Bytes, at);
+        let (from, to) = (place(found.start), place(found.end));
+        self.select(from, false, cx);
+        self.scroll_to(from, window);
+        // It's in view by that, with room around it.
+        self.reveal = false;
+        let chars = |at| self.text.count(Count::Chars, at);
+        self.found_words = Some(chars(from)..chars(to));
+        true
+    }
+
+    /// Those words, unless the caret went elsewhere.
+    fn found(&self) -> Option<&Range<usize>> {
+        let caret = self.text.count(Count::Chars, self.selection.caret);
+        let stays = self.selection.is_empty();
+        let found = self.found_words.as_ref();
+        found.filter(|words| stays && words.start == caret)
+    }
+
     /// The comment at `place`: of several, the one about the fewest words.
     pub(super) fn noted_at(&self, place: Place) -> Option<DocCommentId> {
         let at = self.text.count(Count::Chars, place);
@@ -91,12 +121,13 @@ impl TextEditor {
         let place = |at| self.text.place(Count::Chars, at);
         let noted = self.noted.iter().map(|n| (&n.words, n.is_chosen));
         let held = self.held_words.iter().map(|words| (words, true));
-        let all = noted.chain(held).filter(|(words, _)| !words.is_empty());
-        all.map(|(words, is_chosen)| {
-            let words = place(words.start)..place(words.end);
-            (words, tint(is_chosen, &self.theme))
-        })
-        .collect()
+        let all = noted
+            .chain(held)
+            .map(|(words, is_chosen)| (words, tint(is_chosen, &self.theme)));
+        let found = (self.found().into_iter()).map(|words| (words, self.theme.colors.accent_pill));
+        let all = all.chain(found).filter(|(words, _)| !words.is_empty());
+        all.map(|(words, color)| (place(words.start)..place(words.end), color))
+            .collect()
     }
 
     #[cfg(test)]

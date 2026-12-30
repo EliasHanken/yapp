@@ -1032,7 +1032,7 @@ const fn over_docs(keys: &'static [&'static str], does: &'static str, action: su
 }
 
 pub const OPEN_DOC: Key = in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc));
-pub const FIND_DOC: Key = over_docs(&["mod-f"], "Find a page by its name, in Docs", || {
+pub const FIND_DOC: Key = over_docs(&["mod-f"], "Find a page, in Docs", || {
     Box::new(docs::FindDoc)
 });
 pub const NEW_DOC: Key = over_docs(&["mod-n"], "New page, in Docs", || Box::new(docs::NewDoc));
