@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use yapp_bot::types::BotMessageDto;
-use yapp_domain::{ChannelId, MessageId, UserId, mentions};
+use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names, mentions};
 
 /// How old an order may be. One that waited longer isn't what its owner has in mind now.
 pub const TOO_OLD: Duration = Duration::from_secs(10 * 60);
@@ -21,11 +21,16 @@ pub struct Me {
 }
 
 impl Me {
-    /// By its username, `@atlas-bot`, or by that without the ending that every bot gets.
     fn is_named_in(&self, text: &str) -> bool {
-        let short = self.username.strip_suffix("-bot");
-        mentions(text, &self.username) || short.is_some_and(|name| mentions(text, name))
+        is_named(&self.username, text)
     }
+}
+
+/// Whether `text` names the bot `username`: `@atlas-bot`, or that without the ending that every bot
+/// gets.
+fn is_named(username: &str, text: &str) -> bool {
+    let short = username.strip_suffix("-bot");
+    mentions(text, username) || short.is_some_and(|name| mentions(text, name))
 }
 
 /// What a message is to the agent.
@@ -45,17 +50,45 @@ pub enum Word {
     Nothing,
 }
 
-/// Whether `text` tells the agent to stop: it begins with that word, but for the agent's name.
-/// "Stopp" is the same in Norwegian.
+/// What joins two names: "@atlas and @forge stop". In Norwegian too.
+const JOINS: [&str; 2] = ["and", "og"];
+
+/// Whether `word` names somebody, with whatever signs around it.
+fn is_a_name(word: &str) -> bool {
+    word.starts_with('@') || !mentioned_names(word).is_empty()
+}
+
+/// The words of `text` without the names in it and what joins those, in small letters and without
+/// the signs around them. A sign alone is an empty one.
+fn besides_names(text: &str) -> Vec<String> {
+    let mut rest = Vec::new();
+    let mut after_a_name = false;
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if is_a_name(word) {
+            after_a_name = true;
+            continue;
+        }
+        let plain = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let plain = plain.to_ascii_lowercase();
+        let before_a_name = words.peek().is_some_and(|next| is_a_name(next));
+        let joins = plain.is_empty() || (before_a_name && JOINS.contains(&plain.as_str()));
+        if !(after_a_name && joins) {
+            after_a_name = false;
+            rest.push(plain);
+        }
+    }
+    rest
+}
+
+/// Whether `text` tells whoever it names to stop: it begins with that word, but for the names.
+/// "@atlas and @forge stop" is for both. "Stopp" is the same in Norwegian.
 /// `Some(true)` if it says nothing else. "Stop using tabs" is a wish while nothing runs.
-pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
-    let mut words = text.split_whitespace().filter(|word| !me.is_named_in(word));
-    let sign = |c: char| !c.is_alphanumeric();
-    let first = words.next()?.trim_matches(sign);
-    ["stop", "stopp"]
-        .iter()
-        .any(|stop| first.eq_ignore_ascii_case(stop))
-        .then(|| words.next().is_none())
+pub fn says_stop(text: &str) -> Option<bool> {
+    let words = besides_names(text);
+    let (first, more) = words.split_first()?;
+    let stops = matches!(first.as_str(), "stop" | "stopp");
+    stops.then(|| more.iter().all(String::is_empty))
 }
 
 /// Who decides about a command that isn't on the owner's list.
@@ -67,22 +100,21 @@ pub enum Mode {
     Auto,
 }
 
-/// Whether `text` switches how it works: "@atlas auto" or "@atlas ask me", its name and nothing
-/// else. An answer without the name can be one to a question of its own. "Auto" counts only as plain
-/// words: what's quoted, struck out or shown as code is about it. "Ask me" only narrows.
-pub fn says_mode(text: &str, me: &Me) -> Option<Mode> {
-    let (names, rest): (Vec<&str>, Vec<&str>) = text
+/// Whether `text` switches how the bot `username` works: "@atlas auto" or "@atlas ask me", with its
+/// name and nothing else. An answer without the name can be one to a question of its own. "Auto"
+/// counts only for one at a time and as plain words: what's quoted, struck out or shown as code is
+/// about it. "Ask me" only narrows, so it counts for each that's named: "@atlas and @forge ask me".
+pub fn says_mode(text: &str, username: &str) -> Option<Mode> {
+    let (names, others): (Vec<&str>, Vec<&str>) = text
         .split_whitespace()
-        .partition(|word| me.is_named_in(word));
-    let sign = |c: char| !c.is_alphanumeric();
-    let rest: Vec<_> = rest
-        .iter()
-        .map(|word| word.trim_matches(sign).to_ascii_lowercase())
-        .collect();
-    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-    match (names.is_empty(), &rest[..]) {
-        (false, ["auto"]) => is_plain(text).then_some(Mode::Auto),
-        (false, ["ask", "me"]) => Some(Mode::AskMe),
+        .partition(|word| is_named(username, word));
+    if names.is_empty() {
+        return None;
+    }
+    let rest = besides_names(text);
+    match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["auto"] => (others.len() == 1 && is_plain(text)).then_some(Mode::Auto),
+        ["ask", "me"] => Some(Mode::AskMe),
         _ => None,
     }
 }
@@ -161,7 +193,6 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_is_the_first_word() {
-        let me = me();
         for (text, says) in [
             ("@atlas stop", Some(true)),
             ("@Atlas-bot, STOP!", Some(true)),
@@ -170,6 +201,23 @@ pub(crate) mod tests {
             ("@atlas stopp nå", Some(false)),
             ("@atlas stoppp", None),
             ("Stop @atlas", Some(true)),
+            ("@atlas @forge stop", Some(true)),
+            ("@forge, @atlas: stop!", Some(true)),
+            ("@atlas and @forge stop", Some(true)),
+            ("@atlas og @forge stopp", Some(true)),
+            ("@atlas & @forge stop", Some(true)),
+            ("@atlas , @forge stop", Some(true)),
+            ("@atlas + @forge: stop", Some(true)),
+            ("@atlas/@forge stop", Some(true)),
+            ("@atlas, @forge, and @anvil stop", Some(true)),
+            ("Stop @atlas and @forge!", Some(true)),
+            ("(@atlas) and **@forge** stop", Some(true)),
+            ("@atlas - stop \u{1f6d1}", Some(true)),
+            ("@atlas and @forge stop using tabs", Some(false)),
+            ("> stop\n@atlas what does that do?", None),
+            ("@atlas and stop", None),
+            ("@atlas look and @forge stop", None),
+            ("@atlas tell @forge to stop", None),
             ("@atlas stop that now", Some(false)),
             ("@atlas stop using tabs", Some(false)),
             ("@atlas don't stop", None),
@@ -177,13 +225,25 @@ pub(crate) mod tests {
             ("@atlas", None),
             ("", None),
         ] {
-            assert_eq!(says_stop(text, &me), says, "{text}");
+            assert_eq!(says_stop(text), says, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_one_with_signs_around_the_names() {
+        for text in [
+            "**@atlas** stop",
+            "(@atlas) stop",
+            "*@atlas-bot*, stop",
+            "(@forge) (@atlas) stop",
+            "**@forge** stop!",
+        ] {
+            assert_eq!(says_stop(text), Some(true), "{text}");
         }
     }
 
     #[test]
     fn a_switch_is_its_name_and_that_alone() {
-        let me = me();
         for (text, says) in [
             ("@atlas auto", Some(Mode::Auto)),
             ("@Atlas-bot, Auto!", Some(Mode::Auto)),
@@ -212,9 +272,17 @@ pub(crate) mod tests {
             ("@atlas auto?", None),
             ("_@atlas auto_", None),
             ("**@atlas ask me**", Some(Mode::AskMe)),
+            ("@atlas @forge ask me", Some(Mode::AskMe)),
+            ("@forge and @atlas: ask me", Some(Mode::AskMe)),
+            ("@atlas & @forge ask me", Some(Mode::AskMe)),
+            ("@forge ask me", None),
+            ("@atlas and @forge ask me first", None),
+            // Nobody is asked any more after this one, so it's said to each alone.
+            ("@atlas @forge auto", None),
+            ("@atlas and @forge auto", None),
             (">@atlas ask me", Some(Mode::AskMe)),
         ] {
-            assert_eq!(says_mode(text, &me), says, "{text}");
+            assert_eq!(says_mode(text, "atlas-bot"), says, "{text}");
         }
     }
 
