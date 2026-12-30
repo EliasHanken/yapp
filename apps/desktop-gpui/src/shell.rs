@@ -22,6 +22,7 @@ use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, 
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
+use yapp_protocol::share::ShareSlot;
 
 use crate::attachments::LocalFile;
 use crate::avatar::{LookBanners, ProfileImages};
@@ -2914,10 +2915,10 @@ impl Shell {
             Command::Details => self.toggle_details(cx),
             Command::ShareScreen => self.start_sharing(window, cx),
             Command::ShareAnotherScreen => self.share_another(window, cx),
-            Command::StopSharing => self.stop_share(yapp_protocol::share::ShareSlot::First, cx),
-            Command::StopSecondShare => {
-                self.stop_share(yapp_protocol::share::ShareSlot::Second, cx)
-            }
+            Command::SwitchShare => self.switch_share(ShareSlot::First, window, cx),
+            Command::SwitchSecondShare => self.switch_share(ShareSlot::Second, window, cx),
+            Command::StopSharing => self.stop_share(ShareSlot::First, cx),
+            Command::StopSecondShare => self.stop_share(ShareSlot::Second, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::ShareOnlySound | Command::ShareAnotherSound => {
                 self.open_sound_picker(window, cx)
@@ -3785,6 +3786,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleShare, window, cx| {
                     this.share_from_keys(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::SwitchShare, window, cx| {
+                    this.switch_from_keys(window, cx)
                 }),
             )
             .on_action(

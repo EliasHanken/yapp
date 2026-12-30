@@ -49,6 +49,11 @@ webrtc-sys (C++ glue and its cxx bridges):
   turns off. Two counters of the process, changed and read atomically: nothing to set up
   or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
+- `capture_frames_processed` (`capture_processing`) and `playout_frames_mixed`
+  (`playout_processing`): how many 10 ms frames were captured and mixed so far in the
+  process. On Windows the threads that do so can end while the device module says they
+  run; then these stand still, and a call starts the device again
+  (`crates/media-livekit/src/lost.rs`).
 - `playout_source.{h,cpp,rs}` (new): a `PlayoutSourceSlot` on the factory for one sound of
   the app's own (a `PlayoutSource` in Rust, mono at 48 kHz), one more source in
   `PlayoutMixer`. So it plays on the call's device and is in the echo canceller's
@@ -66,12 +71,27 @@ webrtc-sys (C++ glue and its cxx bridges):
   for something else it sends, a share's sound or side talk's track on trial, and then
   from no microphone and without the system's recording light. Off unless set, in a
   new factory too. `adm_recording_silent` says whether it's on.
+- `audio_device_controller.{h,cpp,rs}`: `set_playout_device_to_default` and
+  `set_recording_device_to_default`. Windows' device module has no entry for the default
+  in its list, and once it failed to open a device it holds none and refuses to start
+  until one is set again. For a device that went away under a call
+  (`crates/media-livekit/src/lost.rs`). They say no on other systems.
+- `adm_proxy.{h,cpp}`, `audio_device_controller.{h,cpp,rs}`: `adm_playout_asked` and
+  `adm_recording_asked`, whether libwebrtc asked to play or record and didn't stop since.
+  It asks once: where the device can't be opened then, nothing else tells that from one
+  that isn't in use. For the same `lost.rs`.
 - `adm_proxy.{h,cpp}`: on Windows, the default device for calls is named by its place in the
   list and never asked for as what it is, for the speakers and the microphone. A stream opened
   on it by its role counts as a call to Windows, which then turns every other program down, or
   off, and from then on counts all that the process plays (measured on Windows 11,
   `crates/media-livekit/tests/windows_call.rs`). It's looked up again each time playing or
   recording is set up, as libwebrtc does by role. The other systems are as they were.
+- `device_by_id.h`, `device_by_id_test.cpp` (new), `adm_proxy.{h,cpp}`,
+  `audio_device_controller.cpp`: on Windows, a device is opened by its id, the default's or
+  the picked one's. libwebrtc keeps only its place in the list and reads the list anew as it
+  opens, so a headset that came or went could make that another device, also a microphone
+  nobody chose. Afterwards the id at that place is checked: if it's another, it's closed and
+  tried once more, and then left closed. A picked device that's away isn't replaced.
 - `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
   after its lock. Upstream does so under it, and if it's then the last to hold one, it
   waits for the signaling thread, which may be waiting for that lock: the call stood still
@@ -110,8 +130,13 @@ libwebrtc (safe Rust API):
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `PeerConnectionFactoryExt::set_adm_recording_silent(bool)` and `adm_recording_silent()`.
+- `PeerConnectionFactoryExt::set_playout_device_to_default()` and
+  `set_recording_device_to_default()`.
+- `PeerConnectionFactoryExt::adm_playout_asked()` and `adm_recording_asked()`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::capture_processing::frames_captured()` and
+  `native::playout_processing::frames_mixed()`.
 - `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
   `clear`; from `PeerConnectionFactoryExt::playout_source()`) and `PlayoutMix`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.

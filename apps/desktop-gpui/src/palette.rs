@@ -61,6 +61,9 @@ pub enum Command {
     ShareOnlySound,
     ShareAnotherSound,
     Games,
+    /// Show something else in a share that is on.
+    SwitchShare,
+    SwitchSecondShare,
     StopSharing,
     StopSecondShare,
     /// Leave only the share or camera you watch, or bring the rest back.
@@ -103,7 +106,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 68] = [
+    pub(crate) const ALL: [Command; 70] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -141,6 +144,8 @@ impl Command {
         Command::ShareOnlySound,
         Command::ShareAnotherSound,
         Command::Games,
+        Command::SwitchShare,
+        Command::SwitchSecondShare,
         Command::StopSharing,
         Command::StopSecondShare,
         Command::OnlyPicture,
@@ -214,6 +219,8 @@ impl Command {
             Command::ShareOnlySound => crate::only_sound::LABEL,
             Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
+            Command::SwitchShare => crate::share::SWITCH,
+            Command::SwitchSecondShare => "Switch the second share…",
             Command::StopSharing => "Stop sharing your screen",
             Command::StopSecondShare => "Stop sharing your second screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
@@ -291,6 +298,9 @@ impl Command {
                 "music song audio program app spotify listen together stream"
             }
             Command::Games => "games fun arcade puzzle",
+            Command::SwitchShare | Command::SwitchSecondShare => {
+                "present stream show change replace other instead"
+            }
             Command::StopSharing | Command::StopSecondShare => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
@@ -343,6 +353,7 @@ impl Command {
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
             Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::SwitchShare => Some(keys::SWITCH_SHARE.shown()),
             Command::Listen | Command::StopListening => Some(keys::LISTEN.shown()),
             Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
@@ -374,6 +385,7 @@ impl Command {
             | Command::ShareOnlySound
             | Command::ShareAnotherSound
             | Command::ShareAnotherScreen
+            | Command::SwitchSecondShare
             | Command::StopSecondShare
             | Command::StopOnlySound
             | Command::Games
@@ -432,6 +444,7 @@ impl Command {
             Command::ShareTerminal => Icon::Terminal,
             Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
+            Command::SwitchShare | Command::SwitchSecondShare => crate::share::SWITCH_ICON,
             Command::StopSharing | Command::StopSecondShare => Icon::StopSharing,
             Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
@@ -491,6 +504,8 @@ impl Command {
             Command::StopListening => here.listening,
             Command::Games => here.games,
             Command::AddPanel => here.panels,
+            Command::SwitchShare => here.may_switch[0],
+            Command::SwitchSecondShare => here.may_switch[1],
             Command::StopSharing => here.sharing,
             Command::StopSecondShare => here.sharing_second,
             Command::OnlyPicture => here.watching,

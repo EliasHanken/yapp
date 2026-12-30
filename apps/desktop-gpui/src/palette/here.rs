@@ -30,6 +30,8 @@ pub struct Here {
     pub sharing: bool,
     /// You share one, and could share another beside it now.
     pub may_share_another: bool,
+    /// Whether the first and the second share could show something else now.
+    pub may_switch: [bool; 2],
     /// The second of two is on, or on its way.
     pub sharing_second: bool,
     /// A terminal of yours could be shared in your call from this app.
@@ -102,6 +104,7 @@ impl Shell {
             ),
             sharing: client.your_share(ShareSlot::First).target().is_some(),
             may_share_another: self.may_share_another(),
+            may_switch: ShareSlot::BOTH.map(|slot| self.may_switch(slot)),
             sharing_second: client.your_share(ShareSlot::Second).target().is_some(),
             terminal: crate::terminal_start::offered(client, cx),
             only_sound: crate::only_sound::offered(client) && self.call_is_connected(),

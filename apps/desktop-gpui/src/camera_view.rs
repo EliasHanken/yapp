@@ -513,7 +513,7 @@ impl Shell {
                     self.render_large_button("only-picture", id, TileAction::OnlyThis, cx),
                     self.render_large_button("camera-shrink", id, TileAction::Back, cx),
                 ],
-                ends: None,
+                ends: Vec::new(),
             })
         });
         let place = MenuPlace::Stage(user);

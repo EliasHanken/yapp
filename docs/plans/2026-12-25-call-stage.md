@@ -126,7 +126,8 @@ seconds of good (guesses, to be tried).
 - **Lost sound per person** ([#636](https://github.com/EliasHanken/yapp/issues/636)): the bars also count LiveKit's word on each person. It comes every five seconds and only
   from about 8 % lost (LiveKit 1.14). Someone gone for 2 to 10 s had "poor" from it 8 to 13 s after it began, when they were
   back. So the app sees itself that nothing comes from someone unmuted while other things do, after three seconds, and
-  LiveKit's word on them is passed over for 30 s after. In a direct call what is lost of their voice counts instead.
+  LiveKit's word on them is passed over for 30 s after. While their camera or share still comes it is their microphone and
+  not their connection, and nothing is said. In a direct call what is lost of their voice counts instead.
 - **Coming in:** for people being called the state exists (`stage/ringing.rs`). For someone whose sound has not arrived
   yet none was found.
 - **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
