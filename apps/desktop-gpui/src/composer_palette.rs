@@ -6,10 +6,10 @@
 //! composer. Esc or a press outside closes it and the caret goes back.
 
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, Entity, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
@@ -33,6 +33,7 @@ use crate::popover::{may_click, pressed_at};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
+use crate::ui::above::above;
 use crate::ui::keycap::keycap;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -531,6 +532,7 @@ impl Shell {
         });
         let card = div()
             .id("actions-palette")
+            .debug_selector(|| "actions-palette".to_owned())
             .key_context(CONTEXT)
             .role(Role::Dialog)
             .aria_label("Actions")
@@ -547,7 +549,6 @@ impl Shell {
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                 this.actions_press_out(press, window, cx)
             }))
-            .w_full()
             .flex()
             .flex_col()
             .rounded(px(t.radius.lg + 2.0))
@@ -563,29 +564,20 @@ impl Shell {
             }])
             .overflow_hidden()
             .text_size(px(t.size.body))
-            .child(self.render_actions_header(open, context, &t))
-            .child(self.render_actions_tabs(open, &t, cx))
+            .child(self.render_actions_header(open, context, &t).flex_none())
+            .child(self.render_actions_tabs(open, &t, cx).flex_none())
             .child(
+                // What gives way in a low window: the list scrolls.
                 div()
                     .flex()
+                    .flex_initial()
+                    .min_h_0()
                     .h(px(300.0))
                     .child(self.render_actions_list(open, &t, cx))
                     .child(render_preview(preview, &t)),
             )
-            .child(render_actions_footer(&t));
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(relative(1.0))
-                    .pb(Theme::space(2))
-                    .child(card),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+            .child(render_actions_footer(&t).flex_none());
+        Some(deferred(above(card)).with_priority(1).into_any_element())
     }
 
     /// Where you write, as the palette's chip and the composer's placeholder say it:
@@ -612,12 +604,7 @@ impl Shell {
         }
     }
 
-    fn render_actions_header(
-        &self,
-        open: &ActionsPalette,
-        context: String,
-        t: &Theme,
-    ) -> impl IntoElement + use<> {
+    fn render_actions_header(&self, open: &ActionsPalette, context: String, t: &Theme) -> Div {
         let c = t.colors;
         div()
             .flex()
@@ -651,7 +638,7 @@ impl Shell {
         open: &ActionsPalette,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let c = t.colors;
         let current = open.model.scope();
         div()
@@ -885,6 +872,7 @@ fn render_preview(preview: Option<Preview>, t: &Theme) -> impl IntoElement + use
         .aria_label("What it does")
         .flex_1()
         .min_w_0()
+        .overflow_hidden()
         .h_full()
         .p(px(14.0))
         .flex()
@@ -928,7 +916,7 @@ fn render_preview(preview: Option<Preview>, t: &Theme) -> impl IntoElement + use
         })
 }
 
-fn render_actions_footer(t: &Theme) -> impl IntoElement + use<> {
+fn render_actions_footer(t: &Theme) -> Div {
     let c = t.colors;
     let hint = |keys: String, what: &'static str| {
         div()
@@ -1237,6 +1225,44 @@ mod tests {
             o.cx.simulate_input("/pol");
             o.cx.simulate_keystrokes("tab");
         });
+    }
+
+    /// The palette in a window this big: where it is, and the message box under it.
+    fn open_in_a_window(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> [gpui::Bounds<gpui::Pixels>; 2] {
+        let club = shell_fixture::workspace("Club", Role::Member, &["general"]);
+        let mut o = shell_fixture::open(cx, vec![club], Vec::new());
+        o.cx.simulate_resize(gpui::size(px(width), px(height)));
+        o.shell(|s, window, cx| s.toggle_actions(window, cx));
+        o.cx.run_until_parked();
+        ["actions-palette", "composer-box"].map(|part| o.cx.debug_bounds(part).expect("drawn"))
+    }
+
+    /// Seen on Windows 2026-12-30: in the smallest window the field to search in was over the
+    /// window's top.
+    #[gpui::test]
+    fn in_a_low_window_all_of_the_palette_is_in_sight(cx: &mut TestAppContext) {
+        let [palette, composer] = open_in_a_window(cx, 560.0, 400.0);
+        assert!(palette.top() > px(0.0), "{palette:?}");
+        assert!(
+            palette.bottom() <= composer.top(),
+            "{palette:?} {composer:?}"
+        );
+        assert!(
+            palette.size.height > px(200.0),
+            "with room to choose: {palette:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn with_room_enough_the_palette_is_as_high_as_it_wants(cx: &mut TestAppContext) {
+        let [palette, composer] = open_in_a_window(cx, 1200.0, 800.0);
+        assert!(palette.size.height > px(400.0), "{palette:?}");
+        assert_eq!(palette.bottom() + Theme::space(2), composer.top());
+        assert_eq!(palette.size.width, composer.size.width);
     }
 
     /// The list's children are each group's label, then its actions: arrowing to an

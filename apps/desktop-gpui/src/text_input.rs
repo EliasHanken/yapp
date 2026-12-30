@@ -1294,10 +1294,10 @@ fn text_runs(
     }
 }
 
-/// Whether only the hint of a message box shows, which stays on one line: it names the channel,
-/// and a narrow box has no room for more.
+/// Whether only a hint shows that stays on one line, cut where there's no room: a one-line
+/// field's, and a message box's, which names the channel.
 fn is_short_hint(input: &TextInput) -> bool {
-    input.formatting.is_some() && input.content.is_empty()
+    (input.formatting.is_some() || !input.multiline) && input.content.is_empty()
 }
 
 /// `text` on one line, cut with "…" where it's wider than `width`.
@@ -1731,6 +1731,19 @@ mod tests {
         );
         let field = cx.debug_bounds("field").expect("the field was drawn");
         assert_eq!(field.size.height, px(23.), "one line");
+    }
+
+    /// "Find a page" beside "Ctrl+F" in a narrow window, where it ended in half a letter.
+    #[gpui::test]
+    fn a_one_line_fields_hint_is_cut_with_dots_too(cx: &mut TestAppContext) {
+        let one_line = cx.new(|cx| TextInput::new("Find a page", colors(), cx));
+        let several = cx.new(|cx| TextInput::new("What happened?", colors(), cx).multiline(5));
+        cx.update(|cx| {
+            assert!(is_short_hint(one_line.read(cx)));
+            assert!(!is_short_hint(several.read(cx)), "there it goes on below");
+            one_line.update(cx, |input, cx| input.set_text("Kettle", cx));
+            assert!(!is_short_hint(one_line.read(cx)), "what you wrote scrolls");
+        });
     }
 
     pub(super) fn colors() -> InputColors {
