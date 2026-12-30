@@ -234,7 +234,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Both of two hear the same Stop, so it goes by no name of their own.
     #[test]
     fn a_stop_is_one_with_signs_around_the_names() {
         for text in [

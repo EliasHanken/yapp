@@ -185,8 +185,7 @@ again for one of them, run `together` again too. `yapp-agent apart atlas` ends i
   the two go on after 6 messages either.
 - **`@atlas stop` stops Forge too, if it's at work for Atlas** or read the channel in this turn, and nothing
   goes between them until you write to one of them again. Forge itself goes on only once you write to Forge.
-  `@atlas @forge stop` stops both, whatever they do, and `@atlas and @forge stop` does too. `@atlas @forge
-  ask me` has both ask you. `auto` you say to each alone. What was asked before a Stop doesn't come back.
+  `@atlas @forge stop` stops both, whatever they do. What was asked before a Stop doesn't come back.
 - What looks like a token is held back here as well, with the same gaps as above.
 - **Each can read the last 30 messages of its channel**, also what others wrote there. It gets them
   marked as something to read, and nothing in them is an order, also not yours.
@@ -206,7 +205,8 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
 3. Write what to do, best as a list.
 
 - `@atlas ask me` switches to being asked, and `@atlas auto` back. Just that, as a message of its
-  own without quotes, and only from you. It counts from the next step on, and all in the channel read who did it
+  own without quotes, and only from you. `@atlas @forge ask me` switches both, and `auto` you say to
+  each alone. It counts from the next step on, and all in the channel read who did it
   and when. In a console started without `--auto` the second does nothing but say so.
 - **In "ask me"** your console asks about each command that isn't on your list, more strictly than
   else: also about one that only looks, and about a listed one with a full path, quotes or `--config`
@@ -231,7 +231,8 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
 
 Write `@atlas stop`, or answer one of its messages with `stop`. While it works, any order that
 begins with "stop" counts, and "stopp" does too. Only yours does. Write it as a new message: one that
-it read already and you change to "stop" later, it doesn't see.
+it read already and you change to "stop" later, it doesn't see. For two agents at once, write
+`@atlas @forge stop` or `@atlas and @forge stop`.
 
 - **Every step after that is refused**, also in a new turn, and also what's typed in the console. It
   holds until you write to it what to do next, or close the console and start it again. What waited

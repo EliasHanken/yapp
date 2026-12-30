@@ -1506,24 +1506,6 @@ fn a_wish_that_begins_with_stop_ends_nothing() {
     }
 }
 
-/// Said to both at once, each of them does it.
-#[test]
-fn a_stop_and_an_ask_me_for_both_count() {
-    let now = Instant::now();
-    for names in ["@atlas @forge", "@atlas and @forge"] {
-        let mut pair = Pair::new();
-        let mut channel = pair.open(now);
-        channel.may_auto(false);
-        let ask = pair.owner(&format!("{names} ask me"));
-        let done = channel.heard(&ask, true, now);
-        assert_eq!(done[0], Do::Asks(true), "{names}");
-        assert!(channel.asks_its_person());
-        let stop = pair.owner(&format!("{names} stop"));
-        channel.heard(&stop, true, now);
-        assert!(channel.is_stopped() && channel.waiting.is_empty());
-    }
-}
-
 /// While a Stop of its own holds, no question goes in, not even once the other one may ask again.
 #[test]
 fn a_stopped_one_takes_no_question() {
@@ -1935,6 +1917,24 @@ fn the_owner_switches_and_all_read_who_and_when() {
         // It counts once, and the AI never sees it.
         assert_eq!(channel.heard(&word, true, now), []);
         assert!(channel.open.is_none() && channel.waiting.is_empty());
+    }
+}
+
+/// Said to two agents at once, each of them does it, and it's no order for the AI.
+#[test]
+fn a_stop_and_an_ask_me_for_two_count() {
+    let me = me();
+    let now = Instant::now();
+    for names in ["@atlas @forge", "@forge and @atlas"] {
+        let mut channel = for_auto(&me);
+        let ask = said(&me, me.owner, &format!("{names} ask me"));
+        let done = channel.heard(&ask, true, now);
+        assert_eq!(done[0], Do::Asks(true), "{names}");
+        assert!(channel.asks_its_person());
+        let stop = said(&me, me.owner, &format!("{names} stop"));
+        channel.heard(&stop, true, now);
+        assert!(channel.is_stopped(), "{names}");
+        assert!(channel.waiting.is_empty() && channel.looking.is_none());
     }
 }
 
