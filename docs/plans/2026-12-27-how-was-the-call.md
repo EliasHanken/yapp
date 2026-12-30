@@ -32,7 +32,7 @@ All of these, or not at all. A call that isn't asked about now isn't asked about
 | At most once in 7 days on this device, answered or not | Often enough to notice bad sound, rare enough not to be a chore |
 | You were connected with someone else there for 5 minutes or more | A shorter one was hardly a call |
 | You left it, or YAPP left as you were alone | If you were taken out, or the server restarted, that is what you're told about |
-| No dialog, picture or other notice is open | Never in the way |
+| No dialog, invite, picture or other notice is open | Never in the way |
 | The server takes answers (`call_answers.v1`) | Nothing else to do with one |
 
 The switch and the time it last asked are in a file on the device (`call-question.json`), not with the

@@ -116,7 +116,7 @@ impl Shell {
     /// Ask, unless something is open or you were asked not long ago. Then this call isn't
     /// asked about at all: a question that waits for its turn is in the way later.
     fn ask_about_call(&mut self, cx: &mut Context<Self>) {
-        let busy = self.has_modal() || self.image_viewer.is_some() || self.has_other_notice();
+        let busy = self.window_covered() || self.has_other_notice();
         if busy || !self.client.server_takes_call_answers() {
             return;
         }

@@ -197,6 +197,16 @@ fn it_doesnt_come_over_or_after_something_thats_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn it_doesnt_come_under_an_invite_that_is_asked_about(cx: &mut TestAppContext) {
+    let mut h = home(cx);
+    h.in_call(true);
+    h.wait(LONG);
+    h.o.shell(|s, _, cx| s.set_invite_over(true, cx));
+    h.over(true);
+    assert!(!h.asks());
+}
+
+#[gpui::test]
 fn in_the_next_call_the_question_is_gone(cx: &mut TestAppContext) {
     let mut h = home(cx);
     h.call_of(LONG);
