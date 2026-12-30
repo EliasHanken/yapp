@@ -476,7 +476,7 @@ impl Shell {
             .child(over)
             .children(on_it)
             .children(sound);
-        self.face_with_menu_key(tile, &for_keys, cx)
+        self.face_with_menu_key(tile, &for_keys, MenuPlace::Stage(user), cx)
             .into_any_element()
     }
 
