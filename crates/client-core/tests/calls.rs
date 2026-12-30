@@ -2310,11 +2310,13 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
             MeasuredPerson {
                 identity: bob.to_string(),
                 voice: None,
+                besides_voice: 0,
                 reception,
             },
             MeasuredPerson {
                 identity: "a-bot-not-ours".into(),
                 voice: None,
+                besides_voice: 0,
                 reception: Reception {
                     bitrate: Some(8_000),
                     ..reception
@@ -2854,6 +2856,7 @@ fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> 
         people: vec![MeasuredPerson {
             identity: heard.to_string(),
             voice: None,
+            besides_voice: 0,
             reception: Reception {
                 jitter_buffer: buffer.map(ms),
                 ..Reception::default()

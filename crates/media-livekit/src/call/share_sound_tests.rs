@@ -175,18 +175,19 @@ impl Sharer {
 
     /// Sends what `say` says from `source`.
     async fn says(&mut self, source: TrackSource, say: Say) {
-        self.says_as("tone", source, say).await;
+        self.says_as("tone", source, say, Pace::Queued).await;
     }
 
     /// Sends a tone as a screen's sound, on a track of that name.
     async fn shares_as(&mut self, name: &str, hz: f64) {
         let tone = Headless::tone(hz);
-        self.says_as(name, TrackSource::ScreenshareAudio, tone)
+        self.says_as(name, TrackSource::ScreenshareAudio, tone, Pace::Queued)
             .await;
     }
 
-    async fn says_as(&mut self, name: &str, source: TrackSource, say: Say) {
-        let sound = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+    async fn says_as(&mut self, name: &str, source: TrackSource, say: Say, pace: Pace) {
+        let options = AudioSourceOptions::default();
+        let sound = NativeAudioSource::new(options, SAMPLE_RATE, 1, pace.queue_ms());
         let track =
             LocalAudioTrack::create_audio_track(name, RtcAudioSource::Native(sound.clone()));
         let options = TrackPublishOptions {
@@ -199,7 +200,7 @@ impl Sharer {
             .await
             .unwrap();
         self.tones
-            .push(headless::speak(sound, say, Pace::Queued, Gated::passing()));
+            .push(headless::speak(sound, say, pace, Gated::passing()));
     }
 
     async fn stops(&mut self, source: TrackSource) {
@@ -552,6 +553,32 @@ async fn a_shares_volume_and_its_sharers_voice_leave_each_other_alone() {
     heard.nothing_comes("turned up while closed").await;
     let measured = heard.you.stats().await.unwrap();
     assert_eq!(measured.people.len(), 1, "ada's voice: {measured:?}");
+    heard.ends().await;
+}
+
+/// As when a headset stops giving sound: their share goes on, so they are still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_that_gives_nothing_stops_the_voice_and_not_what_else_comes() {
+    let Some(mut heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    // As a real one hands it over: a queue would go on with silence by itself.
+    let (from, voice) = (TrackSource::Microphone, Headless::tone(VOICE));
+    heard.ada.says_as("mic", from, voice, Pace::Live).await;
+    heard.open();
+    heard.comes_to_hear(SHARE, 100.0).await;
+    heard.voices.comes_to_hear(VOICE, 100.0).await;
+    heard.ada.tones.pop().expect("her voice").abort();
+    tokio::time::sleep(LAST_PACKETS).await;
+    let before = heard.you.stats().await.unwrap().people;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let after = heard.you.stats().await.unwrap().people;
+    let ([was], [is]) = (&before[..], &after[..]) else {
+        panic!("only ada: {before:?}, {after:?}");
+    };
+    assert!(is.voice.is_some(), "it should come: {is:?}");
+    assert_eq!(is.voice, was.voice, "it doesn't");
+    assert!(is.besides_voice > was.besides_voice, "{was:?}, {is:?}");
     heard.ends().await;
 }
 
