@@ -36,7 +36,7 @@ pub struct Scale {
 
 /// Where a key takes a slider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Move {
+pub(in crate::ui) enum Move {
     Less,
     More,
     Least,
@@ -44,7 +44,7 @@ pub(super) enum Move {
 }
 
 impl Scale {
-    pub(super) fn moved(self, at: u8, to: Move) -> u8 {
+    pub(in crate::ui) fn moved(self, at: u8, to: Move) -> u8 {
         match to {
             Move::Less => at.saturating_sub(self.step),
             Move::More => at.saturating_add(self.step).min(self.most),
@@ -264,7 +264,7 @@ pub(super) fn row(
 }
 
 /// The line with the usual marked on it, filled up to the knob.
-fn track(
+pub(in crate::ui) fn track(
     scale: Scale,
     at: u8,
     id: SharedString,

@@ -303,7 +303,7 @@ Settings › About, or opens by itself as after an update once `whats-new-seen` 
 the account's folder (`target/sandbox/look-alice`).
 
 Time, the network and animations are real. The rest of the computer isn't there: no
-microphone, speakers, camera or screen capture, no keychain, and the clipboard,
+microphone, speakers or screen capture, a drawn camera (`YAPP_TEST_CAMERA` says how it behaves), no keychain, and the clipboard,
 notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
 one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
 too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal

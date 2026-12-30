@@ -123,11 +123,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ),
         ],
         SettingsTab::Video => &[
-            ("Camera", "webcam video device picture preview test my"),
+            (
+                "Camera",
+                "webcam video device picture preview test my flip mirror reversed",
+            ),
             ("Effect", "blur background face track tracking filter"),
             ("Quality", "resolution hd 720p data saver bandwidth"),
             ("In calls", ""),
-            ("Mirror my view", "flip camera reversed"),
             ("Show others' cameras", "hide video turn off webcams data"),
             ("Always show the preview first", "camera before call check"),
         ],

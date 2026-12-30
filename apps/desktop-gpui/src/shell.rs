@@ -2040,8 +2040,10 @@ impl Shell {
         }
     }
 
-    /// Take the open modal away without closing it, for [`Self::bring_modal_back`].
-    pub(crate) fn put_modal_aside(&mut self) -> Option<Modal> {
+    /// Take the open modal away without closing it, for [`Self::bring_modal_back`]. Out of
+    /// your sight it keeps no camera on.
+    pub(crate) fn put_modal_aside(&mut self, cx: &mut Context<Self>) -> Option<Modal> {
+        self.end_camera_previews(cx);
         self.modal.take()
     }
 
@@ -2074,7 +2076,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
         let keys = window.focused(cx);
-        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        let from = (self.put_modal_aside(cx)).map(|modal| LeftOpen { modal, keys });
         open(self, window, cx);
         match (&mut self.modal, from) {
             (Some(opened), from) => opened.from = from.map(Box::new),
@@ -2281,6 +2283,7 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::Restart(press) => this.restart_pressed(*press, window, cx),
+                SettingsEvent::YourCamera => this.open_camera_dialog(window, cx),
                 SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
