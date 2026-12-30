@@ -46,10 +46,12 @@ impl ExportSection {
     }
 }
 
-/// What Settings says about your export: where it is, in plain words.
+/// What Settings says about your export: where it is, in plain words. With `docs` the server has
+/// Docs, and what you wrote there is in it too.
 pub(super) fn export_line(
     export: Option<&ExportDto>,
     saved: Option<&Path>,
+    docs: bool,
     tz: &TimeZone,
 ) -> String {
     if let Some(path) = saved {
@@ -65,10 +67,18 @@ pub(super) fn export_line(
         return format!("Saved to {folder} as {name}.");
     }
     match export {
-        None | Some(ExportDto::Unknown) => "A copy of what you've written and shared here: your \
-             messages, both sides of your conversations, your files and settings, as a zip \
-             of JSON and Markdown. One a day."
-            .into(),
+        None | Some(ExportDto::Unknown) => {
+            let docs = if docs {
+                " the pages you wrote in and your comments on pages,"
+            } else {
+                ""
+            };
+            format!(
+                "A copy of what you've written and shared here: your messages, both sides of your \
+                 conversations,{docs} your files and settings, as a zip of JSON and Markdown. \
+                 One a day."
+            )
+        }
         Some(ExportDto::Building { .. }) => {
             "Building your export. It can take a few minutes; you can close Settings meanwhile."
                 .into()
@@ -249,7 +259,8 @@ impl SettingsPanel {
             Remote::Loading => "Loading…".to_owned(),
             Remote::Failed(e) => e.clone(),
             Remote::Loaded(export) => {
-                export_line(export.as_ref(), state.saved.as_deref(), &self.tz)
+                let docs = self.client.server_has_docs();
+                export_line(export.as_ref(), state.saved.as_deref(), docs, &self.tz)
             }
         };
         let problem = state
@@ -346,10 +357,21 @@ mod tests {
     fn the_export_line_says_where_it_is() {
         let tz = TimeZone::UTC;
         let at = datetime!(2026-12-18 10:00:00 UTC);
-        assert!(export_line(None, None, &tz).contains("One a day"));
+        assert!(export_line(None, None, false, &tz).contains("One a day"));
+        // What's in it, as far as this server has it.
+        for docs in [false, true] {
+            let line = export_line(None, None, docs, &tz);
+            assert_eq!(line.contains("the pages you wrote in"), docs, "{line}");
+            assert_eq!(line.contains("your comments"), docs, "{line}");
+        }
         assert!(
-            export_line(Some(&ExportDto::Building { requested_at: at }), None, &tz)
-                .starts_with("Building")
+            export_line(
+                Some(&ExportDto::Building { requested_at: at }),
+                None,
+                false,
+                &tz
+            )
+            .starts_with("Building")
         );
         let ready = ExportDto::Ready {
             requested_at: at,
@@ -358,17 +380,22 @@ mod tests {
             size: 3 * 1024 * 1024,
         };
         assert_eq!(
-            export_line(Some(&ready), None, &tz),
+            export_line(Some(&ready), None, false, &tz),
             "Your export is ready (3.0 MB). You can download it until 25 Dec, 10:02."
         );
         let saved = Path::new("/Users/me/Downloads/YAPP export 2026-12-18.zip");
         assert_eq!(
-            export_line(Some(&ready), Some(saved), &tz),
+            export_line(Some(&ready), Some(saved), false, &tz),
             "Saved to Downloads as YAPP export 2026-12-18.zip."
         );
         assert!(
-            export_line(Some(&ExportDto::Failed { requested_at: at }), None, &tz)
-                .contains("failed")
+            export_line(
+                Some(&ExportDto::Failed { requested_at: at }),
+                None,
+                false,
+                &tz
+            )
+            .contains("failed")
         );
     }
 }

@@ -73,6 +73,8 @@ impl Shell {
     pub(crate) fn ask_to_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let copies = self.client.doc_copies();
         let ask = asks::sign_out(asks::Unsent {
+            // They stay where they were attached from.
+            files: false,
             voice: self.voice_messages.is_unsent(),
             doc: self.has_unsaved_doc(cx) || self.client.unsent_docs() > 0,
             copies: copies.is_ok_and(|copies| !copies.is_empty()),

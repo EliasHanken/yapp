@@ -756,6 +756,9 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .line_height(px(MESSAGE_ROW))
+                        // One line, however narrow the box.
+                        .max_h(px(MESSAGE_ROW))
+                        .overflow_hidden()
                         .child(composer.input.clone()),
                 )
                 // Your scheduled messages stay one click away while the box rests.

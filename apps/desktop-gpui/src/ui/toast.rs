@@ -138,9 +138,11 @@ impl<V> Toasts<V> {
 }
 
 /// The toast: `text`, then Undo and its shortcut when `on_undo` is given. An inverted
-/// chip, announced politely to screen readers.
+/// chip, announced politely to screen readers. While something is `carried` it can be let go
+/// on what's under the toast.
 pub fn toast(
     text: SharedString,
+    carried: bool,
     on_undo: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     t: &Theme,
 ) -> impl IntoElement {
@@ -160,7 +162,7 @@ pub fn toast(
         .text_color(c.toast_text)
         .text_size(px(t.size.body))
         .shadow_lg()
-        .occlude()
+        .when(!carried, |d| d.occlude())
         .child(text)
         .when_some(on_undo, |d, on_undo| {
             d.child(

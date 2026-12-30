@@ -5,6 +5,9 @@
 //! folders ([`naming`]), asks where one goes ([`moving`]), who sees it ([`access`]) and before
 //! something is lost.
 //!
+//! Each community has its own, on a page of its own: what's in one is neither shown nor made
+//! while you stand in another.
+//!
 //! What's asked of the server is asked when it's shown, and not kept. Going elsewhere puts
 //! the page aside with what's being written in it, until you're back.
 //!
@@ -39,6 +42,8 @@ mod tree;
 mod under;
 mod when;
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -47,6 +52,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
+use yapp_client_core::DocReads;
 use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::docs::DocSummaryDto;
 use yapp_protocol::http::UserDto;
@@ -61,13 +67,13 @@ pub(crate) use self::moving::KEY_CONTEXT as MOVE_CONTEXT;
 pub(crate) use self::moving::pretend_moving;
 #[cfg(test)]
 pub(crate) use self::naming::pretend_naming;
-use self::page::DocsAsk;
 pub(crate) use self::page::DocsPage;
 pub(crate) use self::page::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, FIND_CONTEXT, FindDoc, FirstDoc,
     LIST_CONTEXT, LastDoc, NewDoc, NewDocFolder, NextDoc, OVERVIEW_CONTEXT, OpenBranch, OpenDoc,
     PAGE_CONTEXT, PreviousDoc, RenameDoc,
 };
+use self::page::{DocsAsk, NOT_IN_IT};
 use crate::attachments::LocalFile;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
@@ -79,12 +85,25 @@ use crate::thread_summary::ago;
 use crate::ui::row::Row;
 use crate::ui::toast::OnUndo;
 
-/// The Docs page, from when it was first opened.
+/// The community whose docs they are; `None` while you're in none, for your copies alone.
+type Whose = Option<WorkspaceId>;
+
+/// The Docs pages, from when Docs was first opened.
 pub(crate) struct Docs {
-    page: Entity<DocsPage>,
-    /// Something else is in the main area.
-    aside: bool,
-    _sub: Subscription,
+    /// One for each community it was opened in.
+    pages: HashMap<Whose, (Entity<DocsPage>, Subscription)>,
+    /// Whose has the main area, if not something else does.
+    open: Option<Whose>,
+    everywhere: Rc<Everywhere>,
+}
+
+/// What all of the pages go by.
+#[derive(Default)]
+struct Everywhere {
+    /// How far you've read. It's kept as one, so no page has its own.
+    reads: RefCell<DocReads>,
+    /// The comments are shown beside a page, until YAPP quits.
+    shows_comments: Cell<bool>,
 }
 
 /// Where something new goes.
@@ -157,21 +176,34 @@ impl Shell {
 
     /// The page, while it has the main area.
     pub(crate) fn docs_page(&self) -> Option<&Entity<DocsPage>> {
-        let docs = self.docs.as_ref().filter(|docs| !docs.aside)?;
-        Some(&docs.page)
+        let docs = self.docs.as_ref()?;
+        docs.pages.get(&docs.open?).map(|(page, _)| page)
     }
 
     /// Something is being written that's gone if it isn't saved, also where you left it to go to
     /// a channel. Not in a page people write in together: that's kept as it's written.
     pub(crate) fn has_unsaved_doc(&self, cx: &App) -> bool {
-        (self.docs.as_ref()).is_some_and(|docs| docs.page.read(cx).has_unsaved(cx))
+        self.unsaved_docs(cx).next().is_some()
+    }
+
+    /// The communities in whose docs something is being written like that.
+    fn unsaved_docs<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = Whose> + 'a {
+        let pages = self.docs.iter().flat_map(|docs| &docs.pages);
+        let unsaved = pages.filter(|(_, (page, _))| page.read(cx).has_unsaved(cx));
+        unsaved.map(|(whose, _)| *whose)
+    }
+
+    fn is_in_workspace(&self, id: WorkspaceId) -> bool {
+        self.workspaces.iter().any(|w| w.id == id)
     }
 
     /// Something else takes the main area.
     pub(crate) fn close_docs(&mut self, cx: &mut Context<Self>) {
-        if let Some(docs) = self.docs.as_mut().filter(|docs| !docs.aside) {
-            docs.aside = true;
-            docs.page.update(cx, |p, cx| p.put_aside(cx));
+        if let Some(page) = self.docs_page().cloned() {
+            page.update(cx, |p, cx| p.put_aside(cx));
+        }
+        if let Some(docs) = &mut self.docs {
+            docs.open = None;
         }
     }
 
@@ -246,7 +278,9 @@ impl Shell {
     pub(crate) fn retheme_docs(&self, cx: &mut Context<Self>) {
         if let Some(docs) = &self.docs {
             let theme = self.theme;
-            docs.page.update(cx, |p, cx| p.set_theme(theme, cx));
+            for (page, _) in docs.pages.values() {
+                page.update(cx, |p, cx| p.set_theme(theme, cx));
+            }
         }
     }
 
@@ -260,7 +294,30 @@ impl Shell {
             self.close_docs(cx);
             return cx.notify();
         }
+        self.docs_go_by_where_you_are(cx);
         self.tell_docs_where(cx);
+    }
+
+    /// You may be in another community than before, or have left one. The pages of one never show
+    /// beside the channels of another; only something that would be lost stays until it's saved or
+    /// discarded.
+    fn docs_go_by_where_you_are(&mut self, cx: &mut Context<Self>) {
+        let unsaved: Vec<Whose> = self.unsaved_docs(cx).collect();
+        let here = self.shown_workspace();
+        let open = self.docs.as_ref().and_then(|docs| docs.open);
+        if open.is_some_and(|whose| whose != here && !unsaved.contains(&whose)) {
+            self.close_docs(cx);
+            cx.notify();
+        }
+        let left = |whose: &Whose| whose.is_some_and(|id| !self.is_in_workspace(id));
+        let pages = self.docs.iter().flat_map(|docs| docs.pages.keys());
+        let drop: Vec<Whose> = pages
+            .filter(|whose| left(whose) && !unsaved.contains(whose))
+            .copied()
+            .collect();
+        if let Some(docs) = &mut self.docs {
+            docs.pages.retain(|whose, _| !drop.contains(whose));
+        }
     }
 
     /// The connection is back: what the list missed is fetched.
@@ -271,20 +328,35 @@ impl Shell {
     }
 
     fn tell_docs_where(&self, cx: &mut Context<Self>) {
+        let whose = self.docs.as_ref().and_then(|docs| docs.open).flatten();
+        let place = self.workspaces.iter().find(|w| Some(w.id) == whose);
+        let place = place.map(|w| (w.id, w.name.clone()));
         if let Some(page) = self.docs_page() {
-            let places = self.workspaces.iter().map(|w| (w.id, w.name.clone()));
-            let places = places.collect();
-            page.update(cx, |p, cx| p.set_places(places, cx));
+            page.update(cx, |p, cx| p.set_place(place, cx));
         }
     }
 
-    /// Show the Docs page in the main area: its list, or what you were writing.
+    /// Show the docs of the community you're in: their list, or what you were writing there.
     pub(crate) fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_docs(DocsPage::opened, window, cx);
+        let unsaved: Vec<Whose> = self.unsaved_docs(cx).collect();
+        // What you wrote in a community you're no longer in can be got at nowhere else.
+        let left = |whose: &&Whose| whose.is_some_and(|id| !self.is_in_workspace(id));
+        let left = unsaved.iter().find(left).copied();
+        let whose = left.unwrap_or_else(|| self.shown_workspace());
+        self.show_docs(whose, DocsPage::opened, window, cx);
+        let elsewhere = (self.workspaces.iter())
+            .filter(|w| Some(w.id) != whose && unsaved.contains(&Some(w.id)));
+        let names: Vec<&str> = elsewhere.map(|w| w.name.as_str()).collect();
+        if !names.is_empty() {
+            let names = names.join(" and ");
+            let says = format!("What you’re writing in {names} isn’t saved. It’s in Docs there.");
+            self.show_toast(says, None, cx);
+        }
     }
 
     /// Show the page `doc` of `workspace` in the main area, at that `thread` of its comments if
-    /// it's about one. Something you're writing and didn't save stays instead.
+    /// it's about one, and be in that community. Something you're writing there and didn't save
+    /// stays instead.
     pub(crate) fn open_doc_at(
         &mut self,
         workspace: WorkspaceId,
@@ -293,12 +365,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_docs(|p, cx| p.open_at(workspace, doc, thread, cx), window, cx);
+        let show = |p: &mut DocsPage, cx: &mut Context<DocsPage>| {
+            p.open_at(workspace, doc, thread, cx);
+        };
+        self.show_docs(Some(workspace), show, window, cx);
+        self.be_in_workspace(workspace, cx);
     }
 
-    /// Give the Docs page the main area, and have it `show` something.
+    /// Give the Docs page of a community the main area, and have it `show` something.
     fn show_docs(
         &mut self,
+        whose: Whose,
         show: impl FnOnce(&mut DocsPage, &mut Context<DocsPage>),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -306,24 +383,28 @@ impl Shell {
         if !self.offers_docs() {
             return;
         }
-        if !self.docs_open() {
+        let open = self.docs.as_ref().and_then(|docs| docs.open);
+        if open != Some(whose) {
             // Menus belong to what's being covered; the other pages give way.
             self.close_menus();
             self.close_pages(cx);
         }
-        match &mut self.docs {
-            Some(docs) => docs.aside = false,
-            None => {
-                let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-                let page = cx.new(|cx| DocsPage::new(rt, client, theme, cx));
-                let sub = cx.subscribe_in(&page, window, Self::docs_ask);
-                self.docs = Some(Docs {
-                    page,
-                    aside: false,
-                    _sub: sub,
-                });
-            }
-        }
+        let docs = self.docs.get_or_insert_with(|| Docs {
+            pages: HashMap::new(),
+            open: None,
+            everywhere: Rc::new(Everywhere {
+                reads: RefCell::new(self.client.doc_reads()),
+                ..Everywhere::default()
+            }),
+        });
+        docs.open = Some(whose);
+        docs.pages.entry(whose).or_insert_with(|| {
+            let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
+            let everywhere = docs.everywhere.clone();
+            let page = cx.new(|cx| DocsPage::new(rt, client, theme, whose, everywhere, cx));
+            let sub = cx.subscribe_in(&page, window, Self::docs_ask);
+            (page, sub)
+        });
         if let Some(page) = self.docs_page().cloned() {
             page.update(cx, show);
             self.tell_docs_where(cx);
@@ -351,17 +432,29 @@ impl Shell {
             DocsAsk::Say(words) => self.show_toast(words.clone(), None, cx),
             DocsAsk::Deleted(words, doc, workspace) => {
                 let (doc, workspace) = (*doc, *workspace);
-                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
-                    let _ = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
+                    let undone = page.update(cx, |p, cx| p.undo_delete(doc, workspace, cx));
+                    // It went with its community.
+                    if undone.is_err() {
+                        this.show_toast(format!("It isn’t back: {NOT_IN_IT}."), None, cx);
+                    }
                 });
                 self.show_toast(words.clone(), Some(undo), cx);
             }
             DocsAsk::Discard => {
-                let sure = Confirmation::new(asks::discard_doc(), cx, move |_, window, cx| {
-                    let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
-                })
-                .or_stay("Keep writing");
+                let sure =
+                    Confirmation::new(asks::discard_doc(), cx, move |_: &mut Self, window, cx| {
+                        let _ = page.update(cx, |p, cx| p.stop_writing(window, cx));
+                    })
+                    .or_stay("Keep writing");
                 self.ask(sure, window, cx);
+            }
+            DocsAsk::LeftWriting => {
+                self.docs_go_by_where_you_are(cx);
+                // Its community is gone, and the channel has the main area again.
+                if !self.docs_open() {
+                    self.focus_composer(window, cx);
+                }
             }
             DocsAsk::DiscardCopy(copy) => {
                 let (ask, id) = (asks::discard_doc_copy(&copy.title), copy.id);
@@ -389,14 +482,17 @@ impl Shell {
             }
             DocsAsk::Moved(words, moved) => {
                 let moved = moved.clone();
-                let undo: OnUndo<Self> = Rc::new(move |_, _, cx| {
-                    let _ = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                let undo: OnUndo<Self> = Rc::new(move |this, _, cx| {
+                    let undone = page.update(cx, |p, cx| p.undo_move(moved.clone(), cx));
+                    if undone.is_err() {
+                        this.show_toast(moved.is_out_of_reach(), None, cx);
+                    }
                 });
                 self.show_toast(words.clone(), Some(undo), cx);
             }
             DocsAsk::Delete(doc, inside) => {
                 let place = self.workspaces.iter().find(|w| w.id == doc.workspace_id);
-                let place = place.map_or("the workspace", |w| &w.name);
+                let place = place.map_or("the community", |w| &w.name);
                 let ask = asks::delete_doc(&doc.title, kind_in_words(doc.kind), *inside, place);
                 let (doc, inside) = (doc.clone(), *inside);
                 let sure = Confirmation::new(ask, cx, move |_, _, cx| {

@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::cache::ChannelSummary;
+use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
@@ -537,7 +537,6 @@ impl Shell {
                 )
             }
             Face::OnCard(user) => self.render_lit_card_face(user, cx),
-            Face::Yours => self.render_my_lit_face(cx),
         }
     }
 
@@ -635,8 +634,11 @@ impl Shell {
     /// The top of your bar while you're in voice: where, how the connection is, and Leave;
     /// what's wrong, if something is; then the microphone, the headphones, the camera and
     /// your screen.
+    ///
+    /// `live` is what else there is of it while it isn't on screen (`live_call.rs`).
     pub(crate) fn render_voice_bar(
         &self,
+        live: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -649,12 +651,26 @@ impl Shell {
         let microphone = self.client.microphone_state();
         let line = self.how_your_call_is(channel);
         let color = tone_color(line.tone, &c);
+        // Nothing to say of it: then where it is, and with how many once that's known.
+        let people = match self.client.voice_in(channel).len() {
+            _ if !self.client.voice_complete() => None,
+            0 => None,
+            1 => Some("1 person".to_owned()),
+            n => Some(format!("{n} people")),
+        };
+        let of = |w: &&WorkspaceView| w.channels.iter().any(|c| c.id == channel);
+        let community = self.workspaces.iter().find(of).map(|w| w.name.clone());
+        let whereabouts: Vec<String> = community.into_iter().chain(people).collect();
+        let whereabouts = (!whereabouts.is_empty()).then(|| whereabouts.join(" · "));
+        let good = line.tone == Tone::Good;
+        let detail = line.detail.clone().or(whereabouts.clone().filter(|_| good));
         let no_devices = here && call == CallState::NoDevices;
         let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
         // cut short.
         let explain = matches!(line.tone, Tone::Warn | Tone::Bad);
         let said = SharedString::from(line.said(&name));
+        let unnamed = line.heading != name;
         let leave = self.render_leave_voice("voice-leave", cx);
         let place = div()
             .flex()
@@ -666,13 +682,26 @@ impl Shell {
             .child(icon(Icon::Voice, t.layout.icon, color))
             .child(
                 div()
+                    .id("live-call-back")
                     .flex_1()
                     .min_w_0()
                     .pl(px(3.0))
+                    .rounded(px(t.radius.xs))
                     .text_size(px(t.size.small))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .when(!explain, |d| d.truncate())
+                    .when_some(self.way_back_to_call(), |d, back| {
+                        d.role(Role::Button)
+                            .aria_label(back)
+                            .map(reachable)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c.hover))
+                            .focus_visible(|s| s.bg(c.hover))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.back_to_call(window, cx)),
+                            )
+                    })
                     .child(line.heading),
             )
             .children(
@@ -685,7 +714,12 @@ impl Shell {
             .flex()
             .flex_col()
             .text_size(px(t.size.caption))
-            .children(line.detail.map(|detail| {
+            // The first line is about what's wrong, and the room isn't on screen to say it.
+            .when(unnamed && self.way_back_to_call().is_some(), |d| {
+                let which = div().debug_selector(|| "voice-bar-room".to_owned());
+                d.child(which.truncate().child(name.clone()))
+            })
+            .children(detail.map(|detail| {
                 div()
                     .text_color(c.muted)
                     .when(!explain, |d| d.truncate())
@@ -716,10 +750,12 @@ impl Shell {
                 .id("voice-bar")
                 .role(Role::Region)
                 .aria_label(said)
+                .when_some(whereabouts, |d, at| d.aria_description(at))
                 .flex()
                 .flex_col()
                 .child(place)
                 .child(more)
+                .children(live)
                 .children(self.render_aside(cx))
                 .children(here.then(|| self.render_sharers(cx)).flatten())
                 .child(
@@ -918,9 +954,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let job = self.rt.spawn(job);
+        self.voice_jobs += 1;
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                this.voice_jobs -= 1;
+                this.restart_may_wait(cx);
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => failed(this, &e, cx),

@@ -10,7 +10,7 @@ This file is the truth for **what comes and why**. Who is on what is in the
 it's ready.
 
 **What YAPP should feel like** (founder 2026-12-17): *a productivity app's calm, with
-Discord's fun.* Calm surfaces, keyboard first, one Activity list instead of badges
+Discord's fun.* Calm surfaces, keyboard first, one For you list instead of badges
 everywhere, side panels instead of dialogs that take over. The fun is community life: voice
 rooms you drop into, GIFs, stickers, games, bots with personality. Never a copy of either
 one's look.
@@ -19,7 +19,7 @@ one's look.
 
 | | What is on `main` |
 |---|---|
-| **Chat** | Channels, direct messages, threads, forums, polls, reactions, stickers, GIFs, files, voice messages, search, scheduled messages, reminders, one Activity list, videos that play in their message, a right-click menu on pictures, videos and files |
+| **Chat** | Channels, direct messages, threads, forums, polls, reactions, stickers, GIFs, files, voice messages, search, scheduled messages, reminders, one For you list, videos that play in their message, a right-click menu on pictures, videos and files |
 | **Voice** | Rooms and calls, noise suppression, everyone equally loud, a volume for each person, temporary rooms, screen sharing with its sound (Mac and Windows), camera with blur, terminal sharing, tiles that fill the window, a friend's tile over your game (Mac), [talking aside](plans/2026-12-22-side-talk.md) to a few people, a soundboard, tiles you put where you want them, the sound of a single program (Mac and Windows), what's shared getting quieter while people talk, a bell on a voice room, calls that go on while the server restarts |
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
@@ -28,14 +28,14 @@ one's look.
 | **Games** | Approved [web games](plans/2026-12-24-web-games.md) inside YAPP on a Mac with macOS 27, and in a window of their own on older ones ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.11, Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.11.md)), and server 0.0.13
+**Released:** app 0.0.12, pages one can drag in Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)), and server 0.0.13
 on 2026-12-29, both as pre-releases. What was tried on which system is in the
 [README](../README.md#what-works-where).
 
 ## Now
 
-**0.0.12** is a small one ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)): pages one can drag, a sidebar
-one can hide, and the people you wrote with last at the bottom left.
+**0.0.13** is a small one again ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.13.md)): two screens or windows
+shared at once, whether others see YAPP in a share, and Docs for the community you're in.
 
 Then, in this order (founder 2026-12-29):
 
@@ -89,6 +89,7 @@ What's left of these comes with the games below.
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
+| [#515](https://github.com/EliasHanken/yapp/issues/515) | **YAPP stays with you on Windows**: close the window, and it goes on as an icon by the clock. It can start with Windows, if you choose so | In the issue |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
@@ -279,7 +280,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | YAPP Play's shape (proposed, ADR-0019) | Wasmtime on both sides, out of process: the game's `client` in a separate `yapp-play` binary fetched on first use (no network, no token, supervised), its authoritative `sim` on the server with fuel and a tick cap. Our own small 2D SDK first, Bevy as an ECS adapter later. A developer's backend through our relay to declared hosts; leaderboards the only storage with us, submitted by the sim. Sessions belong to a voice channel, on their own WebSocket. A pop-out window first, docking only if measured within budget. Pong first, then a party game | AGENT.md §15.2 and §15.6; keeps the base app's size and idle cost; a crash or runaway game never touches the call; no player IP to developers by default | Pop-out may feel less together than Discord's in-call Activities; our own SDK is less familiar than web frameworks; the relay is new SSRF-prone code; leaderboards-only may be too little for saved progress; Wasmtime's size is unmeasured | Slice 0's numbers, a game needing lower latency, or developers asking for Bevy or storage |
 | Long lines in a code block (#252) | Wrap, whitespace kept | Message text already wraps everywhere and is selectable across rows; a sideways scroller per block would need its own non-wrapping layout and scroll state | Wrapped code is harder to read where indentation matters (deep nesting, ASCII tables) | People paste wide code and complain |
 | The Code key (#252) | ⌘⇧C, as in the issue (Slack's key); ⌘E still works with a selection | One smart Code action, so one key; ⌘E kept so nobody's habit breaks | Two keys for one action is a little clutter | When the keyboard shortcuts page is written |
-| Mentions and custom emoji in a code block (#252) | Not drawn in a block; a message with a block shows custom emoji as text | Nothing in a block is formatting, as the design says; drawing emoji images around a box needs the emoji renderer to learn blocks | The server still notifies `@name` inside a block (it reads mentions from the whole text); custom emoji in the words of a message with a block show as `:name:` | Someone is pinged by code, or asks for emoji next to code |
+| Mentions and custom emoji in a code block (#252) | Not drawn in a block; the words beside it have both | Nothing in a block is formatting, as the design says | The server still notifies `@name` inside a block (it reads mentions from the whole text) | Someone is pinged by code |
 | Undo Send's hold | In the outbox (`outbox.held_until_ms`, cache v26), text alone, the device's choice (Off, 5 s, 10 s; 5 s until changed). Undo takes it back until the outbox picks it, which marks it as on its way inside the same writer, so a message on its way is never also taken back, whatever the clock does; its text goes back into the composer (first, with anything typed since after it). Quitting during the hold sends it on the next start. A GIF (sent at once) first lets the holds in its channel go and waits for them, so it never overtakes text. The toast is timed from the hold's start on the steady clock and goes 0.4 s before it ends | The outbox already makes sends durable and offline-safe; a hold there needs no server change and reaches nobody before it ends | A reply or "also in the channel" choice isn't restored with the text, only the text. A second send replaces the first's toast, so only the latest can be undone from it. A GIF sent during a hold ends that hold early. The hold also delays a message when offline would have queued it anyway | People ask to undo older sends, or for the reply to come back too |
 | Slice 5a in two PRs | 1. The moderator role, the power table, reports and audit filters on the server; 2. the app (role picker, report sheet, Reports tab, audit filters) | Same split as forums: the server's rules are reviewable alone and land with their tests | Until part 2 lands nobody can report from the app, and moderators see no queue | Part 2's PR |
 | Outranking applies to deleting messages too | **Kept by the founder (2026-12-18).** Deleting someone's message needs `DeleteOthersMessages` and outranking its author, for admins as for moderators: an admin no longer deletes the owner's or another admin's message | One rule for every action on a person (the plan's "`delete_message`, `ban`, `remove` switch to `may` plus `outranks`") | A behaviour change for admins: cleaning up after another admin now needs the owner, and an owner who is away leaves it standing | An admin asks for it |
@@ -410,7 +411,7 @@ in if it needs your mic, screen, keyboard or permissions. Official bots run on o
 and are added with one click.
 
 Built since: everyone equally loud, quick capture (macOS), terminal sharing, temporary rooms,
-roles, "Who's in?", Activity, voice messages, GitHub cards and passkeys. The others are in
+roles, "Who's in?", For you, voice messages, GitHub cards and passkeys. The others are in
 the lists above. These wait:
 
 | Feature | Why it waits |

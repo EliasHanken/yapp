@@ -1,6 +1,6 @@
 //! Where you were when you left, on this device: the workspace, each one's channel,
-//! whether the details panel was open, whether you hid the sidebar, and who has a face in the
-//! rail. Kept with the device's other preferences.
+//! whether the details panel was open and whether you hid the sidebar. Kept with the device's
+//! other preferences.
 //!
 //! The app opens only onto channels, never a conversation, so it doesn't show someone's
 //! direct messages with others around. The last few places you were, conversations too,
@@ -19,26 +19,8 @@ const KEY: &str = "left_at";
 /// How many places are remembered.
 const PLACES: usize = 8;
 
-/// A conversation with a spot among the faces in the rail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Face {
-    pub channel: ChannelId,
-    /// You chose Keep here: nobody new takes the spot.
-    #[serde(default)]
-    pub kept: bool,
-}
-
-impl Face {
-    /// `channel`'s, for as long as nobody new needs the spot.
-    pub fn of(channel: ChannelId) -> Self {
-        Face {
-            channel,
-            kept: false,
-        }
-    }
-}
-
-/// Where you left the app.
+/// Where you left the app. What another version kept in it besides is passed over, and what it
+/// didn't keep is as at first, so either can be started after the other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LeftAt {
@@ -49,8 +31,6 @@ pub struct LeftAt {
     pub details_open: bool,
     /// You hid the sidebar. A window too small for it changes nothing here.
     pub sidebar_hidden: bool,
-    /// Who has a face in the rail, from the bottom up.
-    pub faces: Vec<Face>,
     /// The channels and conversations you had open last, newest first.
     been: Vec<ChannelId>,
 }
@@ -62,7 +42,6 @@ impl Default for LeftAt {
             channels: BTreeMap::new(),
             details_open: true,
             sidebar_hidden: false,
-            faces: Vec::new(),
             been: Vec::new(),
         }
     }
@@ -155,6 +134,45 @@ mod tests {
         assert_eq!(left.been()[..2], [places[PLACES], places[PLACES + 1]]);
         let stored = serde_json::to_string(&left).unwrap();
         assert_eq!(LeftAt::parse(Some(&stored)).been(), left.been());
+    }
+
+    /// 0.0.12 kept who had a face in the rail, too. This is what it wrote.
+    #[test]
+    fn what_0_0_12_kept_is_read_and_it_can_read_this() {
+        const WRITTEN: &str = r#"{"workspace":"01a2c2b9-a6d0-771d-9690-0d7c8f5fb610","channels":{"01a2c2b9-a6d0-771d-9690-0d7b59504738":"01a2c2b9-a6d1-716a-9363-9693006e2e03","01a2c2b9-a6d0-771d-9690-0d7c8f5fb610":"01a2c2b9-a6d1-716a-9363-9694056635ce"},"details_open":false,"sidebar_hidden":true,"faces":[{"channel":"01a2c2b9-a6d1-716a-9363-969512afe8c9","kept":true},{"channel":"01a2c2b9-a6d1-716a-9363-9696c9a37a55","kept":false}],"been":["01a2c2b9-a6d1-716a-9363-969512afe8c9","01a2c2b9-a6d1-716a-9363-9694056635ce"]}"#;
+        let left = LeftAt::parse(Some(WRITTEN));
+        let [home, work] = [
+            "01a2c2b9-a6d0-771d-9690-0d7b59504738",
+            "01a2c2b9-a6d0-771d-9690-0d7c8f5fb610",
+        ]
+        .map(|id| id.parse::<WorkspaceId>().unwrap());
+        let channel = |id: &str| id.parse::<ChannelId>().unwrap();
+        let desk = channel("01a2c2b9-a6d1-716a-9363-9694056635ce");
+        assert_eq!(left.workspace, Some(work));
+        assert_eq!(left.channel(work), Some(desk));
+        let general = channel("01a2c2b9-a6d1-716a-9363-9693006e2e03");
+        assert_eq!(left.channel(home), Some(general));
+        assert!(!left.details_open && left.sidebar_hidden);
+        let mira = channel("01a2c2b9-a6d1-716a-9363-969512afe8c9");
+        assert_eq!(left.been(), [mira, desk]);
+
+        // As 0.0.12 reads it, each of them may be missing.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Then {
+            workspace: Option<WorkspaceId>,
+            channels: BTreeMap<WorkspaceId, ChannelId>,
+            details_open: bool,
+            sidebar_hidden: bool,
+            faces: Vec<serde_json::Value>,
+            been: Vec<ChannelId>,
+        }
+        let now = serde_json::to_string(&left).unwrap();
+        let then: Then = serde_json::from_str(&now).unwrap();
+        assert!(then.faces.is_empty(), "it chooses them afresh");
+        assert_eq!((then.workspace, then.channels), (Some(work), left.channels));
+        assert!(!then.details_open && then.sidebar_hidden);
+        assert_eq!(then.been, left.been);
     }
 
     #[test]

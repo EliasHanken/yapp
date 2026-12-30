@@ -391,8 +391,9 @@ pub enum ClientEvent {
         channel_id: ChannelId,
         ended: Option<yapp_protocol::gateway::RingEnd>,
     },
-    /// Who declined the call in a conversation you're in changed: someone declined, or
-    /// the call ended (see [`ClientHandle::declined_in`]).
+    /// Who declined the call in a conversation you're in, or was rung again there, changed:
+    /// someone did, was, or came in, or the call ended (see [`ClientHandle::declined_in`] and
+    /// [`ClientHandle::rung_again_in`]).
     DeclinesChanged {
         channel_id: ChannelId,
     },
@@ -1027,6 +1028,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             link_cards: Default::default(),
+            repositories: Default::default(),
             kept_out: Default::default(),
             access: Default::default(),
             sections: Default::default(),
@@ -1035,6 +1037,7 @@ impl ClientHandle {
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
+            rings_again: Default::default(),
             calls: Default::default(),
             alone: Default::default(),
             custom_emoji: Default::default(),
@@ -1062,6 +1065,7 @@ impl ClientHandle {
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
             server_agents: Default::default(),
+            server_agents_write: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
@@ -1074,6 +1078,7 @@ impl ClientHandle {
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
             server_terminal: Default::default(),
+            server_terminal_watching: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
@@ -2050,12 +2055,6 @@ impl ClientHandle {
     /// [`directs`](Self::directs) has them by when they were begun.
     pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
         self.shared.cache.directs_lately()
-    }
-
-    /// Whether this device holds the newest message of each of your conversations: not yet
-    /// while it catches up, as just after signing in.
-    pub fn holds_directs(&self) -> Result<bool> {
-        self.shared.cache.holds_directs()
     }
 
     /// The conversation with exactly these people, created if needed; it is in

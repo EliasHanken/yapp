@@ -117,6 +117,7 @@ async fn fixture() -> Fx {
                     slow_mode_s: 0,
                     room: None,
                     access: Default::default(),
+                    repository: None,
                 }],
                 may_start_rooms: false,
                 may_make_events: false,

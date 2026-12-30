@@ -162,14 +162,17 @@ fn a_banner_that_failed_is_tried_again_by_a_later_card(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn your_card_rises_clear_of_your_bar(cx: &mut TestAppContext) {
-    let (o, _) = home(cx);
-    let bar = o.cx.debug_bounds("user-bar").expect("drawn");
-    o.cx.simulate_click(bar.center(), Modifiers::none());
+fn in_a_community_your_card_opens_beside_your_picture(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx);
+    let picture = o.cx.debug_bounds("your-picture").expect("drawn");
+    o.shell(|s, window, cx| s.write_status(window, cx));
     o.cx.run_until_parked();
     let card = o.cx.debug_bounds("profile-card").expect("opened");
-    assert!(card.bottom() < bar.top(), "{card:?} over {bar:?}");
-    assert_eq!(card.left(), bar.left());
+    assert!(
+        card.left() >= picture.right(),
+        "{card:?} beside {picture:?}"
+    );
+    assert!(card.top() < picture.bottom());
 }
 
 /// What has the keys, by name.

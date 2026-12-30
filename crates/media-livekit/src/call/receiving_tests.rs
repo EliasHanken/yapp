@@ -87,7 +87,7 @@ async fn together() -> Option<Together> {
     let you = placed_in(channel, quiet).await?;
     let ada = placed_in(channel, speaking).await?;
     ada.call
-        .share(ShareSlot::First, ShareTarget::Screen(1))
+        .share(ShareSlot::First, ShareTarget::Screen(1), true)
         .await
         .unwrap();
     ada.call.start_camera(CameraSetup::default()).await.unwrap();
