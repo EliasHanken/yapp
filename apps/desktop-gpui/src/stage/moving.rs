@@ -167,6 +167,11 @@ impl Standing {
         self.order.is_arranged()
     }
 
+    /// Have a screen reader say `words`, once; nothing to say if there are none.
+    pub(super) fn say(&mut self, words: String) {
+        self.arranging.said = words.into();
+    }
+
     /// Whether a tile is being dragged, for Escape to call off.
     pub(crate) fn carries_tile(&self) -> bool {
         self.arranging.carried().is_some()

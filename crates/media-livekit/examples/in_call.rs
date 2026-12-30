@@ -23,9 +23,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use yapp_client_core::call::{CallState, NoiseSuppression};
+use yapp_client_core::call::{CallQuality, CallState, NoiseSuppression};
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle, ConnectionState};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace};
 
 /// Louder than this is a voice, not silence or comfort noise.
@@ -86,6 +86,8 @@ struct Person {
     told: HashMap<&'static str, String>,
     /// Of each tone, whether it was told as heard.
     voices: HashMap<u32, bool>,
+    /// How each of the others' connections was told to be.
+    connections: HashMap<UserId, &'static str>,
 }
 
 impl Person {
@@ -120,6 +122,7 @@ impl Person {
             heard,
             told: HashMap::new(),
             voices: HashMap::new(),
+            connections: HashMap::new(),
         }
     }
 
@@ -150,7 +153,31 @@ impl Person {
         tell(&self.name, &what);
     }
 
+    /// What the app knows of the others' connections, before it waits whether that lasts.
+    /// Read from the debug text: an older release's app hasn't got the fields.
+    fn look_at_the_others(&mut self) {
+        let delays = self.client.voice_delays();
+        for person in delays.into_iter().flat_map(|delays| delays.people) {
+            let all = format!("{person:?}");
+            let is = |what: &str| all.contains(what);
+            let now = match person.delay.map(CallQuality::of_delay) {
+                _ if is("cut_off: true") => "gone",
+                Some(CallQuality::Poor) => "poor",
+                _ if is("connection: Some(Poor)") => "poor",
+                Some(CallQuality::Fair) => "weak",
+                _ if is("connection: Some(Fair)") => "weak",
+                _ => "fine",
+            };
+            if self.connections.insert(person.user, now) != Some(now) {
+                let known = self.client.known_user(person.user);
+                let who = known.map_or(person.user.to_string(), |user| user.username);
+                tell(&self.name, &format!("sees {who} {now}"));
+            }
+        }
+    }
+
     fn look(&mut self) {
+        self.look_at_the_others();
         let yes = |yes: bool| if yes { "yes" } else { "no" }.to_owned();
         self.say(
             "server",

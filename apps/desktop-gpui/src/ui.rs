@@ -66,6 +66,7 @@ pub(crate) mod scroll_keys;
 pub(crate) mod scrollbar;
 pub mod section_label;
 pub mod shortcut;
+pub(crate) mod slider;
 pub mod steady;
 pub mod switch;
 pub mod tabs;

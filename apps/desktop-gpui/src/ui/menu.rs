@@ -27,7 +27,7 @@ mod lit;
 mod model;
 mod owner;
 mod row;
-mod slider;
+pub(super) mod slider;
 mod state;
 
 use std::cell::Cell;

@@ -3,10 +3,12 @@
 //! opens their profile card, an app its app card. What kind of channel it is its icon
 //! says, and its menu what you hear from it.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
@@ -17,13 +19,16 @@ use crate::ahead::{Part, Ready, opens_card};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::people::conversation_name;
+use crate::person_menu::MenuPlace;
+use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::remote::Known;
 use crate::shell::Shell;
-use crate::status;
 use crate::theme::Theme;
-use crate::ui::avatar::{self, AvatarSize};
-use crate::ui::focus::reachable;
+use crate::ui::avatar::AvatarSize;
+use crate::ui::icon_button::IconButton;
+use crate::ui::list::{Asked, FACE, PeopleKey, Person};
+use crate::ui::menu::UnderButton;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -197,15 +202,19 @@ fn people_and_bots(list: Vec<UserDto>) -> (Vec<UserDto>, Vec<UserDto>) {
 pub(crate) const STACKED: usize = 3;
 
 impl Shell {
-    pub(crate) fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_details(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         if let Some(channel) = self.channel {
             self.look_at(channel, cx);
         }
         let (title, sections) = match self.current_channel().cloned() {
-            Some(ch) => self.channel_details(ch, cx),
-            None => self.conversation_details(cx),
+            Some(ch) => self.channel_details(ch, window, cx),
+            None => self.conversation_details(window, cx),
         };
         div()
             .id("inspector")
@@ -244,7 +253,7 @@ impl Shell {
                     .gap(Theme::space(5))
                     .text_size(px(t.size.body))
                     .children(sections)
-                    .scrolls(&t),
+                    .scrolls_with(&self.details_scroll, &t),
             )
             .into_any_element()
     }
@@ -255,6 +264,7 @@ impl Shell {
     fn channel_details(
         &mut self,
         ch: ChannelSummary,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Vec<AnyElement>) {
         let t = self.theme;
@@ -289,7 +299,7 @@ impl Shell {
                 .child(section_label("People", &t))
                 .child(problem(why, &t))
                 .into_any_element(),
-            Known::Seen(list) | Known::Here(list) => self.render_people(list, cx),
+            Known::Seen(list) | Known::Here(list) => self.render_people(list, window, cx),
         };
         let private = (ch.kind != ChannelKind::Public).then(|| {
             let says = match people_known {
@@ -319,7 +329,11 @@ impl Shell {
     }
 
     /// The same for the open conversation, if one is.
-    fn conversation_details(&mut self, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+    fn conversation_details(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
         let t = self.theme;
         let open = self
             .channel
@@ -338,7 +352,7 @@ impl Shell {
         );
         let mut people = direct.others.clone();
         people.push(self.client.user());
-        sections.push(self.render_people(people, cx));
+        sections.push(self.render_people(people, window, cx));
         (title(None, conversation_name(&direct.others), &t), sections)
     }
 
@@ -366,23 +380,31 @@ impl Shell {
 
     /// Everyone who can read the open channel or conversation: the people, then the
     /// apps, each group under its own count.
-    fn render_people(&mut self, list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_people(
+        &mut self,
+        list: Vec<UserDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (people, bots) = people_and_bots(list);
-        let people = self.render_persons(people, cx);
+        let people = self.render_persons(people, window, cx);
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(4))
             .child(people)
-            .children(self.render_apps(bots, cx))
+            .children(self.render_apps(bots, window, cx))
             .into_any_element()
     }
 
     /// The people, those here first, with their status on their picture.
-    fn render_persons(&mut self, mut list: Vec<UserDto>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_persons(
+        &mut self,
+        mut list: Vec<UserDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
-        let size = AvatarSize::List;
         present_first(&mut list, |u| self.client.status_of(u.id));
         // Who is speaking shows here while this is the voice channel your call is in.
         let my_call_here = self.client.my_voice_channel().is_some()
@@ -393,52 +415,27 @@ impl Shell {
                 !matches!(status, Status::Offline | Status::Unknown)
             })
             .count();
-        let rows: Vec<AnyElement> = list
-            .iter()
-            .enumerate()
-            .map(|(ix, u)| {
-                let level = my_call_here
-                    .then(|| self.speaking_level(u.id, cx))
-                    .flatten();
-                let picture = crate::voice::speaking_ring(
-                    self.render_avatar(u, size.px(), cx).into_any_element(),
-                    size.px(),
-                    level,
-                    self.voice_ring(u.id),
-                );
-                let shown = self.client.status_of(u.id);
-                let person = u.clone();
-                let menu_for = u.clone();
-                div()
-                    .id(("details-person", ix))
-                    .debug_selector(|| format!("details-person-{}", u.username))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!(
-                        "{}, {}. View profile",
-                        u.display_name,
-                        status::label(shown)
-                    )))
-                    .map(reachable)
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .py(px(2.0))
-                    .px(Theme::space(1))
-                    .mx(-Theme::space(1))
-                    .rounded(px(t.radius.sm))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_color(c.soft)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover).text_color(c.text))
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .map(|d| opens_card(d, u, cx))
+        let list: Rc<[UserDto]> = list.into();
+        let ids = list.iter().map(|u| u.id).collect();
+        self.details_people.tells_apart(list.iter());
+        self.details_people.show(ids, &self.focus, window, cx);
+        // Lent out, as a picture may have to be asked for while they're drawn.
+        let people = self.details_people.clone();
+        let rows: Vec<AnyElement> = (list.iter().enumerate())
+            .map(|(at, user)| {
+                let person = Person::new(user).status(self.client.status_of(user.id));
+                let id = SharedString::from(format!("details-person-{}", user.id));
+                let row = people.row(at, id, person, window, &t, |person| {
+                    self.dress_person(person, user, my_call_here, cx)
+                });
+                let (person, menu_for, name) = (user.clone(), user.clone(), user.username.clone());
+                row.debug_selector(move || format!("details-person-{name}"))
+                    .map(|d| opens_card(d, user, cx))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         let opener = Opener::DetailsPanel;
                         this.listed_person_clicked(person.clone(), opener, click, window, cx)
                     }))
-                    // Their menu, as on a message's author or a sidebar conversation; the
-                    // keys reach the same actions through the card's More.
+                    // Their menu, as on a message's author or a sidebar conversation.
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
@@ -446,23 +443,89 @@ impl Shell {
                             this.open_person_menu(menu_for.clone(), press, window, cx)
                         }),
                     )
-                    .when(shown == Status::Offline, |d| d.opacity(0.6))
-                    .child(avatar::with_status(picture, size, shown, c.bg, &t))
-                    .child(div().min_w_0().truncate().child(u.display_name.clone()))
                     .into_any_element()
             })
             .collect();
-        div()
-            .id("details-members")
-            .role(Role::List)
-            .aria_label("People")
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(section_label(people_here(list.len(), online), &t))
-            .children(rows)
-            .into_any_element()
+        let shown = list.clone();
+        let hears =
+            move |this: &mut Self, key: PeopleKey, window: &mut Window, cx: &mut Context<Self>| {
+                this.details_person_key(&shown, key, window, cx)
+            };
+        let rows = people
+            .frame("details-members", "People", window, cx, hears)
+            .children(rows);
+        listed(section_label(people_here(list.len(), online), &t), rows)
     }
+
+    /// `person`, who is `user`, with their picture and ⋯.
+    fn dress_person<'a>(
+        &mut self,
+        person: Person<'a>,
+        user: &UserDto,
+        my_call_here: bool,
+        cx: &mut Context<Self>,
+    ) -> Person<'a> {
+        let (t, id) = (self.theme, user.id);
+        let level = my_call_here.then(|| self.speaking_level(id, cx)).flatten();
+        let picture = crate::voice::speaking_ring(
+            self.render_avatar(user, FACE.px(), cx).into_any_element(),
+            FACE.px(),
+            level,
+            self.voice_ring(id),
+        );
+        let under = UnderButton::default();
+        let label = format!("Actions for {}", self.details_people.name_of(user));
+        let button = IconButton::new(format!("details-more-{id}"), Icon::More, label);
+        let (whose, name) = (user.clone(), user.username.clone());
+        let more = (button.build(&t))
+            .debug_selector(move || format!("details-more-{name}"))
+            .relative()
+            .child(under.watch())
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let (place, at) = (MenuPlace::Window, under.at());
+                this.person_clicked(whose.clone(), place, at, pressed_at(click), window, cx)
+            }));
+        let is_open = self.person_menu.target().is_some_and(|m| m.user.id == id)
+            || self.profile_card.is_of(id);
+        person.picture(picture).button(more).chosen(is_open)
+    }
+
+    /// A key in the list of people: Enter opens a card, the Menu key a menu.
+    fn details_person_key(
+        &mut self,
+        shown: &[UserDto],
+        key: PeopleKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(asked) = self.details_people.hears(key, window, cx) else {
+            return;
+        };
+        let (Asked::Press(id, _) | Asked::Menu(id, _)) = asked;
+        let Some(user) = shown.iter().find(|u| u.id == id).cloned() else {
+            return;
+        };
+        match asked {
+            Asked::Press(_, click) => {
+                self.toggle_profile_card(user, Opener::DetailsPanel, &click, window, cx)
+            }
+            Asked::Menu(_, at) => {
+                self.open_person_menu_at(user, at.bottom_left(), window, cx);
+            }
+        }
+    }
+}
+
+/// A list under its `title`.
+fn listed(title: impl IntoElement, rows: gpui::Stateful<gpui::Div>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(title)
+        .child(rows)
+        .into_any_element()
 }
 
 #[cfg(test)]

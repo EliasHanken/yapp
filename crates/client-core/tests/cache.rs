@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use time::macros::datetime;
 use url::Url;
+use yapp_client_core::ClientError;
 use yapp_client_core::cache::{AppliedDelta, Cache, DeliveryState, MessageQuery, Timeline};
 use yapp_client_core::paths::cache_path;
 use yapp_domain::{
@@ -95,6 +96,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     cache
         .upsert_directory(
@@ -701,6 +703,7 @@ async fn upsert_removing_channel_purges_its_messages() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     f.cache
         .upsert_directory(
@@ -760,6 +763,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let later = now + time::Duration::hours(1);
     let past = now - time::Duration::seconds(1);
@@ -1072,18 +1076,71 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
 
+/// What a newer YAPP left of a cache at `path`: `change` made to it, and nothing tidied up on
+/// closing, as after a crash.
+fn left_by_a_newer_build(path: &std::path::Path, change: &str) {
+    use rusqlite::config::DbConfig;
+    let newer = rusqlite::Connection::open(path).unwrap();
+    newer
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    newer.execute_batch(change).unwrap();
+}
+
+/// Everything in the file at `path` and in the log beside it.
+fn bytes_of(path: &std::path::Path) -> [Option<Vec<u8>>; 2] {
+    let log = path.with_extension("sqlite3-wal");
+    [path, &log].map(|file| std::fs::read(file).ok())
+}
+
 #[tokio::test]
-async fn cache_from_a_newer_build_is_refused() {
+async fn a_cache_from_a_newer_build_is_refused_and_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    // That it's newer may be in the file, or only in the log beside it.
+    let not_tidied = "CREATE TABLE new (what TEXT); INSERT INTO new VALUES ('kept'); \
+                      PRAGMA user_version = 99;";
+    let another_way = format!("PRAGMA journal_mode = DELETE; {not_tidied}");
+    for (name, change) in [("log", not_tidied), ("file", &another_way)] {
+        let path = dir.path().join(format!("{name}.sqlite3"));
+        Cache::open(&path).unwrap().close().await;
+        left_by_a_newer_build(&path, change);
+        let before = bytes_of(&path);
+        assert_eq!(before[1].is_some(), name == "log");
+        for _ in 0..2 {
+            let refused = Cache::open(&path).err();
+            assert!(
+                matches!(
+                    refused,
+                    Some(ClientError::IncompatibleCache { version: 99 })
+                ),
+                "{name}: {refused:?}"
+            );
+            assert!(bytes_of(&path) == before, "{name}: written to");
+        }
+        let newer = rusqlite::Connection::open(&path).unwrap();
+        let kept: String = newer
+            .query_row("SELECT what FROM new", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "kept");
+    }
+}
+
+/// Only a higher version is a newer YAPP's: no newer one helps with the rest.
+#[tokio::test]
+async fn a_damaged_cache_isnt_taken_for_a_newer_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.sqlite3");
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("PRAGMA user_version = 99;")
-        .unwrap();
-    assert!(matches!(
-        Cache::open(&path),
-        Err(yapp_client_core::ClientError::IncompatibleCache { version: 99 })
-    ));
+    Cache::open(&path).unwrap().close().await;
+    left_by_a_newer_build(&path, "PRAGMA user_version = -3;");
+    let refused = Cache::open(&path).err();
+    assert!(
+        matches!(refused, Some(ClientError::Corrupt(_))),
+        "{refused:?}"
+    );
+    std::fs::write(&path, "no database at all, but some words").unwrap();
+    let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    let refused = Cache::open(&path).err();
+    assert!(matches!(refused, Some(ClientError::Db(_))), "{refused:?}");
 }
 
 #[tokio::test]
@@ -1642,6 +1699,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let ws = WorkspaceDto {
         id: f.ws,
@@ -1835,6 +1893,9 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of,
     };
     let (at, later) = (
@@ -2078,4 +2139,26 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     list[0].standing = None;
     cache.upsert_directory(list, vec![]).await.unwrap();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
+}
+
+/// The server lists conversations by when they were begun; who talked last is known here.
+#[tokio::test]
+async fn conversations_are_known_by_who_talked_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+    let ann = user("ann");
+    let [quiet, silent, loud] = [ChannelId::new(), ChannelId::new(), ChannelId::new()];
+    let direct = |id| {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "members": [ann], "latest_seq": 0,
+        }))
+        .unwrap()
+    };
+    let directs = vec![direct(quiet), direct(silent), direct(loud)];
+    cache.upsert_directory(Vec::new(), directs).await.unwrap();
+    let mut early = msg(quiet, 1, &ann, "hello");
+    let late = msg(loud, 1, &ann, "hello");
+    early.created_at = late.created_at - time::Duration::hours(1);
+    cache.apply_messages(vec![late, early]).await.unwrap();
+    assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
 }

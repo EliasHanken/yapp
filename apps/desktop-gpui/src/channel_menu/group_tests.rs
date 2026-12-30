@@ -39,6 +39,8 @@ fn with_a_group(cx: &mut TestAppContext, unread: i64) -> (Opened<'_>, ChannelId)
         s.reload_workspaces();
         cx.notify();
     });
+    // Where your conversations are.
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
     (o, group)
 }
 
@@ -70,17 +72,20 @@ fn a_right_click_on_a_group_opens_its_menu(cx: &mut TestAppContext) {
     right_click(&mut o, "row-Mira, Tom");
     assert_eq!(
         rows(&mut o, GROUP).expect("a menu"),
-        ["Mark as read", "Mute"]
+        ["Pin conversation", "Mark as read", "Mute"]
     );
 }
 
 #[gpui::test]
 fn the_keyboard_opens_a_groups_menu_and_escape_gives_the_keys_back(cx: &mut TestAppContext) {
     let (mut o, _) = with_a_group(cx, 0);
-    let row = "Conversation with Mira, Tom";
+    let row = "Conversation with Mira, Tom, open";
     o.tab_to(row);
     o.cx.simulate_keystrokes("shift-f10");
-    assert_eq!(rows(&mut o, GROUP).expect("a menu"), ["Mute"]);
+    assert_eq!(
+        rows(&mut o, GROUP).expect("a menu"),
+        ["Pin conversation", "Mute"]
+    );
     o.cx.simulate_keystrokes("escape");
     assert_eq!(rows(&mut o, GROUP), None);
     let tree = tree(o.cx);
@@ -95,8 +100,13 @@ fn the_keyboard_opens_a_groups_menu_and_escape_gives_the_keys_back(cx: &mut Test
 fn mark_as_read_clears_what_is_unread_without_opening_the_group(cx: &mut TestAppContext) {
     let (mut o, group) = with_a_group(cx, 2);
     assert_eq!(o.shell(|s, _, _| s.client.unread(group).unwrap()), 2);
+    // Without friends or For you your place opens one of them: this time Mira's.
+    o.shell(|s, _, cx| {
+        let other = s.directs.iter().find(|d| d.id != group).expect("Mira").id;
+        s.select_channel(other, cx);
+    });
     right_click(&mut o, "row-Mira, Tom");
-    o.cx.simulate_keystrokes("home enter");
+    o.cx.simulate_keystrokes("home down enter");
     assert!(o.until(|s| s.directs.iter().any(|d| d.id == group && d.unread == 0)));
     assert_ne!(o.shell(|s, _, _| s.channel), Some(group));
     assert_eq!(rows(&mut o, GROUP), None, "the menu closed");
@@ -106,7 +116,7 @@ fn mark_as_read_clears_what_is_unread_without_opening_the_group(cx: &mut TestApp
 fn mute_mutes_the_group_and_says_so(cx: &mut TestAppContext) {
     let (mut o, _) = with_a_group(cx, 0);
     right_click(&mut o, "row-Mira, Tom");
-    o.cx.simulate_keystrokes("home enter");
+    o.cx.simulate_keystrokes("home down enter");
     assert_eq!(toast(&mut o).as_deref(), Some("Muted Mira, Tom"));
 }
 
@@ -115,7 +125,7 @@ fn a_conversation_of_two_keeps_the_other_persons_menu(cx: &mut TestAppContext) {
     let (mut o, _) = with_a_group(cx, 0);
     right_click(&mut o, "row-Mira");
     let rows = rows(&mut o, "Mira").expect("Mira's menu");
-    assert_eq!(rows[0], "Message");
+    assert_eq!(rows[..2], ["Pin conversation", "Message"]);
 }
 
 #[gpui::test]

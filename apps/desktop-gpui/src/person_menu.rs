@@ -22,11 +22,12 @@ pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 use gpui::SharedString;
 use yapp_client_core::call::{PersonVolume, ShareVolume};
 use yapp_client_core::friends::FriendState;
+use yapp_client_core::waves::Wave;
 use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::aside::AsideAction;
-use crate::friends::FriendAction;
+use crate::friends::{FriendAction, wave_word};
 use crate::icons::Icon;
 use crate::listen_together;
 use crate::only_sound;
@@ -34,13 +35,24 @@ use crate::person_volume;
 use crate::pop_out::place_menu;
 use crate::running::actions_for;
 use crate::share_volume;
-use crate::stage::{TileAction, item as tile_item};
+use crate::stage::{Again, TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
+
+/// Pin a conversation, a person's or a group's, or let it go again.
+pub(crate) fn pin_words(pin: bool) -> (Icon, &'static str) {
+    match pin {
+        true => (Icon::Pin, "Pin conversation"),
+        false => (Icon::Unpin, "Unpin conversation"),
+    }
+}
 
 /// Something to do with a person, chosen from their menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonAction {
+    /// Pin your conversation with them near the top of your messages, or (`false`) no longer
+    /// (`your_place.rs`).
+    Pin(bool),
     /// Open their profile card.
     ViewProfile,
     /// Open (or start) a one-to-one conversation with them.
@@ -48,8 +60,12 @@ pub enum PersonAction {
     /// Ring them, for when it matters: offered wherever you could from your messages with
     /// them ([`crate::calls::offers_call`]).
     Call,
+    /// Ring them again in your call, which they aren't in: only them.
+    RingAgain(Again),
     /// Join them in the voice room they're in.
     Join(ChannelId),
+    /// Wave at a friend, or back (`friends/up_for.rs`).
+    Wave(Wave),
     /// Talk aside to them in your call, or no longer (`aside.rs`).
     Aside(AsideAction),
     /// Put `@username` in the composer you're writing in.
@@ -112,6 +128,8 @@ pub struct Talk {
     pub call: bool,
     /// The voice room they're in, if you may join them there.
     pub join: Option<ChannelId>,
+    /// Where you two stand with waves, if you may wave at them now.
+    pub wave: Option<Wave>,
 }
 
 impl Talk {
@@ -119,7 +137,8 @@ impl Talk {
     fn actions(self) -> impl Iterator<Item = PersonAction> {
         let call = self.call.then_some(PersonAction::Call);
         let join = self.join.map(PersonAction::Join);
-        [Some(PersonAction::Message), call, join]
+        let wave = self.wave.map(PersonAction::Wave);
+        [Some(PersonAction::Message), wave, call, join]
             .into_iter()
             .flatten()
     }
@@ -328,6 +347,8 @@ pub fn person_menu(
 /// The menu's groups; a line goes between two.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
+    /// Their row among your messages.
+    Row,
     Talking,
     Everyday,
     /// Only for you: how you hear them.
@@ -341,6 +362,7 @@ enum Group {
 
 fn group(action: PersonAction) -> Group {
     match action {
+        PersonAction::Pin(_) => Group::Row,
         PersonAction::Listen(_)
         | PersonAction::AnotherSound
         | PersonAction::StopSound
@@ -352,7 +374,9 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::UnmuteSounds => Group::Hearing,
         PersonAction::Message
         | PersonAction::Call
+        | PersonAction::RingAgain(_)
         | PersonAction::Join(_)
+        | PersonAction::Wave(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::Tile(_)
@@ -373,15 +397,25 @@ fn group(action: PersonAction) -> Group {
 
 fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<PersonAction> {
     let (glyph, label) = match action {
+        PersonAction::Pin(pin) => pin_words(pin),
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::Wave(wave) => (Icon::Emoji, wave_word(wave)),
         PersonAction::Tile(tile) => return tile_item(tile, PersonAction::Tile),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
         PersonAction::PutBack => place_menu::PUT_BACK,
         PersonAction::GoToTile => place_menu::GO_TO,
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
+        }
+        PersonAction::RingAgain(again) => {
+            let label = format!("Ring {} again", crate::blocking::shown_name(user));
+            let item = MenuItem::new(action, label).icon(Icon::Call);
+            return match again.when() {
+                Some(when) => item.enabled(false).hint(when),
+                None => item,
+            };
         }
         PersonAction::Aside(aside) => {
             let label = crate::aside::words::action_label(aside, crate::blocking::shown_name(user));
@@ -683,7 +717,11 @@ mod tests {
             (true, Some(room), vec![Message, Call, Join(room)]),
             (false, Some(room), vec![Message, Join(room)]),
         ] {
-            let all = everyday(Talk { call, join });
+            let all = everyday(Talk {
+                call,
+                join,
+                wave: None,
+            });
             assert_eq!(all, [&first[..], &person[..]].concat());
             // The card has all of those itself.
             let more = card_more_actions(me, &markus.user, false, true, None);
@@ -698,6 +736,7 @@ mod tests {
             Talk {
                 call: true,
                 join: Some(room),
+                wave: None,
             },
         );
         assert_eq!(own, [ViewProfile, CopyUsername]);
@@ -705,6 +744,7 @@ mod tests {
         let call = Talk {
             call: true,
             join: None,
+            wave: None,
         };
         let people = person_actions(me, standing, &markus, false, false, None, call);
         assert_eq!(people, [Message, Call, ViewProfile, CopyUsername, Block]);

@@ -4,9 +4,11 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
 
 /// What a project brings along for Claude Code in `.claude` that can start programs outside the
 /// sandbox: settings with their hooks, `env` and `apiKeyHelper`; a skill, that is a plugin with
@@ -115,6 +117,16 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Whether `path` is in `folder`, which is a real path, with links followed as far as it's there.
+pub fn holds(folder: &Path, path: &Path) -> bool {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let path = folder.join(path);
+    let real = path.ancestors().find_map(|there| there.canonicalize().ok());
+    real.is_some_and(|real| real.starts_with(folder))
+}
+
 /// Itself, and not by a link.
 fn is_a_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|there| there.is_dir())
@@ -179,6 +191,160 @@ fn nothing_planted(folder: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Something in the folder as the disk knows it. Another one at the same path isn't it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Known {
+    path: PathBuf,
+    /// The disk, and the number it has there. Only its path counts where nobody can tell.
+    on: Option<(u64, u64)>,
+}
+
+/// A folder that can't be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Closed {
+    folder: Known,
+    /// When it last changed, if it's of whoever has the project: they can open it, put something
+    /// in and shut it again.
+    changed: Option<(i64, i64)>,
+}
+
+/// What git could take for its own further down in a folder, and where nobody can tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gits {
+    found: Vec<Known>,
+    closed: Vec<Closed>,
+}
+
+/// What's another since then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum New {
+    Git(PathBuf),
+    /// It can't be read, and it could then, or it was another one.
+    Closed(PathBuf),
+}
+
+impl Gits {
+    /// What's in here that wasn't in `before`: it goes by the thing itself, as another one can
+    /// stand in its place.
+    pub fn new_since(&self, before: &Gits) -> Option<New> {
+        let git = self.found.iter().find(|git| !before.found.contains(git));
+        if let Some(git) = git {
+            return Some(New::Git(git.path.clone()));
+        }
+        let mut closed = self.closed.iter();
+        let closed = closed.find(|closed| !before.closed.contains(closed))?;
+        Some(New::Closed(closed.folder.path.clone()))
+    }
+}
+
+/// The look took longer than it may.
+#[derive(Debug)]
+pub struct TooLong;
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Looking for git folders took too long.")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+/// Every `.git` in `folder` but its own at the top, whatever it is, and every folder that can't be
+/// read. It's looked for while others work there, so what's gone by the time we get to it isn't
+/// there. After `until` it's [`TooLong`].
+pub fn gits_below(folder: &Path, until: Option<Instant>) -> Result<Gits> {
+    let mut gits = Gits::default();
+    let mut to_read = vec![folder.to_owned()];
+    while let Some(inside) = to_read.pop() {
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Err(TooLong.into());
+        }
+        let entries = match fs::read_dir(&inside) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                gits.closed.extend(closed(folder, &inside)?);
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("Can't read {}", inside.display())),
+        };
+        for entry in entries {
+            let entry = entry.with_context(|| format!("Can't read {}", inside.display()))?;
+            if entry.file_name().eq_ignore_ascii_case(".git") {
+                if inside != folder {
+                    gits.found.extend(known(entry.path())?.map(|(git, _)| git));
+                }
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                to_read.push(entry.path());
+            }
+        }
+    }
+    Ok(gits)
+}
+
+/// What's at `path`, if it's still there.
+fn known(path: PathBuf) -> Result<Option<(Known, fs::Metadata)>> {
+    let there = match fs::symlink_metadata(&path) {
+        Ok(there) => there,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        // The folder it's in can be listed and not entered. That stops a start as well.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            let inside = path.parent().unwrap_or(&path).display();
+            bail!(
+                "Can't look at {}, as {inside} can't be entered, so nobody can tell whether a git \
+                 folder is in there. If you know it, let yourself in (chmod u+x) or take it out \
+                 of this folder, and start the console again.",
+                path.display()
+            );
+        }
+        Err(e) => return Err(e).with_context(|| format!("Can't look at {}", path.display())),
+    };
+    let on = number(&there);
+    Ok(Some((Known { path, on }, there)))
+}
+
+/// The folder at `path`, which can't be read, in the project `top`.
+fn closed(top: &Path, path: &Path) -> Result<Option<Closed>> {
+    // A git in there would work, and nobody can list it.
+    if fs::symlink_metadata(path.join(".")).is_ok() {
+        bail!(
+            "{} can be entered but not read, so nobody can tell whether a git folder is in it. \
+             Make it readable, or take it away.",
+            path.display()
+        );
+    }
+    let Some((folder, there)) = known(path.to_owned())? else {
+        return Ok(None);
+    };
+    let top = fs::symlink_metadata(top).with_context(|| format!("Can't look at {}", top.display()));
+    let changed = changed(&there, &top?);
+    Ok(Some(Closed { folder, changed }))
+}
+
+#[cfg(unix)]
+fn number(there: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((there.dev(), there.ino()))
+}
+
+/// When `there` last changed in any way, which nobody can set, if its owner is that of `top`.
+#[cfg(unix)]
+fn changed(there: &fs::Metadata, top: &fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    (there.uid() == top.uid()).then(|| (there.ctime(), there.ctime_nsec()))
+}
+
+// Agents aren't set up on Windows itself.
+#[cfg(not(unix))]
+fn number(_: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(not(unix))]
+fn changed(_: &fs::Metadata, _: &fs::Metadata) -> Option<(i64, i64)> {
+    None
 }
 
 /// Whether `folder`, or one it's in up to `home`, brings settings of its own for Claude Code.
@@ -308,6 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_holds_only_whats_really_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let shop = dir.join("shop");
+        fs::create_dir_all(shop.join("src")).unwrap();
+        fs::create_dir(dir.join("shop2")).unwrap();
+        fs::write(dir.join("divorce.pdf"), "").unwrap();
+        let new = Path::new("src").join("new").join("deeper.rs");
+        for inside in [Path::new("src"), &new, Path::new("README.md")] {
+            assert!(holds(&shop, inside), "{}", inside.display());
+            assert!(holds(&shop, &shop.join(inside)), "{}", inside.display());
+        }
+        for outside in [
+            dir.join("divorce.pdf"),
+            dir.join("shop2").join("a.txt"),
+            dir.join("gone").join("a.txt"),
+            shop.join("..").join("divorce.pdf"),
+            Path::new("..").join("divorce.pdf"),
+        ] {
+            assert!(!holds(&shop, &outside), "{}", outside.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, shop.join("out")).unwrap();
+            for name in ["divorce.pdf", "new.pdf"] {
+                assert!(!holds(&shop, &shop.join("out").join(name)));
+            }
+        }
+    }
+
+    #[test]
     fn a_project_is_taken_by_its_real_path() {
         let home = Home::new();
         let shop = home.at("agents/shop");
@@ -349,6 +546,81 @@ mod tests {
         let home = Home::new();
         home.put("agents/shop/lib/.claude/rules/x.md");
         home.check("agents/shop").unwrap();
+    }
+
+    fn new_in(shop: &Path, before: &Gits) -> Option<New> {
+        gits_below(shop, None).unwrap().new_since(before)
+    }
+
+    fn may(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// `mv vendor old`, and another git folder where the first was.
+    #[test]
+    fn another_git_folder_in_place_of_one_is_new() {
+        let home = Home::new();
+        home.put("shop/vendor/.git/config");
+        home.put("shop/.git/config");
+        let shop = home.at("shop");
+        let before = gits_below(&shop, None).unwrap();
+        assert_eq!(new_in(&shop, &before), None);
+        // It's kept in a file, and read again.
+        let kept = serde_json::to_string(&before).unwrap();
+        assert_eq!(serde_json::from_str::<Gits>(&kept).unwrap(), before);
+        fs::rename(home.at("shop/vendor"), home.at("old")).unwrap();
+        assert_eq!(new_in(&shop, &before), None);
+        home.put("shop/vendor/.git/config");
+        let git = home.at("shop/vendor/.git");
+        assert_eq!(new_in(&shop, &before), Some(New::Git(git)));
+        // The one from before somewhere else isn't what it was either.
+        fs::rename(home.at("shop/vendor"), home.at("newer")).unwrap();
+        fs::rename(home.at("old"), home.at("shop/moved")).unwrap();
+        let git = home.at("shop/moved/.git");
+        assert_eq!(new_in(&shop, &before), Some(New::Git(git)));
+    }
+
+    #[test]
+    fn a_folder_that_was_shut_since_is_new() {
+        let home = Home::new();
+        for folder in ["shop/vendor/x", "shop/data/x", "shop/open/x"] {
+            home.put(folder);
+        }
+        let (shop, data) = (home.at("shop"), home.at("shop/data"));
+        may(&data, 0o000);
+        let before = gits_below(&shop, None).unwrap();
+        // It was like that already, and nobody touched it.
+        assert_eq!(new_in(&shop, &before), None);
+        // `chmod 000` alone hides what's in there.
+        may(&home.at("shop/vendor"), 0o000);
+        let vendor = Some(New::Closed(home.at("shop/vendor")));
+        assert_eq!(new_in(&shop, &before), vendor);
+        may(&home.at("shop/vendor"), 0o700);
+        assert_eq!(new_in(&shop, &before), None);
+        // Opened, filled and shut again.
+        may(&data, 0o700);
+        home.put("shop/data/.git/config");
+        may(&data, 0o000);
+        assert_eq!(new_in(&shop, &before), Some(New::Closed(data.clone())));
+        // Git goes into one that only can't be listed.
+        may(&data, 0o100);
+        let refused = gits_below(&shop, None).unwrap_err().to_string();
+        assert!(refused.contains("entered but not read"), "{refused}");
+        // And one that can only be listed: what's to be done is said.
+        may(&data, 0o400);
+        let refused = gits_below(&shop, None).unwrap_err().to_string();
+        assert!(refused.contains("data can't be entered"), "{refused}");
+        assert!(refused.contains("start the console again"), "{refused}");
+        may(&data, 0o700);
+    }
+
+    #[test]
+    fn a_look_that_takes_too_long_says_so() {
+        let home = Home::new();
+        home.put("shop/x");
+        let late = gits_below(&home.at("shop"), Some(Instant::now())).unwrap_err();
+        assert!(late.is::<TooLong>(), "{late}");
     }
 
     #[test]

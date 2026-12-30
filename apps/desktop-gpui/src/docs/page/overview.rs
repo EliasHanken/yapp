@@ -190,7 +190,7 @@ impl DocsPage {
     }
 
     /// Before a key of the list does what it's for: a menu that's open would stay over it.
-    fn close_list_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_list_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu.close(window, cx);
         self.overview.new_menu.close(window, cx);
         self.overview.new_in = None;
@@ -365,7 +365,7 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// The name of the page, the field, folders or latest, and New.
+    /// The name of the page, the field, folders or latest, the bin, and New.
     fn render_top(&self, room: Room, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let narrow = room == Room::Narrow;
         let has_field = !narrow || self.overview.is_finding() || self.overview.shows_field;
@@ -382,7 +382,11 @@ impl DocsPage {
                 .child(self.render_find_button(cx))
                 .child(self.render_latest_button(cx)),
         };
-        top.children(self.render_new(room, cx)).into_any_element()
+        // With the field in the way there's no room for it in a narrow one, as for the choice.
+        let bin = (!narrow || !has_field).then(|| self.render_way_to_bin(room, cx));
+        top.children(bin.flatten())
+            .children(self.render_new(room, cx))
+            .into_any_element()
     }
 
     fn render_find_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -688,8 +692,12 @@ impl DocsPage {
     fn render_nothing_yet(&self, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let Some(spot) = self.new_goes() else {
+            let title = "No docs yet";
             let hint = "When someone writes one, you find it here.";
-            return empty_state(Icon::Book, "No docs yet", Some(hint.into()), &t)
+            return empty_state(Icon::Book, title, Some(hint.into()), &t)
+                .id("docs-none")
+                .role(Role::Status)
+                .aria_label(title)
                 .into_any_element();
         };
         let title = "Nothing written yet";

@@ -205,7 +205,7 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
 - **Upstream**: as webrtc-sys and libwebrtc above: the same repository and commit
   (`livekit/`), Apache-2.0. The licence's text is the repository's; the crate has none.
 - **Used through** `[patch.crates-io]` in the root `Cargo.toml`.
-- **Why a copy**: a fix that nothing outside the crate can make.
+- **Why a copy**: fixes that nothing outside the crate can make.
 - **What we changed** in `src/rtc_engine/rtc_session.rs`: a negotiation that ends says "at
   rest" and "not running" in one step (`NegotiationQueue::rest`), and one that's asked for
   is always marked under the same lock. Upstream does each in two steps. A negotiation asked
@@ -213,8 +213,17 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   be covered by it: whoever came after that wasn't heard or seen, and what you began to send
   didn't get out, until a new connection. `crates/media-livekit/tests/negotiation.rs`. Not
   offered yet.
+- **And** in `src/room/publication/remote.rs`: `RemoteTrackPublication::set_enabled` takes the
+  track once and switches it to what was asked. Upstream asks whether it's there and then
+  unwraps it, so it panics if the track went in between. We catch that
+  (`crates/media-livekit/src/receiving.rs`, kept), but the panic hook had stored a crash
+  report by then. Upstream also reads the switch twice and flips it, so asking for "on" could
+  turn it off. `src/room/enabled_tests.rs`, which needs no server but isn't in CI: `cargo test
+  --lib enabled_tests` with this `Cargo.toml` as `--manifest-path`, `LK_CUSTOM_WEBRTC` as an
+  absolute path, and our `webrtc-sys` and `libwebrtc` as `--config patch.crates-io.….path`
+  (it changes `Cargo.lock`: put that back). Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
-- **Updating**: with the two above, step by step. Drop the copy once a release has the fix.
+- **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 
 ## deep_filter (libDF, DeepFilterNet's Rust library)
 

@@ -894,7 +894,8 @@ impl ProfileEditor {
         };
         let head = profile_card::head(name, under, change_picture.into_any_element(), &t);
         div()
-            .w(px(profile_card::WIDTH))
+            .debug_selector(|| "your-card".to_owned())
+            .w_full()
             .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
@@ -1064,7 +1065,15 @@ impl Render for ProfileEditor {
                     .flex_wrap()
                     .items_start()
                     .gap(Theme::space(6))
-                    .child(div().flex_none().findable("Your card").child(card))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(profile_card::WIDTH))
+                            // A small window's page is narrower than a card.
+                            .max_w_full()
+                            .findable("Your card")
+                            .child(card),
+                    )
                     .children(extras),
             )
             .children(removals)
@@ -1173,6 +1182,18 @@ mod tests {
             tree.with_role("CheckBox").is_empty(),
             "no local time toggle"
         );
+    }
+
+    #[gpui::test]
+    fn the_card_is_no_wider_than_the_page(cx: &mut TestAppContext) {
+        let (_view, cx, _rt) = with_extras(cx, false);
+        // As wide as the page is in a window of 1200, of 600 and in the narrowest.
+        for (page, wide) in [(640.0, profile_card::WIDTH), (336.0, 336.0), (296.0, 296.0)] {
+            cx.simulate_resize(gpui::size(px(page), px(900.0)));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("your-card").expect("drawn");
+            assert_eq!((card.left(), card.right()), (px(0.0), px(wide)), "{page}");
+        }
     }
 
     #[gpui::test]

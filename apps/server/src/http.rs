@@ -1339,6 +1339,7 @@ pub async fn edit_message(
         gif,
         components: None,
         poll: None,
+        notifies: true,
     };
     let edited = crate::chat::edit(&state, session.user.id, channel, message, revision).await?;
     if let Some((gifs, id, query)) = shared {
@@ -2306,6 +2307,19 @@ pub async fn decline_call(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     calls::decline(&state, session.user.id, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/channels/{id}/call/ring/{user_id}`: ring one person of the call you're in
+/// again ([`yapp_protocol::calls`]).
+pub async fn ring_again(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, user)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let user = parse_id::<UserId>(&user)?;
+    calls::ring_again(&state, session.user.id, user, channel).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

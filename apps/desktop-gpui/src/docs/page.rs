@@ -5,11 +5,13 @@
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
-//! [`branches`], moving one in [`moves`], how it's all drawn in [`view`].
+//! [`branches`], moving one in [`moves`], how it's all drawn in [`view`]. What was deleted is in
+//! the [`bin`], a page of its own over the list.
 //!
 //! On a server with `docs.live.v1` a page is open for typing together instead ([`Together`]):
 //! there's no Edit, and going elsewhere closes it, as others see who's there.
 
+mod bin;
 mod branches;
 mod copies;
 mod history;
@@ -34,6 +36,7 @@ use yapp_client_core::{ClientError, ClientHandle, DocSaved};
 use yapp_domain::{DocCommentId, DocId, DocKind, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::docs::{DocDto, DocSummaryDto, DocsResponse};
 
+use self::bin::Bin;
 use self::copies::Seeing;
 use self::history::History;
 pub(crate) use self::moves::{Moved, NOT_IN_IT};
@@ -271,6 +274,8 @@ pub(crate) struct DocsPage {
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
+    /// What was deleted, in place of the list: nothing is open or being written then.
+    bin: Option<Bin>,
     /// Something else has the main area: nobody sees this one, and you're in none of its docs.
     is_aside: bool,
     /// The page people type in that was open when something else took the main area, or that was
@@ -351,6 +356,7 @@ impl DocsPage {
             text_menu: ContextMenu::new(cx),
             behind_name: None,
             inside: None,
+            bin: None,
             is_aside: false,
             was_in: None,
             writing: None,
@@ -390,7 +396,7 @@ impl DocsPage {
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
         self.is_aside = true;
         self.place.iter_mut().for_each(Place::stop_watching);
-        self.seeing = None;
+        (self.seeing, self.bin) = (None, None);
         self.cover_live(cx);
         if let Some(inside) = self.inside.take_if(|i| i.live.is_some()) {
             self.was_in = Some(inside.about);
@@ -415,7 +421,7 @@ impl DocsPage {
             (self.inside, self.went_wrong) = (None, None);
             self.pictures.update(cx, |pictures, cx| pictures.let_go(cx));
         }
-        self.seeing = None;
+        (self.seeing, self.bin) = (None, None);
         self.look_for_copies(cx);
         if let Some(doc) = self.was_in.take().filter(|_| self.writing.is_none()) {
             self.open(doc, cx);
@@ -510,6 +516,7 @@ impl DocsPage {
             self.load_place(cx);
         }
         self.keep_cursor();
+        self.retry_bin(cx);
         self.follow_server(cx);
         cx.notify();
     }
@@ -576,7 +583,8 @@ impl DocsPage {
         }
     }
 
-    /// Hear who has which docs open, and what changes in the list, while the list is what's shown.
+    /// Hear who has which docs open, and what changes in the list, while the list is what's shown,
+    /// or the bin: that's also how it's heard that one is deleted or restored.
     /// In a page's history that's how it's known that there's a new version, or that you may no
     /// longer read the old ones.
     fn mind_the_list(&mut self, cx: &mut Context<Self>) {
@@ -763,6 +771,8 @@ impl DocsPage {
             let docs = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| this.heard_docs(docs, cx));
         }));
+        // What left the list may be in the bin, and the other way round.
+        self.load_bin(cx);
     }
 
     /// The list came, or why it couldn't be had.
@@ -784,7 +794,8 @@ impl DocsPage {
             Remote::Failed(why) if place.docs.loaded().is_some() => {
                 let says = format!("This list may be old. {why}");
                 place.old = Some(says.clone());
-                if self.went_wrong.is_none() || self.went_wrong == said {
+                let is_free = self.went_wrong.is_none() || self.went_wrong == said;
+                if is_free && self.bin.is_none() {
                     self.went_wrong = Some(says);
                 }
                 return cx.notify();
@@ -860,7 +871,9 @@ impl DocsPage {
     }
 
     fn step(&mut self, to: impl FnOnce(usize, usize) -> usize, cx: &mut Context<Self>) {
-        if self.inside.is_some() {
+        if self.bin.is_some() {
+            self.step_in_bin(to);
+        } else if self.inside.is_some() {
             self.step_in_history(to);
         } else {
             let all = self.walked_docs();
@@ -875,6 +888,7 @@ impl DocsPage {
 
     fn open_at_keys(&mut self, cx: &mut Context<Self>) {
         match &self.inside {
+            _ if self.bin.is_some() => self.restore_at_keys(cx),
             Some(_) => {
                 if let Some(at) = self.history().map(History::at) {
                     self.open_version(at, true, cx);
@@ -891,7 +905,7 @@ impl DocsPage {
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         self.stop_finding(cx);
         self.reveal(doc.id);
-        self.seeing = None;
+        (self.seeing, self.bin) = (None, None);
         // First: it goes on with the text it had if it's the same page.
         let live = self.open_live(doc.id, cx);
         self.inside = Some(Inside {
@@ -1000,7 +1014,7 @@ impl DocsPage {
                 cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
             }
         });
-        self.writing = Some((editor, sub));
+        (self.writing, self.bin) = (Some((editor, sub)), None);
         self.turned(cx);
     }
 
@@ -1088,7 +1102,7 @@ impl DocsPage {
             return true;
         }
         if self.inside.is_none() {
-            return self.stop_finding(cx);
+            return self.leave_bin(window, cx) || self.stop_finding(cx);
         }
         if self.back_to_versions() {
             // The list is under it.

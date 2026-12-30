@@ -170,7 +170,8 @@ mod tests {
     }
 
     async fn some_frames(seen: &Seen) -> Vec<ShareFrame> {
-        for _ in 0..100 {
+        // Up to 20 s: an unoptimised build may take most of a second over a blurred one.
+        for _ in 0..1000 {
             tokio::time::sleep(Duration::from_millis(20)).await;
             if seen.lock().unwrap().len() >= 3 {
                 break;

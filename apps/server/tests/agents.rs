@@ -3,6 +3,8 @@
 //! not have it any more.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/agents.rs"]
+mod agent_support;
 #[path = "support/apps.rs"]
 mod app_support;
 #[path = "support/bot_gateway.rs"]
@@ -16,251 +18,48 @@ mod tree;
 
 use std::time::Duration;
 
+use agent_support::{Agents, Linked, config, ok, refused};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use uuid::Uuid;
-use yapp_domain::{DocId, UserId, Username, WorkspaceId};
-use yapp_protocol::agents::{
-    AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, MadeAgentResponse,
-};
+use yapp_domain::{ChannelId, ClientMessageId, DocId, MAX_BODY_CHARS, MessageId, Username};
+use yapp_protocol::agents::{AgentDto, MadeAgentResponse};
+use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
-use yapp_protocol::http::{AuditAction, AuditLogResponse, LoginResponse};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, LoginResponse};
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
-use yapp_server::apps::limits::Budget;
 use yapp_server::two_factor;
 
-/// Alice owns the workspace, bob is an admin there; its AI tools are on.
-struct Agents {
-    c: Ctx,
-    alice: String,
-    bob: String,
-}
-
-/// An agent with its computer linked.
-struct Linked {
-    dto: AgentDto,
-    token: String,
-}
-
-impl Linked {
-    fn bot(&self) -> UserId {
-        self.dto.bot.id
-    }
-}
-
-fn config() -> Config {
-    Config {
-        docs: true,
-        mcp: true,
-        // Longer than any test: what ends a connection here isn't the next poll.
-        delivery: DeliveryConfig {
-            poll: Duration::from_secs(3600),
-            ..DeliveryConfig::default()
-        },
-        bot_limits: Budget {
-            channel_writes_per_second: 10_000,
-            writes_per_minute: 10_000,
-            reads_per_minute: 10_000,
-            ..Budget::default()
-        },
-        link_codes_per_ip: (1_000, Duration::from_secs(60)),
-        changes: (1_000, Duration::from_secs(60)),
-        login_attempts: (1_000, Duration::from_secs(60)),
-        // Deleted accounts are emptied soon after their time.
-        account_every: Duration::from_millis(100),
-        ..Config::default()
-    }
-}
-
 impl Agents {
-    async fn new(pool: PgPool) -> Agents {
-        Agents::with(pool, config()).await
-    }
-
-    async fn with(pool: PgPool, config: Config) -> Agents {
-        let c = Ctx::with_config(pool, config).await;
-        let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-        let a = Agents { c, alice, bob };
-        a.role(a.c.s.bob, "admin").await;
-        a.ai_tools(true).await;
-        a
-    }
-
-    fn ws(&self) -> WorkspaceId {
-        self.c.s.ws_a
-    }
-
-    async fn role(&self, user: UserId, role: &str) {
-        let sql = "UPDATE memberships SET role = $2 WHERE user_id = $1 AND workspace_id = $3";
-        let done = sqlx::query(sql).bind(user.as_uuid()).bind(role);
-        let done = done.bind(self.ws().as_uuid()).execute(&self.c.pool).await;
-        assert_eq!(done.unwrap().rows_affected(), 1);
-    }
-
-    async fn ai_tools(&self, on: bool) {
-        let sql = "UPDATE workspaces SET ai_tools_enabled = $2 WHERE id = $1";
-        let done = sqlx::query(sql).bind(self.ws().as_uuid()).bind(on);
-        done.execute(&self.c.pool).await.unwrap();
-    }
-
-    async fn ask(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> Response {
-        let ask = self.c.http.request(method, self.c.url(path));
-        let ask = ask.bearer_auth(token);
-        let ask = match body {
-            Some(body) => ask.json(&body),
-            None => ask,
-        };
-        ask.send().await.unwrap()
-    }
-
-    /// With the right password, unless `body` has one.
-    async fn make(&self, token: &str, mut body: Value) -> Response {
-        if body.get("password").is_none() {
-            body["password"] = json!(support::PW);
-        }
-        let path = format!("/v1/workspaces/{}/agents", self.ws());
-        self.c.post_json(token, &path, &body).await
-    }
-
-    async fn made(&self, token: &str, name: &str) -> MadeAgentResponse {
-        let scopes = ["docs:read", "messages:read", "messages:write"];
+    /// `agent` writes `text` in `channel`.
+    async fn posted(&self, agent: &Linked, channel: ChannelId, text: &str) -> MessageId {
+        let path = format!("/v1/bot/channels/{channel}/messages");
+        let body = json!({ "client_message_id": ClientMessageId::new(), "body": text });
         let r = self
-            .make(token, json!({ "name": name, "scopes": scopes }))
+            .ask(Method::POST, &agent.token, &path, Some(body))
             .await;
-        ok(r).await
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<BotMessageDto>().await.unwrap().id
     }
 
-    /// Ask for another code for `bot`.
-    async fn code_for(&self, token: &str, bot: UserId, password: &str) -> Response {
-        let path = format!("/v1/agents/{bot}/link");
-        let body = json!({ "password": password });
-        self.c.post_json(token, &path, &body).await
+    /// `agent` changes `message` in `channel` to `text`.
+    async fn change(
+        &self,
+        agent: &Linked,
+        channel: ChannelId,
+        message: MessageId,
+        text: &str,
+    ) -> Response {
+        let path = format!("/v1/bot/channels/{channel}/messages/{message}");
+        let body = Some(json!({ "body": text }));
+        self.ask(Method::PATCH, &agent.token, &path, body).await
     }
-
-    async fn trade(&self, code: &str) -> Response {
-        let body = json!({ "code": code, "computer": "ATTIC" });
-        let ask = self.c.http.post(self.c.url("/v1/app-links")).json(&body);
-        ask.send().await.unwrap()
-    }
-
-    /// An agent of `token`'s person, let in nowhere, with its computer linked.
-    async fn linked(&self, token: &str, name: &str) -> Linked {
-        let made = self.made(token, name).await;
-        let traded: TradeCodeResponse = ok(self.trade(&made.link.code).await).await;
-        Linked {
-            dto: made.agent,
-            token: traded.token,
-        }
-    }
-
-    async fn list(&self, token: &str) -> Vec<AgentDto> {
-        let path = format!("/v1/workspaces/{}/agents", self.ws());
-        let list: AgentsResponse = ok(self.c.get(token, &path).await).await;
-        list.agents
-    }
-
-    /// The agent, as `token`'s person sees it.
-    async fn seen(&self, token: &str, bot: UserId) -> AgentDto {
-        let list = self.list(token).await;
-        list.into_iter()
-            .find(|a| a.bot.id == bot)
-            .expect("an agent")
-    }
-
-    async fn place(&self, method: Method, token: &str, bot: UserId, doc: DocId) -> Response {
-        let path = format!("/v1/agents/{bot}/places");
-        match method {
-            Method::PUT => {
-                let body = json!({ "doc_id": doc, "may": "read" });
-                self.ask(method, token, &path, Some(body)).await
-            }
-            _ => {
-                self.ask(method, token, &format!("{path}/docs/{doc}"), None)
-                    .await
-            }
-        }
-    }
-
-    async fn let_in(&self, token: &str, agent: &Linked, doc: DocId) -> AgentDto {
-        ok(self.place(Method::PUT, token, agent.bot(), doc).await).await
-    }
-
-    /// The titles of the pages `agent` sees. What it's told of a page and what it can open are the
-    /// same.
-    async fn pages(&self, agent: &Linked, all: &[DocId]) -> Vec<String> {
-        let docs: AgentDocsResponse = ok(self.c.get(&agent.token, "/v1/bot/docs").await).await;
-        for doc in all {
-            let r = self
-                .c
-                .get(&agent.token, &format!("/v1/bot/docs/{doc}"))
-                .await;
-            if let Some(told) = docs.docs.iter().find(|d| d.id == *doc) {
-                let page: AgentDocResponse = ok(r).await;
-                assert_eq!(&page.doc, told);
-                assert_eq!(page.text, format!("In {}", told.title));
-            } else {
-                self.is_not_there(r).await;
-            }
-        }
-        docs.docs.into_iter().map(|d| d.title).collect()
-    }
-
-    /// `r` is word for word what a doc that doesn't exist is answered with.
-    async fn is_not_there(&self, r: Response) {
-        let nothing = format!("/v1/docs/{}", DocId::new());
-        let nothing = self.c.get(&self.alice, &nothing).await;
-        assert_eq!(
-            (r.status(), r.text().await.unwrap()),
-            (nothing.status(), nothing.text().await.unwrap())
-        );
-    }
-
-    /// Only `people` see `doc`, besides the owner and admins.
-    async fn close(&self, doc: DocId, people: &[UserId]) {
-        let path = format!("/v1/docs/{doc}/access");
-        let now: DocAccessResponse = ok(self.c.get(&self.alice, &path).await).await;
-        let body = json!({ "from": now.version, "everyone": false, "people": people });
-        let _: Value = ok(self.c.put_json(&self.alice, &path, &body).await).await;
-    }
-
-    /// Bob isn't an admin: he may manage apps, and what else `on` says.
-    async fn bob_is_staff(&self, on: &[&str]) {
-        self.role(self.c.s.bob, "member").await;
-        let role = Uuid::now_v7();
-        let made = sqlx::query(
-            "INSERT INTO workspace_roles (id, workspace_id, name, switches, staff) \
-             VALUES ($1, $2, 'Staff', $3, true)",
-        );
-        let made = made.bind(role).bind(self.ws().as_uuid()).bind(on);
-        made.execute(&self.c.pool).await.unwrap();
-        let given = "INSERT INTO member_roles (workspace_id, user_id, role_id) VALUES ($1, $2, $3)";
-        let given = sqlx::query(given).bind(self.ws().as_uuid());
-        let given = given.bind(self.c.s.bob.as_uuid()).bind(role);
-        given.execute(&self.c.pool).await.unwrap();
-    }
-
-    async fn log(&self, action: AuditAction) -> Vec<String> {
-        let log = self.c.audit(&self.alice, self.ws()).await;
-        log.into_iter()
-            .filter_map(|(a, detail)| (a == action).then_some(detail))
-            .collect()
-    }
-}
-
-async fn ok<T: serde::de::DeserializeOwned>(r: Response) -> T {
-    let (status, text) = (r.status(), r.text().await.unwrap());
-    assert_eq!(status, StatusCode::OK, "{text}");
-    serde_json::from_str(&text).unwrap()
-}
-
-async fn refused(r: Response, status: StatusCode, code: &str) {
-    assert_eq!(r.status(), status);
-    assert_eq!(error_code(r).await, code);
 }
 
 // ---- What kind of app it is, and whose ----
@@ -354,7 +153,7 @@ async fn who_may_not_have_an_agent_makes_none(pool: PgPool) {
 /// Off unless the operator switched on both docs and AI tools: no routes, and not listed.
 #[sqlx::test]
 async fn agents_need_docs_and_ai_tools_switched_on(pool: PgPool) {
-    let features = ["docs.v1", "mcp.v1", "agents.v1"];
+    let features = ["docs.v1", "mcp.v1", "agents.v1", "agents.write.v1"];
     let mut c = Ctx::with_config(pool, config()).await;
     for (docs, mcp) in [(true, true), (true, false), (false, true), (false, false)] {
         c = c
@@ -366,7 +165,9 @@ async fn agents_need_docs_and_ai_tools_switched_on(pool: PgPool) {
             .await;
         let alice = c.login("alice").await;
         let listed = c.server_lists(&alice, &features).await;
-        assert_eq!(listed.iter().any(|f| f == "agents.v1"), docs && mcp);
+        for feature in ["agents.v1", "agents.write.v1"] {
+            assert_eq!(listed.iter().any(|f| f == feature), docs && mcp);
+        }
         let path = format!("/v1/workspaces/{}/agents", c.s.ws_a);
         let r = c.get(&alice, &path).await;
         let expected = match docs && mcp {
@@ -717,7 +518,7 @@ async fn an_agent_sees_no_page_until_its_let_in(pool: PgPool) {
     // Folders come later.
     let r = a.place(Method::PUT, &a.bob, agent.bot(), folder).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
-    let more = json!({ "doc_id": plan, "may": "write" });
+    let more = json!({ "doc_id": plan, "may": "suggest" });
     let path = format!("/v1/agents/{}/places", agent.bot());
     let r = a.ask(Method::PUT, &a.bob, &path, Some(more)).await;
     refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
@@ -1032,20 +833,36 @@ async fn an_agent_nobody_owns_is_refused(pool: PgPool) {
 
 // ---- What it can't do ----
 
-/// The bot API's routes as `app.rs` has them, with something in place of each `{…}`.
-fn bot_routes() -> Vec<(Method, String)> {
-    // Windows checks the file out with its own line ends.
-    let source = include_str!("../src/app.rs").replace("\r\n", "\n");
-    let from = source.find("fn bot_api(").expect("the bot API's routes");
+/// Stands for any id in a route.
+const NO_ID: &str = "01900000-0000-7000-8000-00000000000a";
+
+/// What the function that begins with `begins` says in `source`.
+fn body<'a>(source: &'a str, begins: &str) -> &'a str {
+    let from = source.find(begins).expect("the function");
     let source = &source[from..];
-    let source = &source[..source.find("\n}\n").expect("its end")];
-    let id = Uuid::now_v7().to_string();
+    &source[..source.find("\n}\n").expect("its end")]
+}
+
+/// The routes of the bot API, as the source says them, those of routers merged into it too.
+fn bot_routes() -> Vec<(Method, String)> {
+    // Windows checks the files out with its own line ends.
+    let app = include_str!("../src/app.rs").replace("\r\n", "\n");
+    let agents = include_str!("../src/apps/agents/http.rs").replace("\r\n", "\n");
+    let app = body(&app, "fn bot_api(");
+    let merged = app.split(".merge(").skip(1);
+    let merged: Vec<&str> = merged.filter_map(|m| m.split(')').next()).collect();
+    assert_eq!(merged, ["agents"], "read the routes of a new one here too");
+    let agents = body(&agents, "fn bot_routes(");
+    assert!(!agents.contains(".merge("), "nor may one be hidden in that");
     let mut found = Vec::new();
-    for route in source.split(".route(").skip(1) {
+    for route in [app, agents]
+        .iter()
+        .flat_map(|s| s.split(".route(").skip(1))
+    {
         let mut quoted = route.split('"');
         let path = quoted.nth(1).expect("a path");
         let path = path.split('/').map(|part| match part {
-            "{id}" | "{message_id}" => id.as_str(),
+            "{id}" | "{message_id}" => NO_ID,
             part if part.starts_with('{') => "x",
             part => part,
         });
@@ -1071,7 +888,8 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let a = Agents::new(pool).await;
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
-    assert!(routes.len() > 15, "{routes:?}");
+    // Exactly: one that isn't found here isn't asked for below either.
+    assert_eq!(routes.len(), 25, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -1083,11 +901,23 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             .ask(method.clone(), &agent.token, &path, Some(json!({})))
             .await;
         if r.status() != StatusCode::FORBIDDEN || error_code(r).await != "forbidden" {
-            let last = path.rsplit('/').next().unwrap().to_owned();
-            let_through.push(format!("{method} {last}"));
+            let path = path.replace(NO_ID, "{id}").replace("/v1/bot/", "");
+            let_through.push(format!("{method} {path}"));
         }
     }
-    assert_eq!(let_through, ["GET me", "GET messages", "POST messages"]);
+    assert_eq!(
+        let_through,
+        [
+            "GET me",
+            "POST channels/{id}/typing",
+            "GET channels/{id}/messages",
+            "POST channels/{id}/messages",
+            "PATCH channels/{id}/messages/{id}",
+            "GET docs",
+            "GET docs/{id}",
+            "POST docs/{id}/edits",
+        ]
+    );
     let games = a.c.url("/v1/bot/games").replace("http", "ws");
     let mut games =
         tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(games)
@@ -1098,6 +928,128 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403),
         other => panic!("{other:?}"),
     }
+}
+
+/// How the message about its work stays one: it changes its own, where it is, and nothing else.
+#[sqlx::test]
+async fn an_agent_changes_only_its_own_messages(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let other = a.linked(&a.bob, "Codex").await;
+    let (here, private) = (a.c.s.a_general, a.c.s.a_private);
+    let working = a.posted(&agent, here, "Working").await;
+    let alices = a.c.said(&a.alice, here, "mine").await;
+
+    let changed: BotMessageDto = ok(a.change(&agent, here, working, "Done").await).await;
+    assert_eq!((changed.id, &*changed.body), (working, "Done"));
+    assert!(changed.edited_at.is_some(), "people see that it changed");
+
+    let forbidden = StatusCode::FORBIDDEN;
+    let r = a.change(&agent, here, alices, "hijacked").await;
+    refused(r, forbidden, "forbidden").await;
+    let r = a.change(&other, here, working, "hijacked").await;
+    refused(r, forbidden, "forbidden").await;
+    // Nor through another channel, or one that it isn't in.
+    let new = json!({ "name": "elsewhere", "kind": "public" });
+    let path = format!("/v1/workspaces/{}/channels", a.ws());
+    let new: CreateChannelResponse = ok(a.c.post_json(&a.alice, &path, &new).await).await;
+    let elsewhere = new.channel.id;
+    let r = a.change(&agent, elsewhere, working, "x").await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    let r = a.change(&agent, private, working, "x").await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    // It's no way around how long a message may be.
+    let long = "a".repeat(MAX_BODY_CHARS + 1);
+    let r = a.change(&agent, here, working, &long).await;
+    refused(r, StatusCode::BAD_REQUEST, "invalid_request").await;
+    // And what it said can't be taken away.
+    let path = format!("/v1/bot/channels/{here}/messages/{working}");
+    let r = a.ask(Method::DELETE, &agent.token, &path, None).await;
+    refused(r, forbidden, "forbidden").await;
+    let texts: Vec<String> = sqlx::query_scalar("SELECT body FROM messages ORDER BY id")
+        .fetch_all(&a.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(texts, ["Done", "mine"]);
+}
+
+/// A change takes what a message takes, so it's no way around the limits, nor the right to write.
+#[sqlx::test]
+async fn an_agents_change_takes_what_its_message_takes(pool: PgPool) {
+    let mut few = config();
+    few.bot_limits.writes_per_minute = 4;
+    let a = Agents::with(pool, few).await;
+    let here = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let id = a.posted(&agent, here, "Working").await;
+    for text in ["Reads", "Runs"] {
+        let _: BotMessageDto = ok(a.change(&agent, here, id, text).await).await;
+    }
+    let scopes = "UPDATE app_versions SET scopes = $1";
+    let only = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let without = sqlx::query(scopes).bind(only(&["messages:read"]));
+    assert!(without.execute(&a.c.pool).await.unwrap().rows_affected() > 0);
+    let r = a.change(&agent, here, id, "Done").await;
+    refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
+    let with = sqlx::query(scopes).bind(only(&["messages:read", "messages:write"]));
+    with.execute(&a.c.pool).await.unwrap();
+    let r = a.change(&agent, here, id, "Done").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// People see that it's at work, as they do of each other, and only where it may write.
+#[sqlx::test]
+async fn an_agent_is_shown_typing(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let (here, private) = (a.c.s.a_general, a.c.s.a_private);
+    let mut alices = a.c.gateway_with(&a.alice, &["typing.v1"]).await;
+    let typing = |token: String, channel: ChannelId| {
+        let path = format!("/v1/bot/channels/{channel}/typing");
+        let a = &a;
+        async move { a.ask(Method::POST, &token, &path, None).await }
+    };
+    let r = typing(agent.token.clone(), here).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let who = support::next_matching(&mut alices, "typing.started", |f| match f {
+        ServerFrame::TypingStarted {
+            channel_id,
+            user_id,
+        } => Some((channel_id, user_id)),
+        _ => None,
+    });
+    assert_eq!(who.await, (here, agent.bot()));
+
+    let r = typing(agent.token.clone(), private).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    // Whoever may not write there isn't at work on an answer either.
+    let sql = "UPDATE app_versions SET scopes = '{messages:read}'";
+    sqlx::query(sql).execute(&a.c.pool).await.unwrap();
+    let r = typing(agent.token.clone(), here).await;
+    refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
+}
+
+/// It changes a message every few seconds, so a name that turns up in it calls nobody. When it's
+/// posted a name does, as in anybody's.
+#[sqlx::test]
+async fn what_an_agent_changes_notifies_nobody(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let agent = a.linked(&a.bob, "Claude").await;
+    let here = a.c.s.a_general;
+    let called = async || -> Vec<String> {
+        let sql = "SELECT u.username::text FROM inbox_items i JOIN users u ON u.id = i.user_id";
+        sqlx::query_scalar(sql).fetch_all(&a.c.pool).await.unwrap()
+    };
+    let quiet = a.posted(&agent, here, "Working").await;
+    for text in ["Working for @alice", "Working", "For @alice and @bob"] {
+        let _: BotMessageDto = ok(a.change(&agent, here, quiet, text).await).await;
+        assert!(called().await.is_empty(), "{text}");
+    }
+    let loud = a.posted(&agent, here, "@alice look").await;
+    assert_eq!(called().await, ["alice"]);
+    let r = a.change(&agent, here, loud, "@alice look, it's done").await;
+    let _: BotMessageDto = ok(r).await;
+    assert_eq!(called().await, ["alice"]);
 }
 
 /// A person's routes don't know its token, so it can't make, change, move, close or delete a page
@@ -1171,9 +1123,17 @@ async fn other_bots_have_no_docs(pool: PgPool) {
         let r = a.c.get(&bot.token, &path).await;
         refused(r, StatusCode::NOT_FOUND, "not_found").await;
     }
-    let toml = app_support::manifest_for("com.example.docs", "1.0.0", &["docs:read"], "");
-    let r = a.c.register(&a.alice, &toml).await;
-    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let (path, body) = (
+        format!("/v1/bot/docs/{page}/edits"),
+        json!({ "request_id": Uuid::now_v7(), "changes": [{ "append": { "text": "x" } }] }),
+    );
+    let r = a.c.post_json(&bot.token, &path, &body).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    for scope in ["docs:read", "docs:write"] {
+        let toml = app_support::manifest_for("com.example.docs", "1.0.0", &[scope], "");
+        let r = a.c.register(&a.alice, &toml).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
     // An agent without the right isn't told of docs either.
     let body = json!({ "name": "Mute", "scopes": ["messages:write"] });
     let made: MadeAgentResponse = ok(a.make(&a.bob, body).await).await;

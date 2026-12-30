@@ -302,7 +302,7 @@ impl DocsPage {
                 d.on_action(cx.listener(|this, _: &OpenBranch, _, cx| this.go_in(cx)))
                     .on_action(cx.listener(|this, _: &CloseBranch, _, cx| this.go_out(cx)))
             })
-            .when(self.inside.is_none(), |d| {
+            .when(self.inside.is_none() && self.bin.is_none(), |d| {
                 d.on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
                     let at = this.cursor.and_then(|at| this.find(at));
                     if let Some(id) = at.filter(|d| this.menu_for(d).is_some()).map(|d| d.id) {
@@ -712,6 +712,9 @@ impl Render for DocsPage {
                 };
                 let copies = self.render_copies(cx);
                 [header].into_iter().chain(copies).chain([body]).collect()
+            }
+            (None, None) if let Some(bin) = &self.bin => {
+                self.render_bin(bin, window, cx).into_iter().collect()
             }
             (None, None) => {
                 vec![self.render_overview(cx)]

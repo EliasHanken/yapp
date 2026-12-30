@@ -52,7 +52,7 @@ use crate::job::Jobs;
 use crate::text_input::{Cancel, Navigate, PastedFiles};
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, darkened_under};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 
 /// Everything has to be sent for so long before it says "Saved": while someone types, one word
 /// stays there and doesn't flicker.
@@ -730,7 +730,7 @@ impl Together {
             }
         };
         let says = SharedString::from(format!("{title}. {hint}"));
-        let shown = empty_state(glyph, title, Some(hint.into()), &t)
+        let shown = drawn_empty_state(glyph, title, Some(hint.into()), &t)
             .id("doc-nothing")
             .role(gpui::Role::Status)
             .aria_label(says);
