@@ -720,6 +720,10 @@ And start the server:
 sudo systemctl daemon-reload && sudo systemctl enable --now yapp
 ```
 
+What people deleted after the backup was made is back, messages and accounts, so tell them. An
+account whose owner had asked before it goes again by itself. For the others, see "After a restore"
+in `deployment/hetzner/README.md`.
+
 Sign in and look around before you delete `yapp_old` (`sudo -u postgres dropdb yapp_old`) and
 `data.old`. If `restore.sh` stops half-way, drop the database and the data directory it began on
 and make the database again before the next try. On a new machine, set up the nightly backup

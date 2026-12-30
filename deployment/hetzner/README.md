@@ -364,6 +364,32 @@ database. The team's data must go in **before** that, while the database is stil
    `authorized_keys` again without `yapp-restore.pub`. Note the date and the result in
    the beta report.
 
+### After a restore
+
+A restore, and a rollback with `--restore`, bring back what was deleted since the copy was
+made. Accounts whose owners asked before the copy go again by themselves. The others:
+
+1. **Accounts asked to be deleted since.** While the old machine or its journal is there
+   (14 days), with the copy's time in UTC:
+
+   ```sh
+   journalctl -u yapp-server --since '2026-12-30 03:15 UTC' | grep -E 'account deletion (asked for|cancelled)'
+   ```
+
+   Each line has the account's id and `delete_messages`. For each one that wasn't cancelled
+   afterwards, with the time from its line, and its last word `true` or `false` as there:
+
+   ```sh
+   sudo -u yapp psql -d yapp -c "INSERT INTO account_deletions (user_id, requested_at, delete_messages) VALUES ('<id>', '<time>', false) ON CONFLICT DO NOTHING"
+   ```
+
+   The server empties the account 7 days after that time, or within a minute if they're over.
+2. **Messages deleted since are back**, and no list says which. Tell people, so they can
+   delete them again. If the journal is gone too, tell them the same about accounts.
+
+A list that does both is designed, not built:
+[Deleting again after a restore](../../docs/plans/2026-12-30-deleting-again-after-a-restore.md).
+
 ## 9. Rollback
 
 - **The new release fails and added no migration:** `sudo
