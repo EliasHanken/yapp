@@ -425,7 +425,9 @@ impl Hub {
             };
             if ring.announced {
                 if let Some(call) = inner.calls.by_channel.get_mut(&channel) {
-                    call.last.insert(user, Last::Declined(Instant::now()));
+                    let rings = again::rings_so_far(call.last.get(&user).copied());
+                    let at = Instant::now();
+                    call.last.insert(user, Last::Declined { at, rings });
                 }
                 let frame = ServerFrame::CallDeclined {
                     channel_id: channel,

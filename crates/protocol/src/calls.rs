@@ -6,9 +6,9 @@
 //!   asked, for [`RINGS_FOR`]; the people in the call hear `call.rung`. `204` too when they're
 //!   in the call already, and then nothing happens.
 //! - `404` when you aren't in the call, or they aren't in the conversation.
-//! - `429` with the limit `rings` while they are left in peace: until [`REST_UNANSWERED`]
-//!   after a ring nobody answered, or after they left the call, and for [`REST_DECLINED`] after
-//!   they declined. That holds for the person and the call, whoever asks. Beyond that, each
+//! - `429` with the limit `rings` while they are left in peace: for longer after each
+//!   ring in a row that nobody answered ([`REST_UNANSWERED`]), the shortest of these after they
+//!   left the call, and [`REST_DECLINED`] after they declined. That holds for the person and the call, whoever asks. Beyond that, each
 //!   one counts as a call started: `429` with the limit `calls`.
 //! - Someone it may not ring (a block between the two of you, or a message request they
 //!   haven't answered) isn't rung, and every answer is the same as if they had been.
@@ -19,8 +19,13 @@ use std::time::Duration;
 /// on this and on the rests; they're here for an app to say how it stands.
 pub const RINGS_FOR: Duration = Duration::from_secs(30);
 
-/// How long someone isn't rung again after a ring that nobody answered.
-pub const REST_UNANSWERED: Duration = Duration::from_secs(10);
+/// How long someone isn't rung again after the first ring that nobody answered, which is the
+/// call's own, after the second, and after each one from then on. `call.rung` says which holds.
+pub const REST_UNANSWERED: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+];
 
 /// How long someone isn't rung again by a call they declined. They can join it all the same.
 pub const REST_DECLINED: Duration = Duration::from_secs(5 * 60);

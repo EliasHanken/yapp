@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, UserId};
 
@@ -46,9 +46,16 @@ pub(crate) fn declined(sh: &Shared, channel: ChannelId, user: UserId) {
     }
 }
 
-/// Someone in the call in `channel` rang `user` again (`call.rung`).
-pub(crate) fn rung_again(sh: &Shared, channel: ChannelId, user: UserId, at: Instant) {
-    if sh.declines.say(channel, user, Word::RungAgain, at) {
+/// Someone in the call in `channel` rang `user` again (`call.rung`), and leaves them in peace for
+/// `rest` after it.
+pub(crate) fn rung_again(
+    sh: &Shared,
+    channel: ChannelId,
+    user: UserId,
+    at: Instant,
+    rest: Duration,
+) {
+    if sh.declines.say(channel, user, Word::RungAgain { rest }, at) {
         changed(sh, channel);
     }
 }
@@ -87,7 +94,7 @@ fn changed(sh: &Shared, channel: ChannelId) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Word {
     Declined,
-    RungAgain,
+    RungAgain { rest: Duration },
 }
 
 /// What was said of someone last, and when it came.
@@ -154,6 +161,10 @@ impl Declines {
 mod tests {
     use super::*;
 
+    const AGAIN: Word = Word::RungAgain {
+        rest: Duration::from_secs(60),
+    };
+
     fn people() -> (UserId, UserId) {
         let person = |n| UserId::from_uuid(uuid::Uuid::from_u128(n));
         (person(2), person(3))
@@ -190,14 +201,14 @@ mod tests {
         let declines = Declines::default();
         let say = |who, word| declines.say(call, who, word, Instant::now());
         assert!(say(bob, Word::Declined));
-        assert!(say(bob, Word::RungAgain));
-        assert_eq!(words(&declines, call), [(bob, Word::RungAgain)]);
-        assert!(say(bob, Word::RungAgain), "it rings anew");
+        assert!(say(bob, AGAIN));
+        assert_eq!(words(&declines, call), [(bob, AGAIN)]);
+        assert!(say(bob, AGAIN), "it rings anew");
         assert!(say(bob, Word::Declined), "and so he does");
-        assert!(say(carol, Word::RungAgain));
+        assert!(say(carol, AGAIN));
 
         assert!(declines.forget(call, |who| who == bob));
         assert!(!declines.forget(call, |who| who == bob));
-        assert_eq!(words(&declines, call), [(carol, Word::RungAgain)]);
+        assert_eq!(words(&declines, call), [(carol, AGAIN)]);
     }
 }

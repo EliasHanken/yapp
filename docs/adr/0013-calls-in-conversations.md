@@ -154,15 +154,18 @@ call that goes on: `POST /v1/channels/{id}/call/ring/{user_id}`.
   for 30 s on every device of the person rung. So older apps ring too, and what keeps a ring
   quiet for someone (Do Not Disturb, Focus) does so in their app as for any other. It ends as
   any ring does, and when the one who asked leaves.
-- **What the others see.** `call.rung { channel_id, user_id }` goes to the people in the call,
-  as `call.declined` does: the tile says Ringing. Apps that don't know it show what they
+- **What the others see.** `call.rung { channel_id, user_id, rest_s }` goes to the people in the
+  call, as `call.declined` does: the tile says Ringing. Apps that don't know it show what they
   showed.
-- **Peace in between.** Nobody is rung again until 10 s after a ring that nobody answered,
-  10 s after they left the call, and 5 minutes after they declined. This is the call's, so
-  several people can't take turns at it, and the server keeps it under the hub's lock;
-  `429` with the limit `rings` says how long. A decline answers the question, and "no answer"
-  may be a phone in another room, hence the difference. Whoever declined can still join while
-  the call goes on.
+- **Peace in between.** Nobody is rung again until 10 s after the call's own ring if nobody
+  answered it, 1 minute after the second ring in a row, and 5 minutes after each one from then on
+  (founder, 2026-12-30): three rings without an answer are an answer too. It's 10 s after they
+  left the call, which also starts the count anew, and 5 minutes after they declined. This is the
+  call's, so several people can't take turns at it, and the server keeps it under the hub's lock;
+  `429` with the limit `rings` says how long, and `rest_s` in `call.rung` how long it will be
+  once that ring is over, so that apps needn't count. A decline answers the question, and "no
+  answer" may be a phone in another room, hence the difference. Whoever declined can still join
+  while the call goes on.
 - **It counts as starting a call** toward the same 5 in 5 minutes of whoever asks, so there's
   no more ringing than before, only more to the point. A ring turned down costs nothing. When
   the person rung picks up, the call's start is taken back as before and the rings aren't.
