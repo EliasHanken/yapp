@@ -4,13 +4,14 @@
 //! way does. It isn't one of the person's own ([`super::codes_left`]), which go on working
 //! until it's used.
 //!
-//! Whoever asked may not have been the account's owner, so their devices are told, and
-//! changing the password ends the code. The command is another program than the server: it
-//! leaves word in the database, and the server logs it and tells them ([`spawn_teller`]).
+//! Whoever asked may not have been the account's owner, so their devices are told, and the
+//! code ends once the owner changes the password, saves new codes or gets back in with one
+//! of their own. The command is another program than the server: it leaves word in the
+//! database, and the server logs it and tells them ([`spawn_teller`]).
 
 use std::time::Duration;
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{UserId, Username};
@@ -39,6 +40,8 @@ pub struct Made {
     pub replaced: bool,
     /// How many devices are signed in to the account: whoever has one may need no code.
     pub signed_in_on: i64,
+    /// They asked for the account to be deleted: getting in with the code keeps it.
+    pub deletion_asked: bool,
 }
 
 /// Why none was made.
@@ -77,15 +80,7 @@ pub async fn make(pool: &PgPool, username: &Username) -> Result<Made, NotMade> {
         Some((_, _, true)) => return Err(NotMade::Deleted(name())),
         Some((id, false, false)) => UserId::from_uuid(id),
     };
-    let replaced = sqlx::query(
-        "DELETE FROM recovery_codes \
-         WHERE user_id = $1 AND used_at IS NULL AND works_until IS NOT NULL",
-    )
-    .bind(user.as_uuid())
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        > 0;
+    let replaced = end(&mut tx, user).await?;
     let code = super::new_code()?;
     let works_until: OffsetDateTime = sqlx::query_scalar(
         "INSERT INTO recovery_codes (id, user_id, batch, code_hash, works_until, untold) \
@@ -105,6 +100,13 @@ pub async fn make(pool: &PgPool, username: &Username) -> Result<Made, NotMade> {
     .bind(user.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
+    let deletion_asked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM account_deletions \
+         WHERE user_id = $1 AND purged_at IS NULL)",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Made {
         user,
@@ -112,11 +114,27 @@ pub async fn make(pool: &PgPool, username: &Username) -> Result<Made, NotMade> {
         works_until,
         replaced,
         signed_in_on,
+        deletion_asked,
     })
 }
 
+/// End the unused code the command made for `user`, if there is one, and say whether there
+/// was. Its row stays, so that the server still logs it and `user` still hears of it. In the
+/// caller's transaction, which holds the lock on `user`'s row.
+pub(super) async fn end(conn: &mut PgConnection, user: UserId) -> Result<bool, AppError> {
+    let ended = sqlx::query(
+        "UPDATE recovery_codes SET ended = true \
+         WHERE user_id = $1 AND used_at IS NULL AND works_until IS NOT NULL AND NOT ended",
+    )
+    .bind(user.as_uuid())
+    .execute(conn)
+    .await?;
+    Ok(ended.rows_affected() > 0)
+}
+
 /// When the last code was made for `user` this way, if that's still news, for a device that
-/// connects. Used ones count: whoever used it may not be `user`.
+/// connects. Used ones count: whoever used it may not be `user`. So do ended ones, until
+/// `user` changes the password or saves new codes.
 pub(crate) async fn made_lately(
     pool: &PgPool,
     user: UserId,
@@ -149,12 +167,14 @@ pub(crate) fn spawn_teller(state: AppState) {
     });
 }
 
-async fn tell_untold(state: &AppState) -> Result<(), AppError> {
-    let untold: Vec<(Uuid, OffsetDateTime)> = sqlx::query_as(
+/// One look: every code not told yet, the newest last, as that's the one to ask about.
+pub async fn tell_untold(state: &AppState) -> Result<(), AppError> {
+    let mut untold: Vec<(Uuid, OffsetDateTime)> = sqlx::query_as(
         "UPDATE recovery_codes SET untold = false WHERE untold RETURNING user_id, created_at",
     )
     .fetch_all(&state.pool)
     .await?;
+    untold.sort_by_key(|(_, at)| *at);
     for (user, at) in untold {
         let user = UserId::from_uuid(user);
         tracing::info!(%user, "a recovery code was made by whoever runs the server");

@@ -1077,6 +1077,9 @@ fn describe_code(username: &str, made: &recovery::by_operator::Made) -> String {
             made.signed_in_on
         );
     }
+    if made.deletion_asked {
+        said += "\nThey asked for this account to be deleted; using the code keeps it.";
+    }
     said
 }
 

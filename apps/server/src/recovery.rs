@@ -12,7 +12,8 @@
 //! never reach a log; a use is logged with the account only, and the code's row keeps
 //! when and from where.
 //!
-//! Someone who has none left gets one from whoever runs the server ([`by_operator`]).
+//! Someone who has none left gets one from whoever runs the server ([`by_operator`]). Any
+//! recovery ends that one.
 //!
 //! Why SHA-256 and not argon2: a code is 80 uniformly random bits, so a slow hash adds
 //! nothing against guessing (that's for low-entropy passwords) but would cost a password
@@ -114,8 +115,9 @@ pub async fn confirm(pool: &PgPool, user: UserId, batch: RecoveryBatchId) -> Res
             _ => Ok(()),
         };
     }
+    by_operator::end(&mut tx, user).await?;
     sqlx::query(
-        "DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL \
+        "DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL AND NOT untold \
          AND (pending_until IS NULL OR batch <> $2)",
     )
     .bind(user.as_uuid())
@@ -133,9 +135,11 @@ pub async fn confirm(pool: &PgPool, user: UserId, batch: RecoveryBatchId) -> Res
 }
 
 /// End `user`'s unused codes, those waiting to be confirmed too; used ones keep their
-/// record. In the caller's transaction, which holds the lock on `user`'s row.
+/// record, and so does one the server hasn't told of yet. In the caller's transaction,
+/// which holds the lock on `user`'s row.
 pub(crate) async fn end_unused(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL")
+    by_operator::end(conn, user).await?;
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL AND NOT untold")
         .bind(user.as_uuid())
         .execute(conn)
         .await?;
@@ -170,8 +174,9 @@ pub struct Recovered {
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
 /// session ends, two-step sign-in is turned off, passkeys are removed, and one new session
 /// is signed in. One made by whoever runs the server ends the account's others too: they
-/// were said to be lost, and the app asks for new ones once none are left. Any failure is
-/// `InvalidRecovery`.
+/// were said to be lost, and the app asks for new ones once none are left. One of the
+/// person's own ends an unused one of those: somebody else may have asked for it. Any
+/// failure is `InvalidRecovery`.
 /// `from` is the client's network, kept on the code's row.
 pub async fn recover(
     pool: &PgPool,
@@ -186,7 +191,7 @@ pub async fn recover(
     const FIND: &str = "SELECT rc.id, u.id, u.username, u.display_name, u.avatar_id \
         FROM recovery_codes rc JOIN users u ON u.id = rc.user_id \
         WHERE rc.code_hash = $1 AND rc.used_at IS NULL AND rc.pending_until IS NULL \
-        AND (rc.works_until IS NULL OR rc.works_until > now()) \
+        AND NOT rc.ended AND (rc.works_until IS NULL OR rc.works_until > now()) \
         AND lower(u.username) = lower($2) AND u.kind = 'person' \
         AND u.deleted_at IS NULL";
     let found: Option<(Uuid, Uuid, String, String, Option<Uuid>)> = sqlx::query_as(FIND)
@@ -211,7 +216,7 @@ pub async fn recover(
     let claimed: Option<bool> = sqlx::query_scalar(
         "UPDATE recovery_codes SET used_at = now(), used_from = $2 \
          WHERE id = $1 AND used_at IS NULL AND pending_until IS NULL \
-         AND (works_until IS NULL OR works_until > now()) \
+         AND NOT ended AND (works_until IS NULL OR works_until > now()) \
          RETURNING works_until IS NOT NULL",
     )
     .bind(code_id)
@@ -219,8 +224,11 @@ pub async fn recover(
     .fetch_optional(&mut *tx)
     .await?;
     let by_operator = claimed.ok_or(AppError::InvalidRecovery)?;
-    if by_operator {
-        end_unused(&mut tx, UserId::from_uuid(user_id)).await?;
+    let id = UserId::from_uuid(user_id);
+    match by_operator {
+        true => end_unused(&mut tx, id).await?,
+        // Its record stays: signed in nowhere, they hear only now that one was made.
+        false => _ = by_operator::end(&mut tx, id).await?,
     }
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(&phc)
@@ -240,7 +248,6 @@ pub async fn recover(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    let id = UserId::from_uuid(user_id);
     // The lost-account path: whatever AI tokens were made, maybe by whoever took it, end.
     let ai_tokens_ended = crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
     // And the agents they linked a computer to.
