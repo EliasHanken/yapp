@@ -23,7 +23,7 @@ const FIRST_BUILD: u32 = 19041;
 /// that gets its number later doesn't have it.
 const ALWAYS_OUT: PCWSTR = w!("YAPP.AlwaysOutOfCaptures");
 /// Any value but none.
-const NOTED: HANDLE = HANDLE(1 as *mut c_void);
+const NOTED: HANDLE = HANDLE(std::ptr::dangling_mut());
 
 static SHARES: Mutex<Shares> = Mutex::new(Shares::none());
 
