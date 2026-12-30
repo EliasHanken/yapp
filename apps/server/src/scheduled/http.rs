@@ -84,10 +84,13 @@ pub async fn cancel_scheduled(
 /// Tell `author`'s devices their list as it now is. Best effort: the change is made, and
 /// an app that missed this reads the list again when it reconnects.
 pub(super) async fn announce(state: &AppState, author: UserId) {
+    let turn = state.scheduled_told.turn();
     match store::list(&state.pool, author).await {
         Ok(messages) => {
             let frame = ServerFrame::ScheduledChanged(ScheduledListResponse { messages });
-            state.hub.send_to_user(author, &frame);
+            (state.scheduled_told).in_turn(author, turn, || {
+                state.hub.send_to_user(author, &frame);
+            });
         }
         Err(e) => tracing::warn!(error = %e, "reading scheduled messages to announce failed"),
     }

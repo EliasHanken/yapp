@@ -20,6 +20,7 @@
 //! replay overlaps live delivery (the server registers for live messages before
 //! replaying, ADR-0004) and clients dedupe by seq, so it is reported, not failed.
 
+mod crowd;
 mod panel;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -72,6 +73,9 @@ enum Scenario {
     /// Everyone looks at one panel whose bot changes its 24 KB page every 3 seconds
     /// (`panel.rs`). No messages. Run it with `--connections 200`.
     Panel,
+    /// A community on a lively evening: writing, calls, games, apps opened, then everyone
+    /// losing the internet at once (`crowd.rs`). As many people as `--connections` says.
+    Crowd,
 }
 
 #[derive(Parser)]
@@ -105,6 +109,16 @@ struct Args {
     /// Gateway connections (one per token, in token order).
     #[arg(long, default_value_t = 1000)]
     connections: usize,
+    /// `crowd`: how many times as lively as an ordinary evening (`crowd.rs`).
+    #[arg(long, default_value_t = 1.0)]
+    pace: f64,
+    /// `crowd`: speak TLS and trust only this certificate authority (PEM), for a server
+    /// behind a proxy with a certificate of its own. Still this computer only.
+    #[arg(long)]
+    ca: Option<PathBuf>,
+    /// `crowd`: programs whose CPU to add up, by name, with commas between.
+    #[arg(long, value_delimiter = ',')]
+    watch: Vec<String>,
 }
 
 fn parse_duration(s: &str) -> Result<Duration, String> {
@@ -201,8 +215,9 @@ async fn main() -> Result<()> {
         Some(url::Host::Domain(d)) => d == "localhost",
         None => false,
     };
-    if url.scheme() != "http" || !loopback {
-        bail!("--server must be plain http on loopback (session tokens travel in cleartext)");
+    let scheme = if args.ca.is_some() { "https" } else { "http" };
+    if url.scheme() != scheme || !loopback {
+        bail!("--server must be {scheme} on this computer: this tool is never for another's");
     }
     let tokens: Vec<String> = std::fs::read_to_string(&args.tokens)
         .context("reading --tokens")?
@@ -218,13 +233,13 @@ async fn main() -> Result<()> {
             args.connections
         );
     }
-    let http = reqwest::Client::builder()
-        .tls_backend_preconfigured(no_tls_trusted())
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .pool_max_idle_per_host(256)
-        .timeout(Duration::from_secs(15))
-        .build()?;
+    if args.scenario == Scenario::Crowd {
+        return crowd::run(&args, base, tokens).await;
+    }
+    if args.ca.is_some() {
+        bail!("only the crowd scenario speaks TLS");
+    }
+    let http = http_client(None)?.build()?;
     if args.scenario == Scenario::Panel {
         return panel::run(&args, http, base, tokens).await;
     }
@@ -573,16 +588,30 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// A TLS configuration that trusts nothing: this tool only speaks plain HTTP to this
-/// computer, but reqwest (built with rustls and no default provider) needs one.
+fn http_client(ca: Option<&std::path::Path>) -> Result<reqwest::ClientBuilder> {
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls_trusting(ca)?)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(256)
+        .timeout(Duration::from_secs(15)))
+}
+
+/// A TLS configuration that trusts `ca` alone, or nothing: most of this tool only speaks
+/// plain HTTP to this computer, but reqwest (built with rustls and no default provider)
+/// needs one.
 #[allow(deprecated)] // ring's provider; see threat model T17.
-fn no_tls_trusted() -> rustls::ClientConfig {
+fn tls_trusting(ca: Option<&std::path::Path>) -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    if let Some(ca) = ca {
+        roots.add(CertificateDer::from_pem_file(ca).context("reading --ca")?)?;
+    }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth()
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 async fn setup_users(http: &reqwest::Client, base: &str, tokens: Vec<String>) -> Result<Vec<User>> {

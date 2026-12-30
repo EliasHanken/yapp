@@ -25,6 +25,7 @@ use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::company::VoiceCompanyDto;
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::share::ShareSlot;
 use yapp_server::app::Config;
 use yapp_server::hub::CompanyRefused;
 
@@ -43,6 +44,7 @@ const QUIET: Duration = Duration::from_millis(300);
 
 const SOUND: &str = "/v1/voice/only-sound";
 const LISTENING: &str = "/v1/voice/listening";
+const WATCHING: &str = "/v1/voice/watching";
 
 struct Person {
     id: UserId,
@@ -116,6 +118,7 @@ impl Call {
         let media = FakeMedia::new();
         let config = Config {
             voice_recheck: NEVER,
+            replay_reset_threshold: 2,
             voice_changes_per_user: (1000, Duration::from_secs(10)),
             ..media.config(NEVER)
         };
@@ -155,8 +158,8 @@ impl Call {
     }
 
     async fn watch(&self, who: &Person, whose: &Person) -> Response {
-        let path = format!("/v1/voice/share/{}/watch", whose.id);
-        self.ask(who, Method::PUT, &path, json!({})).await
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
+        self.ask(who, Method::PUT, WATCHING, body).await
     }
 
     async fn watches(&self, who: &Person, whose: &Person) {
@@ -167,8 +170,8 @@ impl Call {
     }
 
     async fn unwatches(&self, who: &Person, whose: &Person) {
-        let path = format!("/v1/voice/share/{}/watch", whose.id);
-        self.does(who, Method::DELETE, &path, json!({})).await;
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
+        self.does(who, Method::DELETE, WATCHING, body).await;
     }
 
     async fn shares_screen(&self, who: &Person) {
@@ -179,12 +182,12 @@ impl Call {
     }
 
     async fn shares_sound(&self, who: &Person, from: &str) {
-        let body = json!({ "from": from });
+        let body = json!({ "channel_id": self.room, "from": from });
         self.does(who, Method::PUT, SOUND, body).await;
     }
 
     async fn listen(&self, who: &Person, whose: &Person) -> Response {
-        let body = json!({ "user_id": whose.id });
+        let body = json!({ "channel_id": self.room, "user_id": whose.id });
         self.ask(who, Method::PUT, LISTENING, body).await
     }
 
@@ -193,6 +196,11 @@ impl Call {
             self.listen(who, whose).await.status(),
             StatusCode::NO_CONTENT
         );
+    }
+
+    /// What says no more than which call it's about.
+    fn here(&self) -> Value {
+        json!({ "channel_id": self.room })
     }
 
     async fn leaves(&self, who: &Person) {
@@ -217,12 +225,12 @@ impl Call {
             .execute(&mut *held)
             .await
             .unwrap();
-        let begins = self.ask(who, Method::PUT, path, json!({}));
+        let begins = self.ask(who, Method::PUT, path, self.here());
         let stops = async {
             while !self.reads_timeouts().await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            self.does(who, Method::DELETE, path, json!({})).await;
+            self.does(who, Method::DELETE, path, self.here()).await;
             held.rollback().await.unwrap();
         };
         let both = async { tokio::join!(begins, stops) };
@@ -240,6 +248,23 @@ impl Call {
         .fetch_one(&self.c.pool)
         .await
         .unwrap()
+    }
+}
+
+impl Ctx {
+    /// The connection `ws` ends, and the server knows.
+    async fn loses_connection(&self, ws: &mut Ws) {
+        let hub = &self.srv.state().hub;
+        let connected = hub.connection_count();
+        ws.close(None).await.unwrap();
+        let gone = async {
+            while hub.connection_count() == connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), gone)
+            .await
+            .expect("the connection ended");
     }
 }
 
@@ -302,10 +327,9 @@ async fn watching_takes_a_seat_and_a_share_there(pool: PgPool) {
         "another room"
     );
     // An app from before this.
-    let path = format!("/v1/voice/share/{}/watch", call.alice.id);
     for (method, path) in [
-        (Method::PUT, path.as_str()),
-        (Method::DELETE, &path),
+        (Method::PUT, WATCHING),
+        (Method::DELETE, WATCHING),
         (Method::PUT, SOUND),
         (Method::DELETE, SOUND),
         (Method::PUT, LISTENING),
@@ -383,6 +407,136 @@ async fn whoever_comes_in_or_back_is_told_how_it_is(pool: PgPool) {
     call.kim.hears(room, "nobody", |c| *c == nothing).await;
 }
 
+/// Without its connection an app can't know that a share ended, and goes on receiving what
+/// that person shares: so whoever watched them stays named, for the next one too, until they
+/// are back or their seat ends.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_watched_as_their_connection_broke_is_named_for_the_next_share(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (alice, bob, kim, room) = (call.alice.id, call.bob.id, call.kim.id, call.room);
+    let stop = "/v1/voice/share";
+    call.shares_screen(&call.alice).await;
+    call.watches(&call.bob, &call.alice).await;
+    call.watches(&call.kim, &call.alice).await;
+    call.c.loses_connection(&mut call.bob.ws).await;
+
+    call.does(&call.alice, Method::DELETE, stop, json!({}))
+        .await;
+    assert_eq!(call.now(), VoiceCompanyDto::none(room), "nothing is shared");
+    call.shares_screen(&call.alice).await;
+    assert_eq!(watchers(&call.now(), alice), [bob], "kim's app knew");
+
+    // Her own connection breaks, and her app says again that she shares.
+    call.c.loses_connection(&mut call.alice.ws).await;
+    call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
+    assert!(call.now().shares.is_empty(), "not said yet");
+    call.shares_screen(&call.alice).await;
+    let bobs = |c: &VoiceCompanyDto| watchers(c, alice) == [bob];
+    call.alice.hears(room, "that bob watches", bobs).await;
+
+    // She goes out and comes in again.
+    call.leaves(&call.alice).await;
+    call.c.sit(&call.alice.token, call.other).await;
+    call.shares_screen(&call.alice).await;
+    let there = |c: &VoiceCompanyDto| c.channel_id == call.other && c.shares.is_empty();
+    let hub = call.c.srv.state().hub.clone();
+    assert!(there(&hub.voice_company(call.other)), "he isn't there");
+    call.c.sit(&call.alice.token, room).await;
+    call.shares_screen(&call.alice).await;
+    assert!(bobs(&call.now()));
+
+    // Back, his app knows that this is another, which he hasn't opened.
+    call.bob.ws = call.c.gateway_with(&call.bob.token, APP).await;
+    let nobody = |c: &VoiceCompanyDto| c.shares.is_empty();
+    call.bob.hears(room, "that he doesn't watch", nobody).await;
+    assert!(nobody(&call.now()));
+
+    // Nor is anyone named who has no seat any more.
+    call.watches(&call.kim, &call.alice).await;
+    assert_eq!(watchers(&call.now(), alice), [kim]);
+    call.c.loses_connection(&mut call.kim.ws).await;
+    call.leaves(&call.kim).await;
+    assert!(nobody(&call.now()));
+    call.kim.ws = call.c.gateway_with(&call.kim.token, APP).await;
+    call.c.sit(&call.kim.token, room).await;
+    assert!(nobody(&call.now()), "in again, she hasn't opened it");
+}
+
+/// Connected again, an app hears who shares only once it has caught up. Until then it goes on
+/// receiving, and a connection that ends before that changes nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_back_and_hasnt_heard_who_shares_stays_named(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (alice, bob, room) = (call.alice.id, call.bob.id, call.room);
+    let general = call.c.s.a_general;
+    let bobs = |c: &VoiceCompanyDto| watchers(c, alice) == [bob];
+    call.shares_screen(&call.alice).await;
+    call.watches(&call.bob, &call.alice).await;
+    call.c.loses_connection(&mut call.bob.ws).await;
+    let stop = "/v1/voice/share";
+    call.does(&call.alice, Method::DELETE, stop, json!({}))
+        .await;
+    call.shares_screen(&call.alice).await;
+    assert!(bobs(&call.now()));
+
+    // He missed more edits than one connection brings: it ends, for him to come again.
+    let path = format!("/v1/channels/{general}/messages");
+    for n in 0..4 {
+        let body = json!({ "client_message_id": yapp_domain::ClientMessageId::new(), "body": format!("{n}") });
+        let sent = call.ask(&call.alice, Method::POST, &path, body).await;
+        assert_eq!(sent.status(), StatusCode::CREATED);
+        let id = sent.json::<Value>().await.unwrap()["id"].clone();
+        let path = format!("/v1/channels/{general}/messages/{}", id.as_str().unwrap());
+        let body = json!({ "body": format!("{n}, edited") });
+        let edited = call.ask(&call.alice, Method::PATCH, &path, body).await;
+        assert!(edited.status().is_success(), "{}", edited.status());
+    }
+    let holds = [(general, yapp_domain::Seq::try_from(4).unwrap())].into();
+    let mut short = call
+        .c
+        .gateway_resuming(&call.bob.token, APP, holds, [(general, 0)].into())
+        .await;
+    let ends = async {
+        while let Some(Ok(frame)) = short.next().await {
+            if let Message::Text(text) = frame {
+                let frame = ServerFrame::decode(&text).unwrap();
+                assert!(!matches!(frame, Some(ServerFrame::VoiceSnapshot { .. })));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), ends)
+        .await
+        .expect("it ends");
+    tokio::time::sleep(QUIET).await;
+    assert!(bobs(&call.now()), "he still receives it");
+
+    call.bob.ws = call.c.gateway_with(&call.bob.token, APP).await;
+    let nobody = |c: &VoiceCompanyDto| c.shares.is_empty();
+    call.bob.hears(room, "that he doesn't watch", nobody).await;
+    assert!(nobody(&call.now()));
+}
+
+/// An app that can't say what it watches is named in the room it's in.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_cant_say_is_named_in_the_next_room_and_not_in_the_last(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (mira, room, other) = (call.mira.id, call.room, call.other);
+    call.c.sit(&call.kim.token, other).await;
+    call.mira.ws = call.c.gateway_with(&call.mira.token, OLD_APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    let named = |c: &VoiceCompanyDto| c.silent == [mira];
+    let nobody = |c: &VoiceCompanyDto| c.silent.is_empty();
+    call.alice.hears(room, "hers can't say", named).await;
+
+    call.c.sit(&call.mira.token, other).await;
+    call.alice.hears(room, "she's gone", nobody).await;
+    call.kim.hears(other, "hers can't say", named).await;
+    // Also while her connection is lost.
+    call.c.loses_connection(&mut call.mira.ws).await;
+    assert!(named(&call.c.srv.state().hub.voice_company(other)));
+    assert!(nobody(&call.now()));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_that_doesnt_say_what_it_watches_is_named(pool: PgPool) {
     let mut call = Call::start(pool).await;
@@ -398,6 +552,32 @@ async fn an_app_that_doesnt_say_what_it_watches_is_named(pool: PgPool) {
     call.mira.ws = call.c.gateway_with(&call.mira.token, APP).await;
     let nobody = |c: &VoiceCompanyDto| c.silent.is_empty();
     call.alice.hears(room, "nobody is silent", nobody).await;
+}
+
+/// Without its connection such an app may receive a picture all the same, for as long as its
+/// person's seat is held: so it stays named, also to whoever comes in meanwhile.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_cant_say_stays_named_while_its_connection_is_lost(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (mira, room) = (call.mira.id, call.room);
+    call.mira.ws = call.c.gateway_with(&call.mira.token, OLD_APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    let named = |c: &VoiceCompanyDto| c.silent == [mira];
+    call.alice.hears(room, "hers can't say", named).await;
+
+    call.c.loses_connection(&mut call.mira.ws).await;
+    assert!(call.c.seat(room, mira).is_some(), "her seat is held");
+    assert_eq!(call.now().silent, [mira]);
+    hears_nothing(&mut call.alice.ws, "nothing changed").await;
+    call.kim.ws = call.c.gateway_with(&call.kim.token, APP).await;
+    call.kim.hears(room, "that hers can't say", named).await;
+
+    // Out of the call, she's off the list; back in with a newer app, she stays off it.
+    call.leaves(&call.mira).await;
+    assert!(call.now().silent.is_empty());
+    call.mira.ws = call.c.gateway_with(&call.mira.token, APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    assert!(call.now().silent.is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -432,11 +612,12 @@ async fn a_sound_is_shared_and_listened_to_one_at_a_time(pool: PgPool) {
     let hers = now.sounds.iter().find(|s| s.user_id == alice).unwrap();
     assert_eq!((hers.from.as_deref(), hers.since), (Some("Browser"), since));
 
-    call.does(&call.kim, Method::DELETE, LISTENING, json!({}))
+    call.does(&call.kim, Method::DELETE, LISTENING, call.here())
         .await;
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
     call.listens(&call.kim, &call.bob).await;
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
     assert_eq!(listeners(&call.now(), bob), None);
     call.shares_sound(&call.bob, "Player").await;
     assert_eq!(listeners(&call.now(), bob), Some(vec![]), "a new one");
@@ -448,13 +629,13 @@ async fn a_programs_name_is_a_name_or_nothing(pool: PgPool) {
     let call = Call::start(pool).await;
     let long = "x".repeat(61);
     for bad in ["", "  ", &long, "Mu\nsic", "Mu\u{202e}sic", "Mu\u{200b}sic"] {
-        let body = json!({ "from": bad });
+        let body = json!({ "channel_id": call.room, "from": bad });
         let r = call.ask(&call.alice, Method::PUT, SOUND, body).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad:?}");
     }
     assert!(call.now().sounds.is_empty());
     call.shares_sound(&call.alice, &"é".repeat(60)).await;
-    let unnamed = json!({});
+    let unnamed = call.here();
     call.does(&call.bob, Method::PUT, SOUND, unnamed).await;
     let now = call.now();
     let bobs = now.sounds.iter().find(|s| s.user_id == call.bob.id);
@@ -482,8 +663,9 @@ async fn a_sound_ends_with_its_seat_and_not_with_a_mute(pool: PgPool) {
     call.does(&call.alice, Method::PUT, &path, json!({ "minutes": 60 }))
         .await;
     assert!(shares(&call, bob), "it goes on");
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
-    let r = call.ask(&call.bob, Method::PUT, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
+    let r = call.ask(&call.bob, Method::PUT, SOUND, call.here()).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     assert!(!shares(&call, bob));
 
@@ -516,6 +698,52 @@ async fn nobody_listens_across_a_block(pool: PgPool) {
         }
         let r = call.listen(who, whose).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "either way");
+    }
+}
+
+/// Somebody can be moved while what they pressed is on its way: it was meant for the call they
+/// saw, and those in the next one learn nothing of it.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_meant_for_one_call_does_nothing_in_the_next(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let (alice, kim) = (call.alice.id, call.kim.id);
+    call.c.sit(&call.alice.token, call.other).await;
+    call.c.sit(&call.kim.token, call.other).await;
+    call.shares_screen(&call.alice).await;
+    let body = |room: ChannelId| json!({ "channel_id": room, "user_id": alice });
+    let music = |room: ChannelId| json!({ "channel_id": room, "from": "Music" });
+    call.does(&call.alice, Method::PUT, SOUND, music(call.other))
+        .await;
+    let there = || call.c.srv.state().hub.voice_company(call.other);
+    let asks = [(WATCHING, body(call.room)), (LISTENING, body(call.room))];
+    for (path, late) in asks.iter().cloned().chain([(SOUND, music(call.room))]) {
+        let r = call.ask(&call.kim, Method::PUT, path, late).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let now = there();
+    assert!(now.shares.is_empty());
+    assert_eq!(
+        (now.sounds.len(), listeners(&now, alice)),
+        (1, Some(vec![]))
+    );
+
+    // To stop is as late.
+    for path in [WATCHING, LISTENING] {
+        call.does(&call.kim, Method::PUT, path, body(call.other))
+            .await;
+    }
+    call.does(&call.kim, Method::PUT, SOUND, music(call.other))
+        .await;
+    let before = there();
+    assert_eq!(watchers(&before, alice), [kim]);
+    assert_eq!(
+        (before.sounds.len(), listeners(&before, alice)),
+        (2, Some(vec![kim]))
+    );
+    for path in [WATCHING, LISTENING, SOUND] {
+        call.does(&call.kim, Method::DELETE, path, body(call.room))
+            .await;
+        assert_eq!(there(), before, "{path}");
     }
 }
 
@@ -590,7 +818,8 @@ async fn nobody_listens_to_a_sound_that_ended_and_came_back(pool: PgPool) {
     };
     assert!(begins());
     call.listens(&call.kim, &call.bob).await;
-    call.does(&call.bob, Method::DELETE, SOUND, json!({})).await;
+    call.does(&call.bob, Method::DELETE, SOUND, call.here())
+        .await;
     assert!(begins());
     assert_eq!(listeners(&call.now(), call.bob.id), Some(vec![]));
 }
@@ -630,21 +859,55 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     let (kim, session) = (call.kim.id, session_of(&call, &call.kim).await);
     let (alice, bob) = (call.alice.id, call.bob.id);
 
+    let first_of_hers = (alice, ShareSlot::First);
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.unwatch_share(kim, session, later, alice);
-    let late = hub.watch_share(kim, session, first, alice);
+    hub.unwatch_share(kim, session, call.room, later, first_of_hers);
+    let late = hub.watch_share(kim, session, call.room, first, first_of_hers);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
-    hub.stop_listening(kim, session, later);
-    let late = hub.listen(kim, session, first, bob);
+    hub.stop_listening(kim, session, call.room, later);
+    let late = hub.listen(kim, session, call.room, first, bob);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
     assert!(call.now().shares.is_empty());
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
 
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.watch_share(kim, session, later, alice).unwrap();
-    hub.unwatch_share(kim, session, first, alice);
-    hub.listen(kim, session, later, bob).unwrap();
-    hub.stop_listening(kim, session, first);
+    hub.watch_share(kim, session, call.room, later, first_of_hers)
+        .unwrap();
+    hub.unwatch_share(kim, session, call.room, first, first_of_hers);
+    hub.listen(kim, session, call.room, later, bob).unwrap();
+    hub.stop_listening(kim, session, call.room, first);
     assert_eq!(call.now().shares[0].watchers, [kim]);
     assert_eq!(listeners(&call.now(), bob), Some(vec![kim]));
+}
+
+/// Coming back after a break ends a share, for what was asked before it too.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_asked_for_before_a_break_doesnt_begin_after_it(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let state = call.c.srv.state().clone();
+    let hub = &state.hub;
+    let (alice, session, room) = (
+        call.alice.id,
+        session_of(&call, &call.alice).await,
+        call.room,
+    );
+    let before = hub.request_turn();
+    let connected = hub.connection_count();
+    call.alice.ws.close(None).await.unwrap();
+    for _ in 0..200 {
+        if hub.connection_count() < connected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
+    let starts = |turn| {
+        let now = time::OffsetDateTime::now_utc();
+        hub.start_sharing(alice, session, room, turn, (ShareSlot::First, None), now)
+    };
+    assert_eq!(starts(before), Err(CompanyRefused::Overtaken));
+    let seats = hub.voice_states(&[room]);
+    let hers = seats.iter().find(|s| s.user_id == alice).unwrap();
+    assert!(hers.sharing.is_none());
+    assert_eq!(starts(hub.request_turn()), Ok(()), "asked again");
 }

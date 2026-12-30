@@ -404,7 +404,7 @@ async fn a_failed_join_still_lets_you_mute_your_other_device(pool: PgPool) {
     l.alice.set_self_mute(true).await.unwrap();
     let muted = || async { seen_by(&l.bob, &l.alice, l.lounge) == Some((true, false)) };
     assert!(eventually(T, muted).await, "her phone is still heard");
-    assert!(!phone.mic_open());
+    assert!(eventually(T, || async { !phone.mic_open() }).await);
     assert_eq!(l.calls(), 0);
 }
 

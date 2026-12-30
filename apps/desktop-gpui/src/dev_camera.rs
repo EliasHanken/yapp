@@ -8,6 +8,7 @@
 //!   opens.
 //! - `YAPP_TEST_CAMERA=denied`: the system refuses the camera (no permission).
 //! - `YAPP_TEST_CAMERA=in-use`: another app has it.
+//! - `YAPP_TEST_CAMERA=none`: there is none.
 //! - `YAPP_TEST_CAMERA=slow`: it works, and takes [`CLOSES_AFTER`] to close.
 
 use std::sync::LazyLock;
@@ -34,6 +35,7 @@ pub(crate) enum Mode {
     Unplugs,
     Denied,
     InUse,
+    Missing,
     ClosesSlowly,
 }
 
@@ -45,9 +47,10 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Option<Mode>, String> {
         Some("unplug") => Ok(Some(Mode::Unplugs)),
         Some("denied") => Ok(Some(Mode::Denied)),
         Some("in-use") => Ok(Some(Mode::InUse)),
+        Some("none") => Ok(Some(Mode::Missing)),
         Some("slow") => Ok(Some(Mode::ClosesSlowly)),
         Some(other) => Err(format!(
-            "{VAR}={other:?}: use 1, unplug, denied, in-use or slow (or leave it unset)"
+            "{VAR}={other:?}: use 1, unplug, denied, in-use, none or slow (or leave it unset)"
         )),
     }
 }
@@ -77,7 +80,10 @@ impl DevCamera {
 
 impl CameraSource for DevCamera {
     fn cameras(&self) -> Result<Vec<CameraInfo>, CaptureError> {
-        self.camera.cameras()
+        match self.mode {
+            Mode::Missing => Ok(Vec::new()),
+            _ => self.camera.cameras(),
+        }
     }
 
     fn permission(&self) -> CameraPermission {
@@ -100,6 +106,7 @@ impl CameraSource for DevCamera {
                     "the camera is in use by another app".into(),
                 ));
             }
+            Mode::Missing => return Err(CaptureError::NotFound),
             Mode::Works | Mode::Unplugs | Mode::ClosesSlowly => {}
         }
         let capture = self.camera.start(camera, into, hold.clone())?;
@@ -146,6 +153,7 @@ mod tests {
         assert_eq!(mode(Some("unplug")), Ok(Some(Mode::Unplugs)));
         assert_eq!(mode(Some("denied")), Ok(Some(Mode::Denied)));
         assert_eq!(mode(Some("in-use")), Ok(Some(Mode::InUse)));
+        assert_eq!(mode(Some("none")), Ok(Some(Mode::Missing)));
         assert_eq!(mode(Some("slow")), Ok(Some(Mode::ClosesSlowly)));
         let unknown = mode(Some("yes please")).expect_err("not a mode");
         assert!(

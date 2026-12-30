@@ -13,15 +13,18 @@ use gpui::{
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, Camera, CameraEffect, ChatPlace, ChosenCamera, DeviceChoice,
-    DeviceKind, YourCamera,
+    DeviceKind, OnlySoundSupport, YourCamera,
 };
 
 use crate::call_bar::{Button, Waiting};
 use crate::camera_choice;
+use crate::effects_picker::{LIGHT_BLUR, STRONG_BLUR};
 use crate::icons::Icon;
+use crate::only_sound;
 use crate::settings::{device_error, device_rows};
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use yapp_protocol::share::ShareSlot;
 
 /// Wide enough for a device's name.
 const WIDTH: f32 = 270.0;
@@ -51,10 +54,14 @@ enum Pick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
+    Switch(ShareSlot),
+    ShareAnother,
     Deafen,
     Sounds,
     Games,
     ShareTerminal,
+    OnlySound,
+    StopOnlySound,
     StopEverything,
     Fold,
     Tidy,
@@ -110,7 +117,8 @@ impl Shell {
         match button {
             Button::Microphone | Button::Headphones => self.client.has_audio_devices(),
             Button::Camera => self.camera_offered(),
-            Button::Terminal | Button::Screen | Button::More => false,
+            Button::Screen => only_sound::offered(&self.client),
+            Button::Terminal | Button::More => false,
         }
     }
 
@@ -211,7 +219,8 @@ impl Shell {
             Button::Microphone => self.microphones(),
             Button::Headphones => self.speakers(),
             Button::Camera => self.cameras(),
-            Button::Terminal | Button::Screen | Button::More => return None,
+            Button::Screen => self.shares()?,
+            Button::Terminal | Button::More => return None,
         };
         Some(menu.width(WIDTH))
     }
@@ -248,6 +257,7 @@ impl Shell {
                         false => (item.enabled(false)).detail("Once the call is connected"),
                     }
                 }
+                Waiting::OnlySound => self.only_sound_item(),
                 Waiting::StopEverything => act(
                     Act::StopEverything,
                     Icon::StopSharing,
@@ -284,6 +294,53 @@ impl Shell {
             });
         }
         menu.width(WIDTH)
+    }
+
+    /// What the share button's menu has besides what a press on it does: another screen instead of
+    /// the one you share, or beside it, and a sound alone.
+    fn shares(&self) -> Option<Menu<Choice>> {
+        let another = self.another_share();
+        let sound = only_sound::offered(&self.client);
+        let switches = self.your_sign().map_or_default(|sign| sign.switches);
+        (another.is_some() || sound || !switches.is_empty()).then(|| {
+            let mut menu = Menu::new("call-share", "Share");
+            for share in switches {
+                let row = MenuItem::new(Choice::Do(Act::Switch(share.slot)), share.words);
+                menu = menu.item(row.icon(crate::share::SWITCH_ICON));
+            }
+            if let Some(another) = another {
+                menu = menu.item(another.row(Choice::Do(Act::ShareAnother)));
+            }
+            if !sound {
+                return menu;
+            }
+            let menu = menu.item(self.only_sound_item());
+            match self.shares_only_sound() {
+                true => menu.separator().item(
+                    MenuItem::new(Choice::Do(Act::StopOnlySound), only_sound::STOP)
+                        .icon(Icon::StopSharing)
+                        .danger(),
+                ),
+                false => menu,
+            }
+        })
+    }
+
+    /// Share only the sound of a program, or of another one. Where none can be shared from
+    /// this computer it's there too, and opens why.
+    fn only_sound_item(&self) -> MenuItem<Choice> {
+        let label = match self.shares_only_sound() {
+            true => only_sound::ANOTHER,
+            false => only_sound::LABEL,
+        };
+        let item = MenuItem::new(Choice::Do(Act::OnlySound), label).icon(Icon::Sounds);
+        if !self.call_is_connected() {
+            return item.enabled(false).detail("Once the call is connected");
+        }
+        match self.client.only_sound_support() {
+            OnlySoundSupport::NotHere(_) => item.detail("Not from this computer"),
+            OnlySoundSupport::Here => item,
+        }
     }
 
     fn microphones(&self) -> Menu<Choice> {
@@ -386,10 +443,14 @@ impl Shell {
         };
         self.call_bar.menu.menu.close(window, cx);
         match act {
+            Some(Act::Switch(slot)) => self.switch_share(slot, window, cx),
+            Some(Act::ShareAnother) => self.share_another(window, cx),
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
             Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
+            Some(Act::OnlySound) => self.open_sound_picker(window, cx),
+            Some(Act::StopOnlySound) => self.stop_only_sound(cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),
             Some(Act::Tidy) => self.tidy_tiles(cx),
@@ -489,11 +550,15 @@ fn device_now(present: &[AudioDevice], choice: &DeviceChoice) -> String {
 fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
     let mut all = vec![
         (CameraEffect::None, "No effect"),
-        (CameraEffect::LightBlur, "Light blur"),
-        (CameraEffect::StrongBlur, "Strong blur"),
+        (LIGHT_BLUR, "Light blur"),
+        (STRONG_BLUR, "Strong blur"),
     ];
     if !all.iter().any(|(effect, _)| *effect == now) {
-        all.push((now, "Your background"));
+        let name = match now {
+            CameraEffect::Blur(_) => "Blur",
+            _ => "Your background",
+        };
+        all.push((now, name));
     }
     all
 }
@@ -502,7 +567,7 @@ fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
 pub(crate) mod shell_tests;
 #[cfg(test)]
 mod tests {
-    use yapp_client_core::call::BuiltinBackground;
+    use yapp_client_core::call::{BlurStrength, BuiltinBackground};
 
     use super::*;
 
@@ -514,9 +579,10 @@ mod tests {
                 .map(|(_, name)| name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(CameraEffect::StrongBlur).len(), 3);
+        assert_eq!(names(STRONG_BLUR).len(), 3);
         let dusk = CameraEffect::Background(BuiltinBackground::Dusk);
         assert_eq!(names(dusk)[3], "Your background");
+        assert_eq!(names(CameraEffect::Blur(BlurStrength::MOST))[3], "Blur");
         assert!(effects(dusk).iter().any(|(effect, _)| *effect == dusk));
     }
 }

@@ -18,6 +18,7 @@ yapp-domain = { path = "../../crates/domain" }
 yapp-fixtures = { path = "../../crates/fixtures" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-bot = { path = "../../crates/yapp-bot" }
+yapp-mcp-lines = { path = "../../crates/mcp-lines" }
 # `app check` and `app run`, and what `app dev` needs of the same: `yapp-panel` by itself.
 yapp-panel = { path = "../panel" }
 yapp-protocol = { path = "../../crates/protocol" }

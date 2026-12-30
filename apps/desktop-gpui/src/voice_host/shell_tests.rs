@@ -50,6 +50,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -252,6 +253,32 @@ fn a_click_that_slips_a_little_moves_nobody(cx: &mut TestAppContext) {
     r.let_go(slipped);
     assert!(r.didnt_try_to_move());
     assert_eq!(r.toast(), None);
+}
+
+/// They're let go before any room said it takes them: that may be a press that went wrong,
+/// and it can't be undone.
+#[gpui::test]
+fn a_quick_flick_moves_nobody(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Moderator);
+    let (from, studio) = (r.kim_at(), r.room_at(r.studio));
+    r.press(from);
+    r.move_to(studio);
+    assert_eq!(r.landing(r.studio), None, "no room says so yet");
+    r.let_go(studio);
+    assert!(r.didnt_try_to_move());
+    assert_eq!(r.toast(), None);
+}
+
+/// It's far from where they were pressed, though not from where the app first heard of it.
+#[gpui::test]
+fn its_far_from_the_press_that_counts(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Moderator);
+    let from = r.kim_at();
+    r.press(from);
+    for right in [6.0, 12.0] {
+        r.move_to(from + gpui::point(px(right), px(0.0)));
+    }
+    assert_eq!(r.landing(r.studio), Some(Landing::Takes));
 }
 
 #[gpui::test]
@@ -653,11 +680,11 @@ fn why_nobody_hears_you_has_the_bars_width_over_its_buttons(cx: &mut TestAppCont
     });
     r.cx.update(|window, _| window.refresh());
     r.cx.run_until_parked();
-    let bar = r.cx.debug_bounds("user-bar").expect("drawn");
+    let bar = r.cx.debug_bounds("your-call").expect("drawn");
     let words = r.cx.debug_bounds("voice-bar-words").expect("in a call");
     let buttons = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
     assert!(words.bottom() <= buttons.top());
-    assert!(words.size.width > bar.size.width - gpui::px(12.0));
+    assert!(words.size.width > bar.size.width - gpui::px(28.0));
 }
 
 const LOST: &str = "The call ended because the server restarted";

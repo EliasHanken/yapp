@@ -32,6 +32,9 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
         Ok(Step::Click(Press::Right, at.clone()))
     );
     assert_eq!(one("move 12 34.5"), Ok(Step::Move(at)));
+    let row = At::Selector("doc-Raids".into());
+    assert_eq!(one("hold @doc-Raids"), Ok(Step::Hold(row)));
+    assert_eq!(one("let-go"), Ok(Step::LetGo));
     let tab = At::Selector("panel-tab-1".into());
     assert_eq!(
         one("double-click @panel-tab-1"),
@@ -57,6 +60,18 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             out: false,
             folded: false,
             chip: false,
+            held: false,
+            alone: false,
+            second: false,
+            picking: false,
+            watched: false,
+            theirs: false,
+            plays: false,
+            yours_plays: false,
+            unheard: false,
+            seen: false,
+            stopping: false,
+            thrown: false,
         }))
     };
     let both = MadeUpCall {
@@ -70,6 +85,18 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         out: true,
         folded: false,
         chip: false,
+        held: false,
+        alone: false,
+        second: false,
+        picking: false,
+        watched: false,
+        theirs: false,
+        plays: false,
+        yours_plays: false,
+        unheard: false,
+        seen: false,
+        stopping: false,
+        thrown: false,
     };
     assert_eq!(one("call 4 out aside"), Ok(Step::Call(both)));
     let shares = MadeUpCall {
@@ -81,6 +108,21 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         ..both
     };
     assert_eq!(one("call 4 sound terminal"), Ok(Step::Call(shares)));
+    let sounds = MadeUpCall {
+        plays: true,
+        yours_plays: true,
+        aside: false,
+        out: false,
+        ..both
+    };
+    assert_eq!(one("call 4 plays yours-plays"), Ok(Step::Call(sounds)));
+    let thrown = MadeUpCall {
+        thrown: true,
+        aside: false,
+        out: false,
+        ..both
+    };
+    assert_eq!(one("call 4 thrown"), Ok(Step::Call(thrown)));
     assert_eq!(one("call 9"), call(9, false, false, false));
     assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
     assert_eq!(one("call 25 cameras"), call(25, true, false, false));
@@ -154,6 +196,8 @@ fn what_cant_be_read_says_which_line() {
         "yours Lantern",
         "yours Lantern soon",
         "no-games please",
+        "call-over now",
+        "games-inside please",
         "frames glide",
         "frames glide 8",
         "frames glide 0 key down",

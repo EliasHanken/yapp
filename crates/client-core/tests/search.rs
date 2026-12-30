@@ -14,7 +14,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageBody, UserId};
 use yapp_protocol::http::SearchResponse;
 use yapp_server::testing::{add_member, insert_channel, insert_workspace};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn post(env: &Env, author: UserId, text: &str) {
     post_in(env, env.s.a_general, author, text).await;

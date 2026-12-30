@@ -18,23 +18,25 @@ use gpui::{
     Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use yapp_client_core::ConnectionState;
-use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace};
+use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace, ShareId};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
-use crate::call_delay::{self, Connection, StageFigures, connection_words};
+use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
+use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
 use crate::ui::in_view::{follow, in_view};
+use crate::ui::scrollbar::Scrolls as _;
 use crate::voice::speaking_ring;
 
 mod arrange;
@@ -42,6 +44,7 @@ mod kinds;
 mod large;
 mod moving;
 mod order;
+mod ring_again;
 mod ringing;
 mod shared_tile;
 #[cfg(test)]
@@ -52,18 +55,21 @@ mod tile_menu;
 mod tile_size;
 
 use arrange::LaidOut;
-pub(crate) use kinds::{TileAction, TileId};
+pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
+pub(crate) use ring_again::Again;
+use ring_again::RingingAgain;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
+pub(crate) use shared_tile::said_over;
 use shown_size::{Next, ShownSize};
 use signs::Sign;
 pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
-pub(crate) use tile_size::{Detail, TileSize, chat_floor};
-use tile_size::{Grid, STAGE_MIN, STAGE_SHARE, stage_height, stage_share};
+pub(crate) use tile_size::{Detail, Grid, TileSize, chat_floor};
+use tile_size::{STAGE_MIN, STAGE_SHARE, stage_height, stage_share};
 
 /// What the stage shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +144,8 @@ pub(crate) struct Standing {
     order: Order,
     /// And how you arrange them.
     arranging: Arranging,
+    /// Whom you rang again.
+    ringing_again: RingingAgain,
     /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
     /// one is large, and the keys go back to it.
     keys: HashMap<TileId, FocusHandle>,
@@ -161,6 +169,7 @@ impl Standing {
             columns: None,
             order: Order::default(),
             arranging: Arranging::new(rooms),
+            ringing_again: RingingAgain::default(),
             keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
@@ -182,9 +191,9 @@ impl Standing {
         self.order.watch(id);
     }
 
-    /// Only the shares of `users` are still watched.
-    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
-        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
+    /// Only `shares` are still watched.
+    pub(crate) fn only_watched(&mut self, shares: &HashSet<ShareId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(one) if shares.contains(&one)));
     }
 
     /// The tiles are these now.
@@ -199,6 +208,11 @@ impl Standing {
     pub(crate) fn tile_with(&self, keys: &FocusHandle) -> Option<TileId> {
         let mut tiles = self.keys.iter();
         tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
+    }
+
+    /// What has the keys while they're on the tile `id`.
+    pub(crate) fn keys_of(&self, id: TileId) -> Option<FocusHandle> {
+        self.keys.get(&id).cloned()
     }
 
     /// `drawn`, the tile `id`, has its own; Tab goes to it if it's the stage's stop.
@@ -394,6 +408,7 @@ impl Shell {
             .border_b_1()
             .border_color(c.line);
         let ghosts = self.ghosts_in(channel, &people);
+        self.follow_ghosts(channel, &ghosts, cx);
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
         let bar_place = match folded {
@@ -519,12 +534,14 @@ impl Shell {
     }
 
     /// What's shared in `people`'s call, which is yours: screens and windows, then
-    /// terminals, your own of each first.
+    /// terminals, your own of each first, and the game you play there.
     fn shared_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<TileId> {
         let shares = self.share_tiles_in(people).into_iter();
         let terminals = self.terminal_tiles_in(people).into_iter();
-        (shares.map(|share| TileId::Share(share.user)))
+        let game = (self.client.voice_here()).and_then(|call| self.game_tile_in(call));
+        (shares.map(|share| TileId::Share(share.id)))
             .chain(terminals.map(TileId::Terminal))
+            .chain(game)
             .collect()
     }
 
@@ -539,9 +556,14 @@ impl Shell {
         }
         let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
         let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
-        let rung_for = self.ring_clock.rung_for(channel, Instant::now());
+        let now = Instant::now();
+        let rung_for = self.ring_clock.rung_for(channel, now);
         let declined = self.client.declined_in(channel);
-        ringing::ghosts(&others, &in_call, &declined, rung_for)
+        let again = self.client.rung_again_in(channel).into_iter();
+        let again = again.map(|(user, at)| (user, now.saturating_duration_since(at)));
+        let again: Vec<(UserId, Duration)> = again.collect();
+        let elsewhere = |user| self.client.elsewhere(user, channel);
+        ringing::ghosts(&others, &in_call, &declined, &again, rung_for, elsewhere)
     }
 
     /// Whether `user` has a face on the open channel's stage.
@@ -689,6 +711,13 @@ impl Shell {
             let sized = ids.iter().copied().zip(sizes.iter().copied());
             let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
             self.tiles_are(grid.cell(), larger, window, cx);
+            let columns = self.stage_look.columns;
+            let lay = |room| {
+                let grid = Grid::fitting(room, &bigger, columns);
+                let size = |nth| grid.fits().then(|| grid.size(nth));
+                (0..bigger.len()).map(size).collect()
+            };
+            self.tiles_laid_out(&ids, room, lay, window, cx);
         }
         let gliding = Gliding::default();
         let drawn = self.render_tiles(tiles, &sizes, live, cx);
@@ -725,13 +754,12 @@ impl Shell {
                 .into_any_element(),
             // A crowd that doesn't fit scrolls, from the top.
             false => list
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
                 .child(
                     self.takes_tiles(div().relative().w_full().h(px(grid.height())), cx)
                         .child(gliding.top_mark())
                         .children(placed),
                 )
+                .scrolls_with(&scroll, &self.theme)
                 .into_any_element(),
         }
     }
@@ -808,8 +836,8 @@ impl Shell {
         let level = self.speaking_level(state.user_id, cx);
         let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
         let connection = figures.and_then(|f| f.of(state.user_id));
-        if let Some(quality) = connection.and_then(|connection| connection.sign) {
-            label.push_str(&format!(", {}", connection_words(quality)));
+        if let Some(sign) = connection.and_then(|connection| connection.sign) {
+            label.push_str(&format!(", {}", sign.words()));
         }
         let signs = self.signs_of(state, connection);
         let out = crate::pop_out::Target::Person(state.user_id);
@@ -854,22 +882,24 @@ impl Shell {
                 this.person_right_clicked(menu_for.clone(), place, press, window, cx)
             }),
         );
-        self.face_with_menu_key(place, person, cx)
+        self.face_with_menu_key(place, person, MenuPlace::Stage(person.id), cx)
     }
 
     /// What the label of `state`'s tile says after the name, in the order it does.
     fn signs_of(&self, state: &VoiceStateDto, connection: Option<Connection>) -> Vec<Sign> {
-        let sharing = match (state.sharing, state.terminal) {
-            (Some(_), _) => Some(Icon::Share),
-            (None, Some(_)) => Some(Icon::Terminal),
-            (None, None) => None,
+        let sharing = match (state.shares_a_screen(), state.terminal) {
+            (true, _) => Some(Icon::Share),
+            (false, Some(_)) => Some(Icon::Terminal),
+            (false, None) => None,
         };
+        let sound = self.sound_in_words(state.user_id).is_some();
         let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);
         let connection = connection.and_then(|connection| connection.sign);
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
             .chain(self.aside_mark(state).map(|_| Sign::Aside))
             .chain(sharing.map(Sign::Sharing))
+            .chain(sound.then_some(Sign::Sound))
             .chain(connection.map(Sign::Connection))
             .collect()
     }
@@ -903,6 +933,11 @@ impl Shell {
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Aside => self.render_aside_sign(place, who, size, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
+            Sign::Sound => {
+                let sign = div().debug_selector(move || format!("{place}-sound-{who}"));
+                let sign = sign.child(icon(Icon::Sounds, high, c.muted));
+                Some(sign.flex_none().into_any_element())
+            }
             Sign::Connection(_) => {
                 call_delay::render_sign("connection", who, connection?, high, &t)
             }
@@ -946,7 +981,7 @@ impl Shell {
         let person = self.ghost_person(user);
         let label = format!("{}, {}", person.display_name, ghost.line());
         let tile = Tile {
-            person,
+            person: person.clone(),
             level: None,
             label,
             ghost: Some(ghost),
@@ -957,7 +992,8 @@ impl Shell {
             },
             connection: None,
         };
-        self.render_face_tile(tile, size, cx)
+        let tile = self.render_face_tile(tile, size, cx);
+        self.with_ring_again(tile, person, ghost, size, cx)
     }
 
     /// Someone in the open conversation who isn't in its call.
@@ -997,6 +1033,12 @@ impl Shell {
         let why = tile.ghost.filter(|_| size.roomy()).map(Ghost::line);
         let label =
             self.render_person_label("tile", &tile.person, tile.signs, tile.connection, why, size);
+        let sound = match tile.ghost {
+            None => self.render_sound_on_tile(who, size, cx),
+            Some(_) => Vec::new(),
+        };
+        let over =
+            (tile.ghost.is_none()).then(|| self.over_picture(TileId::Person(who), Fit::Whole, cx));
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
@@ -1018,8 +1060,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            // The face stands clear of the label.
+            // The face stands clear of the label, and of a sound they share.
             .when(detail != Detail::Sign, |d| d.pb(px(LABEL_ROOM)))
+            .when(size.roomy() && !sound.is_empty(), |d| {
+                d.pt(px(crate::listen_together::strip_room(size)))
+            })
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.panel)
@@ -1027,9 +1072,15 @@ impl Shell {
             .border_color(frame)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost.is_some(), |d| d.opacity(0.55))
-            .child(speaking_ring(picture, face, tile.level, ring))
-            .children(label);
-        self.face_with_menu(element, &tile_person, cx)
+            .child(
+                div()
+                    .debug_selector(move || format!("face-{who}"))
+                    .child(speaking_ring(picture, face, tile.level, ring)),
+            )
+            .children(over)
+            .children(label)
+            .children(sound);
+        self.face_with_menu(element, &tile_person, MenuPlace::Stage(who), cx)
             .into_any_element()
     }
 
@@ -1063,15 +1114,17 @@ impl Shell {
                 let label = self.describe_in_voice(&person.display_name, state, level.is_some());
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
+                let who = person.id;
+                let place = MenuPlace::SmallFace(who);
                 let element = div()
-                    .id(SharedString::from(format!("strip-{}", person.id)))
+                    .id(SharedString::from(format!("strip-{who}")))
+                    .debug_selector(move || format!("strip-{who}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            let place = MenuPlace::Stage(menu_for.id);
                             this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
@@ -1087,7 +1140,8 @@ impl Shell {
                     .children(self.aside_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
-                self.face_with_menu(element, &person, cx).into_any_element()
+                self.face_with_menu(element, &person, place, cx)
+                    .into_any_element()
             })
             .collect();
         let count = match people.len() {

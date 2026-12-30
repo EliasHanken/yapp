@@ -30,6 +30,9 @@ fn game(shell: &Shell, name: &str) -> Result<GameDto, String> {
         by_keyboard: true,
         size: 1,
         digest: yapp_domain::GameDigest::parse(&digest).map_err(|e| e.to_string())?,
+        program: None,
+        only_in: None,
+        comes_with_server: false,
     };
     list.push(game.clone());
     shell.client.pretend_games(list);
@@ -61,6 +64,7 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
                     kind: game.kind,
                 },
                 since: OffsetDateTime::now_utc() + time::Duration::seconds(seats.len() as i64),
+                table: None,
             });
         }
     }
@@ -87,5 +91,9 @@ pub(super) fn yours(
     let place = (now != GameNow::Closed).then_some(GamePlace { game, channel });
     shell.client.pretend_shown_game(place);
     shell.client.pretend_game_now(game, now);
+    // Where games stand in the window (`games-inside`), this one does.
+    if let Some(place) = place {
+        shell.game_begins(place, cx);
+    }
     Ok(())
 }

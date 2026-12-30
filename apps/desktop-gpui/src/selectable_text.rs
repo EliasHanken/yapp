@@ -4,22 +4,30 @@
 //! reports pointer moves over its own rows, so a drag can cross messages. A mention of a
 //! person can be pressed ([`SelectableText::on_mention`]): it opens their card. Text
 //! can be [formatted](SelectableText::formatted) (bold, italic, code, links), and a
-//! link pressed ([`SelectableText::on_link`]).
+//! link pressed ([`SelectableText::on_link`]). While the pointer rests on a number that's
+//! a link, a hint says what it is ([`SelectableText::number_hints`]).
 
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, Size, Style, Window, point, px, relative,
+    AnyElement, AnyView, App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element,
+    ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
+    IntoElement as _, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, SharedString, Size, StatefulInteractiveElement as _, Style,
+    Styled as _, Window, div, img, point, px, relative, size,
 };
 
 use yapp_client_core::format::Segment;
 
+use crate::custom_emoji::in_text::{self, Emoji, as_read};
 use crate::mention_pills::{self, Named, Pill, PillColors};
-use crate::rich_text::{RichColors, recolor, styled_runs};
-use crate::text_layout::{Layout, MeasureKey, TextMetrics, colored_runs, lay_out, selection_quads};
+use crate::moving_picture::moving_picture;
+use crate::rich_text::{Edit, RichColors, code_ranges, edited, recolor, styled_runs};
+use crate::text_layout::{
+    Layout, MeasureKey, TextMetrics, code_quads, colored_runs, lay_out, rows_of_letters,
+    rows_of_words, selection_quads,
+};
 use crate::text_model::word_range;
 use crate::theme::Theme;
 
@@ -36,33 +44,70 @@ pub enum SelectEvent {
     Finish,
 }
 
+impl SelectEvent {
+    /// The same with each of its places in the text where `to` says.
+    pub(crate) fn moved(self, to: impl Fn(usize) -> usize) -> SelectEvent {
+        match self {
+            SelectEvent::Start(at) => SelectEvent::Start(to(at)),
+            SelectEvent::Select(range) => SelectEvent::Select(to(range.start)..to(range.end)),
+            SelectEvent::Extend(at) => SelectEvent::Extend(to(at)),
+            SelectEvent::Finish => SelectEvent::Finish,
+        }
+    }
+}
+
 type Handler = Rc<dyn Fn(SelectEvent, &mut Window, &mut App)>;
 /// A mention was pressed: its text (`@alice`) and the bottom left of the pill pressed.
+type RightHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
+
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 /// A link was pressed: its text and its address.
 type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
+/// The hint of a number that's a link.
+type NumberHint = Rc<dyn Fn(u32, &mut Window, &mut App) -> AnyView>;
+
+/// A link in the text.
+pub(crate) struct Link {
+    pub(crate) range: Range<usize>,
+    pub(crate) address: SharedString,
+    /// The number it is, if that alone makes it a link ([`Style::number`]).
+    ///
+    /// [`Style::number`]: yapp_client_core::format::Style::number
+    number: Option<u32>,
+}
 
 /// The pill under `p`, if any: an index into the mentions and the pill's row.
 fn pill_hit(rows: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
     rows.iter().copied().find(|(_, row)| row.contains(&p))
 }
 
-/// The links among `segments`: where each is, and its address. A link's runs
+/// The links among `segments`. A link's runs
 /// (`[**a**b](…)` is two) are one link, so pressing any part of it goes with all of
 /// its text.
-fn links_in(segments: &[Segment]) -> Vec<(Range<usize>, SharedString)> {
-    let mut links: Vec<(Range<usize>, SharedString)> = Vec::new();
+pub(crate) fn links_in(segments: &[Segment]) -> Vec<Link> {
+    let mut links: Vec<Link> = Vec::new();
     for s in segments {
         let Some(url) = &s.style.link else { continue };
         match links.last_mut() {
-            Some((range, last)) if range.end == s.range.start && last.as_ref() == &**url => {
-                range.end = s.range.end
+            Some(last)
+                if last.range.end == s.range.start
+                    && last.address.as_ref() == &**url
+                    && last.number == s.style.number =>
+            {
+                last.range.end = s.range.end
             }
-            _ => links.push((s.range.clone(), url.to_string().into())),
+            _ => links.push(Link {
+                range: s.range.clone(),
+                address: url.to_string().into(),
+                number: s.style.number,
+            }),
         }
     }
     links
 }
+
+/// Where words came or went: byte ranges, in order.
+pub type Edits = Vec<(Range<usize>, Edit)>;
 
 pub struct SelectableText {
     text: SharedString,
@@ -74,14 +119,27 @@ pub struct SelectableText {
     drag_active: bool,
     /// Where pointer events go; none for text that's only read.
     on_select: Option<Handler>,
+    /// Where the right button goes: with the letter it's on, if it's on one.
+    on_right: Option<RightHandler>,
     /// Where a press on a person's mention goes; none and mentions are only drawn.
     on_mention: Option<MentionHandler>,
     /// How each run looks, when the text is formatted.
     styles: Option<(Vec<Segment>, RichColors)>,
-    /// The links in the text: where each is, and its address.
-    links: Vec<(Range<usize>, SharedString)>,
+    /// What came and what went, when two versions are shown as one, and in whose colours.
+    edits: Option<(Edits, Theme)>,
+    links: Vec<Link>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
+    /// What tells this text's numbers from others', and their hints.
+    number_hints: Option<(SharedString, NumberHint)>,
+    /// The pictures in it, what tells them from others', and whether they may move.
+    emoji: Vec<Emoji>,
+    emoji_id: SharedString,
+    emoji_move: bool,
+    /// Whatever it's in is to scroll to this part of it.
+    shows: Option<Range<usize>>,
+    /// Only as wide as its words, instead of all the width there is.
+    hugs: bool,
 }
 
 impl SelectableText {
@@ -97,11 +155,26 @@ impl SelectableText {
             pills: Vec::new(),
             drag_active: false,
             on_select: Some(Rc::new(on_select)),
+            on_right: None,
             on_mention: None,
             styles: None,
+            edits: None,
+            shows: None,
             links: Vec::new(),
             on_link: None,
+            number_hints: None,
+            emoji: Vec::new(),
+            emoji_id: SharedString::default(),
+            emoji_move: false,
+            hugs: false,
         }
+    }
+
+    /// Only as wide as its words need, as in a table's cell. Otherwise it takes all the width
+    /// there is.
+    pub fn hugging(mut self) -> Self {
+        self.hugs = true;
+        self
     }
 
     /// The same text, drawn alike (mentions included), but not for selecting.
@@ -129,6 +202,13 @@ impl SelectableText {
         self
     }
 
+    /// The right button on this text calls `on` with where the letter under it starts, if it's
+    /// on one. Whoever is around the text hears it after that.
+    pub fn on_right(mut self, on: impl Fn(Option<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_right = Some(Rc::new(on));
+        self
+    }
+
     /// Pressing a mention of a person calls `on` with its text (`@alice`) and the
     /// bottom left of the pill, instead of starting a selection.
     pub fn on_mention(
@@ -148,8 +228,22 @@ impl SelectableText {
         self
     }
 
+    /// Ask whatever it's in to have `part` of it in view.
+    pub fn showing(mut self, part: Option<Range<usize>>) -> Self {
+        self.shows = part;
+        self
+    }
+
+    /// Show what came and what went among the words: `edits` are byte ranges, in order. An empty
+    /// one is an empty line.
+    pub fn edited(mut self, edits: Edits, t: &Theme) -> Self {
+        self.edits = (!edits.is_empty()).then_some((edits, *t));
+        self
+    }
+
     /// Pressing a link calls `on` with its text and address, instead of starting a
-    /// selection.
+    /// selection. For a number that's its address twice: whoever wrote it had no say in
+    /// where it goes.
     pub fn on_link(
         mut self,
         on: impl Fn(SharedString, SharedString, &mut Window, &mut App) + 'static,
@@ -158,18 +252,126 @@ impl SelectableText {
         self
     }
 
+    /// While the pointer rests on a number that's a link, show the `hint` for it. `id` is
+    /// this text's own among those around it.
+    pub fn number_hints(
+        mut self,
+        id: impl Into<SharedString>,
+        hint: impl Fn(u32, &mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        self.number_hints = Some((id.into(), Rc::new(hint)));
+        self
+    }
+
+    /// Draw `emoji`, in order, each over the room the text has for it. They play if they `move`.
+    /// `id` is this text's own among those around it.
+    pub(crate) fn emoji(
+        mut self,
+        emoji: Vec<Emoji>,
+        id: impl Into<SharedString>,
+        moves: bool,
+    ) -> Self {
+        (self.emoji, self.emoji_id, self.emoji_move) = (emoji, id.into(), moves);
+        self
+    }
+
+    /// The pictures, in the middle of their rooms.
+    fn pictures(
+        &self,
+        layout: &Layout,
+        letters: Pixels,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let rooms: Vec<_> = self.emoji.iter().map(|e| (e.room.clone(), ())).collect();
+        let mut rows = rows_of_letters(layout, &rooms);
+        // One that had to be broken is where it begins.
+        rows.dedup_by_key(|(ix, _)| *ix);
+        let side = letters * in_text::SIZE;
+        rows.into_iter()
+            .map(|(ix, room)| {
+                let Emoji { name, image, .. } = &self.emoji[ix];
+                let selector = format!("emoji: {name}");
+                let picture = match self.emoji_move {
+                    true => {
+                        let id = SharedString::from(format!("{}-{ix}", self.emoji_id));
+                        moving_picture(id, image.clone(), |i| i.size(side)).into_any_element()
+                    }
+                    false => img(image.clone()).size(side).into_any_element(),
+                };
+                let mut picture = div()
+                    .debug_selector(move || selector.clone())
+                    .size(side)
+                    .child(picture)
+                    .into_any_element();
+                let at = room.center() - point(side / 2., side / 2.) + origin;
+                picture.prepaint_as_root(at, size(side, side).into(), window, cx);
+                picture
+            })
+            .collect()
+    }
+
+    /// What shows the hints: over each row of a number, nothing to see.
+    fn hint_areas(
+        &self,
+        rows: &[(usize, Bounds<Pixels>)],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let Some((id, hint)) = &self.number_hints else {
+            return Vec::new();
+        };
+        let numbers = rows.iter().enumerate();
+        numbers
+            .filter_map(|(at, (link, row))| {
+                let number = self.links[*link].number?;
+                let hint = hint.clone();
+                let mut area = div()
+                    .id(SharedString::from(format!("{id}-{at}")))
+                    .debug_selector(move || format!("number: {number}"))
+                    .w(row.size.width)
+                    .h(row.size.height)
+                    .tooltip(move |window, cx| hint(number, window, cx))
+                    .into_any_element();
+                area.prepaint_as_root(row.origin, row.size.into(), window, cx);
+                Some(area)
+            })
+            .collect()
+    }
+
     /// The text's runs: its color or formatting, and each mention's color.
     fn runs(&self, window: &Window) -> Vec<gpui::TextRun> {
-        let spans: Vec<_> = self
-            .pills
-            .iter()
-            .map(|(range, colors, _)| (range.clone(), colors.text))
-            .collect();
+        let spans = self.pills.iter().filter_map(|(range, colors, _)| {
+            let ink = match self.edit_at(range) {
+                None => colors.text,
+                Some((Edit::Added, t)) => t.colors.accent_text,
+                // As the words around it.
+                Some((Edit::Removed, _)) => return None,
+            };
+            Some((range.clone(), ink))
+        });
+        let spans: Vec<_> = spans.collect();
         let font = window.text_style().font();
         match &self.styles {
-            Some((segments, colors)) => recolor(styled_runs(segments, &font, colors), &spans),
+            Some((segments, colors)) => {
+                let runs = styled_runs(segments, &font, colors);
+                let runs = match &self.edits {
+                    Some((edits, t)) => edited(runs, edits, t),
+                    None => runs,
+                };
+                recolor(runs, &spans)
+            }
             None => colored_runs(self.text.len(), font, self.color, &spans),
         }
+    }
+
+    /// Whether what's at `range` came or went. Then it has that behind it, and no pill.
+    fn edit_at(&self, range: &Range<usize>) -> Option<(Edit, &Theme)> {
+        let (edits, t) = self.edits.as_ref()?;
+        let next = edits.partition_point(|(edit, _)| edit.end <= range.start);
+        let (_, edit) = edits.get(next).filter(|(e, _)| e.start < range.end)?;
+        Some((*edit, t))
     }
 
     /// A press on one of `targets` (rows of the ranges `rows` index) calls `on` with
@@ -215,6 +417,9 @@ pub struct Prepaint {
     people: Vec<(usize, Hitbox)>,
     /// Each link, row by row, as pointer targets, when they can be pressed.
     links: Vec<(usize, Hitbox)>,
+    /// Over the numbers, for their hints.
+    hint_areas: Vec<AnyElement>,
+    pictures: Vec<AnyElement>,
 }
 
 impl Element for SelectableText {
@@ -236,8 +441,11 @@ impl Element for SelectableText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, ()) {
+        let hugs = self.hugs;
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        if !hugs {
+            style.size.width = relative(1.).into();
+        }
         let text = self.text.clone();
         let runs = self.runs(window);
         let key = MeasureKey::new(text.clone(), usize::MAX, window);
@@ -248,9 +456,18 @@ impl Element for SelectableText {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let (_, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let (lines, height) = lay_out(text.clone(), &runs, width, metrics, window);
+                let words = || {
+                    let widths = lines.iter().map(|l| l.line.size(metrics.line_height).width);
+                    // A whole pixel, so that rounding doesn't break the last word off.
+                    widths.fold(px(0.), Pixels::max).ceil()
+                };
                 Size {
-                    width: width.unwrap_or_default(),
+                    width: match (known.width, width) {
+                        (None, Some(room)) if hugs => words().min(room),
+                        (None, None) if hugs => words(),
+                        _ => width.unwrap_or_default(),
+                    },
                     height,
                 }
             });
@@ -264,7 +481,7 @@ impl Element for SelectableText {
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Prepaint {
         let runs = self.runs(window);
         let metrics = TextMetrics::of(window);
@@ -280,21 +497,17 @@ impl Element for SelectableText {
             line_height: window.line_height(),
             height,
         };
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut pill_rows = Vec::new();
-        for (ix, (range, _, _)) in self.pills.iter().enumerate() {
-            let rows = selection_quads(
-                &layout,
-                range.clone(),
-                bounds.origin,
-                bounds.size.width,
-                gpui::transparent_black(),
-            );
-            pill_rows.extend(
-                rows.into_iter()
-                    .map(|row| (ix, mention_pills::pill_bounds(row.bounds))),
-            );
+        if let Some(part) = &self.shows
+            && let Some((_, first)) = rows_of_words(&layout, &[(part.clone(), ())]).first()
+        {
+            window.request_autoscroll(Bounds::new(first.origin + bounds.origin, first.size));
         }
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let named = self.pills.iter().map(|(range, ..)| (range.clone(), ()));
+        let pill_rows: Vec<_> = rows_of_letters(&layout, &named.collect::<Vec<_>>())
+            .into_iter()
+            .map(|(ix, row)| (ix, mention_pills::pill_bounds(row + bounds.origin)))
+            .collect();
         // Over the text's own target, so the pointer shows a hand on them.
         let people = match self.on_mention {
             Some(_) => (pill_rows.iter())
@@ -303,30 +516,28 @@ impl Element for SelectableText {
                 .collect(),
             None => Vec::new(),
         };
-        let links = match self.on_link {
-            Some(_) => (self.links.iter().enumerate())
-                .flat_map(|(ix, (range, _))| {
-                    let rows = selection_quads(
-                        &layout,
-                        range.clone(),
-                        bounds.origin,
-                        bounds.size.width,
-                        gpui::transparent_black(),
-                    );
-                    rows.into_iter().map(move |row| (ix, row.bounds))
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
-                .collect(),
+        let links: Vec<(usize, Hitbox)> = match self.on_link {
+            Some(_) => {
+                let links = self.links.iter().map(|link| (link.range.clone(), ()));
+                rows_of_letters(&layout, &links.collect::<Vec<_>>())
+                    .into_iter()
+                    .map(|(ix, row)| (ix, row + bounds.origin))
+                    .map(|(ix, row)| (ix, window.insert_hitbox(row, HitboxBehavior::Normal)))
+                    .collect()
+            }
             None => Vec::new(),
         };
+        let rows: Vec<_> = links.iter().map(|(ix, h)| (*ix, h.bounds)).collect();
+        let hint_areas = self.hint_areas(&rows, window, cx);
+        let pictures = self.pictures(&layout, metrics.font_size, bounds.origin, window, cx);
         Prepaint {
             layout,
             hitbox,
             pill_rows,
             people,
             links,
+            hint_areas,
+            pictures,
         }
     }
 
@@ -341,7 +552,36 @@ impl Element for SelectableText {
         cx: &mut App,
     ) {
         let layout = &prepaint.layout;
+        // Under all the rest: what came or went, a mention, what's selected.
+        if let Some((segments, colors)) = &self.styles {
+            let code = code_ranges(segments);
+            for quad in code_quads(layout, code, bounds.origin, colors.code_fill) {
+                window.paint_quad(quad);
+            }
+        }
+        if let Some((edits, t)) = &self.edits {
+            let c = t.colors;
+            for (ix, row) in rows_of_words(layout, edits) {
+                let row = Bounds::new(row.origin + bounds.origin, row.size);
+                let (range, edit) = &edits[ix];
+                let (fill, line, down) = match edit {
+                    Edit::Added => (c.added_pill, c.success, 1.0),
+                    Edit::Removed => (c.removed_pill, c.danger, 0.5),
+                };
+                window.paint_quad(gpui::fill(row, fill).corner_radii(px(3.0)));
+                if range.is_empty() {
+                    // It has no letters to be underlined or struck through.
+                    let thick = px(1.0);
+                    let at = point(row.left(), row.top() + (row.size.height - thick) * down);
+                    let line_at = Bounds::new(at, size(row.size.width, thick));
+                    window.paint_quad(gpui::fill(line_at, line));
+                }
+            }
+        }
         for (ix, row) in &prepaint.pill_rows {
+            if self.edit_at(&self.pills[*ix].0).is_some() {
+                continue;
+            }
             let fill = self.pills[*ix].1.fill;
             window.paint_quad(gpui::fill(*row, fill).corner_radii(px(mention_pills::RADIUS)));
         }
@@ -360,6 +600,9 @@ impl Element for SelectableText {
                 window,
                 cx,
             );
+        }
+        for picture in &mut prepaint.pictures {
+            picture.paint(window, cx);
         }
 
         if self.on_select.is_some() {
@@ -383,7 +626,13 @@ impl Element for SelectableText {
         }
         if let Some(on_link) = self.on_link.clone() {
             let targets: Vec<(SharedString, SharedString)> = (self.links.iter())
-                .map(|(range, url)| (self.text[range.clone()].to_owned().into(), url.clone()))
+                .map(|link| {
+                    let text = match link.number {
+                        Some(_) => link.address.clone(),
+                        None => as_read(&self.text, &self.emoji, link.range.clone()).into(),
+                    };
+                    (text, link.address.clone())
+                })
                 .collect();
             Self::press(
                 &prepaint.links,
@@ -395,6 +644,9 @@ impl Element for SelectableText {
                 },
             );
         }
+        for area in &mut prepaint.hint_areas {
+            area.paint(window, cx);
+        }
         let Some(on_select) = self.on_select.clone() else {
             return;
         };
@@ -405,23 +657,43 @@ impl Element for SelectableText {
             line_height: prepaint.layout.line_height,
             height: prepaint.layout.height,
         });
+        if let Some(on_right) = self.on_right.clone() {
+            let (layout, hitbox) = (layout.clone(), prepaint.hitbox.clone());
+            let text = self.text.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let is_here = e.button == MouseButton::Right && hitbox.is_hovered(window);
+                if phase != DispatchPhase::Bubble || !is_here {
+                    return;
+                }
+                let from = layout.character_at(e.position - bounds.origin);
+                let long = text[from..].chars().next().map_or(0, char::len_utf8);
+                let (width, none) = (bounds.size.width, gpui::transparent_black());
+                let rows = selection_quads(&layout, from..from + long, bounds.origin, width, none);
+                let is_on_it = rows.iter().any(|row| row.bounds.contains(&e.position));
+                on_right(is_on_it.then_some(from), window, cx);
+            });
+        }
         let len = self.text.len();
-        let offset_at = {
+        // The place in the text at a point, as `within` finds it in the layout.
+        let place_at = {
             let layout = layout.clone();
-            move |p: Point<Pixels>| -> usize {
+            move |p: Point<Pixels>, within: fn(&Layout, Point<Pixels>) -> usize| -> usize {
                 let local = point(p.x - bounds.left(), p.y - bounds.top());
                 if local.y < px(0.) {
                     0
                 } else if local.y >= layout.height {
                     len
                 } else {
-                    layout.index_for(local)
+                    within(&layout, local)
                 }
             }
         };
+        let at = place_at.clone();
+        let offset_at = move |p: Point<Pixels>| at(p, Layout::index_for);
 
         let hitbox = prepaint.hitbox.clone();
         let text = self.text.clone();
+        let rooms: Vec<_> = self.emoji.iter().map(|e| e.room.clone()).collect();
         let at = offset_at.clone();
         let on_down = on_select.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -436,7 +708,12 @@ impl Element for SelectableText {
             let offset = at(e.position);
             let event = match e.click_count {
                 1 => SelectEvent::Start(offset),
-                2 => SelectEvent::Select(word_range(&text, offset)),
+                2 => {
+                    let character = place_at(e.position, Layout::character_at);
+                    let mut rooms = rooms.iter();
+                    let room = rooms.find(|room| room.contains(&character)).cloned();
+                    SelectEvent::Select(room.unwrap_or_else(|| word_range(&text, character)))
+                }
                 _ => SelectEvent::Select(0..text.len()),
             };
             on_down(event, window, cx);
@@ -464,17 +741,106 @@ impl Element for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Bounds, point, px, size};
+    use gpui::{
+        Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, hsla, point, px, size,
+    };
 
-    use super::{links_in, pill_hit};
+    use super::{SelectableText, links_in, pill_hit};
+    use crate::mention_pills::{Named, PillColors, pills};
+    use crate::rich_text::RichColors;
+    use crate::theme::Theme;
+
+    struct Message(&'static str);
+
+    impl Render for Message {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::load(false);
+            let ink = hsla(0., 0., 0., 1.);
+            let shown = yapp_client_core::format::rendered(self.0);
+            let colors = RichColors::of(&t, ink);
+            let named = pills(&shown.text, "mira");
+            div().size_full().child(
+                SelectableText::read_only(shown.text, ink)
+                    .formatted(shown.segments, colors)
+                    .mentions(named, &t),
+            )
+        }
+    }
+
+    /// The boxes in `color` that are drawn.
+    fn boxes(cx: &mut VisualTestContext, color: Hsla) -> Vec<Bounds<ScaledPixels>> {
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let quads = quads.iter();
+        let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+        let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+        // One with round corners is drawn in several pieces.
+        boxes.dedup();
+        boxes
+    }
+
+    /// Code has a box on each row it's on, whatever is beside it, and no other words have one.
+    #[gpui::test]
+    fn code_has_a_box_on_each_of_its_rows(cx: &mut TestAppContext) {
+        let message = "Ask @mira: `cargo run --bin apples` or `this`, [there](https://a.example)";
+        let (view, cx) = cx.add_window_view(|_, _| Message(message));
+        let t = Theme::load(false);
+        let (code, pill) = (t.colors.code, PillColors::of(Named::You, &t).fill);
+        let wide = |boxes: &[Bounds<ScaledPixels>]| -> f32 {
+            boxes.iter().map(|b| b.size.width.as_f32()).sum()
+        };
+        cx.simulate_resize(size(px(900.), px(600.)));
+        let on_one_row = boxes(cx, code);
+        assert_eq!(on_one_row.len(), 2, "{on_one_row:?}");
+        assert!(on_one_row[0].right() < on_one_row[1].left());
+        let named = boxes(cx, pill);
+        assert_eq!(named.len(), 1);
+        assert!(named[0].right() < on_one_row[0].left(), "beside it");
+        let mut most = 0;
+        for width in (90..620).step_by(5) {
+            cx.simulate_resize(size(px(width as f32), px(600.)));
+            let rows = boxes(cx, code);
+            // None is wider for being on more rows, but for how far each reaches past its letters
+            // and a pixel each, for a box begins and ends at one.
+            let more = (rows.len() as f32 - 2.) * 2. * 2. * cx.update(|w, _| w.scale_factor());
+            let off = wide(&rows) - wide(&on_one_row) - more;
+            assert!(off.abs() <= rows.len() as f32, "{width}: {off} {rows:?}");
+            most = most.max(rows.len());
+        }
+        assert!(most > 3, "on several rows: {most}");
+        view.update(cx, |message, cx| {
+            message.0 = "Ask @mira: cargo run\n```\napples\n```";
+            cx.notify();
+        });
+        assert_eq!(boxes(cx, code), [], "a block has its own box");
+    }
+
+    /// At any width a mention has one box, over its letters: none is left at the end of the row
+    /// above.
+    #[gpui::test]
+    fn a_mention_that_wraps_leaves_no_box_on_the_row_above(cx: &mut TestAppContext) {
+        let message = "Thermos is washed, list is done. @mira how many apples are there";
+        let (_, cx) = cx.add_window_view(|_, _| Message(message));
+        let color = PillColors::of(Named::You, &Theme::load(false)).fill;
+        let mut tops = std::collections::HashSet::new();
+        for width in (70..520).step_by(3) {
+            cx.simulate_resize(size(px(width as f32), px(600.)));
+            let boxes = boxes(cx, color);
+            assert_eq!(boxes.len(), 1, "{width}: {boxes:?}");
+            assert!(boxes[0].size.width.as_f32() > 10., "{width}: {boxes:?}");
+            tops.insert(boxes[0].top().as_f32() as i32);
+        }
+        assert!(tops.len() > 2, "on several rows: {tops:?}");
+    }
 
     #[test]
     fn a_link_in_several_styles_is_one_link() {
         let shown = yapp_client_core::format::rendered("see [**the** docs](https://a.example) ok");
         let links = links_in(&shown.segments);
         assert_eq!(links.len(), 1);
-        assert_eq!(&shown.text[links[0].0.clone()], "the docs");
-        assert_eq!(links[0].1.as_ref(), "https://a.example");
+        assert_eq!(&shown.text[links[0].range.clone()], "the docs");
+        assert_eq!(links[0].address.as_ref(), "https://a.example");
     }
 
     #[test]

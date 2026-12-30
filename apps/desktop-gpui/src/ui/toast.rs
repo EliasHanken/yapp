@@ -120,6 +120,16 @@ impl<V> Toasts<V> {
         Some(undo)
     }
 
+    /// Which toast is showing, for [`Self::take_back`].
+    pub fn id(&self) -> Option<u64> {
+        self.current.as_ref().map(|t| t.id)
+    }
+
+    /// What the toast `id` says or offers isn't so any more: it goes, if it's still showing.
+    pub fn take_back(&mut self, id: u64) {
+        self.current.take_if(|t| t.id == id);
+    }
+
     /// The toast showing, as words and whether it offers Undo.
     pub fn showing(&self) -> Option<(SharedString, bool)> {
         let t = self.current.as_ref()?;
@@ -128,9 +138,11 @@ impl<V> Toasts<V> {
 }
 
 /// The toast: `text`, then Undo and its shortcut when `on_undo` is given. An inverted
-/// chip, announced politely to screen readers.
+/// chip, announced politely to screen readers. While something is `carried` it can be let go
+/// on what's under the toast.
 pub fn toast(
     text: SharedString,
+    carried: bool,
     on_undo: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     t: &Theme,
 ) -> impl IntoElement {
@@ -150,7 +162,7 @@ pub fn toast(
         .text_color(c.toast_text)
         .text_size(px(t.size.body))
         .shadow_lg()
-        .occlude()
+        .when(!carried, |d| d.occlude())
         .child(text)
         .when_some(on_undo, |d, on_undo| {
             d.child(

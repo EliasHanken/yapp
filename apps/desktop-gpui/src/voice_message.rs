@@ -268,13 +268,10 @@ impl Shell {
     /// page or enlarged share over it, and not replaced by a note saying why you can't
     /// write.
     pub(crate) fn composer_is_shown(&self, target: ComposeTarget, window: &Window) -> bool {
-        let replaced = target == ComposeTarget::Channel && !self.chat_in_sight();
         window.is_visible()
-            && !self.window_covered()
+            && self.box_takes_keys(target)
             && !self.chat_put_away()
-            && !replaced
-            && self.timeline_of(target).is_some()
-            && self.may_write_here()
+            && !self.behind_your_call(target)
     }
 
     /// Whether you can see the voice message, whatever is happening to it.

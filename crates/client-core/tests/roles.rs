@@ -15,11 +15,11 @@ use yapp_domain::{
 };
 use yapp_protocol::roles::{BuiltInRole, CreateRoleRequest, EditRoleRequest, RolesWentResponse};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     let there = || async { c.connection() == ConnectionState::Online };
-    assert!(eventually(Duration::from_secs(10), there).await);
+    assert!(eventually(support::PATIENCE, there).await);
 }
 
 fn standing(c: &ClientHandle, ws: WorkspaceId) -> Standing {

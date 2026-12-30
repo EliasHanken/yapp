@@ -248,6 +248,48 @@ fn a_press_that_slips_is_still_a_press(cx: &mut TestAppContext) {
     assert!(!o.shell(|s, _, _| s.stage_look.is_arranged()));
 }
 
+/// The pointer is far already when it's first heard of again: how far it went is from where
+/// it was pressed.
+#[gpui::test]
+fn a_quick_flick_is_no_press(cx: &mut TestAppContext) {
+    let (mut o, _) = two_shares(cx);
+    let at = bounds(&mut o, "share-tile").center();
+    let there = at + point(px(40.0), px(0.0));
+    point_at(&mut o, at);
+    mouse_down(&mut o, at, MouseButton::Left);
+    mouse_to(&mut o, there);
+    let_go(&mut o, there);
+    assert!(o.shell(|s, _, _| s.large_tile()).is_none(), "not large");
+}
+
+#[gpui::test]
+fn nor_is_one_of_the_corner(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let corner = TileId::Person(people[0]).part("corner");
+    let at = bounds(&mut o, &corner).center();
+    let there = at - point(px(20.0), px(20.0));
+    point_at(&mut o, at);
+    // Whatever was pressed before isn't where this one began.
+    o.shell(|s, _, _| s.stage_look.arranging.pressed = there);
+    mouse_down(&mut o, at, MouseButton::Left);
+    mouse_to(&mut o, there);
+    let_go(&mut o, there);
+    assert!(!o.shell(|s, _, _| s.stage_look.is_arranged()), "not bigger");
+}
+
+#[gpui::test]
+fn a_press_of_the_corner_that_slips_is_still_a_press(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let corner = TileId::Person(people[0]).part("corner");
+    let at = bounds(&mut o, &corner).center();
+    let there = at + point(px(4.0), px(0.0));
+    point_at(&mut o, at);
+    mouse_down(&mut o, at, MouseButton::Left);
+    mouse_to(&mut o, there);
+    let_go(&mut o, there);
+    assert!(o.shell(|s, _, _| s.stage_look.is_arranged()), "bigger");
+}
+
 /// The buttons on a tile are pressed, never dragged, and only the tile with the keys has
 /// its own among the stops.
 #[gpui::test]
@@ -263,7 +305,7 @@ fn a_tile_s_buttons_are_its_own(cx: &mut TestAppContext) {
         stops += usize::from(label.as_deref() == Some("Stop watching"));
     }
     assert_eq!(stops, 1);
-    let id = TileId::Share(bo);
+    let id = TileId::Share(bo.into());
     let stop = bounds(&mut o, &id.part("Stop watching"));
     mouse_down(&mut o, stop.center(), MouseButton::Left);
     mouse_to(&mut o, stop.center() + point(px(4.0), px(0.0)));
@@ -441,6 +483,36 @@ fn tidy_puts_all_back_and_undo_your_arrangement(cx: &mut TestAppContext) {
     assert_eq!(order(&mut o, &people), people);
 }
 
+/// What you did since isn't undone with it: the offer goes with the next change, and stays
+/// while there's none.
+#[gpui::test]
+fn undo_is_offered_until_you_move_a_tile_again(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let offered =
+        |o: &mut Opened<'_>| o.shell(|s, _, _| s.toasts.showing().is_some_and(|(_, undo)| undo));
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    o.press("0");
+    // As the others already.
+    o.press("-");
+    assert!(offered(&mut o));
+    o.press("shift-down");
+    let moved = order(&mut o, &people);
+    assert_ne!(moved, people);
+    assert!(!offered(&mut o));
+    o.cx.simulate_keystrokes("cmd-z");
+    o.cx.run_until_parked();
+    assert_eq!(order(&mut o, &people), moved);
+    // Another toast isn't its to take away.
+    o.press("0");
+    o.shell(|s, _, cx| s.show_toast("Sent", None, cx));
+    o.press("shift-right");
+    assert_eq!(order(&mut o, &people), [b, a, c, d]);
+    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
+    assert_eq!(toast.as_deref(), Some("Sent"));
+}
+
 #[test]
 fn what_is_kept_says_who_is_away_longest() {
     let tiles: Vec<TileId> = (0..4).map(|_| TileId::Person(UserId::new())).collect();
@@ -549,12 +621,12 @@ fn all_of_them_bigger_are_as_big_as_the_others(cx: &mut TestAppContext) {
 #[gpui::test]
 fn whom_you_watch_is_bigger_until_you_stop(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
-    keys_to(&mut o, TileId::Share(bo));
+    keys_to(&mut o, TileId::Share(bo.into()));
     let bigger = |o: &mut Opened<'_>| {
         glided(o);
         o.shell(|s, _, _| {
             (
-                s.stage_look.is_bigger(TileId::Share(bo)),
+                s.stage_look.is_bigger(TileId::Share(bo.into())),
                 s.stage_look.is_arranged(),
             )
         })
@@ -606,8 +678,9 @@ fn a_temporary_room_is_arranged_for_the_call_only(cx: &mut TestAppContext) {
 #[gpui::test]
 fn h_hides_yours_and_shows_it_again(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
-    let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo));
-    keys_to(&mut o, TileId::Share(bo));
+    let watched =
+        |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo.into()));
+    keys_to(&mut o, TileId::Share(bo.into()));
     assert!(watched(&mut o));
     o.press("h");
     assert!(!watched(&mut o));

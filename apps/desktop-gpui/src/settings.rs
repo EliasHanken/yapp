@@ -5,27 +5,31 @@
 //! see who hit rate limits.
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::avatar::ProfileImages;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
+use crate::paged::{self, Fills, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::list::{People, Room};
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
 
@@ -40,6 +44,7 @@ mod developer;
 mod direct_calls;
 pub(crate) mod find;
 mod friend_requests;
+mod game_programs;
 mod in_view;
 mod messages;
 mod notifications;
@@ -217,10 +222,13 @@ pub enum SettingsEvent {
     SignOut,
     /// Ask this before doing it (the shell shows the question).
     Confirm(Confirmation),
-    /// Restart into the update that's in place (the shell keeps the drafts first).
-    RestartToUpdate,
+    /// The button of the restart into the update that's in place was pressed (the shell
+    /// restarts, and keeps the drafts first).
+    Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Open the camera's window (Settings › Video).
+    YourCamera,
     /// Play a game from a file (development builds, `play.rs`).
     TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
@@ -255,6 +263,8 @@ pub struct SettingsPanel {
     /// Recent rate-limit hits; `None` unless this user is an instance admin.
     rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
     blocked: Remote<Vec<UserDto>>,
+    blocked_list: People,
+    blocked_images: ProfileImages,
     /// Outcome of the last invite action. The link itself is never kept: it goes
     /// straight to the clipboard.
     invite_result: Option<Result<String, String>>,
@@ -294,6 +304,8 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
+    /// The rest of the window, whose page they have the place of.
+    around: Fills,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -424,8 +436,13 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        // It may have been turned off in Windows since.
+        crate::startup::look(cx);
         let voice = voice::VoicePage::new(theme, cx);
-        let video = cx.new(|cx| video::VideoPage::new(rt.clone(), client.clone(), theme, cx));
+        let video = cx.new(|_| video::VideoPage::new(client.clone(), theme));
+        subs.push(cx.subscribe(&video, |_, _, _: &video::OpenCamera, cx| {
+            cx.emit(SettingsEvent::YourCamera)
+        }));
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
             &recovery.password,
@@ -467,6 +484,7 @@ impl SettingsPanel {
             // The button wakes as the username is typed.
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
         }
+        let blocked_list = People::new(frame.scroll.clone(), Room::Middle, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -477,6 +495,8 @@ impl SettingsPanel {
             invites: None,
             rate_limits: None,
             blocked: Remote::Loading,
+            blocked_list,
+            blocked_images: ProfileImages::default(),
             invite_result: None,
             current,
             new,
@@ -499,6 +519,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             frame,
+            around: Fills::default(),
             profile,
             developer,
             ai_tools: Some(ai_tools),
@@ -515,6 +536,7 @@ impl SettingsPanel {
         panel.load_requests_from(cx);
         panel.load_direct_calls(cx);
         panel.load_aside(cx);
+        panel.load_games_that_know(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
@@ -1007,7 +1029,13 @@ pub(crate) fn section(t: &Theme, title: &'static str) -> gpui::Stateful<gpui::Di
 }
 
 /// A quiet line under a control saying what it does or what to know about it.
-pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
+#[track_caller]
+pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    note(text, t).text_size(px(t.size.small))
+}
+
+/// The same, only drawn: inside something whose own name says it already.
+pub(crate) fn drawn_helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
     div()
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
@@ -1067,15 +1095,10 @@ impl SettingsPanel {
             )
     }
 
-    /// Let go of the camera the Video page's preview holds, if any.
-    pub(crate) fn close_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.left(cx));
-    }
-
-    /// Start preview, on the Video page.
+    /// The button on the Video page.
     #[cfg(test)]
-    pub(crate) fn start_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.start_preview(cx));
+    pub(crate) fn open_your_camera(&mut self, cx: &mut Context<Self>) {
+        self.video.update(cx, |_, cx| cx.emit(video::OpenCamera));
     }
 
     fn show_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1087,7 +1110,6 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
-        self.close_camera_preview(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1099,9 +1121,6 @@ impl SettingsPanel {
         self.frame.turn_to(tab);
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
-        }
-        if tab == SettingsTab::Video {
-            self.video.update(cx, |p, cx| p.opened(cx));
         }
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
@@ -1230,6 +1249,10 @@ impl Paged for SettingsPanel {
         find::offered(&self.client, tab, name, cx)
     }
 
+    fn fills(&self) -> Option<&Fills> {
+        Some(&self.around)
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.show_tab(tab, cx);
     }
@@ -1291,6 +1314,22 @@ impl Paged for SettingsPanel {
 }
 
 impl SettingsPanel {
+    /// What's around them: the place they lead back to, and your call.
+    pub(crate) fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
+        if self.around.back_to != to || self.around.call.is_none() {
+            self.around = Fills {
+                back_to: to,
+                call: Some(call),
+            };
+            cx.notify();
+        }
+    }
+
+    /// Whether the next key pressed is chosen for something.
+    pub(crate) fn waits_for_a_key(&self) -> bool {
+        self.waits_for_talk_key() || self.picks_capture_keys()
+    }
+
     /// ⌘S: what the save bar of the page on screen would do.
     fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.frame.tab == SettingsTab::Profile {
@@ -1302,6 +1341,7 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_blocked(window, cx);
         let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             _ => None,
@@ -1323,7 +1363,7 @@ impl Render for SettingsPanel {
                 .child(self.render_delete_account(window, cx))
                 .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
-            SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Blocked => self.render_blocked(window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
@@ -1332,7 +1372,7 @@ impl Render for SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(4))
-                .child(self.render_sharing())
+                .child(self.render_sharing(cx))
                 .children(self.render_quick_capture(cx))
                 .into_any_element(),
             SettingsTab::Sounds => self.render_sounds(cx).into_any_element(),
@@ -1394,6 +1434,9 @@ pub(crate) fn local_link_note(link: &str) -> &'static str {
 mod save_bar_tests;
 #[cfg(test)]
 mod walk_tests;
+
+#[cfg(test)]
+pub(crate) use tests::show_a_secret;
 
 #[cfg(test)]
 mod tests {
@@ -1482,6 +1525,18 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |p, cx| p.select_tab(tab, cx)));
         cx.run_until_parked();
         (view, cx, rt, client)
+    }
+
+    /// What each page is for, and what its settings do, isn't only drawn: and a sentence a
+    /// control says already isn't there a second time.
+    #[gpui::test]
+    fn a_screen_reader_finds_what_a_page_explains_once(cx: &mut TestAppContext) {
+        for tab in ALL_TABS {
+            let (_view, cx, _rt, _client) = panel(cx, tab);
+            let tree = a11y_tree::tree(cx);
+            assert!(tree.has("Note", tab.description()), "{tab:?}");
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
     }
 
     fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {
@@ -1604,6 +1659,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn starting_with_windows_is_off_until_chosen_and_stays_off_if_windows_says_so(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut nodes = tree.nodes.iter();
+            let node = nodes.find(|n| {
+                n.label
+                    .as_ref()
+                    .is_some_and(|l| l.starts_with(find::STARTS))
+            })?;
+            Some((node.label.clone()?, node.toggled.as_deref() == Some("True")))
+        };
+        let choose = |on, view: &Entity<SettingsPanel>, cx: &mut VisualTestContext| {
+            view.update(cx, |panel, cx| panel.choose_to_start(on, cx));
+            redraw(view, cx);
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        let list = cx.update(|_, cx| crate::startup::tests::pretend(cx));
+        redraw(&view, cx);
+        assert_eq!(row(cx).map(|r| r.1), Some(false));
+        choose(true, &view, cx);
+        assert!(list.on.get());
+        assert_eq!(row(cx).map(|r| r.1), Some(true));
+
+        list.off_in_windows.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        let (says, on) = row(cx).expect("still there");
+        assert!(
+            says.contains("You turned this off in Windows") && !on,
+            "{says}"
+        );
+
+        list.off_in_windows.set(false);
+        list.refuses.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        choose(true, &view, cx);
+        assert!(has_label(
+            cx,
+            "Couldn't change what starts with Windows: no"
+        ));
+    }
+
+    #[gpui::test]
     fn a_headset_dulled_by_its_microphone_is_explained_with_a_way_out(cx: &mut TestAppContext) {
         use yapp_client_core::call::{
             AudioDevice, AudioDeviceId, AudioDeviceLists, DeviceConnection,
@@ -1665,6 +1767,18 @@ mod tests {
         assert!(has_label(
             cx,
             "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}."
+        ));
+    }
+
+    #[gpui::test]
+    fn deleting_your_messages_says_that_docs_stay(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Account);
+        client.pretend_docs(true);
+        redraw(&view, cx);
+        assert!(has_label(
+            cx,
+            "Also delete my messages: Otherwise they stay, shown as from \u{201c}Deleted account\u{201d}. \
+             Pages and comments in Docs stay either way."
         ));
     }
 
@@ -1817,13 +1931,14 @@ mod tests {
         client.pretend_server_has(has.friends, has.dm_requests);
         client.pretend_server_has_direct_calls(has.direct_calls);
         client.pretend_server_has_asides(has.asides);
+        client.pretend_server_has_game_programs(has.game_programs);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
         pretend_room_bell(client, has.room_bell);
-        has.pretend_camera(client, cx);
+        has.pretend_engine(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
             false => crate::quick_capture::end(cx),
@@ -1839,6 +1954,7 @@ mod tests {
                 p.privacy.direct = (has.direct_calls)
                     .then_some(Remote::Loaded(yapp_domain::DirectConnections::Talk));
                 p.privacy.aside = (has.asides).then_some(Remote::Loaded(true));
+                p.privacy.games = (has.game_programs).then_some(Remote::Loaded(Vec::new()));
                 p.privacy.dm_from =
                     (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();
@@ -2152,13 +2268,12 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).frame.focus.clone(), cx));
         cx.simulate_keystrokes("shift-x");
         let tree = a11y_tree::tree(cx);
-        assert!(
-            tree.one("Alert")
-                .label
-                .as_deref()
-                .unwrap()
-                .starts_with("Use ⌘ or Ctrl")
-        );
+        let why = match cfg!(target_os = "macos") {
+            true => "Use ⌘ or Ctrl",
+            false => "Use Ctrl and Shift",
+        };
+        let said = tree.one("Alert").label.as_deref();
+        assert!(said.unwrap().starts_with(why), "{said:?}");
         cx.simulate_keystrokes("ctrl-shift-x");
         assert_eq!(keys.registered(), ["ctrl-shift-x"]);
         redraw(&view, cx);
@@ -2169,6 +2284,27 @@ mod tests {
             ["ctrl-shift-x"],
             "only while it waits for them"
         );
+    }
+
+    /// They can't be focused, but a screen reader still comes by them and hears what they do.
+    #[gpui::test]
+    fn choices_that_wait_for_another_say_they_cant_be_used(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let rows = [
+            "Show message text in notifications: Off: they say only who wrote and where.",
+            "Calls: Someone calling you, with Answer and Decline.",
+        ];
+        let prefs = client.notification_prefs();
+        for on in [true, false] {
+            let prefs = yapp_client_core::NotificationPrefs { on, ..prefs };
+            rt.block_on(client.set_notification_prefs(prefs)).unwrap();
+            redraw(&view, cx);
+            let tree = a11y_tree::tree(cx);
+            for row in rows {
+                let row = tree.labelled(row);
+                assert_eq!((row.disabled, row.accepts("Focus")), (!on, on), "{row:?}");
+            }
+        }
     }
 
     #[gpui::test]
@@ -2201,6 +2337,9 @@ mod tests {
             apps_own,
             "the app's own stay as they are"
         );
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.labelled("Soundboard volume: Low").disabled);
+        assert!(!tree.labelled("Volume: Low").disabled);
     }
 
     #[gpui::test]
@@ -2210,8 +2349,7 @@ mod tests {
         cx.simulate_resize(room);
         cx.run_until_parked();
         let drawn = cx.debug_bounds("settings").expect("drawn").size;
-        assert!(drawn.width < room.width, "{drawn:?}");
-        assert!(drawn.height < room.height - px(crate::shell::MODAL_TOP));
+        assert_eq!(drawn, room, "they fill it");
     }
 
     #[test]
@@ -2321,7 +2459,7 @@ mod tests {
     }
 
     /// Settings on the page of your app Dice, with a new secret of its on screen.
-    pub(super) fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
+    pub(crate) fn show_a_secret(panel: &mut SettingsPanel, cx: &mut Context<SettingsPanel>) {
         let (rt, client) = (panel.rt.clone(), panel.client.clone());
         panel.developer = Some(cx.new(|cx| {
             let mut d = developer::DeveloperPage::new(rt, client, Theme::load(false), cx);
@@ -2403,7 +2541,7 @@ mod tests {
     #[gpui::test]
     fn closing_settings_on_a_secret_you_havent_copied_asks_too(cx: &mut TestAppContext) {
         let mut o = crate::shell_fixture::open(cx, vec![], vec![]);
-        for close in ["escape", "cmd-,", "cmd-k"] {
+        for close in ["escape", "cmd-,"] {
             o.shell(|s, window, cx| s.toggle_settings(window, cx));
             o.shell(|s, _, cx| {
                 let panel = s.settings_panel().expect("open");

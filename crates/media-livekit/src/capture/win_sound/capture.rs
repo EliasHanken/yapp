@@ -5,7 +5,7 @@
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, E_POINTER, HANDLE, HWND};
 use windows::Win32::Media::Audio::{
@@ -33,10 +33,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetShellWindow, GetWindowThreadProcessId,
 };
 use windows::core::{Error, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement, w};
-use yapp_client_core::call::{CaptureEnd, ShareTarget, SoundOf};
+use yapp_client_core::call::{CaptureEnd, ProgramSound, ShareTarget, SoundOf};
 
 use super::builds::{may_have_it, why_not};
-use super::programs::{Program, heard_apart, line_of};
+use super::hearing::Hearing;
+use super::programs::{Not, Now, Program, heard_apart, line_of};
+use super::sessions;
 use crate::capture::sound::{CHANNELS, ShareSound, SoundOut, SoundSource};
 use crate::capture::win_com::Com;
 use crate::capture::{Capture, CaptureError, StopOnDrop, win_build};
@@ -48,6 +50,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 const BUFFER: i64 = 2_000_000;
 /// The longest wait for sound before looking whether to stop.
 const LOOK_EVERY_MS: u32 = 50;
+/// Between looks whether a program shared without a picture is still there. Each reads the list
+/// of what runs.
+const LOOK_FOR_IT_EVERY: Duration = Duration::from_millis(500);
 /// Bytes of one moment: 16 bits for each side.
 const MOMENT: usize = CHANNELS * size_of::<i16>();
 
@@ -82,8 +87,22 @@ pub(in crate::capture) fn sound_of(target: ShareTarget) -> Option<ShareSound> {
     })
 }
 
+/// The programs that have opened a sound, those that play now first, but never a YAPP.
+pub(in crate::capture) fn programs() -> std::result::Result<Vec<ProgramSound>, CaptureError> {
+    let failed = |e: Error| CaptureError::Failed(e.to_string());
+    let sessions = sessions::open_now().map_err(failed)?;
+    Ok(now().map_err(failed)?.listed(&sessions))
+}
+
+/// The sound of the one that [`programs`] gave that `id`.
+pub(in crate::capture) fn program_sound(id: u64) -> Arc<dyn SoundSource> {
+    Arc::new(LoopbackSound(Whose::Program(id)))
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Whose {
+    /// One picked from the list of [`programs`].
+    Program(u64),
     /// The program whose window this is.
     Window(u64),
     AllButOurs,
@@ -93,6 +112,16 @@ impl Whose {
     /// What to ask Windows for: a program, and whether for its sound or for all but its.
     fn asked(self) -> std::result::Result<(u32, PROCESS_LOOPBACK_MODE), CaptureError> {
         Ok(match self {
+            Whose::Program(id) => {
+                let now = now().map_err(|e| CaptureError::Failed(e.to_string()))?;
+                let program = now.find(id).map_err(|not| {
+                    CaptureError::Failed(match not {
+                        Not::Gone => "it isn't open any more".into(),
+                        Not::Apart => WITH_A_CALL.into(),
+                    })
+                })?;
+                (program, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+            }
             // Looked at anew: the window may be gone, and its number and its program's
             // another's by now.
             Whose::Window(window) => {
@@ -107,17 +136,40 @@ impl Whose {
     }
 }
 
+/// Why a program that was picked may not be shared.
+const WITH_A_CALL: &str = "a YAPP was started from it, so a call would be heard too";
+
+/// See how the program stands that is shared without a picture: what ends its sound, if something
+/// does, as Windows goes on giving silence once it closed. If what runs can't be read now, the
+/// next look will tell.
+fn look(id: u64, hearing: &mut Hearing, out: &SoundOut) -> Option<CaptureEnd> {
+    let now = now().ok()?;
+    match now.find(id) {
+        Err(Not::Gone) => return Some(CaptureEnd::SourceClosed),
+        Err(Not::Apart) => return Some(CaptureEnd::Failed(WITH_A_CALL.into())),
+        Ok(_) => {}
+    }
+    // Asked only until something was heard.
+    let plays = || sessions::open_now().is_ok_and(|open| now.plays(id, &open));
+    let plays = !hearing.heard && plays();
+    if let Some(unheard) = hearing.look(plays, Instant::now()) {
+        out.unheard(unheard);
+    }
+    None
+}
+
 struct LoopbackSound(Whose);
 
 impl SoundSource for LoopbackSound {
     fn start(&self, out: SoundOut) -> std::result::Result<Capture, CaptureError> {
-        let (program, mode) = self.0.asked()?;
+        let whose = self.0;
+        let asked = whose.asked()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stops = StopOnDrop(stop.clone());
         let (started, starting) = mpsc::channel();
         std::thread::Builder::new()
             .name("yapp-share-sound".into())
-            .spawn(move || run(program, mode, &out, &started, &stop))
+            .spawn(move || run(whose, asked, &out, &started, &stop))
             .map_err(|e| CaptureError::Failed(format!("couldn't start capturing: {e}")))?;
         // Given up on, it stops as soon as it starts: `stops` goes.
         match starting.recv_timeout(START_TIMEOUT) {
@@ -134,16 +186,20 @@ impl SoundSource for LoopbackSound {
 /// The program whose sound goes with `window`, and its name, if it can be shared.
 fn heard_in(window: u64) -> Option<(u32, String)> {
     let program = program_of(HWND(window as usize as *mut _))?;
-    remember_what_started_us();
-    let at_start = STARTED_BY.get().map_or(&[][..], Vec::as_slice);
-    let name = heard_apart(
-        program,
-        std::process::id(),
-        shell(),
-        at_start,
-        &running().ok()?,
-    )?;
+    let now = now().ok()?;
+    let name = heard_apart(program, now.us, now.shell, now.at_start, &now.running)?;
     Some((program, name))
+}
+
+/// What runs now, and where we are in it.
+fn now() -> Result<Now<'static>> {
+    remember_what_started_us();
+    Ok(Now {
+        us: std::process::id(),
+        shell: shell(),
+        at_start: STARTED_BY.get().map_or(&[], Vec::as_slice),
+        running: running()?,
+    })
 }
 
 /// The program that draws `window`.
@@ -199,11 +255,11 @@ fn running() -> Result<Vec<Program>> {
     Ok(running)
 }
 
-/// The capturing thread: start, say on `started` how that went, then hand on what is played
-/// until told to `stop`.
+/// The capturing thread: start what is `asked` for, say on `started` how that went, then hand on
+/// what is played until told to `stop` or the program is gone.
 fn run(
-    program: u32,
-    mode: PROCESS_LOOPBACK_MODE,
+    whose: Whose,
+    (program, mode): (u32, PROCESS_LOOPBACK_MODE),
     out: &SoundOut,
     started: &mpsc::Sender<Result<()>>,
     stop: &AtomicBool,
@@ -218,10 +274,23 @@ fn run(
         }
     };
     let _ = started.send(Ok(()));
+    // Before the first of it goes on: it may have closed since it was asked for, and its number
+    // be another's.
+    let mut look_at = Instant::now();
+    let mut hearing = Hearing::default();
     while !stop.load(Ordering::SeqCst) {
+        if let Whose::Program(id) = whose
+            && Instant::now() >= look_at
+        {
+            if let Some(why) = look(id, &mut hearing, out) {
+                out.ended(why);
+                return;
+            }
+            look_at = Instant::now() + LOOK_FOR_IT_EVERY;
+        }
         // SAFETY: an event that is open. A wait that ends without one is no matter.
         unsafe { WaitForSingleObject(playing.ready.0, LOOK_EVERY_MS) };
-        if let Err(e) = playing.hand_on(out) {
+        if let Err(e) = playing.hand_on(out, &mut hearing) {
             out.ended(CaptureEnd::Failed(e.to_string()));
             return;
         }
@@ -271,7 +340,7 @@ impl Playing {
     }
 
     /// Everything that waits goes to `out`.
-    fn hand_on(&self, out: &SoundOut) -> Result<()> {
+    fn hand_on(&self, out: &SoundOut, hearing: &mut Hearing) -> Result<()> {
         // SAFETY: a client that captures. What `GetBuffer` gives is `moments` long in the
         // form asked for, and ours to read until `ReleaseBuffer`.
         unsafe {
@@ -288,6 +357,7 @@ impl Playing {
                     samples.map(|sample| i16::from_le_bytes(*sample)).collect()
                 };
                 self.sound.ReleaseBuffer(moments)?;
+                hearing.takes(&samples);
                 out.sound(samples);
             }
         }
@@ -378,12 +448,13 @@ impl Drop for Handle {
 /// None of these needs a sound card: GitHub's Windows has none.
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::process::Stdio;
 
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
     };
 
+    use super::super::programs::id;
     use super::*;
 
     #[test]
@@ -435,6 +506,37 @@ mod tests {
         assert_eq!(heard_apart(parent.id, us, None, &[], &running), None);
     }
 
+    #[test]
+    fn a_program_that_isnt_there_cant_be_shared() {
+        let nobody = Whose::Program(0);
+        let Err(CaptureError::Failed(why)) = nobody.asked() else {
+            panic!("nobody was asked for");
+        };
+        assert_eq!(why, "it isn't open any more");
+    }
+
+    /// A program that plays nothing, so that no test hears what this computer plays.
+    struct Silent(std::process::Child);
+
+    impl Silent {
+        fn start() -> (Self, LoopbackSound) {
+            // It waits for what is never said.
+            let mut silent = std::process::Command::new("cmd.exe");
+            silent.stdin(Stdio::piped()).stdout(Stdio::null());
+            let silent = Silent(silent.spawn().unwrap());
+            let running = running().unwrap();
+            let it = running.iter().find(|p| p.id == silent.0.id()).unwrap();
+            (silent, LoopbackSound(Whose::Program(id(it))))
+        }
+    }
+
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     /// With a sound card it captures, and without one Windows may say no. Either way it
     /// answers, and one that was let go of ends by itself without a word.
     #[tokio::test(flavor = "multi_thread")]
@@ -443,7 +545,7 @@ mod tests {
         let (out, _source, feeding) = SoundOut::new(move |why| {
             let _ = ended.send(why);
         });
-        let sound = LoopbackSound(Whose::AllButOurs);
+        let (_silent, sound) = Silent::start();
         let from = Instant::now();
         let started = tokio::task::spawn_blocking(move || sound.start(out));
         match started.await.unwrap() {
@@ -463,5 +565,23 @@ mod tests {
             Err(other) => panic!("{other:?}"),
         }
         assert!(from.elapsed() < START_TIMEOUT * 3);
+    }
+
+    /// Where Windows lets it start: without a sound card it may say no.
+    #[test]
+    fn a_program_that_closes_ends_its_sound_and_says_so() {
+        let (ended, said) = mpsc::channel();
+        let (out, _pieces) = SoundOut::channel(move |why| {
+            let _ = ended.send(why);
+        });
+        let (silent, sound) = Silent::start();
+        let Ok(_capture) = sound.start(out) else {
+            return println!("not here");
+        };
+        let still = said.recv_timeout(LOOK_FOR_IT_EVERY * 2);
+        assert_eq!(still, Err(mpsc::RecvTimeoutError::Timeout), "it runs");
+        drop(silent);
+        let why = said.recv_timeout(Duration::from_secs(5));
+        assert_eq!(why, Ok(CaptureEnd::SourceClosed));
     }
 }

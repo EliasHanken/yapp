@@ -13,20 +13,30 @@ actions!(yapp_shell_tabs, [NextControl, PreviousControl]);
 impl Shell {
     /// Move the keys to the next control, or the one before, but never to what's covered:
     /// under a dialog they stay (it takes Tab itself), under the image viewer they go
-    /// back into it.
+    /// back into it, and with the sidebar over the page they go round that and the rail.
     pub(crate) fn step_control(
         &mut self,
         forward: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_modal() || self.confirming.is_some() {
+        if self.has_dialog() || self.confirming.is_some() {
             return;
         }
         if self.step_in_image_viewer(forward, window, cx) || self.tab_brings_bar(window, cx) {
             return;
         }
         self.let_boxes_rest();
+        if self
+            .open_beside_the_box(cx)
+            .iter()
+            .all(|l| !l.is_over_the_page())
+        {
+            self.game_inside.you_went_on();
+        }
+        if self.sidebar.is_over() {
+            return self.step_beside_the_page(forward, window, cx);
+        }
         match forward {
             true => window.focus_next(cx),
             false => window.focus_prev(cx),
@@ -39,13 +49,15 @@ impl Shell {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         let put_away = self.chat_put_away();
-        open(self, cx);
-        if put_away && !self.chat_put_away() {
-            self.focus_composer(window, cx);
-        }
+        self.leave_settings_then(window, cx, move |this, window, cx| {
+            open(this, cx);
+            if put_away && !this.chat_put_away() && !this.sidebar.stays_over() {
+                this.focus_composer(window, cx);
+            }
+        });
     }
 
     /// Go somewhere from a row that was pressed. A click puts the caret in the message box
@@ -58,10 +70,10 @@ impl Shell {
         pressed: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         match pressed.is_keyboard() {
-            true => open(self, cx),
+            true => self.leave_settings_then(window, cx, |this, _, cx| open(this, cx)),
             false => self.go_by_click(window, cx, open),
         }
     }
@@ -71,16 +83,19 @@ impl Shell {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        open: impl FnOnce(&mut Self, &mut Context<Self>),
+        open: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        open(self, cx);
-        if !self.channel_covered() && !self.writing_beside(window, cx) {
-            self.focus_composer(window, cx);
-        }
+        self.leave_settings_then(window, cx, |this, window, cx| {
+            open(this, cx);
+            let covered = this.channel_covered() || this.sidebar.stays_over();
+            if !covered && !this.writing_beside(window, cx) {
+                this.focus_composer(window, cx);
+            }
+        });
     }
 
     /// Whether the caret is in an edit or a thread's reply box.
-    fn writing_beside(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn writing_beside(&self, window: &Window, cx: &App) -> bool {
         let edit = self.editing.as_ref().map(|edit| &edit.input);
         let reply = self.composer(ComposeTarget::Thread).map(|c| &c.input);
         (edit.into_iter().chain(reply)).any(|input| input.focus_handle(cx).is_focused(window))
@@ -96,6 +111,10 @@ impl Shell {
             return window.focus(&self.focus, cx);
         }
         let had_them = window.focused(cx);
+        if self.back_from_settings.take().is_some() {
+            // It went while the settings were open, or as they opened.
+            return self.focus_where_you_were(window, cx);
+        }
         let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
         let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
         let chat = |keys| self.chat_unseen() && self.is_in_chat(keys, cx);
@@ -108,6 +127,16 @@ impl Shell {
             return;
         }
         let held_it = window.focus_lost_restore_target(cx);
+        // A button of an edit that went once pressed: you're still in the edit.
+        if let Some(edit) = &self.editing
+            && held_it
+                .as_ref()
+                .is_some_and(|held| edit.around.contains(held))
+        {
+            // Once this draw is over: it wouldn't draw the text again to take letters.
+            let text = edit.input.focus_handle(cx);
+            return cx.defer_in(window, move |_, window, cx| window.focus(&text, cx));
+        }
         window.focus(&held_it.unwrap_or_else(|| self.focus.clone()), cx);
     }
 }
@@ -181,11 +210,13 @@ mod tests {
         o.cx.simulate_input("half a thought");
         type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
         client.pretend_events(Some(Vec::new()), &[]);
-        let pages: [(&str, Page); 4] = [
-            ("Activity", |s, window, cx| s.open_activity(window, cx)),
+        client.pretend_docs(true);
+        let pages: [(&str, Page); 5] = [
+            ("For you", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),
             ("Friends", |s, window, cx| s.open_friends(window, cx)),
             ("Events", |s, window, cx| s.open_events(window, cx)),
+            ("Docs", |s, window, cx| s.open_docs(window, cx)),
         ];
         for (page, open) in pages {
             o.shell(open);
@@ -209,13 +240,26 @@ mod tests {
                     o.cx.simulate_keystrokes(key);
                     labels.extend(focused(o));
                 }
-                let general = labels.iter().any(|l| l == "Channel general");
-                assert!(general, "{key} on {page}: {labels:?}");
+                let beside = match page {
+                    // It's in your place.
+                    "For you" => "Settings",
+                    _ => "Channel general",
+                };
+                let there = labels.iter().any(|l| l == beside);
+                assert!(there, "{key} on {page}: {labels:?}");
             }
             o.cx.update(|window, cx| window.focus(&on_page, cx));
             assert_eq!(walk(o, "tab", 1), first, "{page}: its own first");
             assert_eq!(draft(o), written, "nothing typed under {page}");
-            o.cx.simulate_keystrokes("alt-down");
+            to_the_channel(o, page);
+        });
+    }
+
+    /// ⌥↓ goes to a channel, or from your place, which has none here, ⌘1 to Home's.
+    fn to_the_channel(o: &mut Opened<'_>, page: &str) {
+        o.cx.simulate_keystrokes(match page {
+            "For you" => "cmd-1",
+            _ => "alt-down",
         });
     }
 
@@ -228,8 +272,10 @@ mod tests {
     #[gpui::test]
     fn a_click_on_a_channel_after_a_page_lets_you_type(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
-            let row = o.cx.debug_bounds("row-general").expect("in the sidebar");
-            o.cx.simulate_click(row.center(), Modifiers::none());
+            match o.cx.debug_bounds("row-general") {
+                Some(row) => o.cx.simulate_click(row.center(), Modifiers::none()),
+                None => to_the_channel(o, page),
+            }
             let before = draft(o);
             o.cx.simulate_input("!");
             assert_eq!(draft(o), before + "!", "after {page}");
@@ -239,7 +285,7 @@ mod tests {
     #[gpui::test]
     fn so_does_stepping_to_a_channel(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
-            o.cx.simulate_keystrokes("alt-down");
+            to_the_channel(o, page);
             let before = draft(o);
             o.cx.simulate_input("!");
             assert_eq!(draft(o), before + "!", "after {page}");
@@ -329,9 +375,17 @@ mod tests {
     #[gpui::test]
     fn a_channel_opened_with_enter_keeps_the_keys_on_its_row(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
+            if page == "For you" {
+                // The channels aren't beside it.
+                return to_the_channel(o, page);
+            }
             o.tab_to("Channel general");
             o.press("enter");
-            assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");
+            assert_eq!(
+                focused(o).as_deref(),
+                Some("Channel general, open"),
+                "{page}"
+            );
             o.press("enter");
             assert_eq!(draft(o), "half a thought", "after {page}");
         });
@@ -356,7 +410,8 @@ mod tests {
         );
         o.shell(|s, window, cx| s.focus_composer(window, cx));
         let behind = walk(&mut o, "tab", 60);
-        for (name, cover) in COVERS {
+        // The settings are a page: Tab goes on to the rail from there (`settings_page.rs`).
+        for (name, cover) in COVERS.into_iter().filter(|(name, _)| *name != "Settings") {
             o.shell(cover);
             for key in ["tab", "shift-tab"] {
                 let stops = walk(&mut o, key, 60);

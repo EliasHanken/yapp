@@ -18,7 +18,7 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
 use yapp_server::tls::ServerTls;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// A server on `localhost` with a certificate from a fresh test CA; returns the origin,
 /// the CA certificate (DER), and the things to keep alive.

@@ -16,6 +16,7 @@ use yapp_client_core::composer::Composer;
 use yapp_client_core::error::ClientError;
 use yapp_domain::{ChannelId, MessageId};
 
+use crate::ahead::opens_card;
 use crate::blocking::shown_name;
 use crate::composer::{ComposeTarget, ComposerState};
 use crate::errors;
@@ -35,6 +36,7 @@ use crate::thread_also::AlsoSend;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
@@ -76,21 +78,18 @@ impl ThreadReturn {
 
     /// Where focus goes as the thread closes, given where the channel draws the
     /// root's summary (`summary_at`), and whether the channel follows its newest
-    /// message. A summary on screen takes focus as it is; one off screen is scrolled to,
-    /// unless the channel is following its newest messages, which it would stop doing
-    /// (and you'd be taken back to an old message): then the composer.
+    /// message. There you type on: the composer has it, also with the summary on screen,
+    /// where letters would go nowhere, Space open the thread again, and new messages push
+    /// it out. Further up you're reading: the summary takes focus, as it is or scrolled to.
     pub(crate) fn on_close(
         &self,
         summary_at: impl FnOnce(i64) -> Option<SummaryAt>,
         following_tail: bool,
     ) -> AfterClose {
         match self.root.and_then(summary_at) {
-            Some(SummaryAt {
-                on_screen: true, ..
-            }) => AfterClose::Summary { reveal: None },
-            Some(SummaryAt { ix, .. }) if !following_tail => {
-                AfterClose::Summary { reveal: Some(ix) }
-            }
+            Some(at) if !following_tail => AfterClose::Summary {
+                reveal: (!at.on_screen).then_some(at.ix),
+            },
             _ => AfterClose::Composer,
         }
     }
@@ -111,8 +110,8 @@ pub(crate) enum AfterClose {
     /// The summary under the root, first scrolled to this row if it's off screen.
     Summary { reveal: Option<usize> },
     /// The channel's composer: the root's summary isn't drawn in the channel (it's not
-    /// held, has no replies left or is folded, its author blocked), or reaching it would
-    /// stop the channel following its newest messages.
+    /// held, has no replies left or is folded, its author blocked), or the channel is
+    /// at its newest message, where you type on.
     Composer,
 }
 
@@ -152,7 +151,7 @@ impl ThreadPanel {
 impl Shell {
     /// How wide the open thread is beside the chat, if there's room for both.
     pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
-        beside_the_chat(self.room_beside_the_sidebar())
+        beside_the_chat(self.room_of_the_channel())
     }
 
     /// Whether the open thread is in the chat's place.
@@ -278,11 +277,7 @@ impl Shell {
                 .state
                 .set_scroll_handler(crate::list_scroll::after_scroll(
                     cx.entity().downgrade(),
-                    move |s: &mut Self, _, cx| {
-                        if s.followed.of(root_id) > 0 {
-                            s.read_thread_if_watching(cx);
-                        }
-                    },
+                    |s: &mut Self, _, cx| s.replies_moved(cx),
                 ));
         }
         self.restore_thread_draft(cx);
@@ -293,6 +288,14 @@ impl Shell {
         self.read_thread_if_watching(cx);
         self.focus_composer_of(ComposeTarget::Thread, window, cx);
         cx.notify();
+    }
+
+    /// The open thread was scrolled, by the wheel or by its bar.
+    fn replies_moved(&mut self, cx: &mut Context<Self>) {
+        let root = self.thread.as_ref().map(|panel| panel.root);
+        if root.is_some_and(|root| self.followed.of(root) > 0) {
+            self.read_thread_if_watching(cx);
+        }
     }
 
     /// Open the thread under `root` in `channel` (the channel just opened) at its reply
@@ -369,7 +372,8 @@ impl Shell {
         }
     }
 
-    /// Close the thread; the caret goes back to the channel's composer.
+    /// Close the thread; the keys go back to its summary, or at the newest message to the
+    /// channel's composer.
     pub(crate) fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_thread(cx);
         self.writing_in = ComposeTarget::Channel;
@@ -633,13 +637,15 @@ impl Shell {
                     .flex_col()
                     .child(
                         list(
-                            state,
+                            state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
                             }),
                         )
                         .flex_1()
-                        .pb(Theme::space(2)),
+                        .pb(Theme::space(2))
+                        .scrollbar("replies-bar", &state, &t)
+                        .on_moved(cx, Self::replies_moved),
                     ),
                 )
                 .child(composer)
@@ -695,15 +701,13 @@ impl Shell {
         // What the message holds, as in the channel: its text (custom emoji as images),
         // then its files and GIF.
         let text = (!row.body.trim().is_empty()).then(|| {
-            let rich = self.render_body_with_emoji(&row.body, c.text);
+            let shown = yapp_client_core::format::rendered(&row.body);
+            let key = row.local_id as u64 as usize;
+            let numbers = self.numbers_in(row);
             div()
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
-                .child(rich.unwrap_or_else(|| {
-                    let shown = yapp_client_core::format::rendered(&row.body);
-                    let key = row.local_id as u64 as usize;
-                    self.render_message_text(shown, c.text, key, None, cx)
-                }))
+                .child(self.render_message_text(shown, c.text, key, numbers, None, cx))
         });
         let files = (!row.attachments.is_empty()).then(|| {
             let files = self.render_attachments(row, ComposeTarget::Thread, cx);
@@ -721,7 +725,6 @@ impl Shell {
             .aria_label(label)
             .flex_none()
             .max_h(px(240.0))
-            .overflow_y_scroll()
             .flex()
             .gap(Theme::space(3))
             .px(Theme::space(4))
@@ -751,6 +754,7 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .cursor_pointer()
                                     .hover(|s| s.underline())
+                                    .map(|d| opens_card(d, &row.author, cx))
                                     .on_click({
                                         let author = row.author.clone();
                                         cx.listener(move |this, click, window, cx| {
@@ -796,6 +800,7 @@ impl Shell {
                     .children(files)
                     .children(gif),
             )
+            .scrolls(&t)
             .into_any_element()
     }
 
@@ -850,18 +855,17 @@ mod tests {
             AfterClose::Composer,
             "not drawn"
         );
-        // #243 review: on screen, nothing scrolls, so a channel following its newest
-        // messages keeps following.
-        for following in [true, false] {
+        assert_eq!(
+            back.on_close(|_| at(5, true), false),
+            AfterClose::Summary { reveal: None },
+            "on screen, nothing scrolls"
+        );
+        for on_screen in [true, false] {
             assert_eq!(
-                back.on_close(|_| at(5, true), following),
-                AfterClose::Summary { reveal: None }
+                back.on_close(|_| at(5, on_screen), true),
+                AfterClose::Composer,
+                "at the newest message you type on"
             );
         }
-        assert_eq!(
-            back.on_close(|_| at(5, false), true),
-            AfterClose::Composer,
-            "not yanked away from new messages to an old one"
-        );
     }
 }

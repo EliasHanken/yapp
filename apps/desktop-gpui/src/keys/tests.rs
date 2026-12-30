@@ -15,6 +15,9 @@ const TOGETHER: &[&[&str]] = &[
         "multiline",
         "reports_start",
         "takes_tab",
+        "can_undo",
+        "can_redo",
+        "PageText",
         "Composer",
         "formatting",
         "selected",
@@ -22,6 +25,7 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Picker"],
     &["Form", "ConfirmDialog"],
     &["Form", "Forward"],
+    &["Form", "MoveDoc"],
     &["Form", "Search"],
     &["Form", "Paged"],
     &["Form", "SignIn"],
@@ -29,6 +33,7 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Sounds"],
     &["Requests", "ReadingRequest"],
     &["Tabs", "Toolbar"],
+    &["Shell", "InGame"],
 ];
 
 /// What an element must be to have a context whose keys act on what's lit in it.

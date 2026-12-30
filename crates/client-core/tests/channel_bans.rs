@@ -14,7 +14,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 
-const SOON: Duration = Duration::from_secs(10);
+const SOON: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     let on = eventually(SOON, || async { c.connection() == ConnectionState::Online });

@@ -14,8 +14,12 @@ fn at(url: &str) -> Option<String> {
     Some(url.to_owned())
 }
 
+/// In `room`, its call is up, and the gateway has said so too: until then an older word of its
+/// may still take you elsewhere for a moment.
 async fn joins(alice: &ClientHandle, room: ChannelId) {
     alice.join_voice(room).await.unwrap();
+    assert!(eventually(T, || async { alice.company_known() }).await);
+    assert_eq!(alice.voice_here(), Some(room));
     assert!(state_becomes(alice, CallState::Connected).await);
 }
 

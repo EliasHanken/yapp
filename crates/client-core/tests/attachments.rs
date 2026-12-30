@@ -15,7 +15,7 @@ use yapp_client_core::{ClientError, ClientHandle, ConnectionState, UploadKind};
 use yapp_domain::ChannelId;
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 /// The test server's attachment limit (its default).
 const LIMIT: u64 = 25 * 1024 * 1024;
 

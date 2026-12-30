@@ -3,7 +3,8 @@
 //! at their time. Your list is held here, fetched on connecting and replaced whenever
 //! the server says it changed (`scheduled.changed`, from any of your devices). Each
 //! change is a [`ClientEvent::ScheduledChanged`], carrying the ones that have just
-//! failed, so the app can say so once. When to send, in the person's own time, is
+//! failed, so the app can say so once. An answer that was still on its way when the list
+//! changed is older than it, and changes nothing. When to send, in the person's own time, is
 //! [`when`]; the "Pick a time…" form is [`form`].
 
 pub mod form;
@@ -22,23 +23,27 @@ use crate::client::{ClientEvent, ClientHandle, SendOptions};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
-/// Your scheduled messages as last heard, soonest first.
+/// Your scheduled messages as last heard.
 #[derive(Default)]
 pub(crate) struct Scheduled {
-    held: Mutex<Vec<ScheduledMessageDto>>,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// Soonest first.
+    list: Vec<ScheduledMessageDto>,
+    /// How often `list` changed: an answer asked for before the last time is older than it.
+    changes: u64,
 }
 
 impl Scheduled {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ScheduledMessageDto>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Hold `now`; answers the ones that failed since the list held before.
-    pub(crate) fn replace(&self, now: Vec<ScheduledMessageDto>) -> Vec<ScheduledMessageDto> {
-        let mut held = self.lock();
-        let failed = newly_failed(&held, &now);
-        *held = now;
-        failed
+    fn changes(&self) -> u64 {
+        self.lock().changes
     }
 }
 
@@ -59,24 +64,66 @@ pub fn newly_failed(
 impl Shared {
     /// Hold the server's list and say what changed.
     pub(crate) fn scheduled_now(&self, list: Vec<ScheduledMessageDto>) {
-        let newly_failed = self.scheduled.replace(list);
-        let _ = self
-            .events
-            .send(ClientEvent::ScheduledChanged { newly_failed });
+        self.change_scheduled(None, |held| *held = list);
     }
 
     /// Fetch the list again (on connecting: changes made meanwhile weren't heard).
     pub(crate) async fn refresh_scheduled(&self) -> Result<()> {
-        let list = self.api.scheduled().await?;
-        self.scheduled_now(list);
-        Ok(())
+        loop {
+            let began = self.scheduled.changes();
+            let list = self.api.scheduled().await?;
+            if self.change_scheduled(Some(began), |held| *held = list) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Change the held list and say so. Not if it changed since `began`, where that's given
+    /// (see [`Held::changes`]): then false.
+    fn change_scheduled(
+        &self,
+        began: Option<u64>,
+        change: impl FnOnce(&mut Vec<ScheduledMessageDto>),
+    ) -> bool {
+        let newly_failed = {
+            let mut held = self.scheduled.lock();
+            if began.is_some_and(|began| began != held.changes) {
+                return false;
+            }
+            let before = held.list.clone();
+            change(&mut held.list);
+            held.changes += 1;
+            newly_failed(&before, &held.list)
+        };
+        let _ = self
+            .events
+            .send(ClientEvent::ScheduledChanged { newly_failed });
+        true
+    }
+
+    /// The server's answer to a request made at `began`: `message`, as it was then. It's held
+    /// at once, unless the list changed meanwhile. The server tells of a change before it
+    /// answers, so mostly it's in that list; if it isn't, only the server knows whether it's
+    /// still to come there or already gone.
+    async fn scheduled_answer(&self, began: u64, message: &ScheduledMessageDto) {
+        let held = self.change_scheduled(Some(began), |list| {
+            list.retain(|m| m.id != message.id);
+            list.push(message.clone());
+            list.sort_by_key(|m| m.send_at);
+        });
+        if held || self.scheduled.lock().list.contains(message) {
+            return;
+        }
+        if let Err(e) = self.refresh_scheduled().await {
+            tracing::debug!(error = %e, "fetching scheduled messages after a change failed");
+        }
     }
 }
 
 impl ClientHandle {
     /// Your scheduled messages, soonest first, failed ones included until removed.
     pub fn scheduled(&self) -> Vec<ScheduledMessageDto> {
-        self.shared.scheduled.lock().clone()
+        self.shared.scheduled.lock().list.clone()
     }
 
     /// Pretend these are waiting, as `scheduled.changed` would say.
@@ -104,12 +151,9 @@ impl ClientHandle {
             silent: options.silent,
             send_at,
         };
+        let began = self.shared.scheduled.changes();
         let scheduled = self.shared.api.schedule(channel, &req).await?;
-        self.held_with(|list| {
-            list.retain(|m| m.id != scheduled.id);
-            list.push(scheduled.clone());
-            list.sort_by_key(|m| m.send_at);
-        });
+        self.shared.scheduled_answer(began, &scheduled).await;
         Ok(scheduled)
     }
 
@@ -119,28 +163,18 @@ impl ClientHandle {
         id: ScheduledMessageId,
         edit: EditScheduledRequest,
     ) -> Result<ScheduledMessageDto> {
+        let began = self.shared.scheduled.changes();
         let edited = self.shared.api.edit_scheduled(id, &edit).await?;
-        self.held_with(|list| {
-            if let Some(m) = list.iter_mut().find(|m| m.id == id) {
-                *m = edited.clone();
-            }
-            list.sort_by_key(|m| m.send_at);
-        });
+        self.shared.scheduled_answer(began, &edited).await;
         Ok(edited)
     }
 
     /// Remove your scheduled message `id`: it won't be sent. Refused once it was.
     pub async fn cancel_scheduled(&self, id: ScheduledMessageId) -> Result<()> {
         self.shared.api.cancel_scheduled(id).await?;
-        self.held_with(|list| list.retain(|m| m.id != id));
+        // Once gone it's gone, whatever else changed.
+        (self.shared).change_scheduled(None, |list| list.retain(|m| m.id != id));
         Ok(())
-    }
-
-    /// Change the held list at once (the server's word follows as `scheduled.changed`).
-    fn held_with(&self, change: impl FnOnce(&mut Vec<ScheduledMessageDto>)) {
-        let mut list = self.scheduled();
-        change(&mut list);
-        self.shared.scheduled_now(list);
     }
 }
 

@@ -30,6 +30,7 @@ use crate::ui::button::ghost_button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::retry_button;
 use crate::ui::problem::problem;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
 /// Where ↑ and ↓ go through the sounds.
@@ -343,13 +344,12 @@ impl SoundPanel {
                     .role(Role::ListBox)
                     .aria_label("Sounds")
                     .max_h(px(ROW * ROWS_SHOWN))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .when(!ready, |d| d.opacity(0.5))
                     .children(rows)
-                    .children(nothing),
+                    .children(nothing)
+                    .scrolls_with(&self.scroll, &t),
             )
             .into_any_element()
     }

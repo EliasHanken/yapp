@@ -131,6 +131,13 @@ if [ ! -f /etc/livekit/keys.env ]; then
     secret=$(openssl rand -hex 32)
     ( umask 077; printf 'LIVEKIT_KEYS="%s: %s"\n' "$key" "$secret" > /etc/livekit/keys.env )
 fi
+# Which key signs what LiveKit tells the YAPP server (livekit.yaml's webhook). Also added to
+# a file from before: LiveKit doesn't start with a webhook and no key for it.
+if ! grep -q '^LIVEKIT_WEBHOOK_API_KEY=' /etc/livekit/keys.env; then
+    # shellcheck source=/dev/null
+    ( . /etc/livekit/keys.env
+      printf 'LIVEKIT_WEBHOOK_API_KEY=%s\n' "${LIVEKIT_KEYS%%: *}" >> /etc/livekit/keys.env )
+fi
 
 step "the YAPP server's settings"
 if [ ! -f /etc/yapp/yapp.env ]; then
@@ -173,8 +180,9 @@ done
 systemctl daemon-reload
 systemctl enable --now livekit
 systemctl enable caddy
-# Caddy's site.env and Caddyfile, its restart, and the names in yapp.env.
-"$here/box/set-names.sh" "$site"
+# Caddy's site.env and Caddyfile, its restart (its drop-in may be new too), and the names in
+# yapp.env.
+"$here/box/set-names.sh" "$site" --restart
 # The word about web games, beside the updates of each name.
 "$here/box/setup-games.sh"
 # The server starts with its first deploy (box/deploy.sh), the backup timer once

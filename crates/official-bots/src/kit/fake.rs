@@ -251,3 +251,17 @@ impl Server for Fake {
         }
     }
 }
+
+impl crate::chess::Keeps for Fake {
+    fn now(&self) -> OffsetDateTime {
+        Server::now(self)
+    }
+
+    async fn stored<T: DeserializeOwned + Send>(&self, key: &str) -> Result<Option<T>> {
+        Server::stored(self, key).await
+    }
+
+    async fn store<T: Serialize + Sync>(&self, key: &str, value: &T) -> Result<()> {
+        Server::store(self, key, value).await
+    }
+}

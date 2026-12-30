@@ -144,6 +144,7 @@ fn quiet_call() -> InCall {
         press: MicrophonePress::Unmute,
         screen: false,
         terminal: false,
+        sound: false,
     }
 }
 
@@ -156,8 +157,10 @@ fn the_tip_and_the_menus_first_line_say_whats_on() {
         press: MicrophonePress::Mute,
         screen: true,
         terminal: true,
+        sound: true,
     };
-    let says = "In a call · microphone on, sharing your screen, sharing your terminal";
+    let says = "In a call · microphone on, sharing your screen, sharing your terminal, sharing \
+                a sound";
     let shows = Shows {
         signed_out: false,
         news: true,
@@ -223,6 +226,12 @@ fn the_first_time_it_says_what_goes_on() {
     for (screen, terminal) in [(true, false), (false, true), (true, true)] {
         assert!(says(screen, terminal).contains("still sharing"));
     }
+    let only_sound = InCall {
+        sound: true,
+        ..quiet_call()
+    };
+    let said = still_here(Some(only_sound)).title;
+    assert_eq!(said, "YAPP keeps running", "it ends with the window");
 }
 
 #[gpui::test]
@@ -327,6 +336,39 @@ fn signed_out_while_the_window_is_away_the_icon_says_so(cx: &mut TestAppContext)
     assert!(!clock.closes(), "closing quits");
 }
 
+/// Windows starts YAPP, before anyone's chat is there.
+#[gpui::test]
+fn started_by_windows_the_window_stays_away_only_with_an_icon_to_open_it(cx: &mut TestAppContext) {
+    let begins = |clock: &mut ByTheClock<'_>| {
+        clock.asked.borrow_mut().window_hidden = true;
+        assert!(clock.o.cx.update(|_, cx| begin_away(cx)));
+    };
+    let mut clock = at_home(cx);
+    begins(&mut clock);
+    for _ in 0..2 * MISSING {
+        clock.after(LOOK_EVERY);
+    }
+    assert!(clock.is_away());
+    assert!(clock.notified().is_empty(), "nobody closed anything");
+    clock.told(Told::Pressed(Press::Open));
+    assert!(!clock.is_away());
+
+    begins(&mut clock);
+    clock.o.cx.update(|_, cx| chosen(false, cx));
+    clock.o.cx.run_until_parked();
+    assert!(!clock.is_away(), "it was chosen that YAPP doesn't stay");
+    assert!(clock.asked.borrow().in_front, "as any app that starts");
+
+    clock.o.cx.update(|_, cx| chosen(true, cx));
+    clock.asked.borrow_mut().lost = true;
+    begins(&mut clock);
+    for _ in 0..MISSING {
+        assert!(clock.is_away());
+        clock.after(LOOK_EVERY);
+    }
+    assert!(!clock.is_away(), "no icon came");
+}
+
 /// You opened the menu in one call, and are in another by the time you choose.
 #[gpui::test]
 fn the_menu_is_about_the_call_it_was_opened_in(cx: &mut TestAppContext) {
@@ -408,6 +450,7 @@ fn your_call_and_share_go_on_and_your_camera_turns_off(cx: &mut TestAppContext) 
         press: MicrophonePress::Mute,
         screen: true,
         terminal: false,
+        sound: false,
     };
     assert_eq!(clock.call(), goes_on);
     assert!(client.screen_share().target().is_some());
@@ -446,6 +489,28 @@ fn a_press_meant_to_mute_never_opens_the_microphone(cx: &mut TestAppContext) {
     clock.o.run_jobs();
     let choice = clock.o.shell(|s, _, _| s.client.voice_choice());
     assert!(choice.self_mute, "still muted");
+}
+
+/// The key is kept when you go back to an open microphone, and there may be none yet.
+#[gpui::test]
+fn push_to_talk_is_said_only_while_you_chose_it(cx: &mut TestAppContext) {
+    use yapp_client_core::VoiceInput;
+    let mut clock = staying(in_call(cx, YourCamera::Off));
+    let client = clock.o.shell.read_with(clock.o.cx, |s, _| s.client.clone());
+    for (input, key, says) in [
+        (VoiceInput::PushToTalk, None, Microphone::PushToTalk),
+        (VoiceInput::PushToTalk, Some("v"), Microphone::PushToTalk),
+        (VoiceInput::Open, Some("v"), Microphone::Open),
+    ] {
+        clock.o.rt.block_on(async {
+            client.set_voice_input(input).await.expect("kept");
+            client.set_push_to_talk_key(key).await.expect("kept");
+        });
+        clock.o.shell(|_, _, cx| cx.notify());
+        assert_eq!(clock.call().microphone, says, "{input:?} with {key:?}");
+        let open = says == Microphone::Open;
+        assert_eq!(clock.shows().microphone_is_open(), open);
+    }
 }
 
 #[gpui::test]

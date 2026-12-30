@@ -81,6 +81,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Interactions) => "You're using apps too fast",
         Some(RateLimitKind::SlowMode) => "This channel is in slow mode",
         Some(RateLimitKind::CrashReports) => "Too many crash reports for now",
+        Some(RateLimitKind::CallAnswers) => "Too many answers about calls for now",
         Some(RateLimitKind::Webhooks) => "Too many webhook posts",
         Some(RateLimitKind::Apps) => "Too many app changes for now",
         Some(RateLimitKind::FriendRequests) => "Too many friend requests for now",
@@ -91,6 +92,8 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
         Some(RateLimitKind::Asides) => "Too much side talk for now",
         Some(RateLimitKind::Games) => "You're switching games too fast",
+        Some(RateLimitKind::Rings) => "It's too soon to ring them again",
+        Some(RateLimitKind::CallReactions) => "Too many reactions in this call for now",
         Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }

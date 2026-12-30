@@ -8,14 +8,16 @@
 //! number of the frame, and a bar that crosses once a second. Drawn at its own size and
 //! then scaled down to what is sent, as a real capture is. Each has a quiet tone of its own
 //! for its sound, played nowhere here: once the person turns it on, whoever opens the share
-//! gets it.
+//! gets it. Two programs have a tone too, to share without a picture.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::{I420Buffer, VideoBuffer as _};
-use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarget, SoundOf};
+use yapp_client_core::call::{
+    OnlySoundSupport, ProgramSound, SharePicking, ShareSource, ShareSupport, ShareTarget, SoundOf,
+};
 
 use super::pattern::{StopOnDrop, at_pace};
 use super::{
@@ -75,6 +77,9 @@ const ALL: [Drawn; 3] = [
     },
 ];
 
+/// The programs whose sound can be shared alone, by number, and the tone each plays.
+const PROGRAMS: [(u64, &str, f64); 2] = [(1, "Test player", 660.0), (2, "Test browser", 880.0)];
+
 impl TestScreens {
     /// Every share of one fails with `error`.
     pub fn failing(error: CaptureError) -> Self {
@@ -90,7 +95,8 @@ impl ScreenSource for TestScreens {
             picking: SharePicking::List,
             system_audio: true,
             picker_closes: true,
-            leaves_app_out: false,
+            // As it would go, to walk the setting: nothing real is in the picture either way.
+            leaves_app_out: true,
         }
     }
 
@@ -105,13 +111,31 @@ impl ScreenSource for TestScreens {
     fn open(
         &self,
         target: ShareTarget,
+        hide_app: bool,
         _: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         if let Some(error) = &self.fails {
             return Err(error.clone());
         }
         let drawn = ALL.iter().find(|drawn| drawn.target == target);
-        Ok(Box::new(*drawn.ok_or(CaptureError::NotFound)?))
+        Ok(Box::new(Opened {
+            drawn: *drawn.ok_or(CaptureError::NotFound)?,
+            hide_app,
+        }))
+    }
+
+    fn programs_support(&self) -> OnlySoundSupport {
+        OnlySoundSupport::Here
+    }
+
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        let offered = |(id, name, _)| ProgramSound::new(id, name);
+        Ok(PROGRAMS.into_iter().map(offered).collect())
+    }
+
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        let (.., hz) = PROGRAMS.into_iter().find(|(program, ..)| *program == id)?;
+        Some(Arc::new(Tone { hz }))
     }
 }
 
@@ -145,23 +169,39 @@ impl SoundSource for Tone {
 /// Frames of a tone sent ahead, so that a busy machine doesn't break it up.
 const AHEAD: u64 = 5;
 
-impl OpenSource for Drawn {
+/// One picked to share.
+struct Opened {
+    drawn: Drawn,
+    hide_app: bool,
+}
+
+impl Opened {
+    fn is_screen(&self) -> bool {
+        matches!(self.drawn.target, ShareTarget::Screen(_))
+    }
+}
+
+impl OpenSource for Opened {
     fn size(&self) -> FrameSize {
-        self.size
+        self.drawn.size
     }
 
-    /// Drawn, not captured.
+    /// It's drawn, not captured, and says what a real one would.
     fn shows_this_app(&self) -> bool {
-        false
+        self.is_screen() && !self.hide_app
+    }
+
+    fn leaves_app_out(&self) -> bool {
+        self.is_screen() && self.hide_app
     }
 
     fn sound(&self) -> Option<ShareSound> {
         Some(ShareSound {
-            of: match self.target {
-                ShareTarget::Window(_) => SoundOf::App(Some(self.name.into())),
+            of: match self.drawn.target {
+                ShareTarget::Window(_) => SoundOf::App(Some(self.drawn.name.into())),
                 _ => SoundOf::Computer,
             },
-            source: Arc::new(Tone { hz: self.hz }),
+            source: Arc::new(Tone { hz: self.drawn.hz }),
         })
     }
 
@@ -171,10 +211,11 @@ impl OpenSource for Drawn {
         std::thread::Builder::new()
             .name("yapp-test-screen".into())
             .spawn(move || {
-                let card = Card::new(&self);
-                let sent = fit_within(self.size, out.size());
+                let drawn = self.drawn;
+                let card = Card::new(&drawn);
+                let sent = fit_within(drawn.size, out.size());
                 let began = Instant::now();
-                let every = Duration::from_secs(1) / self.fps;
+                let every = Duration::from_secs(1) / drawn.fps;
                 at_pace(every, &until, |n| {
                     out.frame(card.frame(n, began.elapsed(), sent));
                 });
@@ -412,6 +453,35 @@ fn circle(canvas: &mut Canvas) {
     }
 }
 
+/// The test screens, noting what each share asked for: what, and whether to hide this app.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct NotesHiding(std::sync::Mutex<Vec<(ShareTarget, bool)>>);
+
+#[cfg(test)]
+impl NotesHiding {
+    pub(crate) fn told(&self) -> Vec<(ShareTarget, bool)> {
+        self.0.lock().expect("no panic").clone()
+    }
+}
+
+#[cfg(test)]
+impl ScreenSource for NotesHiding {
+    fn support(&self) -> ShareSupport {
+        TestScreens::default().support()
+    }
+
+    fn open(
+        &self,
+        target: ShareTarget,
+        hide_app: bool,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        self.0.lock().expect("no panic").push((target, hide_app));
+        TestScreens::default().open(target, hide_app, wanted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -431,25 +501,45 @@ mod tests {
         assert_eq!(offered.len(), ALL.len());
         for (source, drawn) in offered.iter().zip(ALL) {
             assert!(source.title.starts_with("Test "), "{}", source.title);
-            let open = screens.open(source.target, &|| true).unwrap();
+            let open = screens.open(source.target, true, &|| true).unwrap();
             assert_eq!(open.size(), drawn.size);
             assert!(!open.shows_this_app());
+            let screen = matches!(source.target, ShareTarget::Screen(_));
+            assert_eq!(open.leaves_app_out(), screen);
+            let open = screens.open(source.target, false, &|| true).unwrap();
+            assert_eq!(
+                (open.shows_this_app(), open.leaves_app_out()),
+                (screen, false)
+            );
         }
         for real in [
             ShareTarget::SystemPicker,
             ShareTarget::Screen(3),
             ShareTarget::Window(1),
         ] {
-            let opened = screens.open(real, &|| true);
+            let opened = screens.open(real, true, &|| true);
             assert_eq!(opened.err(), Some(CaptureError::NotFound), "{real:?}");
         }
+    }
+
+    #[test]
+    fn each_program_offered_has_a_name_and_a_sound() {
+        let screens = TestScreens::default();
+        assert_eq!(screens.programs_support(), OnlySoundSupport::Here);
+        let offered = screens.programs().unwrap();
+        assert_eq!(offered.len(), PROGRAMS.len());
+        for program in offered {
+            assert!(program.name.is_some_and(|name| name.starts_with("Test ")));
+            assert!(screens.program_sound(program.id).is_some());
+        }
+        assert!(screens.program_sound(3).is_none());
     }
 
     #[test]
     fn one_that_fails_says_why() {
         let screens = TestScreens::failing(CaptureError::NotPermitted);
         assert_eq!(screens.sources().unwrap().len(), ALL.len());
-        let opened = screens.open(ALL[0].target, &|| true);
+        let opened = screens.open(ALL[0].target, true, &|| true);
         assert_eq!(opened.err(), Some(CaptureError::NotPermitted));
     }
 
@@ -505,7 +595,11 @@ mod tests {
         preview.set(Some((view, frames)));
         let source = NativeVideoSource::new(resolution, true);
         let out = FrameOut::new(source, window.size, |_| {}).with_preview(preview);
-        let capture = Box::new(window).start(out).unwrap();
+        let opened = Opened {
+            drawn: window,
+            hide_app: true,
+        };
+        let capture = Box::new(opened).start(out).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         while *seen.lock().unwrap() < 5 {
             assert!(Instant::now() < until, "no frames");

@@ -4,16 +4,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
+use yapp_client_core::cache::DirectView;
 use yapp_client_core::files_and_links::{Brought, Find, links};
 use yapp_client_core::{ClientEvent, ClientHandle};
-use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, UserId};
-use yapp_protocol::http::{ListChannelMembersResponse, MessageDto, VoiceStateDto};
+use yapp_domain::{ChannelId, ChannelMedium, Role as WorkspaceRole, Seq, UserId};
+use yapp_protocol::http::{
+    DirectDto, ListChannelMembersResponse, ListWorkspacesResponse, MessageDto, OpenDirectResponse,
+    UserDto, VoiceStateDto,
+};
 
 use super::ChannelMembers;
 use crate::a11y_tree;
 use crate::form::testing::{Asked, run_jobs_until, serve};
 use crate::room_row::tests::asked;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::watch_and_talk::tests::press;
 
 /// The buttons in the panel, as they're read out.
 fn buttons(o: &mut Opened<'_>) -> Vec<String> {
@@ -178,6 +183,7 @@ fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }]);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });
@@ -226,8 +232,15 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     let list = cx.new(|_| List(ChannelMembers::default()));
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         list.update(cx, |list, cx| {
-            let people = list.0.get(channel, &client, &handle, cx, |l| &mut l.0);
-            let people = people.loaded().into_iter().flatten();
+            let people = list.0.get(
+                channel,
+                &client,
+                &handle,
+                cx,
+                |l| &mut l.0,
+                (crate::ahead::Ready::No, None),
+            );
+            let people = people.value().into_iter().flatten();
             people.map(|p| p.display_name.clone()).collect()
         })
     };
@@ -237,4 +250,257 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     list.update(cx, |list, _| list.0.may_be_old());
     assert_eq!(names(cx), ["Alice", "Bob"], "until the answer is here");
     assert!(run_jobs_until(&rt, cx, |cx| names(cx) == ["Alice"]));
+}
+
+/// Everything the window says, in one line.
+fn said(o: &mut Opened<'_>) -> String {
+    let tree = a11y_tree::tree(o.cx);
+    let labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+    labels.collect::<Vec<_>>().join(" | ")
+}
+
+fn comes_to_say(o: &mut Opened<'_>, what: &str) {
+    let came = run_jobs_until(&o.rt, o.cx, |cx| {
+        let tree = a11y_tree::tree(cx);
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        labels.any(|l| l.contains(what))
+    });
+    assert!(came, "never said {what}: {}", said(o));
+}
+
+/// Who reads a private channel now is only what the server just said: those from before are
+/// said to be from before, after a start, after a change and when the server doesn't answer.
+#[gpui::test]
+fn a_private_channels_old_readers_are_never_said_to_be_todays(cx: &mut TestAppContext) {
+    const TODAY: &str = "only the people here can read it";
+    const BEFORE: &str = "who could read it when last seen";
+    let mut home = workspace("Home", WorkspaceRole::Member, &["plans"]);
+    home.channels[0].kind = yapp_domain::ChannelKind::Private;
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let at = down.clone();
+    let members = vec![person("Alice")];
+    let list = serde_json::to_vec(&ListChannelMembersResponse { members }).unwrap();
+    let mut o = crate::shell_fixture::open_served(cx, vec![home], move |asked: Asked| {
+        let works = asked.path.starts_with("/v1/channels/")
+            && asked.path.ends_with("/members")
+            && !at.load(std::sync::atomic::Ordering::Relaxed);
+        let answer = match works {
+            true => (200, list.clone()),
+            false => (500, b"{}".to_vec()),
+        };
+        async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            answer
+        }
+    });
+    let is_down = |is| down.store(is, std::sync::atomic::Ordering::Relaxed);
+    let look = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| {
+            s.connection_is(yapp_client_core::ConnectionState::Online, cx);
+            s.left_at.details_open = true;
+            cx.notify();
+        })
+    };
+    look(&mut o);
+    assert!(!said(&mut o).contains(TODAY), "nobody is known yet");
+    comes_to_say(&mut o, TODAY);
+
+    // A change in who reads it may have come: nobody is today's until the server says so.
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    assert!(!said(&mut o).contains(TODAY), "{}", said(&mut o));
+    assert!(said(&mut o).contains(BEFORE), "{}", said(&mut o));
+    comes_to_say(&mut o, TODAY);
+
+    is_down(true);
+    o.restart();
+    look(&mut o);
+    assert!(said(&mut o).contains("Alice"), "at once");
+    assert!(said(&mut o).contains(BEFORE), "{}", said(&mut o));
+    assert!(!said(&mut o).contains(TODAY), "{}", said(&mut o));
+    comes_to_say(&mut o, "Couldn't check who can read it now");
+    assert!(said(&mut o).contains("Alice") && !said(&mut o).contains(TODAY));
+
+    is_down(false);
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    comes_to_say(&mut o, TODAY);
+    assert!(!said(&mut o).contains("Couldn't check"));
+
+    // Without a connection a change isn't heard of.
+    let gone = yapp_client_core::ConnectionState::Offline { retry_in_ms: 0 };
+    o.shell(|s, _, cx| s.connection_is(gone, cx));
+    assert!(said(&mut o).contains(BEFORE), "{}", said(&mut o));
+}
+
+/// A conversation of `others` and you, open with its details beside it.
+fn conversation(o: &mut Opened<'_>, others: Vec<UserDto>) -> ChannelId {
+    let id = ChannelId::new();
+    o.shell(|s, _, cx| {
+        s.directs = vec![DirectView {
+            id,
+            others,
+            latest_seq: Seq::ZERO,
+            unread: 0,
+            muted: false,
+            muted_until: None,
+        }];
+        s.select_channel(id, cx);
+    });
+    id
+}
+
+/// Whose card is open.
+fn card_of(o: &mut Opened<'_>) -> Option<UserId> {
+    o.shell(|s, _, _| s.profile_card.whose())
+}
+
+/// A person's first click opens their card beside the panel, so the second finds them too.
+#[gpui::test]
+fn a_double_click_on_someone_opens_your_messages_with_them(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (ann, bob) = (person("Ann"), person("Bob"));
+    let group = conversation(&mut o, vec![ann.clone(), bob.clone()]);
+    let direct = DirectDto {
+        id: ChannelId::new(),
+        members: vec![ann.clone()],
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        muted: false,
+        muted_until: None,
+    };
+    let with_ann = direct.id;
+    let made: Arc<Mutex<usize>> = Arc::default();
+    let count = made.clone();
+    let answer = move |asked: Asked| {
+        let direct = direct.clone();
+        let said = match asked.method == "POST" {
+            true => {
+                *count.lock().unwrap() += 1;
+                serde_json::to_string(&OpenDirectResponse { direct })
+            }
+            false => serde_json::to_string(&ListWorkspacesResponse {
+                workspaces: Vec::new(),
+                direct: vec![direct],
+            }),
+        };
+        async move { (200, said.unwrap()) }
+    };
+    let listener = o.rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    o.rt.spawn(serve(listener, answer));
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("c.sqlite3");
+    let served = ClientHandle::open_offline_at(&cache, UserId::new(), origin.parse().unwrap());
+    let served = served.unwrap();
+    let on = |o: &mut Opened<'_>, who: &'static str| o.cx.debug_bounds(who).expect(who).center();
+    let to_ann = on(&mut o, "details-person-ann");
+    let to_bob = on(&mut o, "details-person-bob");
+
+    // Two people: each click is a first one.
+    press(&mut o, to_bob, 1);
+    assert_eq!(card_of(&mut o), Some(bob.id));
+    press(&mut o, to_ann, 2);
+    assert_eq!(card_of(&mut o), Some(ann.id));
+    o.cx.simulate_keystrokes("escape");
+
+    press(&mut o, to_ann, 1);
+    assert_eq!(card_of(&mut o), Some(ann.id), "at once");
+    assert_eq!(on(&mut o, "details-person-ann"), to_ann);
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
+    o.shell(|s, _, _| s.client = served.clone());
+    press(&mut o, to_ann, 2);
+    assert_eq!(card_of(&mut o), None);
+    press(&mut o, to_ann, 1);
+    assert_eq!(card_of(&mut o), Some(ann.id), "a new click is one");
+    assert!(o.until(|s| s.channel == Some(with_ann)));
+    assert_eq!(*made.lock().unwrap(), 1, "asked once");
+}
+
+/// There's no writing to yourself: your own card opens and closes, as before.
+#[gpui::test]
+fn a_double_click_on_yourself_is_your_card(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let group = conversation(&mut o, vec![person("Ann"), person("Bob")]);
+    let you = o.shell(|s, _, _| s.client.user());
+    let at = format!("details-person-{}", you.username);
+    let at = o.cx.debug_bounds(at.leak()).expect("listed").center();
+    press(&mut o, at, 1);
+    assert_eq!(card_of(&mut o), Some(you.id));
+    press(&mut o, at, 2);
+    assert_eq!(card_of(&mut o), None);
+    o.run_jobs();
+    assert!(
+        o.shell(|s, _, _| s.composer_notice.is_none()),
+        "nothing was asked"
+    );
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
+}
+
+/// The keys of the panel's people: `(what has them, the person they're on)`.
+fn keys_on(o: &mut Opened<'_>) -> (Option<String>, Option<String>) {
+    o.cx.run_until_parked();
+    let tree = crate::a11y_tree::tree(o.cx);
+    let label = |key: &Option<String>| {
+        let on = tree.nodes.iter().find(|n| Some(&n.key) == key.as_ref());
+        on.and_then(|n| n.label.clone())
+    };
+    (label(&tree.focus), label(&tree.active))
+}
+
+/// One Tab stop however many they are: the arrows go through them, Tab on to the ⋯ of the one
+/// they're on, and the keys stay with that person as others come before them.
+#[gpui::test]
+fn the_people_are_one_tab_stop(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (ann, bob, cat) = (person("Ann"), person("Bob"), person("Cat"));
+    let group = conversation(&mut o, vec![bob.clone(), cat.clone()]);
+    o.tab_to("People");
+    o.cx.simulate_keystrokes("home down");
+    let (list, on) = keys_on(&mut o);
+    assert_eq!(list.as_deref(), Some("People"));
+    let on = on.expect("someone");
+    assert!(on.starts_with("Cat (@cat), "), "{on}");
+    o.cx.simulate_keystrokes("tab");
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Cat"));
+
+    // Somebody who comes before them joins.
+    o.shell(|s, _, cx| {
+        s.directs[0].others = vec![ann.clone(), bob.clone(), cat.clone()];
+        cx.notify();
+    });
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Cat"));
+    o.cx.simulate_keystrokes("up");
+    let (list, on) = keys_on(&mut o);
+    assert_eq!(list.as_deref(), Some("People"));
+    assert!(
+        on.is_some_and(|on| on.starts_with("Bob ")),
+        "from ⋯ to the row over it"
+    );
+
+    // Enter opens their card, and the Menu key their menu.
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(card_of(&mut o), Some(bob.id));
+    o.cx.simulate_keystrokes("escape shift-f10");
+    o.cx.run_until_parked();
+    let menu = o.shell(|s, _, _| s.person_menu.target().map(|m| m.user.id));
+    assert_eq!(menu, Some(bob.id));
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(group));
+}
+
+/// Whoever had the keys on their ⋯ left: they aren't on the next one's, to press by mistake.
+#[gpui::test]
+fn the_next_person_doesnt_get_the_button_of_the_one_who_left(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (bob, cat) = (person("Bob"), person("Cat"));
+    conversation(&mut o, vec![bob.clone(), cat.clone()]);
+    o.tab_to("People");
+    o.cx.simulate_keystrokes("home tab");
+    assert_eq!(keys_on(&mut o).0.as_deref(), Some("Actions for Bob"));
+    o.shell(|s, _, cx| {
+        s.directs[0].others = vec![cat.clone()];
+        cx.notify();
+    });
+    let (has, on) = keys_on(&mut o);
+    assert_eq!(has.as_deref(), Some("People"));
+    assert!(on.is_some_and(|on| on.starts_with("Cat ")));
 }

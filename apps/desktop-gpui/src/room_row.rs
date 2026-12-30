@@ -7,14 +7,15 @@
 
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
+use crate::double_click::{Joins, On};
 use crate::escape::Layer;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -39,7 +40,7 @@ pub(crate) fn listed(mut people: Vec<VoiceStateDto>) -> (Vec<VoiceStateDto>, usi
     if people.len() <= LISTED {
         return (people, 0);
     }
-    people.sort_by_key(|p| p.sharing.is_none() && p.terminal.is_none());
+    people.sort_by_key(|p| !p.shares_a_screen() && p.terminal.is_none());
     // The last line is the count's.
     let left_out = people.split_off(LISTED - 1).len();
     (people, left_out)
@@ -204,9 +205,71 @@ impl Shell {
         let steady = self.pointed_at(room).cloned().unwrap_or_default();
         match steady.meant(click) {
             true => self.join_voice(room, cx),
-            false => self.go_and_write_unless_keyed(click, window, cx, |this, cx| {
-                this.select_channel(room, cx)
-            }),
+            false => self.row_clicked(room, click, window, cx),
+        }
+    }
+
+    /// A row in the side bar was clicked: it opens, and a double-click also joins its call,
+    /// by the same rules as Join.
+    pub(crate) fn row_clicked(
+        &mut self,
+        channel: ChannelId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let joins = self.double_click_joins(channel);
+        let first = (self.first_click).doubled_by(click, On::Row(channel), joins.clone());
+        self.go_and_write_unless_keyed(click, window, cx, move |this, cx| {
+            this.select_channel(channel, cx)
+        });
+        // It was there to be joined at the first click already, and is the same call.
+        if let Some(then) = first.and_then(|first| first.joins)
+            && joins.is_some_and(|now| then.is_still(&now))
+        {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// The second `press` of a double-click whose first was on a row of the sidebar over the
+    /// page, which went away with that one: it joins as on the row itself.
+    pub(crate) fn double_click_on_what_went(
+        &mut self,
+        press: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if press.click_count != 2 || press.button != MouseButton::Left {
+            return;
+        }
+        let Some((channel, then)) = self.first_click.take_row() else {
+            return;
+        };
+        let now = self.double_click_joins(channel);
+        if now.is_some_and(|now| then.is_still(&now)) {
+            self.join_voice(channel, cx);
+        }
+    }
+
+    /// What a double-click on `channel`'s row would join: a voice room, or a call going on in
+    /// a conversation. Not one you're in, on another device either, which isn't known while
+    /// reconnecting. Nothing that would ring someone or answer a call that rings you: those
+    /// have their buttons.
+    fn double_click_joins(&self, channel: ChannelId) -> Option<Joins> {
+        let mut channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        let voice = channels.any(|c| c.id == channel && c.medium == ChannelMedium::Voice);
+        let people = self.client.voice_in(channel);
+        let rings = (self.client.incoming_calls().iter()).any(|call| call.channel == channel);
+        let may = !self.fixture
+            && !rings
+            && self.client.voice_known()
+            && self.client.voice_here() != Some(channel)
+            && self.client.my_voice_channel() != Some(channel)
+            && self.client.may_use(channel, ChannelUse::Join);
+        match voice {
+            _ if !may => None,
+            true => Some(Joins::Room),
+            false if people.is_empty() => None,
+            false => Some(Joins::Call(people.iter().map(|p| p.user_id).collect())),
         }
     }
 
@@ -237,7 +300,7 @@ impl Shell {
             .focus_visible(|s| s.border_color(t.colors.focus_ring))
             .child(format!("{more} more"))
             .on_click(cx.listener(move |this, press, window, cx| {
-                this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                     this.select_channel(room, cx)
                 })
             }))
@@ -274,6 +337,7 @@ impl Shell {
             || self.row_menu.target().is_some()
             || self.poll_menu.target().is_some()
             || self.event_menu_open()
+            || self.header.menu_open()
             || !self.client.incoming_calls().is_empty()
     }
 
@@ -349,7 +413,12 @@ impl Render for RoomCard {
             .map(|p| shell.name_in_call(p.user_id))
             .collect();
         let sharers: Vec<_> = (people.iter())
-            .filter_map(|p| Some((shell.name_in_call(p.user_id), p.sharing?.kind)))
+            .filter_map(|p| {
+                Some((
+                    shell.name_in_call(p.user_id),
+                    p.sharing.or(p.second_share)?.kind,
+                ))
+            })
             .collect();
         let title = shell.call_name(room);
         let line = |text: String| div().text_size(px(t.size.small)).child(text);

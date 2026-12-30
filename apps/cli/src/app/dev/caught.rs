@@ -274,6 +274,7 @@ impl Replays {
             created_at: OffsetDateTime::now_utc(),
             edited_at: None,
             deleted: false,
+            forwarded: false,
             components,
         }
     }

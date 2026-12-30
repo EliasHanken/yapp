@@ -20,7 +20,7 @@ use yapp_protocol::http::{
     AttachmentDto, ChannelDto, ImageInfo, MessageDto, ThreadDto, UserDto, WorkspaceDto,
 };
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -117,6 +117,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         slow_mode_s: 0,
         room: None,
         access: Default::default(),
+        repository: None,
     };
     let home = WorkspaceDto {
         id: ws,

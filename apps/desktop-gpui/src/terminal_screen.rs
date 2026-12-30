@@ -23,10 +23,12 @@ use yapp_terminal::wire::Row;
 use yapp_terminal::{Past, State, View};
 
 use crate::icons::{Icon, icon};
-use crate::stage::{LABEL_ROOM, TileAction, named};
+use crate::stage::{Detail, LABEL_ROOM, TileAction, named};
 use crate::terminal_grid::{Cells, Cost, Grid, READABLE, TILE_EDGE, last_rows, paint_row};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::scrollbar::HasScrollbar as _;
+use crate::watchers::{Watchers, render_beside};
 
 actions!(
     yapp_terminal,
@@ -183,6 +185,8 @@ pub(crate) struct TerminalScreen {
     name: String,
     /// Your own, as the others see it.
     yours: bool,
+    /// Who watches it, if it's yours.
+    watched_by: Option<Watchers>,
     place: Place,
     pub(crate) focus: FocusHandle,
     /// Around all of it when it's opened, its buttons too.
@@ -211,6 +215,7 @@ impl TerminalScreen {
             client,
             user,
             name,
+            watched_by: None,
             place: Place::Tile,
             focus: cx.focus_handle().tab_stop(true),
             around: cx.focus_handle(),
@@ -249,6 +254,14 @@ impl TerminalScreen {
             // Opened, it begins at the end, where things happen.
             self.scroll = UniformListScrollHandle::new();
         }
+    }
+
+    /// Set by whoever draws it, right before. Whether that's news, for which it has to be
+    /// drawn again.
+    pub(crate) fn is_watched_by(&mut self, watchers: Option<Watchers>) -> bool {
+        let news = self.watched_by != watchers;
+        self.watched_by = watchers;
+        news
     }
 
     fn title(&self) -> String {
@@ -351,6 +364,7 @@ impl TerminalScreen {
         }
         let (client, user) = (self.client.clone(), self.user);
         let cost = self.cost.clone();
+        let theme = grid.theme;
         let width = grid.cells.width * grid.cols as f32;
         uniform_list("terminal-lines", seen.lines, move |range, _, _| {
             let lines: Vec<(usize, Option<Line>)> = client
@@ -395,6 +409,7 @@ impl TerminalScreen {
         .track_scroll(&self.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
+        .scrollbar("terminal-bar", &self.scroll, &theme)
         .into_any_element()
     }
 
@@ -444,6 +459,10 @@ impl TerminalScreen {
             false => TileAction::StopWatching,
         };
         let away = [(put_away, TerminalScreenEvent::PutAway)];
+        // How many, and who under the pointer.
+        let watchers = (self.watched_by.as_ref())
+            .and_then(|by| render_beside(by, self.yours, Detail::Label, &t))
+            .map(|sign| div().flex_none().text_size(px(t.size.caption)).child(sign));
         let stop =
             (self.yours).then_some((TileAction::StopSharing, TerminalScreenEvent::StopSharing));
         div()
@@ -465,6 +484,7 @@ impl TerminalScreen {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
+            .children(watchers)
             .children(seen.filter(|seen| seen.drawn).map(|seen| {
                 div()
                     .flex_none()

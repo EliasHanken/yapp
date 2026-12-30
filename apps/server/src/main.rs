@@ -14,7 +14,7 @@ use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db, invites, picture_notes};
+use yapp_server::{config, db, invites, picture_notes, recovery};
 
 #[derive(Parser)]
 #[command(name = "yapp-server", version, about = "YAPP application server")]
@@ -140,6 +140,11 @@ enum Command {
         /// or `on`.
         #[arg(long, env = "YAPP_MCP", value_parser = clap::builder::FalseyValueParser::new())]
         mcp: bool,
+        /// Switch on docs: pages the members of a workspace write together. Off by default.
+        /// Off again, nobody gets at them, and they're there when it's on the next time. In
+        /// the environment, `1`, `true`, `yes` or `on`.
+        #[arg(long, env = "YAPP_DOCS", value_parser = clap::builder::FalseyValueParser::new())]
+        docs: bool,
         /// Let workspace owners make sign-up links: links that create accounts on this
         /// server (beta slice 4), in workspaces an instance admin allowed with
         /// `admin allow-sign-up`. Off by default. Read whenever a link is used, so turning
@@ -167,6 +172,16 @@ enum Command {
         /// bound on the disk they fill (each at most 32 KiB, kept 90 days).
         #[arg(long, env = "YAPP_MAX_CRASH_REPORTS_PER_DAY", default_value_t = 500)]
         max_crash_reports_per_day: usize,
+        /// The most that games people play together send in a second, all of them, in KB: so
+        /// that calls keep their share of the line. At least 1025, which is what the longest
+        /// message to a full table takes.
+        #[arg(
+            long,
+            env = "YAPP_MAX_GAMES_KB_PER_SECOND",
+            default_value_t = 4096,
+            value_parser = clap::value_parser!(u32).range(1025..=1_048_576)
+        )]
+        max_games_kb_per_second: u32,
         /// Who may register apps (bots): `everyone` signed in (the default), or
         /// `admins`, instance admins only. Registering grants nothing until a workspace's
         /// admins install the app; other developers' apps are private until shared.
@@ -281,6 +296,13 @@ enum AdminCommand {
         #[arg(long)]
         delete: Option<String>,
     },
+    /// How people said their calls were ("How was the call?"): how many good and how many
+    /// with bad sound, for each app version and system. Who said it isn't kept.
+    CallAnswers {
+        /// Only answers from the last this long: `7d`. By whole days.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Bar someone from making apps, or with --revoke lift the bar: every app of theirs
     /// is killed (switched off on every workspace, recorded in each) and they can't
     /// register more, so a kill can't be dodged by registering under a new id. Lifting
@@ -310,6 +332,11 @@ enum AdminCommand {
         #[arg(long)]
         look_only: bool,
     },
+    /// Make one recovery code for someone who has none left, and print it. It works once,
+    /// for 24 hours, under "Forgot password?" in the app; the server needn't be restarted.
+    /// Check it's really them first: this is a way into the account. They're told in the
+    /// app that you made one, and an earlier one you made stops working.
+    RecoveryCode { username: String },
     /// List the workspaces whose icon, banner or name people reported, with what they
     /// saw; or take one's icon and banner away, give it another name, or let it choose again.
     Looks {
@@ -377,10 +404,18 @@ enum AdminCommand {
 enum GamesCommand {
     /// Approve the web game in this folder: its files, with an index.html and a yapp-game.toml.
     /// One with the same name is replaced, and what people had saved in it stays.
-    Add { folder: PathBuf },
+    Add {
+        #[arg(required_unless_present = "shipped", conflicts_with = "shipped")]
+        folder: Option<PathBuf>,
+        /// Instead of a folder: a game that comes with this server and was removed, as `chess`.
+        /// It comes back, and with it the server's own updates of it.
+        #[arg(long, value_name = "GAME")]
+        shipped: Option<String>,
+    },
     /// List the approved games.
     List,
-    /// Take a game away. What people had saved in it goes too.
+    /// Take a game away. What people had saved in it goes too. One that comes with this server
+    /// stays away until `add --shipped`.
     Remove { name: String },
 }
 
@@ -457,11 +492,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             no_link_cards,
             dev_github_api,
             mcp,
+            docs,
             workspace_sign_up,
             max_sign_ups_per_hour,
             max_sign_ups_per_workspace_per_hour,
             max_crash_reports_per_hour,
             max_crash_reports_per_day,
+            max_games_kb_per_second,
             app_registration,
             bots_key_file,
             no_official_bots,
@@ -578,6 +615,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 downloads_url,
                 workspace_sign_up,
                 workspace_sign_ups_per_hour: max_sign_ups_per_hour,
+                game_tables_send: max_games_kb_per_second as usize * 1024,
                 sign_ups_per_workspace_per_hour: max_sign_ups_per_workspace_per_hour,
                 crash_reports_per_user: (
                     max_crash_reports_per_hour,
@@ -595,8 +633,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     on: !no_official_bots,
                     key_file: bots_key_file,
                     carried: OfficialBots::carrying(official_bots().iter().map(|b| b.manifest))?,
+                    pages: official_bots().iter().filter_map(|b| b.page).collect(),
                 },
                 mcp,
+                docs,
                 ..Default::default()
             };
             yapp_server::app::serve(pool, bind, config, tls).await
@@ -802,6 +842,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::CallAnswers { since },
+        } => {
+            use yapp_server::call_answers;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let age = since
+                .as_deref()
+                .map(yapp_server::crash_reports::parse_age)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let now = time::OffsetDateTime::now_utc();
+            let tallies = call_answers::tallies(&pool, age, now).await?;
+            print!("{}", call_answers::describe(&tallies));
+            Ok(())
+        }
+        Command::Admin {
             command:
                 AdminCommand::Looks {
                     take_away,
@@ -878,7 +934,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Admin {
             command: AdminCommand::Games { what, data_dir },
         } => {
-            use yapp_server::games::{self, operator};
+            use yapp_server::games::{self, operator, shipped};
+            let pages: Vec<_> = official_bots().iter().filter_map(|b| b.page).collect();
             let pool = db::connect(&url, 2).await?;
             db::MIGRATOR.run(&pool).await?;
             let objects = data_dir.join("objects");
@@ -896,17 +953,37 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             match what {
-                GamesCommand::Add { folder } => {
-                    let added = operator::add(&pool, &store, &folder).await?;
-                    print!("{}", operator::describe_added(&added));
+                GamesCommand::Add { folder, shipped } => {
+                    let from_folder = folder.is_some();
+                    let added = match (folder, shipped) {
+                        (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
+                        (None, name) => {
+                            let name = name.unwrap_or_default();
+                            shipped::switch_on(&pool, &store, &pages, &name).await?
+                        }
+                    };
+                    match added {
+                        Some(added) if from_folder => {
+                            print!("{}", operator::describe_added(&added));
+                        }
+                        Some(added) => println!("{} is back", added.name),
+                        None => println!("it's there already"),
+                    }
                 }
                 GamesCommand::List => {
                     print!("{}", operator::describe(&games::list(&pool).await?));
+                    for app in shipped::switched_off(&pool).await? {
+                        println!(
+                            "switched off: the game of {app}, which comes with this server. \
+                             `admin games add --shipped {}` brings it back",
+                            shipped::short(&app)
+                        );
+                    }
                 }
                 GamesCommand::Remove { name } => {
-                    let removed = operator::remove(&pool, &store, &name).await?;
-                    removed.with_context(|| format!("no game {name:?}"))?;
-                    println!("removed {name}");
+                    let removed = operator::remove(&pool, &store, &pages, &name).await?;
+                    let removed = removed.with_context(|| format!("no game {name:?}"))?;
+                    print!("{}", operator::describe_removed(&name, &removed));
                 }
             }
             Ok(())
@@ -970,6 +1047,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::RecoveryCode { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let made = recovery::by_operator::make(&pool, &username).await?;
+            println!("{}", describe_code(username.as_str(), &made));
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::CreateUser { username, admin },
         } => {
             let username = Username::parse(&username)?;
@@ -987,6 +1074,36 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// A new recovery code, for whoever runs the server to pass on.
+fn describe_code(username: &str, made: &recovery::by_operator::Made) -> String {
+    let t = made.works_until;
+    let mut said = format!(
+        "recovery code for {username} ({}):\n\n  {}\n\nIt works once, until {} at {:02}:{:02} UTC, \
+         and isn't shown again. They enter it in the app under \"Forgot password?\" and \
+         choose a new password.",
+        made.user,
+        made.shown,
+        t.date(),
+        t.hour(),
+        t.minute(),
+    );
+    if made.replaced {
+        said += "\nThe code you made for them before no longer works.";
+    }
+    if made.signed_in_on > 0 {
+        let s = if made.signed_in_on == 1 { "" } else { "s" };
+        said += &format!(
+            "\n{username} is still signed in on {} device{s}, and is told there that you made \
+             this. Be sure it's really them who asked.",
+            made.signed_in_on
+        );
+    }
+    if made.deletion_asked {
+        said += "\nThey asked for this account to be deleted; using the code keeps it.";
+    }
+    said
 }
 
 #[cfg(test)]

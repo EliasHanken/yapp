@@ -9,6 +9,7 @@
 //!   gateway. It keeps nothing on disk and reaches nothing but the server on this
 //!   machine; what a bot must remember goes in its storage on the server.
 
+pub mod chess;
 mod game_night;
 mod kit;
 mod run;
@@ -18,6 +19,7 @@ mod whos_in;
 #[cfg(feature = "probe")]
 pub mod probe;
 
+pub use chess::CHESS;
 pub use game_night::{GAME_NIGHT, a_month_of_games};
 pub use run::{Options, run};
 pub use whos_in::WHOS_IN;
@@ -32,10 +34,31 @@ pub struct OfficialBot {
     /// Its id, as the manifest says.
     pub id: &'static str,
     pub build: fn(Client) -> Bot,
+    /// The game whose tables it sits at, if it's a game's bot: the server offers it by itself.
+    pub page: Option<Page>,
+}
+
+/// A game's page that comes with the server's program, with the bot of the same build
+/// (ADR-0021, point 2).
+#[derive(Clone, Copy)]
+pub struct Page {
+    /// The id of its bot.
+    pub app: &'static str,
+    /// Its `yapp-game.toml`.
+    pub note: &'static str,
+    /// Its files, by name.
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut page = f.debug_struct("Page");
+        page.field("app", &self.app).finish_non_exhaustive()
+    }
 }
 
 /// The official bots this program carries.
-pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT];
+pub const SHIPPED: &[OfficialBot] = &[WHOS_IN, GAME_NIGHT, CHESS];
 
 #[cfg(test)]
 mod tests {

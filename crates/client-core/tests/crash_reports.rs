@@ -16,7 +16,7 @@ use yapp_crash::store::{Consent, Store};
 use yapp_protocol::crash::{CrashKind, CrashReportRequest};
 use yapp_server::app::Config;
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

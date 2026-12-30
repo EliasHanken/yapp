@@ -34,6 +34,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
             kind: GameKind::Web,
         },
         since: at(second),
+        table: None,
     }
 }
 
@@ -559,12 +560,20 @@ impl Here {
     fn game_is(&self, game: GameId, now: GameNow) {
         let (asks, _) = crate::games::window::asks();
         let playing = crate::games::Playing {
+            has_program: false,
+            came_with_server: None,
+            keeps: None,
+            afresh: false,
+            place: None,
             now,
             wanted_inside: false,
             picture: None,
             busy: false,
+            no_room: false,
             asks,
-            task: None,
+            ended: tokio::sync::watch::channel(()).1,
+            #[cfg(feature = "testing")]
+            asked: None,
         };
         self.client.shared.games.lock().plays.insert(game, playing);
         super::super::now(&self.client.shared, game, now);
@@ -626,6 +635,45 @@ async fn an_idle_computer_gives_the_seat_up_until_somebodys_back() {
     assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
     here.client.set_idle(false).await.unwrap();
     assert_eq!(here.asked(3).await, ["PUT", "DELETE", "PUT"]);
+}
+
+/// Only then does the app look more often whether somebody's back.
+#[tokio::test]
+async fn a_seat_goes_while_away_only_with_a_game_open_in_a_channel() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.connected().await;
+    let goes = || here.client.seat_goes_while_away();
+    assert!(!goes(), "no game");
+    here.game_is(place.game, GameNow::Open);
+    assert!(!goes(), "one that's only yours has no seat");
+    here.show(Some(place));
+    assert!(goes());
+    here.game_is(place.game, GameNow::Stopped(GameStop::Crashed));
+    assert!(!goes(), "one that stopped takes no seat");
+}
+
+/// Then a key or the mouse doesn't bring it back, whatever the page says.
+#[tokio::test]
+async fn a_seat_that_cant_be_taken_again_isnt_left_alone_any_more() {
+    let answer = Arc::new(AtomicU16::new(200));
+    let here = here(answer.clone()).await;
+    let place = place();
+    let left = here.client.shared.game_seats.left_alone();
+    let left = || *left.borrow();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    here.client.set_idle(true).await.unwrap();
+    here.asked(2).await;
+    assert_eq!(left(), Some(place.game));
+    here.in_trouble(&answer);
+    here.client.set_idle(false).await.unwrap();
+    here.asked(3).await;
+    assert_eq!(left(), None, "it was asked for, in vain");
+    here.client.set_idle(true).await.unwrap();
+    assert_eq!(left(), Some(place.game), "away again");
 }
 
 #[tokio::test]
@@ -813,7 +861,7 @@ fn no_window() -> GameWindow {
     GameWindow {
         program: "/nowhere/yapp-game".into(),
         data_dir: "/nowhere".into(),
-        web_views: Vec::new(),
+        may_open: crate::MayOpen::default(),
     }
 }
 
@@ -923,4 +971,44 @@ async fn a_channels_games_are_told_by_game_in_the_order_people_sat_down() {
     assert_eq!(played(&here), [(pong.game, vec![bo])], "one seat each");
     assert!(here.client.shared.game_seats.forget());
     assert_eq!(played(&here), []);
+}
+
+// ---- the table -------------------------------------------------------------------------
+
+#[test]
+fn a_page_may_talk_at_the_table_for_as_long_as_you_are_seen_there() {
+    let (me, place) = (UserId::new(), place());
+    let table = GameTableId::new();
+    let answer = |second, table| {
+        let seat = seat(me, place, second);
+        Ok(GameSeatDto { table, ..seat })
+    };
+    let mut state = State::default();
+    state.wish(Some(place));
+    assert_eq!(state.seated(), None);
+    state.sat(me, place, answer(1, Some(table)));
+    let first = state.seated().unwrap();
+    assert_eq!((first.game, first.table), (place.game, table));
+    // The gateway's line dropped and came back: the same table all the while, and an answer
+    // that lets in who was turned away meanwhile.
+    state.connected = false;
+    assert_eq!(state.seated(), Some(first));
+    state.snapshot(me, vec![seat(me, place, 1)], true);
+    assert_eq!(state.seated(), Some(first));
+    state.sat(me, place, answer(1, Some(table)));
+    let again = state.seated().unwrap();
+    assert!(again.table == table && again != first);
+    // Kept to yourself: at once, not only when the server answered.
+    state.wish(None);
+    assert_eq!(state.seated(), None);
+    // The server ended it.
+    state.wish(Some(place));
+    state.sat(me, place, answer(2, Some(table)));
+    state.joined(me, seat(me, place, 2), true);
+    state.left(me, me, place.channel);
+    assert_eq!(state.seated(), None);
+    // One that knows no tables.
+    state.wish(Some(place));
+    state.sat(me, place, answer(3, None));
+    assert_eq!(state.seated(), None);
 }

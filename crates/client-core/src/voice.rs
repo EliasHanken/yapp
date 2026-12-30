@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ChannelUse, UserId};
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
-use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot, StartShareRequest};
 
 use crate::call::ready;
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
@@ -124,10 +124,21 @@ impl ClientHandle {
         let ticket = self.shared.voice.begin_join_as(channel, false);
         let me = self.shared.user.id;
         (self.shared.voice).joined_room(me, channel, seats.clone(), None, ticket);
+        {
+            let mut state = self.shared.voice.lock();
+            (state.seat_due_on, state.gone_due_on) = (None, None);
+        }
         self.shared.voice.replace(me, seats);
         self.shared
             .calls
             .set_state(crate::call::CallState::Connected);
+    }
+
+    /// Pretend you muted in the call you're in, and that it never reached the server.
+    #[cfg(feature = "testing")]
+    pub fn pretend_mute_not_told(&self) {
+        let mine = &mut self.shared.voice.lock().mine;
+        (mine.wanted.self_mute, mine.failed) = (true, true);
     }
 
     /// The voice channel you're in (from any of your devices), if known. While the server
@@ -285,7 +296,7 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
-        let offers = self.shared.calls.direct_offers();
+        let asked = self.shared.calls.seat_asked();
         ready::seat_asked(&self.shared, channel);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
@@ -311,7 +322,7 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
-        (self.shared.calls).direct_with_seat(channel, joined.direct, offers);
+        (self.shared.calls).direct_with_seat(channel, joined.direct, asked);
         Ok(())
     }
 
@@ -407,7 +418,7 @@ impl ClientHandle {
 
     /// Tell the server this device stopped sharing. Fine if it wasn't.
     pub async fn stop_sharing(&self) -> Result<(), ClientError> {
-        self.shared.api.stop_share().await?;
+        self.shared.api.stop_share(ShareSlot::First).await?;
         Ok(())
     }
 
@@ -697,6 +708,10 @@ struct State {
     pass_spent: bool,
     /// The voice channel whose seat this device holds.
     here: Option<ChannelId>,
+    /// Counts this device's seats: up whenever one comes, goes or is left, so out of a room and
+    /// in again is another stay. A seat kept through a lost connection, or taken back after a
+    /// restart of the server, is the same.
+    stay: u64,
     /// The gateway has said where that is since this client started.
     seat_told: bool,
     /// See [`Voices::beside_another`].
@@ -735,6 +750,9 @@ struct State {
     /// The connection on which its word on the seat a join was just answered with is still
     /// to come: until it does, a word on another room is older.
     seat_due_on: Option<u64>,
+    /// The connection on which its word that the seat this device left is gone is still to come:
+    /// it comes before that on any seat taken since.
+    gone_due_on: Option<u64>,
     /// Your choice before the gateway's word on a seat of yours while you were out here: if
     /// that turns out to be one this device doesn't want, it says nothing of your choice.
     chosen_before: Option<VoiceChoice>,
@@ -750,10 +768,14 @@ struct State {
     /// The server restarted, and this device asks for its seat in this room (`here`) back:
     /// until it answers, its words on seats don't have yours ([`reclaim`]).
     reclaiming: Option<ChannelId>,
+    /// When this app first heard of that run, which began no later.
+    run_heard_of: Option<Instant>,
     /// Until when others may be coming back into the call after that.
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
     held_back: Option<(ChannelId, HeldBack)>,
+    /// The connection on which the server said so last, or that nothing does.
+    held_back_said_on: u64,
     /// The same as the last connection had it.
     held_back_before: Option<(ChannelId, HeldBack)>,
     /// Your own mute and deafen.
@@ -1064,8 +1086,14 @@ impl Voices {
         if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
             return;
         }
+        let gone_was_due = state.gone_due_on == Some(state.connections);
+        if here.is_none() {
+            state.gone_due_on = None;
+        }
+        // Of before the join: that seat's own word comes first. That you have none is of before
+        // only if you left one and that was still to be said; else it was taken from you.
         let due = state.seat_due_on == Some(state.connections);
-        if due && here.is_some() && here != state.here {
+        if due && here != state.here && (here.is_some() || gone_was_due) {
             return;
         }
         state.seat_due_on = None;
@@ -1116,6 +1144,11 @@ impl Voices {
             }
         }
         state.here = here;
+        // What holds you back is said before the seats. They came with yours, so what was
+        // only kept from before a restart is over: the server won't say that nothing does.
+        if snapshot && here.is_some() && state.held_back_said_on != state.connections {
+            state.held_back = None;
+        }
         state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
         if state
@@ -1147,6 +1180,7 @@ impl Voices {
     pub(crate) fn set_held_back(&self, room: ChannelId, why: Option<HeldBack>) {
         let mut state = self.lock();
         state.held_back = why.map(|why| (room, why));
+        state.held_back_said_on = state.connections;
         state.mute_if_held_back();
     }
 
@@ -1163,8 +1197,11 @@ impl Voices {
     pub(crate) fn connected(&self) {
         let mut state = self.lock();
         state.connections += 1;
-        // Said again if it still holds.
-        state.held_back_before = state.held_back.take();
+        // Said again if it still holds, before the seats come. A connection that dropped
+        // before they did said nothing: what the one before it said stands.
+        if state.held_back.is_some() || !state.snapshot_due {
+            state.held_back_before = state.held_back.take();
+        }
         // A louder press from before the connection dropped is over, though the server may
         // have taken it: it's told what you are.
         let choice = state.choice();
@@ -1230,6 +1267,10 @@ impl Voices {
         // Leaving again, as when it failed, is leaving the same room.
         state.left = state.here.or(state.joining).or(state.left);
         state.leaving = state.left;
+        let has_seat = state.here.is_some() && state.seats_known();
+        if has_seat && state.online && !state.snapshot_due {
+            state.gone_due_on = Some(state.connections);
+        }
         if state.joining.is_some() {
             state.seat_may_come();
         }
@@ -1268,10 +1309,10 @@ impl Voices {
         state.seats.get(&user).map(|s| state.shown(*s))
     }
 
-    /// The share the server shows of `me`, on this device's seat.
-    pub(crate) fn my_share_here(&self, me: UserId) -> Option<ShareDto> {
+    /// The share in `slot` the server shows of `me`, on this device's seat.
+    pub(crate) fn my_share_here(&self, me: UserId, slot: ShareSlot) -> Option<ShareDto> {
         self.here()?;
-        self.of(me)?.sharing
+        self.of(me)?.share(slot)
     }
 
     pub(crate) fn choice(&self) -> VoiceChoice {
@@ -1368,8 +1409,9 @@ impl Voices {
         let fresh = state.here_changes == ticket.here_changes;
         if fresh {
             // Back in the room being left: the word on the new seat may have come already,
-            // taken for one on the old.
-            let word_may_be_in = state.left == Some(channel);
+            // taken for one on the old. Not if the one on the old being gone is to come first.
+            let gone_due = state.gone_due_on == Some(state.connections);
+            let word_may_be_in = state.left == Some(channel) && !gone_due;
             state.left = None;
             state.unwanted = None;
             state.leaving = None;
@@ -1574,7 +1616,9 @@ impl Voices {
     /// The leave didn't reach the server: the seat it reports is yours again to hear of
     /// (this device stays out of the call, see `State::left`).
     pub(crate) fn leave_failed(&self) {
-        self.lock().leaving = None;
+        let mut state = self.lock();
+        state.leaving = None;
+        state.gone_due_on = None;
     }
 
     pub(crate) fn debug(&self) -> String {
@@ -1631,6 +1675,30 @@ impl Voices {
     /// since the connection last dropped, from a server that knows where you are.
     pub(crate) fn seats_known(&self) -> bool {
         self.lock().seats_known()
+    }
+
+    /// Which of this device's seats it has now, or since when it has none ([`State::stay`]).
+    pub(crate) fn stay(&self) -> u64 {
+        self.lock().stay
+    }
+
+    /// Where this device's seat is, and which one that is.
+    pub(crate) fn here_now(&self) -> (Option<ChannelId>, u64) {
+        let state = self.lock();
+        (state.here, state.stay)
+    }
+
+    /// The stay that the gateway speaks of now; `None` while a join was answered and its word on
+    /// that seat is still to come: what it says until then is of before.
+    pub(crate) fn stay_spoken_of(&self) -> Option<u64> {
+        let state = self.lock();
+        if state.seat_due_on == Some(state.connections) {
+            return None;
+        }
+        // Back in the room you left, its word on the seat came before the join's answer, which
+        // begins the stay.
+        let begins = state.unwanted.is_some() && state.unwanted == state.joining;
+        Some(state.stay + u64::from(begins))
     }
 
     /// The run of the server that was last heard from, if it names one.
@@ -1829,6 +1897,7 @@ mod tests {
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         }
     }
 
@@ -2852,6 +2921,86 @@ mod tests {
         voices.set_here(None);
         voices.joined_room(me, room, Vec::new(), None, ticket);
         assert_eq!(voices.here(), None, "that snapshot counts");
+    }
+
+    /// Out and in again at once: the word that the old seat is gone comes after the join's
+    /// answer, and doesn't put you out of the new one.
+    #[test]
+    fn the_word_on_the_seat_you_left_doesnt_end_the_next() {
+        let (voices, me, room) = seated();
+        let first = voices.stay();
+        voices.leave_here(me);
+        let ticket = voices.begin_join(room);
+        let seats = vec![seat(me, room, false, false)];
+        voices.joined_room(me, room, seats, None, ticket);
+        let stay = voices.stay();
+        assert!(stay > first);
+        assert_eq!(voices.stay_spoken_of(), None, "its word is to come");
+        voices.set_here(None);
+        assert_eq!(voices.here_now(), (Some(room), stay));
+        assert_eq!(voices.stay_spoken_of(), None);
+        voices.set_here(Some(room));
+        assert_eq!(voices.here_now(), (Some(room), stay));
+        assert_eq!(voices.stay_spoken_of(), Some(stay));
+        voices.set_here(None);
+        assert_eq!(voices.here(), None, "that one counts");
+    }
+
+    /// The words on both seats came before they could be told apart, and the leave between them
+    /// never reached the server: that you have none any more still counts.
+    #[test]
+    fn a_seat_taken_from_you_counts_after_a_leave_that_failed() {
+        let (me, a, b) = (UserId::new(), ChannelId::new(), ChannelId::new());
+        let voices = Voices::default();
+        voices.connected();
+        voices.replace(me, vec![]);
+        voices.set_here(None);
+        let join = |room| {
+            let ticket = voices.begin_join(room);
+            let seats = vec![seat(me, room, false, false)];
+            (room, seats, ticket)
+        };
+        let answered = |(room, seats, ticket)| voices.joined_room(me, room, seats, None, ticket);
+        answered(join(a));
+        voices.leave_here(me);
+        voices.set_here(Some(a));
+        voices.leave_failed();
+        let joining = join(b);
+        voices.set_here(Some(b));
+        answered(joining);
+        assert_eq!(voices.here(), Some(b));
+        voices.set_here(None);
+        assert_eq!(voices.here(), None, "removed");
+    }
+
+    /// The leave never reached the server. The word on the seat comes before the join's answer:
+    /// what follows it is of the stay that begins with that.
+    #[test]
+    fn what_follows_the_new_seats_word_is_of_the_new_stay() {
+        let (voices, me, room) = seated();
+        voices.leave_here(me);
+        voices.leave_failed();
+        let ticket = voices.begin_join(room);
+        voices.set_here(Some(room));
+        let spoken_of = voices.stay_spoken_of();
+        let seats = vec![seat(me, room, false, false)];
+        voices.joined_room(me, room, seats, None, ticket);
+        assert_eq!(voices.here(), Some(room));
+        assert_eq!(spoken_of, Some(voices.stay()));
+        assert_eq!(voices.stay_spoken_of(), Some(voices.stay()));
+    }
+
+    /// Nor does a lost connection begin another stay, or joining where you are.
+    #[test]
+    fn a_seat_you_keep_is_one_stay() {
+        let (voices, me, room) = seated_muted();
+        let stay = voices.stay();
+        drop_and_return(&voices, me, room, MUTED);
+        assert_eq!(voices.here_now(), (Some(room), stay));
+        let ticket = voices.begin_join(room);
+        let seats = vec![seat(me, room, false, false)];
+        voices.joined_room(me, room, seats, None, ticket);
+        assert_eq!(voices.here_now(), (Some(room), stay));
     }
 
     #[test]

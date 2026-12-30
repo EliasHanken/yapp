@@ -3,17 +3,17 @@
 //! is answered as on an unknown route.
 
 use axum::Json;
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use yapp_domain::UserId;
-use yapp_protocol::company::{ListenRequest, OnlySoundRequest};
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::share::ShareSlot;
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
-use crate::http::{json_error, parse_id};
+use crate::http::json_error;
 use crate::voice::turn::Turn;
 
 /// The app speaks the feature: `named` says so.
@@ -21,32 +21,38 @@ fn known(named: bool) -> Result<(), AppError> {
     named.then_some(()).ok_or(AppError::UnknownEndpoint)
 }
 
-/// `PUT /v1/voice/share/{user}/watch`.
+/// `PUT /v1/voice/watching`.
 pub async fn watch(
     Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
-    Path(sharer): Path<String>,
+    body: Result<Json<WatchRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.company)?;
-    let sharer = parse_id::<UserId>(&sharer)?;
-    super::watch(&state, session.user.id, session.session_id, turn, sharer)?;
+    let Json(req) = body.map_err(json_error)?;
+    super::watch(&state, session.user.id, session.session_id, turn, req)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /v1/voice/share/{user}/watch`.
+/// `DELETE /v1/voice/watching`.
 pub async fn unwatch(
     Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
-    Path(sharer): Path<String>,
+    body: Result<Json<WatchRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.company)?;
-    let sharer = parse_id::<UserId>(&sharer)?;
+    let Json(req) = body.map_err(json_error)?;
     let hub = &state.hub;
-    hub.unwatch_share(session.user.id, session.session_id, turn, sharer);
+    hub.unwatch_share(
+        session.user.id,
+        session.session_id,
+        req.channel_id,
+        turn,
+        (req.user_id, ShareSlot::of(req.second)),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -70,11 +76,13 @@ pub async fn stop_sound(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
+    body: Result<Json<StopRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
     state
         .hub
-        .stop_sound(session.user.id, session.session_id, turn);
+        .stop_sound(session.user.id, session.session_id, req.channel_id, turn);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -88,13 +96,7 @@ pub async fn listen(
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
     let Json(req) = body.map_err(json_error)?;
-    super::listen(
-        &state,
-        session.user.id,
-        session.session_id,
-        turn,
-        req.user_id,
-    )?;
+    super::listen(&state, session.user.id, session.session_id, turn, req)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -104,9 +106,11 @@ pub async fn stop_listening(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
+    body: Result<Json<StopRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
     let hub = &state.hub;
-    hub.stop_listening(session.user.id, session.session_id, turn);
+    hub.stop_listening(session.user.id, session.session_id, req.channel_id, turn);
     Ok(StatusCode::NO_CONTENT)
 }

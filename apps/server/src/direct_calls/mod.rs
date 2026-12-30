@@ -274,13 +274,11 @@ pub(crate) async fn offer(
     // Over the limit: the join stands, on the relay.
     state.limit(RateLimitKind::CallSignals, user).ok()?;
     // The seats may have changed while the rule was read: the hub looks again.
-    if !state.hub.offer_direct(user, session, channel, peer) {
-        return None;
-    }
+    let offered = state.hub.offer_direct(user, session, channel, peer)?;
     // And so may the rule, with nothing standing yet to withdraw.
     recheck(state, user).await;
     let stands = state.hub.offered_direct(user) == Some((channel, peer));
-    stands.then_some(DirectOffer::Offered)
+    stands.then_some(offered)
 }
 
 /// `user`'s device `session` just connected. It's told how the offer stands that it had

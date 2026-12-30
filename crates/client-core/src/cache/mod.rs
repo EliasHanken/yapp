@@ -5,6 +5,7 @@
 
 mod channel_events;
 mod codec;
+pub(crate) mod docs;
 mod drafts;
 mod follows;
 mod forums;
@@ -12,12 +13,14 @@ mod friends;
 mod images;
 mod inbox;
 mod link_cards;
+mod order;
 mod people;
 mod played;
 mod polls;
 mod prefs;
 mod read;
 mod read_state;
+mod remembered;
 mod reminders;
 mod sections;
 mod threads;
@@ -31,6 +34,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
@@ -43,6 +47,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
 pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -50,13 +55,14 @@ pub use follows::{FollowedThread, ThreadFollow};
 pub use forums::PostView;
 pub(crate) use inbox::{ChannelPlace, ThreadNews, UnreadNews};
 pub use polls::PollChanged;
+pub use remembered::RememberedPeople;
 pub use sections::SectionView;
 pub use unsent::{Unsent, UnsentMessage};
 pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timeline, TimelineView};
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 38;
+const SCHEMA_VERSION: i64 = 40;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -84,11 +90,14 @@ const DEVICE_TABLES: &[&str] = &[
     "channels",
     "workspaces",
     "users",
+    "remembered",
     "friends",
     "inbox_changes",
     "inbox_items",
     "prefs",
     "voice_played",
+    "doc_unsent",
+    "doc_copies",
 ];
 
 /// Whether the queued message `o` (its row `m`) is first in line: in its channel's queue
@@ -114,6 +123,9 @@ pub(crate) struct Inner {
     /// What wasn't sent in channels that went.
     left: unsent::Left,
     people_changed: people::ChangedAt,
+    order: order::Order,
+    /// What you changed that the server hasn't answered, laid over what's read here.
+    over: OverTheCache,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -328,11 +340,13 @@ pub(crate) fn gif_from(json: Option<String>) -> Option<yapp_protocol::http::GifD
 
 /// Drop what the server can send again of `channel`: its sent messages, thread summaries
 /// and cursors. What you wrote and haven't sent stays.
-fn forget_history(conn: &Connection, channel: &[u8]) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
-        [channel],
-    )?;
+fn forget_history(conn: &Connection, channel: &[u8]) -> Result<()> {
+    deleting_messages_of(conn, &[channel], || {
+        Ok(conn.execute(
+            "DELETE FROM messages WHERE channel_id = ?1 AND state = 'sent'",
+            [channel],
+        )?)
+    })?;
     conn.execute("DELETE FROM threads WHERE channel_id = ?1", [channel])?;
     conn.execute("DELETE FROM forum_posts WHERE channel_id = ?1", [channel])?;
     conn.execute(
@@ -442,6 +456,19 @@ fn create_private_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// An error if a newer YAPP wrote this cache, which is left as it is to the byte. So this comes
+/// before any setting that is kept in the file, and closing doesn't move the log into it either.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let leave_the_log = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    conn.set_db_config(leave_the_log, true)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(ClientError::IncompatibleCache { version });
+    }
+    conn.set_db_config(leave_the_log, false)?;
+    Ok(())
+}
+
 /// Bring the cache to [`SCHEMA_VERSION`], one version at a time, keeping unsent messages.
 fn migrate(conn: &Connection) -> Result<()> {
     loop {
@@ -457,6 +484,7 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
     match version {
         0 => {
             conn.execute_batch(include_str!("schema.sql"))?;
+            conn.execute_batch(remembered::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
@@ -477,6 +505,22 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             let tx = conn.unchecked_transaction()?;
             sections::add_tables(&tx)?;
             tx.pragma_update(None, "user_version", 38)?;
+            tx.commit()?;
+            Ok(())
+        }
+        38 => {
+            // v39: what was last seen of profiles, people and roles.
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(remembered::TABLE)?;
+            tx.pragma_update(None, "user_version", 39)?;
+            tx.commit()?;
+            Ok(())
+        }
+        39 => {
+            // v40: what isn't sent of docs, and copies of it (`docs.live.v1`).
+            let tx = conn.unchecked_transaction()?;
+            docs::add_tables(&tx)?;
+            tx.pragma_update(None, "user_version", 40)?;
             tx.commit()?;
             Ok(())
         }
@@ -959,18 +1003,24 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             // are no unsent messages worth keeping: start over.
             drop_all(conn)?;
             conn.execute_batch(include_str!("schema.sql"))?;
+            conn.execute_batch(remembered::TABLE)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
-        other => Err(ClientError::IncompatibleCache { version: other }),
+        // What's newer was refused before anything was written (`refuse_newer`), unless another
+        // YAPP brought it further just now.
+        newer if newer > SCHEMA_VERSION => Err(ClientError::IncompatibleCache { version: newer }),
+        no_version => Err(ClientError::Corrupt(format!(
+            "the cache says it has version {no_version}"
+        ))),
     }
 }
 
 /// A mute as stored: whether it's on, and when it ends by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Mute {
-    on: bool,
-    until: Option<OffsetDateTime>,
+pub(crate) struct Mute {
+    pub(crate) on: bool,
+    pub(crate) until: Option<OffsetDateTime>,
 }
 
 /// The mute in columns `at` (`muted`) and `at + 1` (`muted_until`) as of `now`: one whose
@@ -1016,19 +1066,76 @@ fn drop_all(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// What's deleted is overwritten in the file: SQLite alone only marks its place as free.
+/// The words messages are searched by have a setting of their own for it.
+fn overwrite_deleted(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    overwrite_words(conn, true)
+}
+
+/// Whether each message's words are overwritten in the search index as it's deleted.
+fn overwrite_words(conn: &Connection, each: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages_fts (messages_fts, rank) VALUES ('secure-delete', ?1)",
+        [each],
+    )?;
+    Ok(())
+}
+
+/// More messages than this are deleted faster by writing the search index anew.
+const MANY: i64 = 100;
+
+/// Do `delete`, which deletes the messages of all `channels`. Overwriting the words of each
+/// takes a millisecond or more, while everything else to store waits; for many, however few
+/// in each channel, the index is written anew once, without them.
+fn deleting_messages_of<T>(
+    tx: &Connection,
+    channels: &[impl AsRef<[u8]>],
+    delete: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let mut many = 0;
+    for channel in channels {
+        many += tx
+            .prepare_cached(
+                "SELECT count(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 LIMIT ?2)",
+            )?
+            .query_row(params![channel.as_ref(), MANY + 1 - many], |r| {
+                r.get::<_, i64>(0)
+            })?;
+        if many > MANY {
+            break;
+        }
+    }
+    if many <= MANY {
+        return delete();
+    }
+    overwrite_words(tx, false)?;
+    let done = delete()?;
+    tx.execute(
+        "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+        [],
+    )?;
+    overwrite_words(tx, true)?;
+    Ok(done)
+}
+
 impl Cache {
-    /// Open (creating if needed, with user-only permissions) the cache at `path`.
+    /// Open (creating if needed, with user-only permissions) the cache at `path`. A newer
+    /// YAPP's is refused ([`ClientError::IncompatibleCache`]) and left as it is.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(OPENING_PATIENCE)?;
+        refuse_newer(&conn)?;
         // Ask to write from the start: a transaction that reads first and then writes is
         // refused at once, without waiting, if another program is writing by then.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
+        overwrite_deleted(&conn)?;
         conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {
@@ -1036,8 +1143,15 @@ impl Cache {
                 reads: read::ReadPool::new(path.to_path_buf()),
                 left: unsent::Left::default(),
                 people_changed: people::ChangedAt::default(),
+                order: order::Order::default(),
+                over: OverTheCache::default(),
             }),
         })
+    }
+
+    /// Your changes on their way to the server, over what's held here.
+    pub(crate) fn over(&self) -> &OverTheCache {
+        &self.inner.over
     }
 
     // ---- writes -------------------------------------------------------------------
@@ -1055,12 +1169,17 @@ impl Cache {
         workspaces: Vec<WorkspaceDto>,
         directs: Vec<DirectDto>,
     ) -> Result<Vec<(ChannelId, Seq)>> {
+        let order = self.inner.order.clone();
         let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
+                let seen = remembered::count(&tx)?;
                 let ahead = upsert_workspaces_in_tx(&tx, &workspaces, &directs, &left)?;
+                if remembered::count(&tx)? < seen {
+                    order.went();
+                }
                 tx.commit()?;
                 Ok(ahead)
             })
@@ -1076,6 +1195,21 @@ impl Cache {
                 let delta = apply_in_tx(&tx, &messages)?;
                 tx.commit()?;
                 Ok(delta)
+            })
+            .await
+    }
+
+    /// The server took your mute of `channel`, or that it's off.
+    pub(crate) async fn set_mute(&self, channel: ChannelId, mute: Mute) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let until = mute.until.map(OffsetDateTime::unix_timestamp);
+                conn.execute(
+                    "UPDATE channels SET muted = ?2, muted_until = ?3 WHERE id = ?1",
+                    params![blob(channel.as_uuid()), mute.on, until],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -1371,6 +1505,7 @@ impl Cache {
                 };
                 // The outbox row goes with it (ON DELETE CASCADE).
                 tx.execute("DELETE FROM messages WHERE local_id = ?1", [local_id])?;
+                writer::wipe();
                 tx.commit()?;
                 Ok(Some(taken))
             })
@@ -1619,12 +1754,17 @@ impl Cache {
     /// Forget a channel the user can no longer read, with its cached messages; what
     /// wasn't sent there is kept for [`Cache::take_unsent`].
     pub async fn remove_channel(&self, channel: ChannelId) -> Result<()> {
+        let order = self.inner.order.clone();
         let left = self.inner.left.clone();
         self.inner
             .writer
             .run(move |conn| {
                 let tx = conn.transaction()?;
+                let seen = remembered::count(&tx)?;
                 left.delete(&tx, &[channel])?;
+                if remembered::count(&tx)? < seen {
+                    order.went();
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -1657,10 +1797,16 @@ impl Cache {
     /// in one transaction: for when its file can't be deleted.
     pub fn empty(path: &Path) -> Result<()> {
         let mut conn = Connection::open(path)?;
+        overwrite_deleted(&conn)?;
         let tx = conn.transaction()?;
+        overwrite_words(&tx, false)?;
         for table in DEVICE_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
+        tx.execute(
+            "INSERT INTO messages_fts (messages_fts) VALUES ('optimize')",
+            [],
+        )?;
         Ok(tx.commit()?)
     }
 
@@ -1669,6 +1815,7 @@ impl Cache {
     /// Your workspaces and their channels; `username` is yours, for counting mentions.
     pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut ws_stmt = conn.prepare_cached(
                 "SELECT id, name, role, standing FROM workspaces ORDER BY position",
@@ -1712,8 +1859,10 @@ impl Cache {
                     0 => 0,
                     _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
                 };
+                let id = ChannelId::from_uuid(id);
+                let mute = over.mute_of(id, mute);
                 let summary = ChannelSummary {
-                    id: ChannelId::from_uuid(id),
+                    id,
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
@@ -1734,8 +1883,26 @@ impl Cache {
         })
     }
 
+    /// The direct-message conversations by their newest message, the last one first; then
+    /// those no message is held of.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM channels c WHERE kind = 'direct' ORDER BY
+                 (SELECT created_at_ms FROM messages m WHERE m.channel_id = c.id
+                  AND m.seq IS NOT NULL AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1) DESC,
+                 position",
+            )?;
+            let ids = stmt.query_map([], |r| uuid_at(r, 0))?;
+            Ok(ids
+                .map(|id| id.map(ChannelId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Direct-message conversations, newest first, each with its other members.
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, latest_seq, last_read_seq, base_seq, muted, muted_until FROM channels
@@ -1755,8 +1922,10 @@ impl Cache {
                 })?
                 .map(|row| {
                     let (id, latest, mark, base, mute) = row?;
+                    let channel = ChannelId::from_uuid(id);
+                    let mute = over.mute_of(channel, mute);
                     Ok(DirectView {
-                        id: ChannelId::from_uuid(id),
+                        id: channel,
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
                         unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
@@ -1981,11 +2150,12 @@ impl Cache {
 
     /// The cached message with server id `message`.
     pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
-                .query_row([blob(message.as_uuid())], view::map_row)
+                .query_row([blob(message.as_uuid())], |r| view::map_row(r, &over))
                 .optional()?)
         })
     }
@@ -2009,10 +2179,13 @@ impl Cache {
 
     /// The cached message at row `local_id`, sent or not.
     pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
-            Ok(stmt.query_row([local_id], view::map_row).optional()?)
+            Ok(stmt
+                .query_row([local_id], |r| view::map_row(r, &over))
+                .optional()?)
         })
     }
 
@@ -2022,16 +2195,16 @@ impl Cache {
         author: UserId,
         key: ClientMessageId,
     ) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
                 view::SELECT_ROWS
             ))?;
             Ok(stmt
-                .query_row(
-                    params![blob(author.as_uuid()), blob(key.as_uuid())],
-                    view::map_row,
-                )
+                .query_row(params![blob(author.as_uuid()), blob(key.as_uuid())], |r| {
+                    view::map_row(r, &over)
+                })
                 .optional()?)
         })
     }
@@ -2217,6 +2390,7 @@ impl Cache {
         // Some hits are other names that start the same ("@bobby") or from people
         // skipped: read in pages until there are enough.
         let page = limit.saturating_mul(4).saturating_add(20);
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
@@ -2237,7 +2411,7 @@ impl Cache {
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
-                            message: view::map_row(r)?,
+                            message: view::map_row(r, &over)?,
                         })
                     },
                 )?;
@@ -2310,6 +2484,7 @@ fn delete_missing(tx: &Transaction<'_>, table: &str, keep: &BTreeSet<Vec<u8>>) -
             .collect::<rusqlite::Result<_>>()?
     };
     for id in ids.into_iter().filter(|id| !keep.contains(id)) {
+        writer::wipe();
         tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     }
     Ok(())
@@ -2452,6 +2627,10 @@ fn insert_user_if_new(conn: &Connection, u: &UserDto) -> Result<()> {
 }
 
 fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
+    // A new username means their account was deleted: what was remembered of them goes too.
+    let deleted = conn
+        .prepare_cached("SELECT 1 FROM users WHERE id = ?1 AND username <> ?2")?
+        .exists(params![blob(u.id.as_uuid()), u.username])?;
     conn.execute(
         "INSERT INTO users (id, username, display_name, avatar_id, bot)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -2466,6 +2645,9 @@ fn upsert_user(conn: &Connection, u: &UserDto) -> Result<()> {
             u.bot
         ],
     )?;
+    if deleted {
+        writer::wipe();
+    }
     Ok(())
 }
 
@@ -2554,6 +2736,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
                     components_json(&m.components)
                 ],
             )?;
+            if changed == 1 && m.deleted {
+                writer::wipe();
+            }
             // Reactions have their own version: a copy that says what they are is the
             // truth as of its revision, whatever the text's version.
             let reacted = match reactions_json(m.reactions.as_ref()) {

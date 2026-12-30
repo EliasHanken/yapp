@@ -35,6 +35,8 @@ deny = [
 
 [advisories]
 yanked = "warn"
+# One advisory at a time, each with its reason and the issue that ends it.
+ignore = []
 
 [sources]
 unknown-registry = "deny"

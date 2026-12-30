@@ -8,14 +8,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::your_microphone;
 use crate::keys;
-use crate::share_sound::sound_switch;
 use crate::shell::Shell;
 use crate::stage::{TileAction, TileId, named};
 use crate::theme::Theme;
@@ -96,10 +95,12 @@ pub(crate) struct OnLarge {
     pub name: String,
     /// The size it arrives at, so a blurry picture can be told from a small one.
     pub size: Option<(u32, u32)>,
+    /// Who watches it, where that's known.
+    pub watched_by: Option<AnyElement>,
     /// They come with the pointer and the keys, in this order.
     pub buttons: Vec<AnyElement>,
-    /// It stands there all the while.
-    pub ends: Option<AnyElement>,
+    /// They stand there all the while: its sound, what it shows, one more, and its end.
+    pub ends: Vec<AnyElement>,
 }
 
 impl Shell {
@@ -117,9 +118,15 @@ impl Shell {
     /// mouse brings it.
     pub(crate) fn stirred(&mut self, by_mouse: bool, cx: &mut Context<Self>) {
         self.over_picture.rested = 0;
-        if by_mouse && self.picture_alone() && !self.over_picture.shown {
+        if by_mouse && self.bar_lies_on_picture() && !self.over_picture.shown {
             self.bring_bar(cx);
         }
+    }
+
+    /// Whether a picture is alone and has its bar lying on it. A game has ours over it, where
+    /// no moving mouse brings it.
+    fn bar_lies_on_picture(&self) -> bool {
+        self.picture_alone() && self.large_game_here().is_none()
     }
 
     pub(super) fn bring_bar(&mut self, cx: &mut Context<Self>) {
@@ -157,7 +164,7 @@ impl Shell {
     /// Tab over a picture alone whose bar has gone: it's back, with the keys on its first
     /// button. Whether it did that.
     pub(crate) fn tab_brings_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.picture_alone() || self.over_picture.shown {
+        if !self.bar_lies_on_picture() || self.over_picture.shown {
             return false;
         }
         self.bring_bar(cx);
@@ -199,14 +206,8 @@ impl Shell {
             Some(tile) if tile.volume.is_some() => Some(tile.id.whose()),
             _ => None,
         };
-        let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
-        let stop = self.your_sign().and_then(|sign| sign.stop).map(|words| {
-            danger_button("full-screen-stop", words, &t)
-                .debug_selector(|| "full-screen-stop".into())
-                .flex_none()
-                .py(px(3.0))
-                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx)))
-        });
+        let sound = self.your_sound_switch();
+        let stop = self.stop_yours("full-screen-stop", cx);
         let (glyph, words) = named(TileAction::TheRestToo);
         let back = IconButton::new("everything-back", glyph, words)
             .shortcut(keys::CLOSE.shown())
@@ -264,6 +265,22 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The end of what you share, in a picture's bar.
+    pub(crate) fn stop_yours(
+        &self,
+        at: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let words = self.your_sign()?.stop?;
+        Some(
+            danger_button(at, words, &self.theme)
+                .debug_selector(move || at.into())
+                .flex_none()
+                .py(px(3.0))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx))),
+        )
+    }
+
     /// What lies on a large picture with the rest around it.
     pub(crate) fn render_on_large(&self, on: OnLarge) -> [AnyElement; 2] {
         let t = self.theme;
@@ -295,6 +312,7 @@ impl Shell {
                     .truncate()
                     .child(SharedString::from(on.name)),
             )
+            .children(on.watched_by)
             .children(size);
         // A menu opened from one of them keeps them in sight.
         let shows = self.over_picture.has_keys || self.tile_menu.target().is_some();
@@ -319,7 +337,7 @@ impl Shell {
             .flex()
             .gap(px(4.0))
             .child(come)
-            .children(on.ends.map(|ends| backed().child(ends)));
+            .children(on.ends.into_iter().map(|one| backed().child(one)));
         [label.into_any_element(), buttons.into_any_element()]
     }
 

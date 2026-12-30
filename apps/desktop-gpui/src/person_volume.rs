@@ -89,6 +89,7 @@ impl Shell {
     ) -> String {
         let volume = self.volume_in_words(state.user_id);
         let played = (self.just_played(state.user_id)).map(|name| format!("played {name}"));
+        let sound = self.sound_in_words(state.user_id);
         let mut said = describe(name, state);
         let aside = self.aside_mark(state).map(crate::aside::words::within);
         let unheard = self.is_unheard(state.user_id);
@@ -97,6 +98,7 @@ impl Shell {
             .into_iter()
             .chain(aside.as_deref())
             .chain(unheard.then_some("you can't hear them"))
+            .chain(sound.as_deref())
             .chain(speaking.then_some("speaking"))
             .chain(played.as_deref())
         {

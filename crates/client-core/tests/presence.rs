@@ -11,7 +11,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientEvent, ConnectionState};
 use yapp_domain::{Presence, Status};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn your_own_status_is_shown_like_anyone_elses(pool: PgPool) {

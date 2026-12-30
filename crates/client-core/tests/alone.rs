@@ -15,7 +15,7 @@ use url::Url;
 use yapp_client_core::{AloneBecause, AloneTimes, ClientConfig, ClientHandle, LeftAlone};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 /// Two seconds once the others have left, the last of them told.
 const SOON: AloneTimes = AloneTimes {

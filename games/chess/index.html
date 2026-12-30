@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Chess</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body data-board="calm">
+    <main id="game">
+      <div id="table">
+        <div id="layout">
+          <section id="them" class="player"></section>
+          <div id="middle"></div>
+          <section id="you" class="player"></section>
+          <footer id="foot">
+            <div id="moves" aria-label="Moves"><span></span></div>
+            <div id="asks" class="buttons"></div>
+            <div id="actions" class="buttons"></div>
+          </footer>
+        </div>
+      </div>
+      <section id="settings" aria-label="Settings" hidden></section>
+      <p id="aloud" role="status"></p>
+    </main>
+    <script src="words.js"></script>
+    <script src="settings.js"></script>
+    <script src="premoves.js"></script>
+    <script src="state.js"></script>
+    <script src="grain.js"></script>
+    <script src="places.js"></script>
+    <script src="board.js"></script>
+    <script src="page.js"></script>
+  </body>
+</html>

@@ -92,23 +92,37 @@ pub(crate) fn refusal() -> ClientError {
 pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
     let by_itself = [
         (Method::PUT, "/v1/account/activity"),
+        // Friends see what you play as before; and that it's over must always get there.
+        (Method::PUT, "/v1/account/doing"),
         (Method::PUT, "/v1/voice/ping"),
         // Playing where others see it was asked for before (`games::seats`).
         (Method::PUT, "/v1/games/seat"),
         (Method::POST, "/v1/voice/media-token"),
+        // Listening is hearing, and the others are told that you do.
+        (Method::PUT, "/v1/voice/listening"),
         // Asked again for those chosen before, and that you talk to them; choosing itself
         // is refused before it comes here (`call::aside`).
         (Method::PUT, "/v1/voice/aside"),
         (Method::PUT, "/v1/voice/aside/talking"),
+        // Watching a screen is looking, and the others are told that you do.
+        (Method::PUT, "/v1/voice/watching"),
+        // One you watch gets a fresh screen. It doesn't begin with this alone: the app asks
+        // first (`call::terminals`).
+        (Method::PUT, "/v1/voice/terminal/watching"),
     ];
     let your_own = [
         (Method::PATCH, "/v1/voice"),
         (Method::DELETE, "/v1/voice"),
         (Method::DELETE, "/v1/games/seat"),
         (Method::DELETE, "/v1/voice/share"),
+        (Method::DELETE, "/v1/voice/second-share"),
+        (Method::DELETE, "/v1/voice/only-sound"),
+        (Method::DELETE, "/v1/voice/listening"),
+        (Method::DELETE, "/v1/voice/watching"),
         (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
+        (Method::DELETE, "/v1/voice/terminal/watching"),
         (Method::DELETE, "/v1/sessions/current"),
     ];
     let mut listed = by_itself.iter().chain(&your_own);
@@ -184,8 +198,16 @@ mod tests {
             (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
+            (Method::DELETE, "/v1/voice/second-share"),
+            (Method::DELETE, "/v1/voice/only-sound"),
+            (Method::PUT, "/v1/voice/listening"),
+            (Method::DELETE, "/v1/voice/listening"),
+            (Method::PUT, "/v1/voice/watching"),
+            (Method::DELETE, "/v1/voice/watching"),
             (Method::DELETE, "/v1/voice/terminal"),
             (Method::PUT, "/v1/voice/terminal/shares/01900000"),
+            (Method::PUT, "/v1/voice/terminal/watching"),
+            (Method::DELETE, "/v1/voice/terminal/watching"),
             (Method::PUT, "/v1/voice/terminal/01900000/watch"),
             (Method::DELETE, "/v1/voice/terminal/01900000/watch"),
             (Method::POST, "/v1/channels/01900000/call/decline"),
@@ -201,13 +223,17 @@ mod tests {
             (Method::PUT, "/v1/channels/01900000/voice"),
             (Method::PUT, "/v1/workspaces/01900000/games"),
             (Method::PUT, "/v1/voice/share"),
+            (Method::PUT, "/v1/voice/second-share"),
+            (Method::PUT, "/v1/voice/only-sound"),
             (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),
+            (Method::POST, "/v1/voice/reaction"),
             (Method::POST, "/v1/workspaces/01900000/sounds"),
             (Method::PATCH, "/v1/workspaces/01900000/sounds/01900000"),
             (Method::DELETE, "/v1/workspaces/01900000/sounds/01900000"),
             (Method::PUT, "/v1/workspaces/01900000/soundboard"),
             (Method::PUT, "/v1/voice/terminal"),
+            (Method::DELETE, "/v1/voice/terminal/watchers"),
             (Method::DELETE, "/v1/voice/terminal/watchers/01900000"),
             (Method::POST, "/v1/account/passkeys/pages"),
             (Method::POST, "/v1/account/passkeys/finish"),
@@ -229,6 +255,7 @@ mod tests {
                 "/v1/channels/01900000/events/01900000/reminder",
             ),
             (Method::DELETE, "/v1/channels/01900000/call/decline"),
+            (Method::POST, "/v1/channels/01900000/call/ring/01900000"),
             (Method::PUT, "/v1/channels/01900000/unread"),
             (Method::DELETE, "/v1/sessions/01900000"),
             (Method::PATCH, "/v1/account/profile"),

@@ -22,6 +22,7 @@ use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
 use crate::places::Place;
 use crate::presence;
+use crate::recovery;
 use crate::voice;
 
 /// `GET /v1/gateway`. An address with too many connections that haven't signed in yet is
@@ -65,10 +66,10 @@ enum Seat {
 }
 
 /// Counts a live gateway task for as long as it is held.
-struct TaskGauge(std::sync::Arc<AtomicUsize>);
+pub(crate) struct TaskGauge(std::sync::Arc<AtomicUsize>);
 
 impl TaskGauge {
-    fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
+    pub(crate) fn enter(counter: &std::sync::Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::Relaxed);
         Self(counter.clone())
     }
@@ -161,6 +162,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     if !state.config.mcp {
         features.retain(|f| f != version::MCP);
     }
+    // Nor docs, with everything that goes with them (`--docs`).
+    if !state.config.docs {
+        features.retain(|f| !version::DOCS_FEATURES.contains(&f.as_str()));
+    }
+    // Nor agents, which are for docs and answer to the AI tools' switch.
+    if !state.config.agents() {
+        features.retain(|f| ![version::AGENTS, version::AGENTS_WRITE].contains(&f.as_str()));
+    }
     // Not listed when the operator switched them off (`--no-official-bots`).
     if !state.config.official_bots.on {
         features.retain(|f| f != version::OFFICIAL_APPS);
@@ -193,6 +202,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
+    let wants_thrown = features.iter().any(|f| f == version::VOICE_REACT);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
     let wants_company = features.iter().any(|f| f == version::VOICE_COMPANY);
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
@@ -202,6 +212,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
+    let wants_doing = features.iter().any(|f| f == version::DOING);
+    let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -246,6 +258,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_inbox,
         wants_voice_host,
         wants_soundboard,
+        wants_thrown,
         wants_terminals,
         wants_company,
         wants_asides,
@@ -256,6 +269,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_games_together,
         wants_live_lines,
     });
+    if speaks_docs {
+        hub.speaks_docs(conn);
+    }
     let result = async {
         // Everything sent before the live pump.
         let greet = async {
@@ -286,10 +302,23 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
             resume(socket, state, &session, &hello, &readable, wants_threads).await?;
+            if wants_account {
+                let made = recovery::by_operator::made_lately(&state.pool, user).await;
+                let made = made.map_err(|e| {
+                    tracing::error!(error = %e, "reading whether a recovery code was made failed");
+                    close::SERVER_RESTART
+                })?;
+                if let Some(at) = made {
+                    let frame = ServerFrame::RecoveryCodeMade { at };
+                    send_frame(socket, &frame, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
+            }
             if wants_presence {
-                // After resume, so it's fresh; changes since registering are queued behind it.
+                // After resume, so it's fresh; changes from here on are queued behind it.
                 // The hub leaves out anyone blocked since `watchers` was read.
-                let statuses = hub.statuses(user, &watchers, wants_profile_extras);
+                let statuses = hub.snapshot(conn, user, &watchers, wants_profile_extras);
                 send_frame(
                     socket,
                     &ServerFrame::PresenceSnapshot { statuses },
@@ -297,6 +326,19 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+            }
+            if wants_doing {
+                // Like presence: what changes from here on is queued behind it. One frame for
+                // each friend who does something, since a long one ends an app's connection.
+                for now in hub.doings_for(conn, user) {
+                    send_frame(
+                        socket,
+                        &ServerFrame::FriendDoing(now),
+                        state.config.send_timeout,
+                    )
+                    .await
+                    .map_err(|_| close::BAD_FRAME)?;
+                }
             }
             if wants_moderation {
                 // Like presence: counted after registering, so changes since are queued
@@ -315,6 +357,14 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
             // A connection killed while resuming (its access changed) gets no snapshot of
             // channels it may no longer read; it reconnects and gets a fresh one.
             if wants_voice && !kill.is_killed() {
+                // Before the seats: once it has those, an app lets in what nothing was said
+                // of. Changes since registering are queued behind it.
+                if wants_voice_host && let Some(held_back) = hub.held_back(user, session.session_id)
+                {
+                    send_frame(socket, &held_back, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
                 // Like presence: fresh, with changes since registering queued behind it.
                 let channels: Vec<ChannelId> = readable.keys().copied().collect();
                 let states = hub.voice_states(&channels);
@@ -325,6 +375,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+                hub.knows_voice(conn);
                 let channel_id = hub.voice_seat_here(user, session.session_id);
                 send_frame(
                     socket,
@@ -333,10 +384,6 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
-                // What holds you back in it, if anything does; queued like any change.
-                if wants_voice_host {
-                    hub.tell_rights_again(user, session.session_id);
-                }
                 if wants_direct_calls {
                     direct_calls::connected(state, user, session.session_id);
                 }
@@ -646,7 +693,7 @@ fn kill_code(reason: KillReason) -> u16 {
 }
 
 /// Wait until a session that ends `at` has.
-async fn expired(at: time::OffsetDateTime) {
+pub(crate) async fn expired(at: time::OffsetDateTime) {
     let left = (at - time::OffsetDateTime::now_utc()).max(time::Duration::ZERO);
     tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
 }

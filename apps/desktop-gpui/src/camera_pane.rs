@@ -1,5 +1,5 @@
-//! Your camera shown to you alone (camera slice 7): in the dialog that comes before the
-//! first time you turn it on, and in Settings › Video. It opens the camera only from a
+//! Your own picture in the camera's window (`camera_dialog.rs`): your camera shown to you
+//! alone, or what the call gets of you while it's on there. It opens the camera only from a
 //! press ([`CameraPane::open`]) and lets go of it with [`CameraPane::close`], or as it
 //! goes itself. What it shows went through your effect, as what others get does; nothing
 //! here can send a picture (client-core's `camera_preview`).
@@ -7,12 +7,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
-    CameraEffectFallback, CameraPreview, PreviewEnd, PreviewNews, PreviewOf, PreviewSize,
+    CameraEffect, CameraEffectFallback, CameraPreview, CameraSettings, PreviewEnd, PreviewNews,
+    PreviewOf, PreviewSize, ShareFrame, YourCamera,
 };
 
 use crate::camera::{denied, effect_note, privacy_page};
@@ -21,9 +23,14 @@ use crate::share_video::{Fit, Videos};
 use crate::theme::Theme;
 use crate::ui::button;
 
-/// The picture's size in the app, 16:9.
-pub(crate) const PANE_WIDTH: f32 = 400.0;
-const PANE_HEIGHT: f32 = PANE_WIDTH * 9.0 / 16.0;
+/// The picture's size in the app where there's room, 16:9.
+pub(crate) const PANE_WIDTH: f32 = 520.0;
+pub(crate) const PANE_HEIGHT: f32 = high(PANE_WIDTH);
+
+/// How high the picture is, `width` wide.
+pub(crate) const fn high(width: f32) -> f32 {
+    width * 9.0 / 16.0
+}
 
 /// The most pixels asked for: the pane on a screen with two pixels a point.
 const SIZE: PreviewSize = PreviewSize {
@@ -45,6 +52,31 @@ enum Stage {
     Over(PreviewEnd),
 }
 
+/// Your choices a picture was made with.
+#[derive(Debug, Clone, PartialEq)]
+struct MadeWith {
+    effect: CameraEffect,
+    settings: CameraSettings,
+}
+
+impl MadeWith {
+    fn now(client: &ClientHandle) -> Self {
+        MadeWith {
+            effect: client.camera_effect(),
+            settings: client.camera_settings(),
+        }
+    }
+
+    /// Whether only the blur is another in `now`: that picture stays for the moment until the
+    /// next, or it would flicker while the slider is dragged.
+    fn differs_in_strength(&self, now: &Self) -> bool {
+        let blurred = |made: &Self| matches!(made.effect, CameraEffect::Blur(_));
+        let same = self.settings.camera == now.settings.camera
+            && self.settings.quality == now.settings.quality;
+        blurred(self) && blurred(now) && same
+    }
+}
+
 pub(crate) struct CameraPane {
     theme: Theme,
     rt: crate::job::Jobs,
@@ -56,6 +88,10 @@ pub(crate) struct CameraPane {
     video: Videos,
     /// What that picture shows, to tell whether it's still what others would get.
     shown: Option<PreviewOf>,
+    /// The choices it was made with, as far as they're known.
+    made_with: Option<MadeWith>,
+    width: f32,
+    low: bool,
     /// Why your effect isn't running as chosen.
     effect: Option<CameraEffectFallback>,
     _news: Option<Task<()>>,
@@ -72,14 +108,85 @@ impl CameraPane {
             preview: None,
             video: Videos::default(),
             shown: None,
+            made_with: None,
+            width: PANE_WIDTH,
+            low: false,
             effect: None,
             _news: None,
         }
     }
 
-    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        cx.notify();
+    /// Draw it `width` wide from now on: for whoever draws it, right before that. `low`:
+    /// words in its place are only as high as they need, and [`CameraPane::effect_words`]
+    /// are for whoever draws it to show.
+    pub(crate) fn fit(&mut self, width: f32, low: bool) {
+        (self.width, self.low) = (width, low);
+    }
+
+    /// Why your effect isn't running as chosen, if it isn't.
+    pub(crate) fn effect_words(&self) -> Option<impl IntoElement + use<>> {
+        let t = self.theme;
+        let why = match self.stage {
+            Stage::Over(PreviewEnd::InCall) => self.client.camera_effect_fallback(),
+            _ => self.effect,
+        };
+        why.map(effect_note).map(|note| {
+            div()
+                .id("camera-pane-effect")
+                .role(Role::Status)
+                .aria_label(note)
+                .text_size(px(t.size.caption))
+                .text_color(t.colors.warning)
+                .child(SharedString::from(note))
+        })
+    }
+
+    /// Whether you see yourself, not words.
+    pub(crate) fn shows_you(&self, cx: &App) -> bool {
+        self.video.size(self.client.user_id(), cx).is_some()
+    }
+
+    /// Whether your camera is on, and who sees you by it.
+    pub(crate) fn says(&self) -> (bool, &'static str) {
+        match (self.client.camera(), &self.stage) {
+            (YourCamera::On, _) => (true, "Your camera is on. People in the call see you."),
+            (YourCamera::Starting, _) => (true, "Your camera is turning on for the call."),
+            (YourCamera::Stopping, _) | (_, Stage::Closing) => {
+                (true, "Your camera is turning off.")
+            }
+            (_, Stage::Opening) => (true, "Your camera is turning on. Only you see this."),
+            (_, Stage::Showing) => (true, "Your camera is on. Only you see this."),
+            _ => (false, "Your camera is off."),
+        }
+    }
+
+    /// What the call gets of you now is `picture`.
+    pub(crate) fn call_got(&mut self, picture: ShareFrame, cx: &mut Context<Self>) {
+        // The first may be here before it's drawn as on.
+        self.follow_call(cx);
+        let in_call = self.stage == Stage::Over(PreviewEnd::InCall);
+        if in_call && self.video.put(self.client.user_id(), picture, cx) {
+            cx.notify();
+        }
+    }
+
+    /// On in the call, your camera is shown as the call gets it, whatever was here before; a
+    /// preview that's open ends by itself. Off there, it can be looked at here again.
+    fn follow_call(&mut self, cx: &mut Context<Self>) {
+        let in_call = self.stage == Stage::Over(PreviewEnd::InCall);
+        match self.client.camera() {
+            YourCamera::On | YourCamera::Starting => {
+                if !in_call && !self.is_open() {
+                    self.finish(Stage::Over(PreviewEnd::InCall), cx);
+                }
+            }
+            _ if !in_call => {}
+            YourCamera::Stopping => self.forget_picture(cx),
+            YourCamera::Off | YourCamera::Stopped(_) => {
+                self.stage = Stage::Closed;
+                self.forget_picture(cx);
+            }
+        }
     }
 
     /// Whether it has a camera open, or opening.
@@ -111,6 +218,12 @@ impl CameraPane {
                     return;
                 }
             }
+            // Over without a word: nothing is open.
+            let _ = this.update(cx, |this, cx| {
+                if this.preview.take().is_some() {
+                    this.finish(Stage::Closed, cx);
+                }
+            });
         }));
         cx.notify();
     }
@@ -134,6 +247,9 @@ impl CameraPane {
     fn heard(&mut self, news: PreviewNews, cx: &mut Context<Self>) {
         match news {
             PreviewNews::Picture(picture, of) => {
+                if self.client.shows_your_camera(&of) {
+                    self.made_with = Some(MadeWith::now(&self.client));
+                }
                 self.video.put(self.client.user_id(), picture, cx);
                 let same = self.shown.replace(of) == self.shown;
                 if same && self.stage == Stage::Showing {
@@ -162,6 +278,7 @@ impl CameraPane {
 
     fn forget_picture(&mut self, cx: &mut Context<Self>) {
         self.shown = None;
+        self.made_with = None;
         self.video.forget(self.client.user_id(), cx);
     }
 
@@ -184,7 +301,11 @@ impl CameraPane {
                     Some("Try again"),
                 ),
                 PreviewEnd::InCall => (
-                    "Your camera is on. Your tile in the call shows what others see.".to_owned(),
+                    match self.client.camera() {
+                        YourCamera::Stopping => "Turning your camera off…",
+                        _ => "One moment…",
+                    }
+                    .to_owned(),
                     None,
                 ),
                 PreviewEnd::Failed(why) => (
@@ -204,7 +325,8 @@ impl CameraPane {
             _ => None,
         };
         div()
-            .size_full()
+            .w_full()
+            .when(!self.low, |d| d.h_full())
             .p(Theme::space(4))
             .flex()
             .flex_col()
@@ -237,11 +359,17 @@ impl Render for CameraPane {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user_id();
-        if self.shown.is_some() && self.what_others_would_see().is_none() {
+        self.follow_call(cx);
+        let now = MadeWith::now(&self.client);
+        let nearly = self.made_with.as_ref();
+        let nearly = nearly.is_some_and(|made| made.differs_in_strength(&now));
+        if self.shown.is_some() && self.what_others_would_see().is_none() && !nearly {
             // From before you picked something else: you'd take it for what others see.
             self.forget_picture(cx);
         }
-        let picture = match self.video.draw(me, Fit::Whole, cx) {
+        let drawn = self.video.draw(me, Fit::Whole, cx);
+        let shows = drawn.is_some();
+        let picture = match drawn {
             Some(video) => div()
                 .id("camera-pane-picture")
                 .role(Role::Image)
@@ -251,33 +379,26 @@ impl Render for CameraPane {
                 .into_any_element(),
             None => self.render_words(cx),
         };
-        let slow = self.effect.map(effect_note);
+        let effect = self.effect_words().filter(|_| !self.low);
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(2))
             .child(
                 div()
-                    .w(px(PANE_WIDTH))
-                    .h(px(PANE_HEIGHT))
+                    .debug_selector(|| "camera-pane".to_owned())
+                    .w(px(self.width))
+                    .when(shows || !self.low, |d| d.h(px(high(self.width))))
                     .flex_none()
-                    .rounded(px(t.radius.md))
+                    // A video has square corners, which would stick out of round ones.
+                    .when(!shows, |d| d.rounded(px(t.radius.md)))
                     .overflow_hidden()
                     .border_1()
                     .border_color(c.line)
                     .bg(c.rail)
                     .child(picture),
             )
-            .children(slow.map(|note| {
-                div()
-                    .id("camera-pane-effect")
-                    .role(Role::Status)
-                    .aria_label(note)
-                    .w(px(PANE_WIDTH))
-                    .text_size(px(t.size.caption))
-                    .text_color(c.warning)
-                    .child(SharedString::from(note))
-            }))
+            .children(effect.map(|words| div().w(px(self.width)).child(words)))
     }
 }
 
@@ -308,14 +429,17 @@ mod tests {
     }
 
     /// A picture of the camera as it's set up now.
-    fn a_picture_comes(pane: &mut CameraPane, cx: &mut Context<CameraPane>) {
-        let picture = ShareFrame {
+    fn a_frame() -> ShareFrame {
+        ShareFrame {
             width: 2,
             height: 2,
             picture: Picture::Bgra(Arc::new(vec![9; 16])),
-        };
+        }
+    }
+
+    fn a_picture_comes(pane: &mut CameraPane, cx: &mut Context<CameraPane>) {
         let of = pane.client.pretend_preview_of();
-        pane.heard(PreviewNews::Picture(picture, of), cx);
+        pane.heard(PreviewNews::Picture(a_frame(), of), cx);
     }
 
     fn says(cx: &mut VisualTestContext) -> Option<String> {
@@ -383,6 +507,58 @@ mod tests {
         client.change_camera_settings(|s| s.mirror = !s.mirror);
         pane.update(cx, |_, cx| cx.notify());
         assert!(shows(cx));
+    }
+
+    /// Every step of the slider is another look: without this it would go dark in between.
+    #[gpui::test]
+    fn a_picture_stays_while_the_blur_gets_stronger_but_isnt_what_others_would_see(
+        cx: &mut TestAppContext,
+    ) {
+        use yapp_client_core::call::BlurStrength;
+        let (pane, cx, _rt, _dir) = pane(cx);
+        pane.update(cx, a_picture_comes);
+        let client = pane.read_with(cx, |p, _| p.client.clone());
+        client.set_camera_effect(CameraEffect::Blur(BlurStrength::MOST));
+        pane.update(cx, |_, cx| cx.notify());
+        assert!(a11y_tree::tree(cx).has("Image", "Your camera preview"));
+        let others_would = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| p.what_others_would_see().is_some())
+        };
+        assert!(!others_would(cx));
+        pane.update(cx, a_picture_comes);
+        assert!(others_would(cx));
+    }
+
+    /// Or it says that your camera is off while everyone sees you.
+    #[gpui::test]
+    fn on_in_the_call_it_shows_you_however_the_preview_ended(cx: &mut TestAppContext) {
+        use yapp_domain::ChannelId;
+        let (pane, cx, _rt, _dir) = pane(cx);
+        let client = pane.read_with(cx, |p, _| p.client.clone());
+        let ends = [
+            None,
+            Some(PreviewEnd::Denied),
+            Some(PreviewEnd::SourceClosed),
+            Some(PreviewEnd::InCall),
+            Some(PreviewEnd::Failed("it broke".into())),
+        ];
+        for end in ends {
+            for camera in [YourCamera::Starting, YourCamera::On] {
+                client.pretend_in_call(ChannelId::new(), Vec::new(), YourCamera::Off);
+                pane.update(cx, |p, cx| match end.clone() {
+                    Some(end) => p.heard(PreviewNews::Ended(end), cx),
+                    None => p.finish(Stage::Closed, cx),
+                });
+                a11y_tree::tree(cx);
+                client.pretend_in_call(ChannelId::new(), Vec::new(), camera.clone());
+                // Not drawn in between: the first picture isn't lost.
+                pane.update(cx, |p, cx| p.call_got(a_frame(), cx));
+                let tree = a11y_tree::tree(cx);
+                let case = format!("{end:?}, then {camera:?}");
+                assert!(tree.has("Image", "Your camera preview"), "{case}");
+                assert!(!tree.has("Button", "Start preview"), "{case}");
+            }
+        }
     }
 
     #[gpui::test]

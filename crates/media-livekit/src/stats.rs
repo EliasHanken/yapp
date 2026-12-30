@@ -157,6 +157,9 @@ pub(crate) fn measure(
         .into_iter()
         .map(|(who, tally)| MeasuredPerson {
             identity: who.to_owned(),
+            // The caller knows which voices should come ([`voice_packets`]).
+            voice: None,
+            besides_voice: 0,
             reception: tally.reception(),
         })
         .collect();
@@ -182,6 +185,41 @@ pub(crate) fn measure(
         cameras: Vec::new(),
     };
     (measured, totals)
+}
+
+/// Of each person the packets that came of their voice so far, from the tracks in `voices`,
+/// which name whose each is (by its id).
+pub(crate) fn voice_packets(
+    lists: &[&[RtcStats]],
+    voices: &HashMap<String, String>,
+) -> HashMap<String, u64> {
+    let mut packets = HashMap::new();
+    for stats in lists.iter().flat_map(|list| list.iter()) {
+        if let RtcStats::InboundRtp(heard) = stats
+            && let Some(who) = voices.get(&heard.inbound.track_identifier)
+        {
+            *packets.entry(who.clone()).or_insert(0) += heard.received.packets_received;
+        }
+    }
+    packets
+}
+
+/// Of each person the bytes that came of what's in `tracks`, which name whose each is (by its
+/// id). Bytes and not packets: the media server sends empty ones on its own to find out how
+/// much gets through.
+pub(crate) fn bytes_of(
+    lists: &[&[RtcStats]],
+    tracks: &HashMap<String, String>,
+) -> HashMap<String, u64> {
+    let mut bytes = HashMap::new();
+    for stats in lists.iter().flat_map(|list| list.iter()) {
+        if let RtcStats::InboundRtp(received) = stats
+            && let Some(who) = tracks.get(&received.inbound.track_identifier)
+        {
+            *bytes.entry(who.clone()).or_insert(0) += received.inbound.bytes_received;
+        }
+    }
+    bytes
 }
 
 /// One audio stream heard, since the last sample.
@@ -419,6 +457,34 @@ mod tests {
         RtcStats::InboundRtp(stats)
     }
 
+    /// While one of someone's tracks takes the place of another, both count. One that isn't
+    /// among the voices, such as someone's who is muted, doesn't.
+    #[test]
+    fn a_persons_voice_is_counted_over_all_its_tracks() {
+        let list = [
+            heard(1, "before", 100, 10, 0, 0.0),
+            heard(2, "after", 100, 3, 0, 0.0),
+            heard(3, "muted", 100, 7, 0, 0.0),
+        ];
+        let voices = [("before", "ada"), ("after", "ada")];
+        let voices = voices.map(|(track, who)| (track.to_owned(), who.to_owned()));
+        let packets = voice_packets(&[&list[..2], &list[2..]], &voices.into());
+        assert_eq!(packets, HashMap::from([("ada".to_owned(), 13)]));
+    }
+
+    #[test]
+    fn what_comes_of_someone_besides_their_voice_is_counted_together() {
+        let list = [
+            heard(1, "camera", 5_000, 10, 0, 0.0),
+            heard(2, "share", 300, 3, 0, 0.0),
+            heard(3, "voice", 100, 7, 0, 0.0),
+        ];
+        let tracks = [("camera", "ada"), ("share", "ada")];
+        let tracks = tracks.map(|(track, who)| (track.to_owned(), who.to_owned()));
+        let bytes = bytes_of(&[&list[..1], &list[1..]], &tracks.into());
+        assert_eq!(bytes, HashMap::from([("ada".to_owned(), 5_300)]));
+    }
+
     fn sent(bytes: u64) -> RtcStats {
         RtcStats::OutboundRtp(OutboundRtpStats {
             rtc: rtc("OT1"),
@@ -565,6 +631,8 @@ mod tests {
             stats.people,
             vec![MeasuredPerson {
                 identity: "bob".into(),
+                voice: None,
+                besides_voice: 0,
                 reception: stats.received,
             }]
         );

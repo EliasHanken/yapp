@@ -56,6 +56,15 @@ What `wry` leaves open, and step 1 closes:
 - What is left of a page that crashed goes the browser's own way, where the person's Windows allows that. It's set to stay in
   the game's folder now, which no run has tried. There it counts, and goes the next time the game opens.
 
+## What a page says and hears
+
+`yapp` (`apps/game-window/src/yapp.js`) is put into the page by `AddScriptToExecuteOnDocumentCreated`, before any script
+of the page's, and nothing loads until it's there. It posts through the web view's own messages, which are on for
+that. They go one way: what the page hears is handed to it as a script, as on the Mac. Only text from the page itself is taken,
+never a frame's, a text longer than a word of ours can be is refused (WebView2 copies it once before its length can be seen), and all of it goes through the same door as on
+the Mac (T131). Until `WALLS` 3 the page had no `yapp` here, so chess, which can't draw without it, was an empty window.
+The parts `talk` and `chess` of the attack run try it.
+
 ## A run that wasn't clean
 
 26 December 2026, job 160709435625, WebView2 161.0.4465.0 (Dev), the first of two rounds: "silent for good, no answer", 2 wrong. **It was

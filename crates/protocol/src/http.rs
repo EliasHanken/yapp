@@ -641,6 +641,10 @@ pub struct ChannelDto {
         skip_serializing_if = "crate::channel_access::ChannelAccessDto::is_open"
     )]
     pub access: crate::channel_access::ChannelAccessDto,
+    /// The repository on GitHub (`owner/name`) that `#123` in its messages means, if someone
+    /// chose one (`channel.repository.v1`). Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1272,6 +1276,9 @@ pub struct ErrorDetail {
     /// With `invalid_page`: all that's wrong with it, 20 at most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<PageProblem>,
+    /// With `words_changed`: the lines of the page that come nearest to the words, 3 at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1392,6 +1399,11 @@ pub enum ErrorCode {
     /// its widget or panel by someone who may look but not use commands, or whoever used it
     /// was timed out or left since. Answer them alone (`ephemeral`). `403`.
     PrivateOnly,
+    /// An agent named words of a page that don't stand there, or more than once: `near` says what
+    /// comes nearest. Read it again. `409`.
+    WordsChanged,
+    /// An agent wants a task of a page that somebody else has: the message says who. `409`.
+    TaskTaken,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,
@@ -1507,6 +1519,10 @@ pub enum AuditAction {
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,
+    /// A channel's repository on GitHub was chosen, changed or taken away
+    /// (`channel.repository.v1`); `detail` is its name, or empty. Only those who can read the
+    /// channel see it.
+    ChannelRepositoryChanged,
     /// Kept `target` out of a channel: which, for how long and why.
     ChannelBanAdded,
     /// Let `target` back into a channel.
@@ -1566,6 +1582,31 @@ pub enum AuditAction {
     /// (`games.together.v1`).
     GamesEnabled,
     GamesDisabled,
+    /// A doc was made, changed or deleted (`docs.v1`); `detail` is its title, or both after a
+    /// new one ("Rules to House rules"). Never its text.
+    DocAdded,
+    DocChanged,
+    DocDeleted,
+    /// A doc was put into another, or to the top (`docs.tree.v1`); `detail` is its title. Not
+    /// from where to where: those may be closed to whoever reads the log.
+    DocMoved,
+    /// Who sees or changes a doc was set (`docs.access.v1`); `detail` says the doc and what holds
+    /// now ("Plans: seen by Raiders; changed by everyone who sees it").
+    DocAccessChanged,
+    /// A deleted doc was restored, with what was deleted with it (`docs.v1`); `detail` is its
+    /// title.
+    DocRestored,
+    /// Someone brought an agent (`agents.v1`); the target is it, `detail` its name, version and
+    /// scopes.
+    AgentAdded,
+    /// An agent was let into a page: `detail` is the agent's name and the page's title. Only those
+    /// who see the page see this.
+    AgentLetIn,
+    /// An agent was taken out of a page: the same.
+    AgentTakenOut,
+    /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
+    /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
+    DocCommentDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1664,6 +1705,8 @@ pub enum RateLimitKind {
     SlowMode,
     /// Sending crash reports (beta slice 8): per account, and for the whole server.
     CrashReports,
+    /// Saying how a call was (`call_answers.v1`).
+    CallAnswers,
 
     /// Asking for an export of your data (beta slice 7): one a day.
     Export,
@@ -1692,6 +1735,11 @@ pub enum RateLimitKind {
     /// Sitting down at a game in a channel (`games.together.v1`). Getting up is never
     /// limited.
     Games,
+    /// Ringing someone again whom the call rang a moment ago, or who declined it
+    /// (`calls.again.v1`): it's how they are left in peace, whoever asks.
+    Rings,
+    /// Throwing reactions in a call (`voice.react.v1`).
+    CallReactions,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
@@ -1747,9 +1795,28 @@ pub struct VoiceStateDto {
     /// out when they have chosen nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<crate::aside::AsideDto>,
+    /// The second window or screen they share (`share.second.v1`), with or without
+    /// `sharing`; left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_share: Option<crate::share::ShareDto>,
 }
 
-fn is_false(b: &bool) -> bool {
+impl VoiceStateDto {
+    /// What they share in `slot`, if anything.
+    pub fn share(&self, slot: crate::share::ShareSlot) -> Option<crate::share::ShareDto> {
+        match slot {
+            crate::share::ShareSlot::First => self.sharing,
+            crate::share::ShareSlot::Second => self.second_share,
+        }
+    }
+
+    /// They share a window or a screen, or two.
+    pub fn shares_a_screen(&self) -> bool {
+        self.sharing.is_some() || self.second_share.is_some()
+    }
+}
+
+pub(crate) fn is_false(b: &bool) -> bool {
     !*b
 }
 
@@ -1775,6 +1842,9 @@ pub struct ReclaimVoiceRequest {
     /// before: those watching it know it by that. A share begun since is told as any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<crate::share::ShareDto>,
+    /// Likewise your second share (`share.second.v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_share: Option<crate::share::ShareDto>,
     /// The sound you share without a picture, if that went on (`voice.listen.v1`, see
     /// [`crate::company`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

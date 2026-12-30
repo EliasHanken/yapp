@@ -74,8 +74,9 @@ pub enum DirectOffer {
     Offered,
     /// It may not any more: close the direct connection, stay on the relay.
     Withdrawn,
-    /// It still may, said when your device connects again: news only to an app that missed
-    /// it. A direct connection there is goes on.
+    /// It still may, said when your device connects again, or in a join's answer if it was
+    /// offered since you took that seat: news only to an app that missed it. A direct
+    /// connection there is goes on.
     StillOffered,
     /// Something a newer server says: stay on the relay.
     #[serde(other)]

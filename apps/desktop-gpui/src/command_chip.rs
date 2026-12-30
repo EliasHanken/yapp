@@ -7,9 +7,9 @@
 //! client-core's (`yapp_client_core::commands`); this view applies and draws them.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::commands::{
     Command, OptionForm, PickedCommand, command_typed, ghost, unchipped, unknown_command,
@@ -209,7 +209,19 @@ impl Shell {
             Some(pills) => row.child(pills).into_any_element(),
             None => row
                 .items_center()
-                .child(div().flex_1().min_w_0().child(composer.input.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .capture_any_mouse_down(cx.listener(
+                            move |this, press: &MouseDownEvent, _, _| {
+                                if press.button == MouseButton::Left {
+                                    this.clicked_into(target);
+                                }
+                            },
+                        ))
+                        .child(composer.input.clone()),
+                )
                 .into_any_element(),
         }
     }

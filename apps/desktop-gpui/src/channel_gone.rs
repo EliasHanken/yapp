@@ -21,7 +21,8 @@ use crate::keeping_out::{told, told_briefly};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::unsent;
 use crate::voice::prose_name;
 
@@ -157,6 +158,11 @@ impl LastCall {
         self.leaving = self.here;
     }
 
+    /// Whether you're leaving the call you were last seen in.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.is_some() && self.leaving == self.here
+    }
+
     /// The channel whose call ended without you leaving it, just now or as its channel
     /// goes, if it's one that `went`.
     fn cut_off(&self, went: impl Fn(ChannelId) -> bool, now: Instant) -> Option<ChannelId> {
@@ -225,7 +231,7 @@ impl Shell {
             }
             self.leave_place(cx);
             self.text_selection = None;
-            self.highlighted = None;
+            self.found = None;
             self.forum = None;
             self.list = None;
             self.channel = None;
@@ -307,9 +313,12 @@ impl Shell {
             None => KeptOutNow::Gone,
         };
         let gone = self.gone.as_mut()?;
-        if !covered && std::mem::take(&mut gone.keyboard_left) {
+        // Beside For you the list has the keys, or gets them now.
+        if !covered && std::mem::take(&mut gone.keyboard_left) && !self.keys_to_the_list(window, cx)
+        {
             window.focus(&self.focus, cx);
         }
+        let gone = self.gone.as_mut()?;
         let t = self.theme;
         let (title, detail) = gone.went.words(kept_out);
         let call = (gone.call_ended).then(|| "Your call there ended too.".to_owned());
@@ -319,7 +328,7 @@ impl Shell {
             Some(hint) => format!("{title}. {hint}"),
             None => title.clone(),
         };
-        let page = empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
+        let page = drawn_empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
             .id("channel-gone")
             .role(Role::Status)
             .aria_label(said);
@@ -348,12 +357,12 @@ fn unsent_text(gone: &ChannelGone, t: &Theme, cx: &mut Context<Shell>) -> AnyEle
                 .aria_label(format!("You hadn't sent this: {}", gone.unsent))
                 .w_full()
                 .max_h(px(200.0))
-                .overflow_y_scroll()
                 .p(Theme::space(3))
                 .rounded(px(t.radius.md))
                 .border_1()
                 .border_color(c.line)
-                .child(gone.unsent.clone()),
+                .child(gone.unsent.clone())
+                .scrolls(t),
         )
         .child(
             secondary_button("copy-unsent", label, t).on_click(cx.listener(|this, _, _, cx| {

@@ -30,11 +30,12 @@ use yapp_client_core::call::{
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
 use yapp_protocol::http::{MediaEngine, MediaGrantDto};
+use yapp_protocol::version::{TERMINAL_WATCHING, app_features};
 use yapp_terminal::local::{App, Listener, Tell, Told, Why};
 use yapp_terminal::wire::{Look, Row, Run, Update};
 use yapp_terminal::{State, View};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 /// Longer than anything takes here that would come.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -301,6 +302,11 @@ fn config(media: &Arc<FakeMedia>) -> yapp_server::app::Config {
 
 impl World {
     async fn new(pool: PgPool) -> World {
+        World::with_bob_naming(pool, app_features()).await
+    }
+
+    /// Bob's app and the server agree on no more than `features`.
+    async fn with_bob_naming(pool: PgPool, features: Vec<&'static str>) -> World {
         let media = FakeMedia::new();
         let env = Env::with_config(pool, config(&media)).await;
         let room = Arc::new(Room {
@@ -315,8 +321,16 @@ impl World {
             FaultProxy::start(env.addr).await,
             FaultProxy::start(env.addr).await,
         ];
-        let alice = device(&env, &room, &proxies[0], "alice", env.s.alice).await;
-        let bob = device(&env, &room, &proxies[1], "bob", env.s.bob).await;
+        let alice = device(
+            &env,
+            &room,
+            &proxies[0],
+            "alice",
+            env.s.alice,
+            app_features(),
+        )
+        .await;
+        let bob = device(&env, &room, &proxies[1], "bob", env.s.bob, features).await;
         let lounge = alice
             .create_channel(
                 env.s.ws_a,
@@ -489,6 +503,7 @@ async fn device(
     proxy: &FaultProxy,
     name: &str,
     user: UserId,
+    features: Vec<&'static str>,
 ) -> ClientHandle {
     let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
     let engine = Engine {
@@ -497,6 +512,7 @@ async fn device(
     };
     let config = ClientConfig {
         call_engine: Some(Arc::new(engine)),
+        features,
         ..env.config(origin, name)
     };
     let c = ClientHandle::login(config, name, support::PW, None)
@@ -622,6 +638,24 @@ async fn a_shell_that_ends_and_leaving_the_call_end_the_share(pool: PgPool) {
     w.is(YourTerminal::Stopped(TerminalStop::Left)).await;
     w.bob_has_nothing().await;
     helper.is_hung_up_on().await;
+    w.env.stop_server().await;
+}
+
+/// Out and in again so fast that nothing saw it: he hasn't opened it in this stay.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_terminal_watched_before_you_left_isnt_open_when_youre_back(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("$ top").await;
+    w.watched(&mut helper, "$ top").await;
+    let seats = w.bob.voice_in(w.lounge);
+    // Nothing else runs between the two.
+    w.bob
+        .pretend_in_voice(yapp_domain::ChannelId::new(), vec![]);
+    w.bob.pretend_in_voice(w.lounge, seats);
+    let nobody = yapp_protocol::company::VoiceCompanyDto::none(w.lounge);
+    w.bob.pretend_company(nobody);
+    w.bob_has_nothing().await;
+    assert!(w.shown_to_bob());
     w.env.stop_server().await;
 }
 
@@ -827,6 +861,54 @@ async fn watching_starts_and_stops_when_asked(pool: PgPool) {
     w.env.stop_server().await;
 }
 
+/// A proxy in front of the server keeps the addresses that are asked for, beside where from.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_address_says_whose_terminal_you_watch(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let asked = watched_and_stopped(&mut w).await;
+    for who in [w.env.s.alice, w.env.s.bob] {
+        let named = asked.iter().find(|a| a.contains(&who.to_string()));
+        assert_eq!(named, None);
+    }
+    for method in ["PUT", "DELETE"] {
+        let told = format!("{method} /v1/voice/terminal/watching");
+        assert!(asked.contains(&told), "{told} in {asked:?}");
+    }
+    w.env.stop_server().await;
+}
+
+/// As on a server from before `terminal.watching.v1`: it has only the old addresses.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_the_server_knows_only_the_old_addresses_a_terminal_is_watched_as_before(
+    pool: PgPool,
+) {
+    let mut before = app_features();
+    before.retain(|f| *f != TERMINAL_WATCHING);
+    let mut w = World::with_bob_naming(pool, before).await;
+    let asked = watched_and_stopped(&mut w).await;
+    for method in ["PUT", "DELETE"] {
+        let told = format!("{method} /v1/voice/terminal/{}/watch", w.env.s.alice);
+        assert!(asked.contains(&told), "{told} in {asked:?}");
+    }
+    let new = asked.iter().find(|a| a.ends_with("/terminal/watching"));
+    assert_eq!(new, None);
+    w.env.stop_server().await;
+}
+
+/// Bob watches alice's terminal and stops: the addresses his app asked for meanwhile.
+async fn watched_and_stopped(w: &mut World) -> Vec<String> {
+    let mut helper = w.sharing("one").await;
+    let before = w.proxies[1].addresses().len();
+    w.watched(&mut helper, "one").await;
+    w.is(YourTerminal::On {
+        watchers: vec![w.env.s.bob],
+    })
+    .await;
+    w.bob.unwatch_terminal(w.env.s.alice);
+    w.is(YourTerminal::On { watchers: vec![] }).await;
+    w.proxies[1].addresses().split_off(before)
+}
+
 /// Between a new connection to the call and the server's word nothing leaves: the media
 /// server might still take it, and nobody has said who may see it.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -1022,6 +1104,9 @@ async fn nothing_leaves_without_the_server_while_screens_are_cleared(pool: PgPoo
 async fn a_packet_counts_only_for_the_share_on_the_seat(pool: PgPool) {
     let mut w = World::new(pool).await;
     let alice = w.env.s.alice;
+    // Whatever was to follow on his coming in has come.
+    assert!(eventually(T, || async { w.bob.company_known() }).await);
+    tokio::time::sleep(QUIET).await;
     // Bob's app hasn't let go yet of one that is over.
     w.bob.pretend_terminal(alice, screen(1, "one"));
     let from = alice.to_string();

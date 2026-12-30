@@ -10,6 +10,7 @@
 #[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
+mod ahead;
 mod alone;
 mod app_card;
 mod app_commands;
@@ -20,18 +21,22 @@ mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod aside;
+#[cfg(test)]
+mod at_once_tests;
 mod attachments;
 mod avatar;
 mod bench;
 mod blocking;
 mod bridge;
 mod call_bar;
+mod call_box;
 mod call_button;
 mod call_controls;
 mod call_delay;
 mod call_details;
 mod call_lost;
 mod call_menu;
+mod call_question;
 mod call_refusals;
 mod calls;
 mod camera;
@@ -45,6 +50,7 @@ mod channel_access;
 mod channel_editor;
 mod channel_events;
 mod channel_gone;
+mod channel_header;
 mod channel_menu;
 mod channel_sections;
 mod codes_step;
@@ -77,6 +83,8 @@ mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
+mod docs;
+mod double_click;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
@@ -84,6 +92,7 @@ mod drafts;
 pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
+mod edit_lost;
 mod editing;
 mod effects_picker;
 mod emoji_picker;
@@ -93,6 +102,8 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+#[cfg(test)]
+mod first_frame_tests;
 mod first_moves;
 mod flags;
 mod form;
@@ -122,6 +133,7 @@ mod lifecycle;
 mod link_card;
 mod links;
 mod list_scroll;
+mod listen_together;
 mod lit_faces;
 mod live_call;
 mod local_time;
@@ -141,14 +153,18 @@ mod message_row;
 mod mic_test;
 mod motion;
 mod moved;
+mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
 mod notice;
 mod notifications;
+mod number_link;
 mod offline_banner;
+mod older_yapp;
 mod one_at_a_time;
 mod one_sign;
+mod only_sound;
 mod paged;
 mod palette;
 mod panel_helper;
@@ -174,6 +190,7 @@ mod rail;
 #[cfg(test)]
 mod reach_tests;
 mod reactions;
+mod recovery_code_made;
 mod recovery_sheet;
 mod reminders;
 mod remote;
@@ -181,6 +198,7 @@ mod replies;
 mod reply_place;
 mod report_sheet;
 mod reporting;
+mod restarting;
 mod rich_text;
 mod role_look;
 mod room_row;
@@ -199,6 +217,7 @@ mod selection_bar;
 mod send_menu;
 mod servers;
 mod settings;
+mod settings_page;
 mod share;
 mod share_picker;
 mod share_sound;
@@ -207,11 +226,13 @@ mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
+mod sidebar;
 mod sign_in;
 mod small_moves;
 mod soundboard;
 mod sounds;
 mod stage;
+mod startup;
 mod status;
 mod status_sentence;
 mod staying;
@@ -232,6 +253,7 @@ mod thread_also;
 mod thread_follows;
 mod thread_panel;
 mod thread_summary;
+mod thrown;
 mod toasting;
 mod tone;
 mod trying_out;
@@ -243,23 +265,26 @@ mod unread;
 mod unsent;
 mod update_notice;
 mod updates;
-mod user_card;
 mod video_message;
 mod views;
 mod voice;
 mod voice_host;
 mod voice_message;
 mod watch_and_talk;
+mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;
+#[cfg(test)]
+mod what_is_open_tests;
 mod whats_new;
 mod workspace_apps;
 mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
+mod your_place;
 
-use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, WindowOptions, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
@@ -353,8 +378,12 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
+        quitting::close_the_client(cx);
         match bridge::data_dir() {
-            Ok(dir) => updates::start(&handle, &dir, cx),
+            Ok(dir) => {
+                updates::start(&handle, &dir, cx);
+                cx.set_global(call_question::kept::Kept::in_dir(&dir));
+            }
             Err(e) => log::warn!("updates are off: {e}"),
         }
         if let Err(e) = lifecycle::display_found(cx) {
@@ -362,6 +391,7 @@ pub fn run() {
         }
         screen_lock::watch(cx);
         staying::start(cx);
+        startup::install(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
@@ -371,17 +401,18 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
-        let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
+        // Started by Windows, it goes straight to its icon, if it can come back from there.
+        let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
+        let inside = size(px(1200.0), px(800.0));
+        let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
-                display_id,
-                focus: true,
-                ..Default::default()
+                show: shows,
+                ..lifecycle::window_options(display_id, bounds)
             },
             move |window, cx| {
                 lifecycle::manage(window, cx);
+                lifecycle::settle(window, inside, cx);
                 cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
             },
         );
@@ -391,12 +422,15 @@ pub fn run() {
             }
         })
         .detach();
-        cx.activate(true);
+        if shows {
+            cx.activate(true);
+        }
     });
     drop(rt);
 }
 
-/// The narrowest the window gets: the sidebar, and a message box you can write in.
+/// The narrowest the window gets: the sidebar over the page, and enough of the page beside it to
+/// press on.
 pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
 
 /// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
@@ -405,8 +439,7 @@ fn install_quick_capture(cx: &mut App) {
     #[cfg(debug_assertions)]
     let stills = {
         match dev_screen::mode(std::env::var(dev_screen::VAR).ok().as_deref()) {
-            Ok(Some(test)) => Some(test.stills()),
-            Ok(None) => platform_stills(),
+            Ok(test) => (test.and_then(dev_screen::Mode::stills)).or_else(platform_stills),
             Err(e) => {
                 eprintln!("yapp-gpui: {e}");
                 std::process::exit(2);
@@ -417,7 +450,9 @@ fn install_quick_capture(cx: &mut App) {
     let stills = platform_stills();
     #[cfg(target_os = "macos")]
     let (float, cover) = (quick_capture::mac::float, quick_capture::mac::cover);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let (float, cover) = (quick_capture::windows::float, quick_capture::windows::cover);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let (float, cover) = (|_: &gpui::Window| None, |_: &gpui::Window| None);
     if let Some(stills) = stills {
         let keys = yapp_global_keys::platform();

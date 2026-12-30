@@ -1,9 +1,8 @@
 //! The small signs after the name on a tile: which there are, always in one order, and
 //! which of them stay where there's less room.
 
-use yapp_client_core::call::CallQuality;
-
 use super::tile_size::{Detail, TileSize};
+use crate::call_delay::ConnectionSign;
 use crate::icons::Icon;
 
 /// One sign, in the order they stand in.
@@ -23,8 +22,10 @@ pub(crate) enum Sign {
     Aside,
     /// Showing a screen or a terminal.
     Sharing(Icon),
+    /// Sharing the sound of a program.
+    Sound,
     /// The connection, while it isn't good.
-    Connection(CallQuality),
+    Connection(ConnectionSign),
 }
 
 impl Sign {
@@ -34,10 +35,11 @@ impl Sign {
             // Who talks aside is never kept from anyone.
             Sign::ComingIn | Sign::Declined | Sign::NoAnswer | Sign::Aside => 0,
             Sign::Cut(_) => 1,
-            Sign::Connection(CallQuality::Poor) => 2,
-            Sign::Connection(_) => 3,
+            Sign::Connection(ConnectionSign::Weak) => 3,
+            Sign::Connection(_) => 2,
             Sign::Volume => 4,
             Sign::Sharing(_) => 5,
+            Sign::Sound => 6,
         }
     }
 }
@@ -67,8 +69,8 @@ mod tests {
 
     const MUTED: Sign = Sign::Cut(Icon::Muted);
     const SHARING: Sign = Sign::Sharing(Icon::Share);
-    const WEAK: Sign = Sign::Connection(CallQuality::Fair);
-    const POOR: Sign = Sign::Connection(CallQuality::Poor);
+    const WEAK: Sign = Sign::Connection(ConnectionSign::Weak);
+    const POOR: Sign = Sign::Connection(ConnectionSign::Poor);
 
     fn on(width: f32, signs: &[Sign]) -> Vec<Sign> {
         let height = width * 9.0 / 16.0;
@@ -83,6 +85,8 @@ mod tests {
         assert_eq!(on(120.0, &all), [MUTED]);
         assert_eq!(on(70.0, &all), [MUTED], "no name, one sign");
         assert_eq!(on(70.0, &[SHARING, WEAK]), [WEAK]);
+        assert_eq!(on(70.0, &[Sign::Sound]), [Sign::Sound]);
+        assert_eq!(on(150.0, &[MUTED, SHARING, Sign::Sound]), [MUTED, SHARING]);
         let aside = [MUTED, Sign::Aside, POOR];
         assert_eq!(on(210.0, &aside), aside);
         assert_eq!(on(150.0, &aside), [MUTED, Sign::Aside]);

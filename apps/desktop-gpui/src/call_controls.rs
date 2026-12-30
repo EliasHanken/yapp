@@ -12,16 +12,18 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, YourCamera};
+use yapp_client_core::call::{CallState, SharePicking, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
 use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
 use crate::call_menu::CallMenu;
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
-use crate::share::{ShareAction, share_action};
+use crate::only_sound;
+use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
@@ -44,7 +46,9 @@ actions!(
         ToggleCamera,
         /// ⌘⇧S: share your screen in a call, or stop.
         ToggleShare,
-        /// ⌘.: stop your camera, screen and terminal at once.
+        /// ⌘⇧O: show another screen or window in the share that's on.
+        SwitchShare,
+        /// ⌘.: stop your camera, screen, terminal and shared sound at once.
         StopEverything
     ]
 );
@@ -147,7 +151,7 @@ impl Shell {
             return;
         };
         if action == ShareAction::Wait {
-            let share = self.client.screen_share();
+            let share = on_the_button(&self.client);
             let button = call_button::screen(&share, self.call_is_connected());
             return self.show_toast(button.hint, None, cx);
         }
@@ -158,36 +162,73 @@ impl Shell {
         self.press_share(action, window, cx);
     }
 
+    /// The key for showing something else in your share. With two on, the line asks which.
+    pub(crate) fn switch_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.shares_to_switch()[..] {
+            [] => {
+                let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+                if shares.iter().any(|share| share.target().is_some()) {
+                    let why = "Your share can't be switched right now. Try again in a moment.";
+                    self.show_toast(why, None, cx);
+                }
+            }
+            [slot] => {
+                let ours = !matches!(self.client.share_support().picking, SharePicking::System);
+                if ours && self.busy_with_another(ModalKind::SharePicker, cx) {
+                    return;
+                }
+                self.switch_share(slot, window, cx);
+            }
+            _ if self.has_modal() => {
+                self.show_toast("Close what's open first, then try again.", None, cx);
+            }
+            _ => {
+                if self.picture_alone() {
+                    // The line is there only with the rest.
+                    self.toggle_only_picture(cx);
+                }
+                self.ask_which_to_switch(window, cx);
+            }
+        }
+    }
+
     /// Whether another dialog than `wanted` is open, which a key meant for the call must
     /// not take away with what you wrote in it; says so.
-    fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
-        let busy = self.has_modal() && !self.modal_is(wanted);
+    pub(crate) fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
+        let busy = self.has_dialog() && !self.modal_is(wanted);
         if busy {
             self.show_toast("Close what's open first, then try again.", None, cx);
         }
         busy
     }
 
-    /// What people get from you besides your voice: your camera, screen and terminal, each
-    /// on or on its way.
-    pub(crate) fn sending(&self) -> [bool; 3] {
+    /// What people get from you besides your voice: your camera, screen, terminal and a
+    /// program's sound, each on or on its way.
+    pub(crate) fn sending(&self) -> [bool; 4] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
-        let screen = self.client.screen_share().target().is_some();
-        [camera, screen, self.terminal_runs()]
+        let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+        let screen = shares.iter().any(|share| share.target().is_some());
+        let sound = self.shares_only_sound();
+        [camera, screen, self.terminal_runs(), sound]
     }
 
-    /// Stop your camera, screen and terminal at once. You stay in the call, and heard or
+    /// Stop your camera, screen, terminal and shared sound at once. You stay in the call, and heard or
     /// muted as you were.
     pub(crate) fn stop_everything(&mut self, cx: &mut Context<Self>) {
-        let [camera, screen, terminal] = self.sending();
+        let [camera, screen, terminal, sound] = self.sending();
         if camera {
             self.stop_camera(cx);
         }
         if screen {
-            self.stop_share(cx);
+            for slot in ShareSlot::BOTH {
+                self.stop_share(slot, cx);
+            }
         }
         if terminal {
             self.client.stop_terminal();
+        }
+        if sound {
+            self.stop_only_sound(cx);
         }
         cx.notify();
     }
@@ -288,7 +329,7 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         let action = share_action(&self.client)?;
         let keys = Some(crate::keys::SHARE.shown());
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
+        let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
             .build(id, keys, &self.theme);
         Some(
             button.on_click(
@@ -393,6 +434,7 @@ impl Shell {
             return div().into_any_element();
         };
         let room = Room::of(f32::from(wide));
+        let in_call = (self.client.voice_here()).and_then(|call| self.workspace_of(call));
         let has = Has {
             deafened: self.client.voice_choice().self_deaf,
             camera: self.camera_action(camera_shown()).is_some(),
@@ -406,7 +448,8 @@ impl Shell {
             devices: self.client.has_audio_devices(),
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
-            games: crate::games::offered(&self.client, cx),
+            only_sound: only_sound::offered(&self.client),
+            games: crate::games::offered(&self.client, in_call, cx),
             folds: !empty,
             chat: true,
             arranged: self.stage_look.is_arranged(),

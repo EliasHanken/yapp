@@ -8,7 +8,6 @@ pub fn normalize_pasted(text: &str, multiline: bool) -> String {
     if multiline { lf } else { lf.replace('\n', " ") }
 }
 
-/// Byte offset where each hard (`\n`-separated) line starts. Always starts with 0.
 /// `text` with `range` (byte offsets) replaced by `new`, and the offset just after it;
 /// `None` for a range that isn't in the text or cuts a character.
 pub fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> Option<(String, usize)> {
@@ -19,6 +18,20 @@ pub fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> Option<(S
     Some((format!("{before}{new}{after}"), range.start + new.len()))
 }
 
+/// The least of `from` to replace, and what with, to make it `to`.
+pub fn difference<'a>(from: &str, to: &'a str) -> (std::ops::Range<usize>, &'a str) {
+    let same = |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let start = same(from.as_bytes(), to.as_bytes());
+    let start = from.floor_char_boundary(start);
+    let same_at_end = (from[start..].bytes().rev())
+        .zip(to[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = from.ceil_char_boundary(from.len() - same_at_end);
+    (start..end, &to[start..to.len() - (from.len() - end)])
+}
+
+/// Byte offset where each hard (`\n`-separated) line starts. Always starts with 0.
 pub fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
@@ -30,19 +43,33 @@ pub fn line_for_offset(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|&s| s <= offset).saturating_sub(1)
 }
 
-/// The word (Unicode word boundaries) containing `offset`; at the end of the text, the
-/// last word.
+/// `offset`, or the place before it that's in `text` and between two characters as people see
+/// them: an emoji of several parts is one.
+pub fn whole(text: &str, offset: usize) -> usize {
+    use unicode_segmentation::GraphemeCursor;
+    let at = text.floor_char_boundary(offset);
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    match cursor.is_boundary(text, 0) {
+        Ok(false) => cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0),
+        _ => at,
+    }
+}
+
+/// The word (Unicode word boundaries), or whatever else, that the character at `offset` is in;
+/// at the end of the text, the last. Never a line break: there it's empty.
 pub fn word_range(text: &str, offset: usize) -> std::ops::Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut last = 0..0;
     for (start, word) in text.split_word_bound_indices() {
-        let range = start..start + word.len();
-        if range.contains(&offset) {
-            return range;
+        last = start..start + word.len();
+        if last.contains(&offset) {
+            break;
         }
-        last = range;
     }
-    last
+    match text[last.clone()].contains(['\n', '\r']) {
+        true => offset..offset,
+        false => last,
+    }
 }
 
 /// New scroll position for a viewport of height `viewport` so that `top..bottom` (content
@@ -116,6 +143,26 @@ mod tests {
     }
 
     #[test]
+    fn the_difference_between_two_texts_is_one_replacement_that_cuts_no_character() {
+        // é and è share their first byte, è and ਨ their last.
+        for (from, to) in [
+            ("make it big", "make it **big**"),
+            ("aa", "aaa"),
+            ("aé", "aè"),
+            ("\u{e8}", "\u{a28}"),
+            ("", "x"),
+            ("same", "same"),
+            ("aba", "a"),
+        ] {
+            let (range, new) = difference(from, to);
+            let (made, _) = splice(from, range, new).expect("whole characters");
+            assert_eq!(made, to);
+        }
+        assert_eq!(difference("same", "same"), (4..4, ""));
+        assert_eq!(difference("run ls", "run `ls`"), (4..6, "`ls`"));
+    }
+
+    #[test]
     fn masked_text_shows_one_bullet_per_character_and_maps_offsets_both_ways() {
         let m = Mask::new("aé😀b");
         assert_eq!(m.text(), "••••");
@@ -164,6 +211,30 @@ mod tests {
         assert_eq!(word_range(text, 0), 0..5);
         assert_eq!(word_range(text, 16), 11..16); // end of text: the last word
         assert_eq!(word_range("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_whole_place_is_in_the_text_and_between_characters() {
+        // A letter, a family of three joined into one, and an e with its accent apart.
+        let family = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f466}";
+        let text = format!("a{family}e\u{301}");
+        let after = 1 + family.len();
+        for at in 0..text.len() + 9 {
+            let place = whole(&text, at);
+            let known = [0, 1, after, text.len()];
+            let before = known.into_iter().rfind(|k| *k <= at);
+            assert_eq!(Some(place), before, "{at}");
+        }
+        assert_eq!(whole("", 3), 0);
+    }
+
+    #[test]
+    fn word_range_never_takes_a_line_break() {
+        let text = "one\r\n\ntwo\n";
+        assert_eq!(word_range(text, 3), 3..3);
+        assert_eq!(word_range(text, 5), 5..5);
+        assert_eq!(word_range(text, 6), 6..9);
+        assert_eq!(word_range(text, 10), 10..10); // the end of the text
     }
 
     #[test]

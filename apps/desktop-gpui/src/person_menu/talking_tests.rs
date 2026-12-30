@@ -119,16 +119,21 @@ fn anyone_you_can_write_to_can_be_called_from_everywhere_their_menu_opens(cx: &m
     let first = ["Message", "Call", "Join lounge"];
     assert_eq!(h.open()[..3], first, "a friend's row, a name in Details");
     h.o.cx.simulate_keystrokes("escape");
-    let direct = h.direct;
-    for place in [
-        MenuPlace::Conversation(direct),
-        MenuPlace::VoiceList(mira.id),
+    for (place, yours) in [
+        (MenuPlace::VoiceList(mira.id), false),
+        (MenuPlace::Conversation(h.direct), true),
     ] {
+        if yours {
+            (h.o).shell(|s, window, cx| s.open_your_place(window, cx));
+        }
         let mira = mira.clone();
         (h.o).shell(|s, window, cx| s.person_keyed(mira, place, window, cx));
-        assert_eq!(h.rows()[..3], first, "{place:?}");
+        // There it can be pinned too, before these.
+        let from = usize::from(yours);
+        assert_eq!(h.rows()[from..][..3], first, "{place:?}");
         h.o.cx.simulate_keystrokes("escape");
     }
+    h.o.press("cmd-1");
     (h.o).shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
     h.o.cx.simulate_keystrokes("a");
     assert_eq!(h.rows()[..3], first, "a message's author");

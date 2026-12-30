@@ -17,7 +17,7 @@ use yapp_protocol::http::{GifDto, GifFileDto};
 use yapp_server::gifs::{GifPage, GifProvider, Viewer};
 use yapp_server::ports::BoxFuture;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 fn gif(id: &str) -> GifDto {
     let file = |px: u32| GifFileDto {

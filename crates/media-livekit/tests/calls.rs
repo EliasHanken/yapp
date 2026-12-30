@@ -5,7 +5,7 @@
 //!
 //! Skipped unless a LiveKit is running, with `token_revocation` on. This LiveKit also
 //! serves tests/multi_user.rs, tests/impaired.rs, the screen shares' tests (tests/sharing.rs,
-//! tests/share_impaired.rs) and the measurements (tests/mute_cost.rs,
+//! tests/share_impaired.rs), listening together (tests/listen_together.rs) and the measurements (tests/mute_cost.rs,
 //! tests/mouth_to_ear.rs, tests/speaking.rs, tests/meter_cost.rs). From the repository root (LiveKit's documented dev key and
 //! secret, on 127.0.0.1 only):
 //!

@@ -21,7 +21,7 @@ use yapp_protocol::polls::{NewPoll, PollDto};
 /// How long a test waits for something that must happen. Generous because a loaded
 /// machine or a shared CI runner can stall for seconds; a passing test never waits this
 /// long.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(

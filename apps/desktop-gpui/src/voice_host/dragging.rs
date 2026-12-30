@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, DragMoveEvent, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Stateful, Styled as _,
-    WeakEntity, Window, div, px,
+    AnyElement, AppContext as _, Context, Div, DragMoveEvent, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    Stateful, Styled as _, WeakEntity, Window, div, point, px,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
@@ -56,6 +56,8 @@ pub(crate) enum Landing {
 pub(crate) struct Carried {
     name: SharedString,
     theme: Theme,
+    /// From where what's dragged would be drawn to where the name is.
+    aside: Point<Pixels>,
 }
 
 impl Carried {
@@ -63,7 +65,15 @@ impl Carried {
         Carried {
             name: name.into(),
             theme,
+            aside: Point::default(),
         }
+    }
+
+    /// Beside and under the pointer, which is `pressed` from the corner of what's dragged: so what
+    /// it's over can be read. For a row as wide as the window, which was pressed anywhere.
+    pub(crate) fn by_the_pointer(mut self, pressed: Point<Pixels>) -> Self {
+        self.aside = pressed + point(px(12.0), px(14.0));
+        self
     }
 
     /// Drawn for a drag nothing takes, once the app's view is gone.
@@ -71,6 +81,7 @@ impl Carried {
         Carried {
             name: SharedString::default(),
             theme: Theme::load(true),
+            aside: Point::default(),
         }
     }
 }
@@ -79,6 +90,8 @@ impl Render for Carried {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         div()
+            .ml(self.aside.x)
+            .mt(self.aside.y)
             .px(Theme::space(2))
             .py(px(3.0))
             .rounded(px(t.radius.sm))
@@ -92,6 +105,21 @@ impl Render for Carried {
     }
 }
 
+/// `words` over the right end of a row while something is dragged over the list: what letting go
+/// there does, or why it can't.
+pub(crate) fn landing_words(words: impl IntoElement, color: Hsla, t: &Theme) -> Div {
+    div()
+        .absolute()
+        .top(px(4.0))
+        .right(Theme::space(2))
+        .px(px(6.0))
+        .rounded(px(t.radius.xs))
+        .bg(t.colors.panel)
+        .text_size(px(t.size.caption))
+        .text_color(color)
+        .child(words)
+}
+
 impl Shell {
     /// Whether `user`, in a voice room, can be dragged to another: you, and those you may
     /// move.
@@ -100,19 +128,14 @@ impl Shell {
             && (user == self.client.user_id() || self.guest(user).is_some_and(|g| g.powers.move_to))
     }
 
-    /// `who` is picked up, with the pointer at `at`; what's drawn under it.
-    pub(crate) fn pick_up(
-        &mut self,
-        who: PersonDrag,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Entity<Carried> {
+    /// `who`, pressed a moment ago, is picked up; what's drawn under the pointer.
+    pub(crate) fn pick_up(&mut self, who: PersonDrag, cx: &mut Context<Self>) -> Entity<Carried> {
         self.prepare_rooms(who.from, cx);
         let carried = Carried::named(shown_name(&who.user).to_owned(), self.theme);
         let carried = cx.new(|_| carried);
         self.person_dragging = Some(PersonDragging {
             who,
-            start: at,
+            start: self.pressed_in_list(),
             far: false,
             carried: carried.downgrade(),
         });
@@ -158,6 +181,9 @@ impl Shell {
         self.person_dragging = None;
         self.put_back_in_list();
         self.stage_look.put_tile_back();
+        if let Some(page) = self.docs_page().filter(|p| p.read(cx).carries()).cloned() {
+            page.update(cx, |page, cx| page.put_back(window, cx));
+        }
         cx.stop_active_drag(window);
         cx.notify();
     }
@@ -196,22 +222,11 @@ impl Shell {
             Landing::Takes => ("Move here", t.colors.text),
             Landing::Cant(cant) => (cant.why(), t.colors.muted),
         };
-        Some(
-            div()
-                .absolute()
-                .top(px(4.0))
-                .right(Theme::space(2))
-                .px(px(6.0))
-                .rounded(px(t.radius.xs))
-                .bg(t.colors.panel)
-                .text_size(px(t.size.caption))
-                .text_color(color)
-                .child(note)
-                .into_any_element(),
-        )
+        Some(landing_words(note, color, &t).into_any_element())
     }
 
-    /// `who` was let go on the voice room `room`.
+    /// `who` was let go on the voice room `room`. Only once the rooms showed who takes them:
+    /// a press that slipped far at once moves nobody, as there's no undoing it.
     pub(crate) fn dropped_on(&mut self, who: &PersonDrag, room: ChannelId, cx: &mut Context<Self>) {
         let went_far = self.person_dragging.take().is_some_and(|drag| drag.far);
         cx.notify();

@@ -65,7 +65,7 @@ impl ShownSize {
         let larger = self.told.iter().flat_map(|told| &told.larger);
         let people = larger.filter_map(|(tile, size)| match tile {
             TileId::Person(user) => Some((*user, in_floats(*size))),
-            TileId::Share(_) | TileId::Terminal(_) => None,
+            TileId::Share(_) | TileId::Terminal(_) | TileId::Game(_) => None,
         });
         people.collect()
     }
@@ -119,12 +119,15 @@ mod tests {
     fn a_bigger_tile_has_a_size_of_its_own() {
         let t = Instant::now();
         let mut shown = ShownSize::default();
-        let (bo, mira) = (TileId::Person(UserId::new()), TileId::Share(UserId::new()));
+        let (bo, mira) = (
+            TileId::Person(UserId::new()),
+            TileId::Share(UserId::new().into()),
+        );
         let big = tile(630.0, 360.0);
         shown.see(tile(311.0, 175.0), vec![(bo, big), (mira, big)], t);
         assert_eq!(shown.told(), Some((311.0, 175.0)));
         assert_eq!(shown.of(bo), Some((630.0, 360.0)));
-        assert_eq!(shown.of(TileId::Share(bo.whose())), shown.told());
+        assert_eq!(shown.of(TileId::Share(bo.whose().into())), shown.told());
         assert_eq!(shown.larger(), [(bo.whose(), (630.0, 360.0))], "cameras");
         // As the others again: another picture, though the others' size is as it was.
         let next = shown.see(tile(311.0, 175.0), vec![], t);

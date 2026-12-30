@@ -175,30 +175,34 @@ pub(crate) mod testing {
 
     use super::*;
 
+    /// A made-up report, in no folder.
+    pub(crate) fn a_report() -> Pending {
+        let report = CrashReportRequest {
+            app_version: "0.0.0".into(),
+            os: "test".into(),
+            arch: "test".into(),
+            kind: CrashKind::Panic,
+            fingerprint: "0123456789abcdef".into(),
+            summary: "made up".into(),
+            location: None,
+            thread: None,
+            frames: Vec::new(),
+        };
+        Pending {
+            path: "/nowhere/crash.json".into(),
+            bytes: b"{}".to_vec(),
+            report,
+            written: SystemTime::UNIX_EPOCH,
+        }
+    }
+
     impl Shell {
         /// A crash was found at the start, and this server takes reports. It's in no
         /// folder: there's nothing to send or take away.
         pub(crate) fn pretend_crash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            let report = CrashReportRequest {
-                app_version: "0.0.0".into(),
-                os: "test".into(),
-                arch: "test".into(),
-                kind: CrashKind::Panic,
-                fingerprint: "0123456789abcdef".into(),
-                summary: "made up".into(),
-                location: None,
-                thread: None,
-                frames: Vec::new(),
-            };
-            let pending = Pending {
-                path: "/nowhere/crash.json".into(),
-                bytes: b"{}".to_vec(),
-                report,
-                written: SystemTime::UNIX_EPOCH,
-            };
             self.crash_offer = Some(CrashOffer {
                 store: Store::at("/nowhere"),
-                reports: vec![pending],
+                reports: vec![a_report()],
             });
             self.offer_crash_reports_if_due(window, cx);
         }

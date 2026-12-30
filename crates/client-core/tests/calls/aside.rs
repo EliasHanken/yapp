@@ -589,6 +589,36 @@ async fn whom_you_cant_hear_is_named(pool: PgPool) {
     assert!(t.alice.app.unheard().is_empty());
 }
 
+/// Alice's voice is kept from carol meanwhile: nothing of it comes, and nothing is wrong.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_talks_aside_without_you_isnt_cut_off(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
+    t.alice.app.hold_aside(true);
+    t.shows(&[&t.bob], true).await;
+    let mut sample = relayed(40, t.alice.id, None);
+    sample.people[0].voice = Some(7);
+    let mut a_second = async || {
+        sample.arrived = Some(sample.arrived.unwrap_or(0) + 1);
+        *t.carol.engine.stats.now.lock().unwrap() = sample.clone();
+        let samples = || t.carol.engine.stats.samples.load(Ordering::SeqCst);
+        let before = samples();
+        assert!(eventually(T, || async { samples() > before }).await);
+        delay_for(&t.carol.app, t.alice.id).is_some_and(|alice| alice.cut_off)
+    };
+    for _ in 0..6 {
+        assert!(!a_second().await);
+    }
+    t.alice.app.hold_aside(false);
+    t.shows(&[&t.bob], false).await;
+    assert!(!a_second().await, "her voice takes a moment to come back");
+    let mut gone = false;
+    for _ in 0..8 {
+        gone = gone || a_second().await;
+    }
+    assert!(gone, "it never does");
+}
+
 /// An app from before side talk.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_app_that_doesnt_speak_it_has_nothing_of_it(pool: PgPool) {

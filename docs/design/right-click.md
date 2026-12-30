@@ -69,6 +69,8 @@ Right-click on the voice channel in the sidebar ✅ or its name in the header �
 | | Disconnect everyone | admins | Asks |
 | | Delete the voice channel | admins | Asks; disconnects anyone in it. Waits for the server to delete channels |
 
+A double-click on its row in the sidebar joins it as Join does ✅; the first click opens it at once. The room you're in only opens. A conversation with a call going on is joined the same way, but one that is ringing you only opens: Answer has its button.
+
 A temporary room has the same menu, with Rename the room ✅ for Edit, and End the room ✅ (asks) last, for its maker and moderators. It has no invites of its own.
 
 **Editable details:**
@@ -92,8 +94,11 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 |---|---|---|---|
 | Open | Message ✅ | everyone | |
 | | View profile ✅ | everyone | |
+| | Ring Mira again ✅ | everyone in a conversation's call, on the tile of someone who isn't in it | Rings only them. Not while the call's first ring goes on; dimmed while it rings them, and for a while after they didn't answer or declined. The tile has it as a button too, where there's room |
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
+| | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |
+| | Share another program's sound… ✅, Stop sharing the sound ✅ (red) | on yourself, while you share one | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
 | | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, with Go to its window ✅ in it, and Put back at every size. The place of a popped-out share has a menu with those two, then Bigger and Move the tile ✅ as on every tile. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | Danger | Move to ✅ (a voice room) | who may move people | |
@@ -102,24 +107,28 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 
 From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
 
-**What someone shares** (a screen, a window, a terminal) has a menu of its own ✅, on its tile and where it's large: by a right-click, the Menu key or ⇧F10, and the tile's More. Only what works now is in it, in this order. What a press on the tile does comes first; what ends it comes last.
+**What someone shares** (a screen, a window, a terminal) has a menu of its own ✅, on its tile and where it's large: by a right-click, the Menu key or ⇧F10, and the tile's More. A press on a tile too small to say that your name will show opens it too. Only what works now is in it, in this order. What a press on the tile does comes first; what ends it comes last.
 
 | Group | Someone's | Yours |
 |---|---|---|
-| How you see it | Watch, or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me; while hidden, Show |
+| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything · Throw a reaction ›: eight emoji (a share you see, not a terminal; the menu stays) | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me · Throw a reaction › (not a terminal); while hidden, Show |
 | Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
-| The end | Stop watching | Who watches (a terminal), then Stop sharing |
+| The end | Who watches (a screen or a window), then Stop watching | Who watches, then Stop sharing |
 
 A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 
-A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
+A face and a camera have their person's menu, with Bigger, Move the tile and Throw a reaction on top ✅, and a camera's with Enlarge before those.
 
-**The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen and the terminal together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
+**A game inside YAPP** ✅ (on macOS 27, #804) has this menu on its bar, under More there, on its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Let it know me… or Forget me here (a game with a program) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own, and so is a right-click while the game has your keys; the bar still has the menu then.
+
+**The line that says you share** ✅ is slim, at the top, wherever you are in the app but where the tiles of all you share are whole in front of you, large enough for their buttons: those say it then, with the same warnings (that others see YAPP, or don't hear your sound). While a dialog covers the window it lies over the top of the page, which doesn't move. It's one line for the screen, the terminal and a sound alone together: what goes out and into which call (a press on it goes there), how many watch, then icons for the sound, Switch, ⋯ and a red Stop. A right-click on it, the Menu key and ⋯ open the same menu: who watches, what goes along with the sound (or why there is none), whether others see YAPP, then the sound's tick and a Stop for each thing. Stop ends the one thing at once, and with several it asks which, or all. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
 **The empty part of your call's stage** ✅ has where the chat goes: Chat below, Chat beside, Only the call. The button "Where the chat is" at the end of the call's bar opens the same rows, and in the narrowest bar they wait in More under Chat. Once you arranged the tiles, Tidy ✅ (0) is there first. It's a button of the bar then too, and in a narrower bar it waits in More.
 
 A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
+
+**The share button** ✅ of the call's bar has Share only sound… in its menu, and while you share one, Share another program's sound… and Stop sharing the sound. **The line in the side bar that someone shares a sound** ✅ opens the sharer's menu.
 
 ## Person (sidebar, member list, a message's name or avatar)
 
@@ -141,6 +150,10 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 | Add a note (private, only you see it) | to build | to build |
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
+
+✅ In Docs it's the same menu, without Mention and Keep out of… (no channel is open): on the picture of someone who has the page open, on their name at their cursor, on a name in the text, and on who wrote a comment or a version. A click there shows their card (in the list of versions it chooses the version, and the names over that have the card); on the picture of someone who writes, it also goes to where they are. On a name in the text it also has Text…, which opens the text's own menu there. With words selected, a right-click on a name has the text's menu at once, with View profile in it. By keyboard: the Menu key or ⇧F10 on a picture or on who wrote a comment, and on a version for the first who wrote it.
+
+A double-click on someone under People in Details opens your messages with them, as Message does ✅. The first click shows their card. All double-clicks are listed in [the design guide](README.md#interaction-rules).
 
 **Editable details** (your own profile, Settings › Account):
 
@@ -178,12 +191,12 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 
 ## Direct message or group conversation
 
-Today a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has none: these are the conversation's own rows.
+In the sidebar, a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has one of its own ✅. A tick below is a row in the group's; a 1-to-1 has only Block, in the person's.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
-| Open | Mark as read | everyone | Opening it does |
-| Everyday | Mute · for 1 hour, 8 hours, a day, until I turn it back on | everyone | The bell in its header mutes and unmutes, without a time |
+| Open | Mark as read ✅ | everyone | Only when it has unread messages |
+| Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | As for a channel. The bell in its header, which a 1-to-1 has too, mutes and unmutes without a time |
 | | Pin to top | everyone | |
 | | Add people (group only; a 1-to-1 becomes a new group) | members | |
 | Copy | Copy link | everyone | |
@@ -313,7 +326,7 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More is a `ContextMenu` too, so it takes the keys and gives them back as the others do.
-3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
+3. ✅ The workspace menu. ✅ A group's menu, with Mark as read and Mute. A 1-to-1 still has only the person's.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
 5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
 6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.

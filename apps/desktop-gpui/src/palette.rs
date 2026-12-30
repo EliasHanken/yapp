@@ -34,8 +34,10 @@ pub enum Command {
     Friends,
     AddFriend,
     Requests,
+    YourPlace,
     Activity,
     Events,
+    Docs,
     CatchUp,
     Mentions,
     Threads,
@@ -46,15 +48,24 @@ pub enum Command {
     AddPanel,
     ToggleMuted,
     MarkWorkspaceRead,
+    Sidebar,
     Details,
     ToggleMute,
     ToggleDeafen,
     Sounds,
     LeaveVoice,
     ShareScreen,
+    ShareAnotherScreen,
     ShareTerminal,
+    /// Of a program, without a picture; the other while one is shared.
+    ShareOnlySound,
+    ShareAnotherSound,
     Games,
+    /// Show something else in a share that is on.
+    SwitchShare,
+    SwitchSecondShare,
     StopSharing,
+    StopSecondShare,
     /// Leave only the share or camera you watch, or bring the rest back.
     OnlyPicture,
     CaptureScreen,
@@ -62,7 +73,11 @@ pub enum Command {
     TurnCameraOn,
     TurnCameraOff,
     StopTerminal,
-    /// Camera, screen and terminal at once.
+    StopOnlySound,
+    /// To what someone else shares so.
+    Listen,
+    StopListening,
+    /// Camera, screen, terminal and that sound at once.
     StopEverything,
     /// Fold the open call away, or show it again.
     FoldCall,
@@ -91,7 +106,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 58] = [
+    pub(crate) const ALL: [Command; 70] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -103,8 +118,10 @@ impl Command {
         Command::Friends,
         Command::AddFriend,
         Command::Requests,
+        Command::YourPlace,
         Command::Activity,
         Command::Events,
+        Command::Docs,
         Command::CatchUp,
         Command::Mentions,
         Command::Threads,
@@ -115,21 +132,31 @@ impl Command {
         Command::AddPanel,
         Command::ToggleMuted,
         Command::MarkWorkspaceRead,
+        Command::Sidebar,
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
         Command::Sounds,
         Command::LeaveVoice,
         Command::ShareScreen,
+        Command::ShareAnotherScreen,
         Command::ShareTerminal,
+        Command::ShareOnlySound,
+        Command::ShareAnotherSound,
         Command::Games,
+        Command::SwitchShare,
+        Command::SwitchSecondShare,
         Command::StopSharing,
+        Command::StopSecondShare,
         Command::OnlyPicture,
         Command::CaptureScreen,
         Command::TurnCameraOn,
         Command::TurnCameraOff,
         Command::Camera,
         Command::StopTerminal,
+        Command::StopOnlySound,
+        Command::Listen,
+        Command::StopListening,
         Command::StopEverything,
         Command::FoldCall,
         Command::PopOut,
@@ -166,8 +193,10 @@ impl Command {
             Command::Friends => "Friends",
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
-            Command::Activity => "Show Activity: what needs you",
+            Command::YourPlace => "Go to your place: what's yours, and your messages",
+            Command::Activity => "Show For you: what needs you",
             Command::Events => "Show Events: what’s coming",
+            Command::Docs => "Show Docs: what your workspaces keep",
             Command::CatchUp => "Catch up, one conversation at a time",
             Command::Mentions => "Show your mentions",
             Command::Threads => "Show the threads you follow",
@@ -178,21 +207,31 @@ impl Command {
             Command::AddPanel => "Add a panel to this channel",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
+            Command::Sidebar => "Show or hide the sidebar",
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
             Command::Sounds => "Play a sound to your call",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
+            Command::ShareAnotherScreen => crate::share::ANOTHER,
             Command::ShareTerminal => crate::terminal_start::LABEL,
+            Command::ShareOnlySound => crate::only_sound::LABEL,
+            Command::ShareAnotherSound => crate::only_sound::ANOTHER,
             Command::Games => crate::games::LABEL,
+            Command::SwitchShare => crate::share::SWITCH,
+            Command::SwitchSecondShare => "Switch the second share…",
             Command::StopSharing => "Stop sharing your screen",
+            Command::StopSecondShare => "Stop sharing your second screen",
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
             Command::TurnCameraOn => "Turn on your camera",
             Command::TurnCameraOff => "Turn off your camera",
             Command::StopTerminal => "Stop sharing your terminal",
+            Command::StopOnlySound => crate::only_sound::STOP,
+            Command::Listen => "Listen to the sound someone shares",
+            Command::StopListening => crate::listen_together::STOP,
             Command::StopEverything => "Stop everything you're sending",
             Command::FoldCall => "Fold the call away, or show it again",
             Command::PopOut => "Pop out a tile of the call",
@@ -232,8 +271,10 @@ impl Command {
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
-            Command::Activity => "inbox notifications unread catch up",
+            Command::YourPlace => "for you home me direct messages dms",
+            Command::Activity => "inbox activity notifications unread catch up",
             Command::Events => "calendar plans going interested meet",
+            Command::Docs => "documents pages notes wiki markdown guide",
             Command::CatchUp => "unread new read all next triage",
             Command::Mentions => "ping pinged tagged",
             Command::Threads => "replies following",
@@ -244,21 +285,32 @@ impl Command {
             Command::AddPanel => "app bot page tab",
             Command::ToggleMuted => "quiet silence notifications unsubscribe",
             Command::MarkWorkspaceRead => "clear unread all seen",
+            Command::Sidebar => "left side bar channels list focus room",
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
             Command::Sounds => "soundboard sounds effect joke airhorn",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
+            Command::ShareAnotherScreen => "present stream show second two",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
+            Command::ShareOnlySound | Command::ShareAnotherSound => {
+                "music song audio program app spotify listen together stream"
+            }
             Command::Games => "games fun arcade puzzle",
-            Command::StopSharing => "present stream end",
+            Command::SwitchShare | Command::SwitchSecondShare => {
+                "present stream show change replace other instead"
+            }
+            Command::StopSharing | Command::StopSecondShare => "present stream end",
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
             Command::TurnCameraOn => "video webcam start",
             Command::TurnCameraOff => "video webcam stop end",
             Command::StopTerminal => "shell console yapp-term end",
+            Command::StopOnlySound => "music song audio listen together end",
+            Command::Listen => "music song audio hear together",
+            Command::StopListening => "music song audio hear together end quiet",
             Command::StopEverything => "camera screen share terminal end private privacy",
             Command::FoldCall => "hide stage smaller strip unfold",
             Command::PopOut => {
@@ -292,6 +344,8 @@ impl Command {
     pub fn keys(self) -> Option<&'static str> {
         match self {
             Command::Settings => Some(keys::SETTINGS.shown()),
+            Command::YourPlace => Some(keys::YOUR_PLACE.shown()),
+            Command::Sidebar => Some(keys::SIDEBAR.shown()),
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
@@ -299,6 +353,8 @@ impl Command {
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
             Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
             Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::SwitchShare => Some(keys::SWITCH_SHARE.shown()),
+            Command::Listen | Command::StopListening => Some(keys::LISTEN.shown()),
             Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
             Command::NewChannel
@@ -313,6 +369,7 @@ impl Command {
             | Command::Requests
             | Command::Activity
             | Command::Events
+            | Command::Docs
             | Command::CatchUp
             | Command::Mentions
             | Command::Threads
@@ -325,6 +382,12 @@ impl Command {
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
             | Command::ShareTerminal
+            | Command::ShareOnlySound
+            | Command::ShareAnotherSound
+            | Command::ShareAnotherScreen
+            | Command::SwitchSecondShare
+            | Command::StopSecondShare
+            | Command::StopOnlySound
             | Command::Games
             | Command::StopTerminal
             | Command::CaptureScreen
@@ -357,8 +420,10 @@ impl Command {
             Command::WelcomePage | Command::WhatsNew => Icon::Info,
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
+            Command::YourPlace => Icon::Profile,
             Command::Activity => Icon::Bell,
             Command::Events => Icon::Calendar,
+            Command::Docs => Icon::Book,
             Command::CatchUp => Icon::Show,
             Command::Mentions => Icon::AtSign,
             Command::Threads => Icon::Thread,
@@ -369,20 +434,26 @@ impl Command {
             Command::AddPanel => Icon::Apps,
             Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
+            Command::Sidebar => Icon::Sidebar,
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
             Command::Sounds => Icon::Sounds,
             Command::LeaveVoice => Icon::LeaveVoice,
-            Command::ShareScreen => Icon::Share,
+            Command::ShareScreen | Command::ShareAnotherScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
+            Command::ShareOnlySound | Command::ShareAnotherSound => Icon::Sounds,
             Command::Games => Icon::Play,
-            Command::StopSharing => Icon::StopSharing,
+            Command::SwitchShare | Command::SwitchSecondShare => crate::share::SWITCH_ICON,
+            Command::StopSharing | Command::StopSecondShare => Icon::StopSharing,
             Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera | Command::TurnCameraOn => Icon::Camera,
             Command::TurnCameraOff => Icon::CameraOn,
             Command::StopTerminal => Icon::TerminalShared,
+            Command::StopOnlySound => Icon::StopSharing,
+            Command::Listen => Icon::Listening,
+            Command::StopListening => Icon::Silent,
             Command::StopEverything => Icon::StopSharing,
             Command::FoldCall => Icon::FoldCall,
             Command::PopOut => Icon::OpenExternally,
@@ -405,7 +476,11 @@ impl Command {
     pub fn ends_what_runs(self) -> bool {
         matches!(
             self,
-            Command::TurnCameraOff | Command::StopSharing | Command::StopTerminal
+            Command::TurnCameraOff
+                | Command::StopSharing
+                | Command::StopSecondShare
+                | Command::StopTerminal
+                | Command::StopOnlySound
         )
     }
 
@@ -420,10 +495,19 @@ impl Command {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
             Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
+            Command::ShareAnotherScreen => here.may_share_another,
             Command::ShareTerminal => here.terminal,
+            Command::ShareOnlySound => here.only_sound && !here.sharing_only_sound,
+            Command::ShareAnotherSound => here.only_sound && here.sharing_only_sound,
+            Command::StopOnlySound => here.sharing_only_sound,
+            Command::Listen => here.more_to_hear,
+            Command::StopListening => here.listening,
             Command::Games => here.games,
             Command::AddPanel => here.panels,
+            Command::SwitchShare => here.may_switch[0],
+            Command::SwitchSecondShare => here.may_switch[1],
             Command::StopSharing => here.sharing,
+            Command::StopSecondShare => here.sharing_second,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
@@ -431,7 +515,11 @@ impl Command {
             Command::TurnCameraOff => here.camera_now == Some(CameraAction::TurnOff),
             Command::StopTerminal => here.terminal_runs,
             Command::StopEverything => {
-                here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
+                here.sharing
+                    || here.sharing_second
+                    || here.terminal_runs
+                    || here.sharing_only_sound
+                    || Command::TurnCameraOff.fits(here)
             }
             Command::FoldCall => here.call_open,
             Command::PopOut => here.can_pop_out,
@@ -443,6 +531,7 @@ impl Command {
             Command::Requests => here.requests,
             Command::Activity => here.activity,
             Command::Events => here.events,
+            Command::Docs => here.docs,
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,

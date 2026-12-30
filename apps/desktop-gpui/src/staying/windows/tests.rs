@@ -98,6 +98,7 @@ fn in_call(press: MicrophonePress) -> Shows {
             press,
             screen: false,
             terminal: false,
+            sound: false,
         }),
     }
 }

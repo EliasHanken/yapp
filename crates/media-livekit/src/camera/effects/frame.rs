@@ -7,13 +7,32 @@ use yapp_client_core::call::BackgroundPicture;
 
 /// Planes without padding: luma `width`×`height`, each chroma plane a quarter of that.
 /// Both sides are multiples of 8, as the compositor's quarter-size blur wants.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct I420 {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) y: Vec<u8>,
     pub(crate) u: Vec<u8>,
     pub(crate) v: Vec<u8>,
+}
+
+impl Clone for I420 {
+    fn clone(&self) -> Self {
+        Self {
+            y: self.y.clone(),
+            u: self.u.clone(),
+            v: self.v.clone(),
+            ..*self
+        }
+    }
+
+    /// Into the memory it has already.
+    fn clone_from(&mut self, from: &Self) {
+        (self.width, self.height) = (from.width, from.height);
+        self.y.clone_from(&from.y);
+        self.u.clone_from(&from.u);
+        self.v.clone_from(&from.v);
+    }
 }
 
 impl std::fmt::Debug for I420 {
@@ -40,6 +59,14 @@ impl I420 {
             0 => &self.y,
             1 => &self.u,
             _ => &self.v,
+        }
+    }
+
+    pub(crate) fn plane_mut(&mut self, p: usize) -> &mut [u8] {
+        match p {
+            0 => &mut self.y,
+            1 => &mut self.u,
+            _ => &mut self.v,
         }
     }
 

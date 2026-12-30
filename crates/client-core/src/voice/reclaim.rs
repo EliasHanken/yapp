@@ -14,6 +14,7 @@ use yapp_domain::ChannelId;
 use yapp_protocol::http::ReclaimVoiceRequest;
 #[cfg(feature = "testing")]
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use super::{
     JoinTicket, Joining, Voices, expire_echoes_later, give_up_seat, learn_unknown, tell,
@@ -34,6 +35,10 @@ const SEATS_SOON: Duration = Duration::from_millis(20);
 /// How long after a restart others may still be on their way back: the server's moment for
 /// it, from when it started, so a little longer than needed.
 const OTHERS_BACK_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long after a restart someone who watched a screen all through it may not have said so
+/// again (`voice.company.v1`): the server's moment for coming back, and time to say it.
+const WATCHERS_BACK_WITHIN: Duration = Duration::from_secs(25);
 
 /// What a `ready` means for the call this device is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +77,7 @@ impl Voices {
         state.run = run;
         if restarted {
             state.seat_may_come = None;
+            state.run_heard_of = Some(now);
         }
         let Some(here) = state.here else {
             state.reclaiming = None;
@@ -131,12 +137,26 @@ impl Voices {
     pub(crate) fn restarted_for_tests(&self, me: yapp_domain::UserId, seats: Vec<VoiceStateDto>) {
         self.connected();
         self.replace(me, seats);
-        self.lock().others_back_by = Some(Instant::now() + OTHERS_BACK_WITHIN);
+        let mut state = self.lock();
+        state.others_back_by = Some(Instant::now() + OTHERS_BACK_WITHIN);
+        state.run_heard_of = Some(Instant::now());
     }
 
     /// Others who were in the call with you may still be on their way back into it.
     pub(crate) fn others_coming_back(&self, now: Instant) -> bool {
         self.lock().others_coming_back(now)
+    }
+}
+
+impl Voices {
+    /// How long somebody may still watch a screen without being named, because the server may
+    /// have restarted just before this app first heard of its run: `None` once everyone had
+    /// their time. It goes by the server and not by the call, so it's as true for whoever
+    /// joins one only now, or has just started the app.
+    pub(crate) fn watchers_back_in(&self, now: Instant) -> Option<Duration> {
+        let by = self.lock().run_heard_of? + WATCHERS_BACK_WITHIN;
+        by.checked_duration_since(now)
+            .filter(|left| !left.is_zero())
     }
 }
 
@@ -162,8 +182,12 @@ impl super::State {
 /// The server said `ready`, in its `run`: with a call here and another run than before, ask
 /// for the seat, or say that the call is over.
 pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
-    let connection = sh.voice.connection();
-    match (sh.voice).server_run(run, sh.calls.up_in(), Instant::now()) {
+    let (connection, now) = (sh.voice.connection(), Instant::now());
+    let after = sh.voice.server_run(run, sh.calls.up_in(), now);
+    if let Some(left) = sh.voice.watchers_back_in(now) {
+        crate::spawning::spawn(say_watchers_are_back(sh.clone(), left));
+    }
+    match after {
         AfterReady::AsBefore => {}
         AfterReady::Over(channel) => {
             voice_changed(sh);
@@ -177,6 +201,19 @@ pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
                 tokio::time::sleep(OTHERS_BACK_WITHIN).await;
                 voice_changed(&sh);
             });
+        }
+    }
+}
+
+/// Once everyone had their time to say what they watch, that nobody is named means nobody:
+/// whoever is in a call looks again.
+async fn say_watchers_are_back(sh: Arc<Shared>, left: Duration) {
+    tokio::select! {
+        () = sh.cancel.cancelled() => {}
+        () = tokio::time::sleep(left) => {
+            if sh.voice.here().is_some() {
+                voice_changed(&sh);
+            }
         }
     }
 }
@@ -225,10 +262,11 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
         let req = ReclaimVoiceRequest {
             self_mute: ticket.telling.sent.self_mute,
             self_deaf: ticket.telling.sent.self_deaf,
-            sharing: sh.calls.share_going_on(),
-            only_sound: None,
+            sharing: sh.calls.share_going_on(ShareSlot::First),
+            second_share: sh.calls.share_going_on(ShareSlot::Second),
+            only_sound: sh.calls.only_sound_going_on(),
         };
-        let offers = sh.calls.direct_offers();
+        let asked = sh.calls.seat_asked();
         match sh.api.reclaim_voice(channel, &req).await {
             Ok(back) => {
                 learn_unknown(&sh, back.states.iter().map(|s| s.user_id));
@@ -238,7 +276,7 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 expire_echoes_later(&sh);
                 voice_changed(&sh);
                 // What the server offered before it restarted is over.
-                sh.calls.direct_with_seat(channel, back.direct, offers);
+                sh.calls.direct_with_seat(channel, back.direct, asked);
                 // Left while asking, with the gateway's word on the seat here already.
                 give_up_seat(&sh);
                 // Changed while asking.

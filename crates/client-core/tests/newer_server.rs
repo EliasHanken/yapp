@@ -13,7 +13,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{Presence, Status};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

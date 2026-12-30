@@ -18,7 +18,7 @@ use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::UserId;
 use yapp_protocol::panels::PanelState;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// Ask `what` of the server as whoever has `token`.
 async fn ask(env: &Env, token: &str, what: (reqwest::Method, String), body: Value) -> Value {

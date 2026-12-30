@@ -16,15 +16,25 @@ use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TakeGameSeatRequest};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::RateLimitKind;
 
+use super::shipped;
 use crate::app::AppState;
+use crate::apps::live::installation_live;
 use crate::authz;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::{GameSeatRefused, HeldGameSeat};
+use crate::hub::{GameSeatRefused, HeldGameSeat, WantedTable};
 use crate::peace::Gate;
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
+
+/// What the app that sits somebody down knows of.
+#[derive(Debug, Clone, Copy)]
+pub struct Knows {
+    pub tables: bool,
+    /// Without it a game that has a program isn't there for it ([`super::http::list`]).
+    pub programs: bool,
+}
 
 /// `user` sits down from `session`, asked for in `turn`, leaving the seat they had. To be done
 /// to its end, whether or not they still wait for the answer: once they sit, it's looked at
@@ -35,13 +45,20 @@ pub async fn sit(
     session: SessionId,
     turn: u64,
     req: TakeGameSeatRequest,
+    knows: Knows,
 ) -> Result<GameSeatDto, AppError> {
+    let wanted = match knows.tables {
+        true => WantedTable::One(req.table),
+        false => WantedTable::None,
+    };
     state.limit(RateLimitKind::Games, user)?;
     let channel = req.channel_id;
     let mut conn = state.pool.acquire().await?;
     ensure_may_sit(&mut conn, user, channel).await?;
-    let game = game(&mut conn, req.game_id).await?;
-    let seat = (state.hub.sit_at_game(user, session, channel, game, turn)).map_err(refused)?;
+    let game = game(&mut conn, req.game_id, channel, knows.programs).await?;
+    let hub = &state.hub;
+    let seat = hub.sit_at_table(user, session, channel, game, turn, wanted);
+    let seat = seat.map_err(refused)?;
     // What they may do can have changed since it was read, with the recheck that follows a
     // change done before there was a seat to end.
     if let Err(e) = ensure_may_sit(&mut conn, user, channel).await {
@@ -81,6 +98,17 @@ pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
+/// An app was removed or switched off somewhere: whoever sits at a game that isn't played there
+/// without it gets up now, and until then hears no names. A failed read is made good by
+/// [`read_all_again`].
+pub async fn leave_gone(state: &AppState) {
+    super::players::recheck_names(state).await;
+    match whose_game_is_gone(state, &state.hub.all_at_games()).await {
+        Ok(over) => state.hub.end_held_games(&over),
+        Err(e) => tracing::warn!(error = %e, "looking for seats at games that are gone failed"),
+    }
+}
+
 /// Those of `seats` whose person may not sit there any more.
 async fn who_may_not(
     state: &AppState,
@@ -98,7 +126,7 @@ async fn who_may_not(
         .collect())
 }
 
-/// Those of `seats` at a game that isn't on the server's list any more.
+/// Those of `seats` at a game that isn't on the server's list any more, or not for that channel.
 async fn whose_game_is_gone(
     state: &AppState,
     seats: &[HeldGameSeat],
@@ -106,12 +134,30 @@ async fn whose_game_is_gone(
     if seats.is_empty() {
         return Ok(Vec::new());
     }
-    let games: HashSet<Uuid> = seats.iter().map(|s| s.game.as_uuid()).collect();
-    let there: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM games WHERE id = ANY($1)")
-        .bind(games.into_iter().collect::<Vec<_>>())
+    // One whose bot is official is played only where that was added and runs ([`shipped`]).
+    const SQL: &str = concat!(
+        "SELECT DISTINCT s.game_id, s.channel_id \
+         FROM unnest($1::uuid[], $2::uuid[]) AS s(game_id, channel_id) \
+         JOIN games g ON g.id = s.game_id \
+         LEFT JOIN apps a ON a.id = g.app_id AND a.official \
+         WHERE a.id IS NULL OR EXISTS ( \
+             SELECT 1 FROM app_installations i JOIN channels c ON c.workspace_id = i.workspace_id \
+             WHERE i.app_id = a.id AND c.id = s.channel_id AND ",
+        installation_live!(),
+        ")",
+    );
+    let (games, channels): (Vec<_>, Vec<_>) = (seats
+        .iter()
+        .map(|s| (s.game.as_uuid(), s.channel.as_uuid())))
+    .unzip();
+    let there: HashSet<(Uuid, Uuid)> = sqlx::query_as(SQL)
+        .bind(games)
+        .bind(channels)
         .fetch_all(&state.pool)
-        .await?;
-    let gone = seats.iter().filter(|s| !there.contains(&s.game.as_uuid()));
+        .await?
+        .into_iter()
+        .collect();
+    let gone = (seats.iter()).filter(|s| !there.contains(&(s.game.as_uuid(), s.channel.as_uuid())));
     Ok(gone.copied().collect())
 }
 
@@ -220,13 +266,28 @@ impl Place {
     }
 }
 
-/// The game `id`, as the server's own list has it.
-async fn game(conn: &mut PgConnection, id: GameId) -> Result<SeatGameDto, AppError> {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM games WHERE id = $1")
+/// The game `id` to play in `channel`, as the server's own list has it for an app that
+/// `knows_programs` or doesn't.
+async fn game(
+    conn: &mut PgConnection,
+    id: GameId,
+    channel: ChannelId,
+    knows_programs: bool,
+) -> Result<SeatGameDto, AppError> {
+    const SQL: &str = "SELECT g.name, a.id FROM games g \
+         LEFT JOIN apps a ON a.id = g.app_id AND a.official \
+         WHERE g.id = $1 AND ($2 OR g.app_id IS NULL)";
+    let game: Option<(String, Option<Uuid>)> = sqlx::query_as(SQL)
         .bind(id.as_uuid())
-        .fetch_optional(conn)
+        .bind(knows_programs)
+        .fetch_optional(&mut *conn)
         .await?;
-    let name = name.ok_or(AppError::NotFound)?;
+    let (name, official) = game.ok_or(AppError::NotFound)?;
+    if let Some(app) = official
+        && !shipped::is_added(conn, app, channel).await?
+    {
+        return Err(AppError::NotFound);
+    }
     let name = GameLabel::parse(&name)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("stored game: {e}")))?;
     Ok(SeatGameDto {
@@ -244,6 +305,8 @@ fn refused(why: GameSeatRefused) -> AppError {
         GameSeatRefused::Overtaken => {
             AppError::InvalidRequest("you got up, or sat down again, since asking for this".into())
         }
+        GameSeatRefused::NoSuchTable => AppError::NotFound,
+        GameSeatRefused::TableFull => AppError::Conflict("as many sit at this table as can"),
         GameSeatRefused::Full => AppError::Conflict("as many play in this channel as can"),
     }
 }

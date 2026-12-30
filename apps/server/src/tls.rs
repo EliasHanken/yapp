@@ -215,6 +215,8 @@ async fn accept_loop(
                 continue;
             }
         };
+        // As without TLS: small messages don't wait for the last one's answer.
+        let _ = stream.set_nodelay(true);
         let (acceptor, tx) = (acceptor.clone(), tx.clone());
         tokio::spawn(async move {
             let _slot = slot;

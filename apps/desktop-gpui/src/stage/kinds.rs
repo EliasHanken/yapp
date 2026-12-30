@@ -4,40 +4,49 @@
 //! the same things in the same words. How each looks is its own (`shared_tile.rs`,
 //! `camera_view.rs`); its place and size are the grid's.
 //!
-//! A new kind (a game) is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
+//! A new kind is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
 
 use gpui::SharedString;
-use yapp_client_core::call::ShareVolume;
+use yapp_client_core::call::{ChatPlace, ShareId, ShareVolume};
 use yapp_domain::UserId;
 
 use super::arrange::Way;
 use super::tile_size::{Detail, TileSize};
 use crate::icons::Icon;
+use crate::one_sign::Said;
+use crate::share::Another;
 use crate::share_sound::SoundSwitch;
+use crate::watchers::{Watchers, YOUR_NAME_SHOWS};
 
 /// Which tile, wherever it stands: its place, its menu and what is asked of it go by this,
 /// and not by whose it is alone, as one person can have several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TileId {
-    Share(UserId),
+    /// One of the two they may share.
+    Share(ShareId),
     Terminal(UserId),
     /// Someone in the call, or being called: they keep their place when they pick up.
     Person(UserId),
+    /// The game they play: yours, in YAPP's window (`games/inside.rs`).
+    Game(UserId),
 }
 
 impl TileId {
     pub(crate) fn whose(self) -> UserId {
         match self {
-            TileId::Share(user) | TileId::Terminal(user) | TileId::Person(user) => user,
+            TileId::Share(share) => share.user,
+            TileId::Terminal(user) | TileId::Person(user) | TileId::Game(user) => user,
         }
     }
 
     /// `part` of this tile, as an element's name.
     pub(crate) fn part(self, part: &str) -> SharedString {
         let (kind, user) = match self {
-            TileId::Share(user) => ("share", user),
+            TileId::Share(share) if share.slot.is_second() => ("second-share", share.user),
+            TileId::Share(share) => ("share", share.user),
             TileId::Terminal(user) => ("terminal", user),
             TileId::Person(user) => ("person", user),
+            TileId::Game(user) => ("game", user),
         };
         SharedString::from(format!("{part}-{kind}-{user}"))
     }
@@ -49,6 +58,8 @@ pub(crate) enum Kind {
     Camera,
     Share,
     Terminal,
+    /// One you play, in YAPP's window.
+    Game,
 }
 
 impl Kind {
@@ -58,6 +69,7 @@ impl Kind {
             Kind::Camera => Icon::Camera,
             Kind::Share => Icon::Share,
             Kind::Terminal => Icon::Terminal,
+            Kind::Game => Icon::Game,
         }
     }
 
@@ -82,6 +94,8 @@ pub(crate) enum Shown {
     Out,
     /// You blocked whoever shares it.
     Blocked,
+    /// Yours, once you've picked what it is in the system's picker.
+    Picking,
 }
 
 /// What a tile brings.
@@ -93,14 +107,22 @@ pub(crate) struct Brings {
     pub name: String,
     pub shown: Shown,
     pub yours: bool,
-    /// Who sees yours, by name, where that's known.
-    pub watched_by: Option<Vec<String>>,
+    /// Who watches it, where that's known: a screen, or your own terminal.
+    pub watched_by: Option<Watchers>,
+    /// Everyone in the call reads who watches it: said before you open it.
+    pub name_shows: bool,
     /// It can go into a small window of its own now.
     pub pops_out: bool,
     /// Large, with nothing else in the window.
     pub alone: bool,
+    /// It's your share, and you could share another beside it now.
+    pub another: Option<Another>,
+    /// It's your share, and it could show something else now.
+    pub switches: bool,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
+    /// What it says besides its name, if it's yours.
+    pub said: Vec<Said>,
     /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
     /// it has any isn't known.
     pub volume: Option<ShareVolume>,
@@ -108,8 +130,22 @@ pub(crate) struct Brings {
     pub quieter: bool,
     /// Whether it's bigger than the others, where it can be one or the other.
     pub bigger: Option<bool>,
+    /// Reactions can be thrown at it.
+    pub throws: bool,
     /// Where it can go among the others, if anywhere.
     pub moves: Option<Moves>,
+    /// What only a game has.
+    pub game: Option<InGame>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InGame {
+    /// It stopped by itself.
+    pub ended: bool,
+    /// Where the chat goes, if that's chosen here: outside your call nothing else has it.
+    pub chat: Option<ChatPlace>,
+    /// Whether its program knows you, while you play one that has a program.
+    pub knows_you: Option<bool>,
 }
 
 /// Where a tile can go.
@@ -138,6 +174,10 @@ pub(crate) enum TileAction {
     Move(Way),
     /// All the tiles as at the start.
     Tidy,
+    /// Opens the reactions to throw at it.
+    Reactions,
+    /// The one of them so far down ([`crate::thrown::offered`]).
+    Throw(usize),
     /// Nothing else in the window.
     OnlyThis,
     /// The rest again.
@@ -151,20 +191,92 @@ pub(crate) enum TileAction {
     Message,
     ViewProfile,
     StopWatching,
+    /// Another of your screens or windows, in place of this one.
+    Switch,
+    /// One more of your screens or windows, beside this one.
+    ShareAnother,
+    /// You don't want the one you're picking any more.
+    CallOff,
     /// For everyone: yours is over.
     StopSharing,
+    /// Where the chat goes from now on.
+    Chat(ChatPlace),
+    /// Say yes to your game's program after all.
+    LetKnow,
+    /// Take that back.
+    Forget,
+    /// Close your game and get up.
+    Leave,
+    /// Put away that it stopped.
+    Close,
 }
 
 impl Brings {
+    /// Nothing is known yet of the tile `id` but whose it is.
+    pub(crate) fn bare(id: TileId, yours: bool, alone: bool) -> Self {
+        Brings {
+            throws: false,
+            id,
+            kind: Kind::Face,
+            name: String::new(),
+            shown: Shown::Small,
+            yours,
+            watched_by: None,
+            name_shows: false,
+            pops_out: false,
+            alone,
+            another: None,
+            switches: false,
+            sound: None,
+            said: Vec::new(),
+            volume: None,
+            quieter: true,
+            bigger: None,
+            moves: None,
+            game: None,
+        }
+    }
+
+    /// What ends it, if it's your game.
+    fn ends_game(&self) -> Option<TileAction> {
+        self.game.map(|game| match game.ended {
+            true => TileAction::Close,
+            false => TileAction::Leave,
+        })
+    }
+
+    /// What is said of it besides its name: that yours will show, before you open it, and who
+    /// watches.
+    pub(crate) fn described(&self) -> Option<String> {
+        let shows = self
+            .asks_for_your_name()
+            .then(|| YOUR_NAME_SHOWS.to_owned());
+        let all: Vec<_> = (shows.into_iter())
+            .chain(self.watched_by.as_ref().map(|by| by.words(None)))
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+
+    /// Not opened yet, and your name will show once it is.
+    pub(crate) fn asks_for_your_name(&self) -> bool {
+        self.name_shows && self.shown == Shown::Closed
+    }
+
+    /// Whether a tile of `size` has no room to say that your name will show. Then a press opens
+    /// its menu, which says so before Watch.
+    pub(crate) fn asks_in_its_menu(&self, size: TileSize) -> bool {
+        self.asks_for_your_name() && !size.has_a_line()
+    }
+
     /// What a press on the tile does, and that in a word for a screen reader.
     pub(crate) fn press(&self) -> Option<(TileAction, &'static str)> {
         match (self.shown, self.kind) {
             (_, Kind::Face) => None,
             (Shown::Closed, _) => Some((TileAction::Watch, "watch")),
-            (Shown::Small, Kind::Terminal) => Some((TileAction::Large, "open")),
+            (Shown::Small, Kind::Terminal | Kind::Game) => Some((TileAction::Large, "open")),
             (Shown::Small, _) => Some((TileAction::Large, "enlarge")),
             (Shown::Hidden, _) => Some((TileAction::Show, "hidden for you. Show")),
-            (Shown::Large | Shown::Out | Shown::Blocked, _) => None,
+            (Shown::Large | Shown::Out | Shown::Blocked | Shown::Picking, _) => None,
         }
     }
 
@@ -175,17 +287,26 @@ impl Brings {
         if self.shown != Shown::Small {
             return Vec::new();
         }
-        let end = match self.yours {
-            true => TileAction::StopSharing,
-            false => TileAction::StopWatching,
+        let end = match (self.ends_game(), self.yours) {
+            (Some(end), _) => end,
+            (None, true) => TileAction::StopSharing,
+            (None, false) => TileAction::StopWatching,
         };
+        // While it's being picked, its own tile says so.
+        let another = self.another.filter(|another| *another == Another::Offered);
+        let another = another.map(|_| TileAction::ShareAnother);
         match detail {
             Detail::Sign => Vec::new(),
-            Detail::Label => vec![end],
+            Detail::Label => another.into_iter().chain([end]).collect(),
             Detail::All => [
                 Some(TileAction::Large),
                 self.pops_out.then_some(TileAction::PopOut),
-                self.yours.then_some(TileAction::Hide),
+                self.sound
+                    .as_ref()
+                    .map(|sound| TileAction::Sound(!sound.on)),
+                self.switches.then_some(TileAction::Switch),
+                another,
+                (self.yours && self.game.is_none()).then_some(TileAction::Hide),
                 Some(end),
             ]
             .into_iter()
@@ -201,6 +322,7 @@ impl Brings {
             Shown::Large => (true, true),
             Shown::Closed | Shown::Hidden => (false, false),
             Shown::Out | Shown::Blocked => return Vec::new(),
+            Shown::Picking => return vec![vec![TileAction::CallOff]],
         };
         let shared = matches!(self.kind, Kind::Share | Kind::Terminal);
         let place = [
@@ -214,6 +336,12 @@ impl Brings {
                 false => TileAction::OnlyThis,
             }),
             (opened && shared && self.yours).then_some(TileAction::Hide),
+            (opened && self.throws).then_some(TileAction::Reactions),
+        ];
+        let chat = self.game.and_then(|game| game.chat).filter(|_| large);
+        let chat = [
+            chat.map(|_| TileAction::Chat(ChatPlace::Below)),
+            chat.map(|_| TileAction::Chat(ChatPlace::Beside)),
         ];
         let volume = self.volume.filter(|_| opened);
         let heard = [
@@ -225,13 +353,21 @@ impl Brings {
         let person = [
             theirs.then_some(TileAction::Message),
             theirs.then_some(TileAction::ViewProfile),
+            (self.game.and_then(|game| game.knows_you)).map(|known| match known {
+                true => TileAction::Forget,
+                false => TileAction::LetKnow,
+            }),
         ];
         let end = [
             (theirs && opened).then_some(TileAction::StopWatching),
+            self.switches.then_some(TileAction::Switch),
+            self.another.map(|_| TileAction::ShareAnother),
             (shared && self.yours).then_some(TileAction::StopSharing),
+            self.ends_game(),
         ];
-        let groups: [Vec<_>; 4] = [
+        let groups: [Vec<_>; 5] = [
             place.into_iter().flatten().collect(),
+            chat.into_iter().flatten().collect(),
             heard.into_iter().flatten().collect(),
             person.into_iter().flatten().collect(),
             end.into_iter().flatten().collect(),
@@ -249,22 +385,29 @@ mod tests {
         let user = UserId::new();
         Brings {
             id: match kind {
-                Kind::Share => TileId::Share(user),
+                Kind::Share => TileId::Share(user.into()),
                 Kind::Terminal => TileId::Terminal(user),
                 Kind::Face | Kind::Camera => TileId::Person(user),
+                Kind::Game => TileId::Game(user),
             },
             kind,
             name: "Ada's".to_owned(),
             shown,
             yours,
             watched_by: None,
+            name_shows: false,
             pops_out: false,
             alone: false,
+            another: None,
+            switches: false,
             sound: None,
+            said: Vec::new(),
             volume: None,
             quieter: true,
             bigger: None,
+            throws: false,
             moves: None,
+            game: None,
         }
     }
 
@@ -300,6 +443,22 @@ mod tests {
         );
         assert!(rows(&theirs(Shown::Blocked)).is_empty());
         assert!(rows(&theirs(Shown::Out)).is_empty(), "its place has a menu");
+    }
+
+    #[test]
+    fn reactions_are_thrown_at_what_you_see() {
+        let throws = |kind, shown| Brings {
+            throws: true,
+            ..tile(kind, false, shown)
+        };
+        for shown in [Shown::Small, Shown::Large] {
+            assert!(rows(&throws(Kind::Share, shown)).contains(&Reactions));
+            assert!(rows(&throws(Kind::Camera, shown)).contains(&Reactions));
+        }
+        assert_eq!(rows(&throws(Kind::Face, Shown::Small)), [Reactions]);
+        for shown in [Shown::Closed, Shown::Hidden, Shown::Out, Shown::Blocked] {
+            assert!(!rows(&throws(Kind::Share, shown)).contains(&Reactions));
+        }
     }
 
     #[test]
@@ -347,6 +506,15 @@ mod tests {
             let small = tile(kind, true, Shown::Small);
             assert_eq!(small.buttons(Detail::Label), [StopSharing]);
             assert_eq!(small.buttons(Detail::All), [Large, Hide, StopSharing]);
+            let first = Brings {
+                another: Some(Another::Offered),
+                ..small
+            };
+            assert_eq!(first.buttons(Detail::Label), [ShareAnother, StopSharing]);
+            assert_eq!(
+                first.buttons(Detail::All),
+                [Large, ShareAnother, Hide, StopSharing]
+            );
             let hidden = tile(kind, true, Shown::Hidden);
             assert_eq!(rows(&hidden), [Show, StopSharing]);
         }
@@ -375,6 +543,7 @@ mod tests {
                 on,
                 state: "",
                 note: None,
+                words: true,
             };
             let yours = tile(Kind::Share, true, Shown::Small);
             rows(&Brings {
@@ -397,8 +566,37 @@ mod tests {
     }
 
     #[test]
+    fn a_game_has_its_own_way_out_and_the_chat_s_place_outside_a_call() {
+        let game = |shown, ended: bool, chat| Brings {
+            pops_out: !ended,
+            game: Some(InGame {
+                ended,
+                chat,
+                knows_you: None,
+            }),
+            ..tile(Kind::Game, true, shown)
+        };
+        let small = game(Shown::Small, false, None);
+        assert_eq!(rows(&small), [Large, PopOut, Leave]);
+        assert_eq!(small.buttons(Detail::All), [Large, PopOut, Leave]);
+        assert_eq!(small.buttons(Detail::Label), [Leave]);
+        let beside = Some(ChatPlace::Beside);
+        let large = game(Shown::Large, false, beside).rows();
+        let places = vec![Chat(ChatPlace::Below), Chat(ChatPlace::Beside)];
+        let wanted = [vec![Back, PopOut, OnlyThis], places, vec![Leave]];
+        assert_eq!(large, wanted);
+        let ended = game(Shown::Large, true, None);
+        assert_eq!(rows(&ended), [Back, OnlyThis, Close]);
+        for (known, says) in [(false, LetKnow), (true, Forget)] {
+            let mut with_a_program = game(Shown::Large, false, None);
+            with_a_program.game.as_mut().unwrap().knows_you = Some(known);
+            assert_eq!(rows(&with_a_program), [Back, PopOut, OnlyThis, says, Leave]);
+        }
+    }
+
+    #[test]
     fn a_press_does_the_first_thing_in_the_menu() {
-        for kind in [Kind::Camera, Kind::Share, Kind::Terminal] {
+        for kind in [Kind::Camera, Kind::Share, Kind::Terminal, Kind::Game] {
             for shown in [Shown::Closed, Shown::Small, Shown::Hidden] {
                 let tile = tile(kind, false, shown);
                 let press = tile.press().map(|(action, _)| action);

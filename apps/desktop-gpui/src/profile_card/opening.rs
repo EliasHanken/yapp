@@ -3,24 +3,26 @@
 //! buttons, and close it with the keys going back where they were. An app's card opens,
 //! floats and closes the same way, in its place (`app`).
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point, SharedString, Stateful,
-    Styled as _, Subscription, Task, Window, canvas, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point,
+    SharedString, Stateful, Subscription, Window,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelMedium};
+use yapp_domain::{ChannelId, ChannelMedium, Power, ProfileImageId, UserId, WorkspaceId};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
 use super::model::{self, CardAction, Opener};
-use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
-use crate::avatar::BannerFile;
+use super::{BANNER_ROOM, CardContent, Own, PICTURE, Room, StatusFailed, StatusLine};
+use crate::avatar::{Banner, BannerFile};
 use crate::calls::offers_call;
+use crate::docs::text_editor::{Edited, PressedName, TextEditor};
+use crate::double_click::On;
 use crate::popover::{ClosingPress, may_click, pressed_at};
+use crate::remote::Known;
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
@@ -29,6 +31,9 @@ use crate::ui::menu::{self, UnderButton};
 use crate::ui::steady::Steady;
 
 mod app;
+mod asking;
+#[cfg(test)]
+mod at_once_tests;
 mod roles;
 #[cfg(test)]
 mod tests;
@@ -37,7 +42,7 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct ProfileCards {
     open: Option<OpenCard>,
-    closed_by: ClosingPress<yapp_domain::UserId>,
+    closed_by: ClosingPress<UserId>,
     /// Where the open card's More is.
     more: UnderButton,
     /// Redraws the card when the sentence on it ends.
@@ -47,21 +52,28 @@ pub(crate) struct ProfileCards {
     /// Your status, on your card whenever that's open: words you haven't set are still there
     /// when you open it again, until the app closes.
     status: Option<(Entity<StatusLine>, Subscription)>,
-    /// Where your bar is, for the card that rises above it.
-    bar: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// What's being asked about people.
+    asks: asking::Asks,
 }
 
 impl ProfileCards {
+    #[cfg(test)]
+    pub(crate) fn whose(&self) -> Option<UserId> {
+        self.open.as_ref().map(|card| card.user.id)
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
-    /// Put in your bar, it tells where the bar is, its hairline included.
-    pub(crate) fn watch_bar(&self) -> impl IntoElement + use<> {
-        let bar = self.bar.clone();
-        canvas(move |at, _, _| bar.set(Some(at)), |_, _, _, _| {})
-            .absolute()
-            .inset(px(-1.0))
+    /// Whether `user`'s card is open.
+    pub(crate) fn is_of(&self, user: UserId) -> bool {
+        self.open.as_ref().is_some_and(|card| card.user.id == user)
+    }
+
+    /// Whether a card is open that `opener` opened.
+    pub(crate) fn opened_by(&self, opener: Opener) -> bool {
+        self.open.as_ref().is_some_and(|card| card.opener == opener)
     }
 
     /// Take the open card away, and stop waiting to redraw it.
@@ -84,13 +96,13 @@ pub(crate) struct OpenCard {
     user: UserDto,
     opener: Opener,
     at: Point<Pixels>,
-    profile: Fetched<ProfileDto>,
-    /// The latest ask for it: an answer to an earlier one is dropped.
-    asking: Option<Task<()>>,
+    profile: Known<ProfileDto>,
+    /// It couldn't be had anew: what shows is from before.
+    not_refreshed: bool,
     /// The room Join leads to, and since when it shows.
     join: (Option<ChannelId>, Steady),
-    /// None on your own card.
-    in_common: Option<Fetched<Vec<String>>>,
+    /// The workspaces you share; none on your own card.
+    in_common: Option<Known<Vec<WorkspaceId>>>,
     /// Whether the workspaces you share are named.
     in_common_open: bool,
     focus: FocusHandle,
@@ -104,9 +116,16 @@ pub(crate) struct OpenCard {
     status: Option<Entity<StatusLine>>,
     /// An app's card, for its bot `user`, in place of the profile card.
     app: Option<Box<yapp_protocol::apps::WorkspaceAppDto>>,
+    /// Beside a text you write in, which kept the keys: hears what closes it.
+    by_text: Option<[Subscription; 2]>,
 }
 
 impl OpenCard {
+    /// Whether what the server just said is on it.
+    fn is_here(&self) -> bool {
+        matches!(self.profile, Known::Here(_))
+    }
+
     /// The look of a Join that leads to `room`; one to another room has just turned up.
     fn join_to(&mut self, room: Option<ChannelId>) -> Steady {
         if self.join.0 != room {
@@ -143,11 +162,30 @@ impl Shell {
         }
     }
 
+    /// `user` was clicked in a list of people: their card, and at a double-click your
+    /// messages with them in its place.
+    pub(crate) fn listed_person_clicked(
+        &mut self,
+        user: UserDto,
+        opener: Opener,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first = (self.first_click).doubled_by(click, On::Person(user.id), None);
+        if first.is_none() || user.id == self.client.user_id() {
+            return self.toggle_profile_card(user, opener, click, window, cx);
+        }
+        // The second press closed the card the first click opened: that's done with.
+        (self.profile_card.closed_by).closed_it(pressed_at(click), &user.id);
+        self.open_conversation_with(user.id, cx);
+    }
+
     /// Where to open the card of `user` (a person, or an app's bot) that `click` asks
     /// for; `None` when the click closes the card it opened instead.
     fn should_open_card(
         &mut self,
-        user: yapp_domain::UserId,
+        user: UserId,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -173,14 +211,88 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(user) = self.client.known_user_named(model::mentioned(mention)) else {
-            log::info!("no card for {mention}: not known on this device");
+        let Some(user) = self.mentioned_user(mention) else {
             return;
         };
         // A mention acts as the mouse goes down on it, so that's where the pointer is.
         let pressed = Some(window.mouse_position());
+        self.toggle_card_under(user, at, pressed, window, cx);
+    }
+
+    /// `user`'s card, below `at`, unless the press at `pressed` just closed it.
+    pub(crate) fn toggle_card_under(
+        &mut self,
+        user: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
             self.open_profile_card(user, Opener::Mention, at, window, cx);
+        }
+    }
+
+    /// Your own card (you're `me`), from the top left of the window, unless the press at
+    /// `pressed` just closed it.
+    pub(crate) fn toggle_card_under_your_name(
+        &mut self,
+        me: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !(self.profile_card.closed_by).closed_it(pressed, &me.id) {
+            self.open_profile_card(me, Opener::YourName, at, window, cx);
+        }
+    }
+
+    /// Whom `mention` (`@alice`) names, if this device knows them.
+    fn mentioned_user(&self, mention: &str) -> Option<UserDto> {
+        let user = self.client.known_user_named(model::mentioned(mention));
+        if user.is_none() {
+            log::info!("no card for {mention}: not known on this device");
+        }
+        user
+    }
+
+    /// The card of whoever `name` names, clicked in the `text` you write in, unless that press
+    /// just closed it. The keys stay with the text: the next one goes there, and the card with
+    /// it. Escape only closes the card.
+    pub(crate) fn open_card_by_text(
+        &mut self,
+        PressedName(name, under, pressed): &PressedName,
+        text: &Entity<TextEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(user) = self.mentioned_user(name) else {
+            return;
+        };
+        if (self.profile_card.closed_by).closed_it(Some(*pressed), &user.id) {
+            return;
+        }
+        self.open_profile_card(user, Opener::Mention, *under, window, cx);
+        let keys = text.focus_handle(cx);
+        window.focus(&keys, cx);
+        let shell = cx.entity().downgrade();
+        let by_key = cx.intercept_keystrokes(move |key, window, cx| {
+            // In the card, or its menu, they're for that.
+            if !keys.is_focused(window) {
+                return;
+            }
+            if key.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+            let _ = shell.update(cx, |this, cx| this.close_profile_card(window, cx));
+        });
+        // Dictated, or by an input method, which may keep its keys to itself.
+        let by_edit = cx.subscribe_in(text, window, |this, _, _: &Edited, window, cx| {
+            this.close_profile_card(window, cx)
+        });
+        if let Some(card) = &mut self.profile_card.open {
+            card.by_text = Some([by_key, by_edit]);
         }
     }
 
@@ -208,29 +320,38 @@ impl Shell {
         let (focus, return_focus) = self.take_keys_for_card(window, cx);
         let (shown, yours) = (user.id, user.id == self.client.user_id());
         let status = yours.then(|| self.status_for_card(window, cx));
+        let just_came = self.came_with_the_press(shown, cx);
         self.profile_card.open = Some(OpenCard {
             opener,
             at,
-            profile: Fetched::Loading,
-            asking: None,
+            profile: match (just_came, self.client.remembered_profile(shown)) {
+                (true, Some(profile)) => Known::Here(profile),
+                (_, seen) => Known::from_seen(seen),
+            },
+            not_refreshed: false,
             join: Default::default(),
-            in_common: (!yours).then_some(Fetched::Loading),
+            in_common: (!yours).then(|| Known::from_seen(self.client.remembered_in_common(shown))),
             in_common_open: false,
             focus,
             return_focus,
-            user: user.clone(),
+            user,
             explained: None,
             setting_roles: None,
             status,
             app: None,
+            by_text: None,
         });
         let now = cx.background_executor().now();
         self.profile_images.retry_banners(now);
-        self.fetch_profile(user.clone(), cx);
+        let here = (self.profile_card.open.as_ref()).is_some_and(|c| c.is_here());
+        if !here {
+            self.ask_profile(shown, false, cx);
+        }
         if !yours {
-            self.fetch_in_common(user, cx);
+            self.ask_in_common(shown, cx);
         }
         if let Some(ws) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
+            self.member_roles.seen_before(ws, shown, &self.client);
             self.look_again_at(ws, shown, cx);
         }
         cx.notify();
@@ -315,7 +436,8 @@ impl Shell {
     pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = self.client.user();
         if self.card_of(me.id).is_none() {
-            self.open_profile_card(me, Opener::ProfileBar, Point::default(), window, cx);
+            let at = self.your_card_at_the_top();
+            self.open_profile_card(me, Opener::YourName, at, window, cx);
         }
         if let Some(status) = self.status_on_card() {
             status.update(cx, |status, cx| status.write(window, cx));
@@ -338,16 +460,13 @@ impl Shell {
 
     /// What the open card shows changed on the server: `whose` profile, or who sees what of
     /// anyone's (`None`). Ask for it again if it's theirs, showing what's there meanwhile.
-    pub(crate) fn card_may_have_changed(
-        &mut self,
-        whose: Option<yapp_domain::UserId>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn card_may_have_changed(&mut self, whose: Option<UserId>, cx: &mut Context<Self>) {
+        self.asked_may_be_old(whose);
         let Some(card) = self.profile_card.open.as_ref() else {
             return;
         };
         if card.app.is_none() && whose.is_none_or(|user| user == card.user.id) {
-            self.fetch_profile(card.user.clone(), cx);
+            self.ask_profile(card.user.id, true, cx);
         }
     }
 
@@ -364,58 +483,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn fetch_profile(&mut self, user: UserDto, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let whose = user.id;
-        let job = self.rt.spawn(async move { client.profile(whose).await });
-        let asking = cx.spawn(async move |this, cx| {
-            let answer = (job.await).unwrap_or_else(|e| Err(ClientError::Network(e.to_string())));
-            let _ = this.update(cx, |this, cx| {
-                if let Some(card) = this.card_of(whose) {
-                    card.profile = model::answered(&card.profile, answer);
-                    cx.notify();
-                }
-            });
-        });
-        if let Some(card) = self.card_of(whose) {
-            card.asking = Some(asking);
-        }
-    }
-
-    /// Which of your workspaces they're in, asking each for its members.
-    fn fetch_in_common(&mut self, user: UserDto, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let workspaces: Vec<_> = self
-            .workspaces
-            .iter()
-            .map(|w| (w.id, w.name.clone()))
-            .collect();
-        let job = self.rt.spawn(async move {
-            let mut found = Vec::with_capacity(workspaces.len());
-            for (id, name) in workspaces {
-                let members = client.members(id).await?;
-                found.push((name, members.iter().any(|m| m.user.id == user.id)));
-            }
-            Ok::<_, yapp_client_core::ClientError>(model::in_common(found))
-        });
-        cx.spawn(async move |this, cx| {
-            let fetched = match job.await {
-                Ok(Ok(names)) => Fetched::Ready(names),
-                Ok(Err(e)) => Fetched::Failed(e.to_string()),
-                Err(e) => Fetched::Failed(e.to_string()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(card) = this.card_of(user.id) {
-                    card.in_common = Some(fetched);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// The open card, if it's `user`'s (an answer for a card since closed is dropped).
-    fn card_of(&mut self, user: yapp_domain::UserId) -> Option<&mut OpenCard> {
+    fn card_of(&mut self, user: UserId) -> Option<&mut OpenCard> {
         self.profile_card
             .open
             .as_mut()
@@ -425,11 +494,7 @@ impl Shell {
     /// The open card, floating beside what opened it.
     pub(crate) fn render_profile_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.profile_card.open.as_ref()?;
-        let bar = self.profile_card.bar.get().map(|bar| bar.origin);
-        let (opener, at) = match card.opener {
-            Opener::ProfileBar => (card.opener, bar.unwrap_or(card.at)),
-            opener => (opener, card.at),
-        };
+        let (opener, at) = (card.opener, card.at);
         let card = match card.app.clone() {
             Some(app) => {
                 let focus = card.focus.clone();
@@ -465,16 +530,12 @@ impl Shell {
     fn person_card(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let card = self.profile_card.open.as_ref()?;
         let (user, focus) = (card.user.clone(), card.focus.clone());
-        let (bio, banner_id, latest) = match &card.profile {
-            Fetched::Ready(p) => (Fetched::Ready(p.bio.clone()), p.banner, p.user.clone()),
-            Fetched::Loading => (Fetched::Loading, None, user.clone()),
-            Fetched::Failed(why) => (Fetched::Failed(why.clone()), None, user.clone()),
-        };
-        let fetched = match &card.profile {
-            Fetched::Ready(p) => Some(p.clone()),
-            _ => None,
-        };
-        let (in_common, in_common_open) = (card.in_common.clone(), card.in_common_open);
+        let profile = card.profile.value().cloned();
+        let bio = card.profile.map(|p| p.bio.clone());
+        let latest = profile.as_ref().map_or(user.clone(), |p| p.user.clone());
+        let in_common = (card.in_common.as_ref())
+            .map(|known| known.map(|shared| self.names_of_workspaces(shared)));
+        let in_common_open = card.in_common_open;
         let status = card.status.clone();
         let (explained, setting_roles) = (card.explained, card.setting_roles.clone());
         let picture = latest.avatar.and_then(|id| {
@@ -483,13 +544,10 @@ impl Shell {
                     &mut s.profile_images
                 })
         });
-        let banner = banner_id.and_then(|id| {
-            let file = BannerFile::Saved(id);
-            self.profile_images
-                .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |s| {
-                    &mut s.profile_images
-                })
-        });
+        let banner = match &profile {
+            Some(profile) => profile.banner.map(|id| self.banner_for_card(id, cx)),
+            None => Some(Banner::coming()),
+        };
         let can_call = offers_call(&self.client, &latest);
         let me = self.client.user_id();
         let there = self.voice_room_of(latest.id);
@@ -503,9 +561,10 @@ impl Shell {
         let now = time::OffsetDateTime::now_utc();
         let sentence = self.client.status_text_of(latest.id);
         let extras = model::extras(
-            self.client.server_has_profile_extras(),
+            // What was seen before has them only from a server that did.
+            self.client.server_has_profile_extras() || profile.is_some(),
             &super::shown_name(&latest),
-            fetched.as_ref(),
+            profile.as_ref(),
             sentence.as_ref(),
             (latest.id != me).then(|| device_utc_offset().minutes()),
             now,
@@ -519,10 +578,19 @@ impl Shell {
         self.profile_card.minute_turns.follow(turns, cx);
         let friend = self.friend_state_for(&latest);
         let official = self.is_official(&latest, cx);
-        let roles = (self.workspaces.get(self.ws_ix))
-            .map(|w| self.member_roles.roles_of(w.id, latest.id).to_vec())
-            .unwrap_or_default();
+        let place = self.workspaces.get(self.ws_ix);
+        let (looks, coming) = place.map_or((None, false), |w| {
+            let looks = self.member_roles.looks_of(w.id, latest.id);
+            (looks, self.member_roles.is_coming(w.id, latest.id))
+        });
+        let roles = match (looks, coming) {
+            (None, true) => None,
+            (looks, _) => Some(looks.unwrap_or_default().to_vec()),
+        };
+        let from_before = (self.profile_card.open.as_ref()).is_some_and(|c| c.not_refreshed);
         let sets_roles = self.settable_on_card(latest.id).is_some();
+        let may_set_roles =
+            coming && place.is_some_and(|w| w.standing.may(Power::ManageRoles)) && latest.id != me;
         let own = status.map(|status| Own {
             presence: self.chosen_presence(),
             connected: self.connection == ConnectionState::Online,
@@ -551,7 +619,9 @@ impl Shell {
             roles,
             explained,
             sets_roles,
+            may_set_roles,
             setting_roles,
+            from_before,
         };
         let shell = cx.entity().downgrade();
         let on = Rc::new(
@@ -562,9 +632,23 @@ impl Shell {
         Some(super::card(content, &focus, on, &self.theme))
     }
 
+    fn banner_for_card(&mut self, id: ProfileImageId, cx: &mut Context<Self>) -> Banner {
+        let file = BannerFile::Saved(id);
+        self.profile_images
+            .banner(file, BANNER_ROOM, &self.client, &self.rt, cx, |s| {
+                &mut s.profile_images
+            })
+    }
+
+    /// The names of `shared`, those of them you're still in.
+    fn names_of_workspaces(&self, shared: &[WorkspaceId]) -> Vec<String> {
+        let yours = self.workspaces.iter();
+        model::in_common(yours.map(|w| (w.name.clone(), shared.contains(&w.id))))
+    }
+
     /// The voice room `user` is in, by id and name: one of your workspaces' voice
     /// channels, while who is in voice is known.
-    pub(crate) fn voice_room_of(&self, user: yapp_domain::UserId) -> Option<(ChannelId, String)> {
+    pub(crate) fn voice_room_of(&self, user: UserId) -> Option<(ChannelId, String)> {
         if !self.client.voice_known() {
             return None;
         }

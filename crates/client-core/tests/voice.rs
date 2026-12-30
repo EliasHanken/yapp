@@ -15,7 +15,7 @@ use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
 use yapp_protocol::share::{MediaSource, ShareDto, ShareKind};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     let up = || async { c.connection() == ConnectionState::Online };

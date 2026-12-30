@@ -37,6 +37,7 @@ pub(crate) use toolbar::{
 };
 use yapp_protocol::http::AttachmentDto;
 
+use crate::ahead::opens_card;
 use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::form;
@@ -107,7 +108,6 @@ impl Shell {
             layout.day_separator.is_some(),
             new_line,
         );
-        let highlighted = self.highlighted == Some(row.local_id);
         let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
@@ -124,7 +124,10 @@ impl Shell {
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
-        let edit_box = being_edited.then(|| self.render_edit_box(cx));
+        let edit_around = (self.editing.as_ref())
+            .filter(|_| being_edited)
+            .map(|e| e.around[pane as usize].clone());
+        let edit_box = being_edited.then(|| self.render_edit_box(pane, cx));
         let gif = match (being_edited, &row.gif, collapsed) {
             (true, _, _) => Some(self.render_edit_gif(row.local_id, cx)),
             (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
@@ -171,9 +174,6 @@ impl Shell {
             DeliveryState::Pending | DeliveryState::Held => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
-        // With custom emoji in it, the text shows them as images (and isn't selectable).
-        let rich_body = self.render_body_with_emoji(&row.body, body_color);
-        let has_rich = rich_body.is_some();
         let local_id = row.local_id;
         // Selecting across rows is the channel's list's.
         let selection = self.text_selection.as_ref().filter(|_| in_channel);
@@ -195,8 +195,7 @@ impl Shell {
                 row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
-            .children(rich_body)
-            .when(!has_rich, |d| {
+            .map(|d| {
                 let shell = cx.entity().downgrade();
                 let on_select: OnSelect = std::rc::Rc::new(move |event, _, cx| {
                     if !in_channel {
@@ -210,7 +209,15 @@ impl Shell {
                     drag_active,
                 };
                 let key = local_id as u64 as usize;
-                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
+                let numbers = self.numbers_in(&row);
+                d.child(self.render_message_text(
+                    shown,
+                    body_color,
+                    key,
+                    numbers,
+                    Some(selecting),
+                    cx,
+                ))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
@@ -236,8 +243,7 @@ impl Shell {
                     self.keyboard_row(pane),
                 )
                 || self.row_menu_open_on(pane, local_id));
-        let lit = highlighted
-            || being_edited
+        let lit = being_edited
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
@@ -299,10 +305,10 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
+                    .children(self.render_found_mark(local_id, cx))
                     // The list takes the keys itself when the row is pressed, but not when
                     // a button in it is: pressing In while you write leaves the caret be.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.highlighted = None;
                         this.clicked_row(pane);
                         cx.notify();
                     }))
@@ -338,9 +344,20 @@ impl Shell {
                                 d.child(forwarded_line(f, &t))
                             })
                             .child(text)
-                            .children(edit_box)
-                            .children(gif)
-                            .children(attachments)
+                            .map(|d| match edit_around {
+                                // What's round the edit takes no press: its parts keep
+                                // those.
+                                Some(around) => d.child(
+                                    div()
+                                        .track_focus(&around)
+                                        .flex()
+                                        .flex_col()
+                                        .children(edit_box)
+                                        .children(gif)
+                                        .children(attachments),
+                                ),
+                                None => d.children(gif).children(attachments),
+                            })
                             .children(components)
                             .children(answers)
                             .children(poll)
@@ -445,6 +462,7 @@ impl Shell {
             .flex_none()
             .h(px(size))
             .cursor_pointer()
+            .map(|d| opens_card(d, &row.author, cx))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
@@ -477,6 +495,8 @@ impl Shell {
         let author = row.author.clone();
         let menu_for = row.author.clone();
         let place = MenuPlace::Author(pane, row.local_id);
+        // Its app card needs no profile.
+        let app_card = official && self.workspace_apps.of_bot(author.id).is_some();
         let colour = author_colour(self.chosen_paint(row.author.id), &t);
         div()
             .flex()
@@ -494,6 +514,7 @@ impl Shell {
                     .when_some(colour, |d, colour| d.text_color(colour))
                     .cursor_pointer()
                     .hover(|s| s.underline())
+                    .when(!app_card, |d| opens_card(d, &row.author, cx))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
                         // What the badge means, and what the bot can do, is on its app card.

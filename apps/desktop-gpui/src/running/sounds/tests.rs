@@ -354,6 +354,8 @@ fn a_sound_is_made_with_the_keys_alone(cx: &mut TestAppContext) {
 fn what_is_missing_is_said_in_order(cx: &mut TestAppContext) {
     let mut p = page(cx, adds());
     p.on(|p, cx| p.add(cx));
+    let add = a11y_tree::tree(p.cx).labelled("Add sound").clone();
+    assert!(!add.disabled, "a screen reader can press it too");
     p.click("sound-save");
     assert_eq!(p.problem().as_deref(), Some("Choose a file first."));
     p.on(|p, cx| p.go_back(cx));

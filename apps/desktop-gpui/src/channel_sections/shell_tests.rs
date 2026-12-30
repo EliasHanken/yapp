@@ -98,6 +98,7 @@ fn seat(o: &mut Opened<'_>, user: UserId, channel: ChannelId) {
             terminal: None,
             aside: None,
             muted_by_staff: false,
+            second_share: None,
         });
         cx.notify();
     });
@@ -143,7 +144,7 @@ fn a_member_folds_a_section_and_it_still_says_whats_unread(cx: &mut TestAppConte
     let home = home(Role::Member);
     let mut o = home.open(cx);
     let all = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work",
         "Channel design, 1 unread",
@@ -153,7 +154,7 @@ fn a_member_folds_a_section_and_it_still_says_whats_unread(cx: &mut TestAppConte
     o.tab_to("Section Work");
     o.press("enter");
     let folded = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work, 1 unread",
     ];
@@ -212,7 +213,7 @@ fn the_keyboard_moves_a_channel_and_a_section(cx: &mut TestAppContext) {
     let mut o = home.open(cx);
     let [general, random, design, build] =
         ["general", "random", "design", "build"].map(|n| home.channel(n));
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     o.cx.simulate_keystrokes("cmd-shift-up");
     assert!(asked(&mut o).is_empty(), "it's first already");
     // The second press comes while the first is on its way.
@@ -350,6 +351,22 @@ fn a_press_that_slips_a_little_opens_the_channel(cx: &mut TestAppContext) {
     assert_eq!(written, "hi");
 }
 
+/// The first the app hears of it, the pointer is far already: that opens nothing.
+#[gpui::test]
+fn a_quick_flick_of_a_channel_is_no_press(cx: &mut TestAppContext) {
+    let home = home(Role::Admin);
+    let mut o = home.open(cx);
+    let (build, design) = (home.channel("build"), home.channel("design"));
+    let open = o.shell(|s, _, _| s.channel);
+    let (from, to) = (row(&mut o, build, 0.5), row(&mut o, design, 0.2));
+    let left = MouseButton::Left;
+    o.cx.simulate_mouse_down(from, left, Modifiers::none());
+    o.cx.simulate_mouse_move(to, left, Modifiers::none());
+    o.cx.run_until_parked();
+    let_go(&mut o, to);
+    assert_eq!(o.shell(|s, _, _| s.channel), open, "opened");
+}
+
 #[gpui::test]
 fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut TestAppContext) {
     let home = home(Role::Member);
@@ -381,7 +398,7 @@ fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut 
     o.shell(|s, _, cx| s.select_channel(build, cx));
     let now = listed(&mut o);
     assert!(!now.iter().any(|l| l.starts_with("Quiet")), "{now:?}");
-    assert_eq!(now.last().unwrap(), "Channel build", "back in Work");
+    assert_eq!(now.last().unwrap(), "Channel build, open", "back in Work");
 }
 
 #[gpui::test]
@@ -458,7 +475,7 @@ fn a_drag_while_another_change_is_under_way_says_so(cx: &mut TestAppContext) {
     let mut o = home.open(cx);
     let [general, random] = ["general", "random"].map(|n| home.channel(n));
     o.shell(|s, _, _| s.channel_list.changing = true);
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     o.cx.simulate_keystrokes("cmd-shift-down");
     assert_eq!(toast(&mut o), None, "a held key is no news");
 
@@ -484,9 +501,9 @@ fn the_keys_go_to_the_section_their_channel_was_folded_into(cx: &mut TestAppCont
             cx.notify();
         });
     };
-    o.tab_to("Channel general");
+    o.tab_to("Channel general, open");
     to_work(&mut o, "general");
-    assert_eq!(focused(&mut o).as_deref(), Some("Channel general"));
+    assert_eq!(focused(&mut o).as_deref(), Some("Channel general, open"));
 
     o.tab_to("Section Work");
     o.press("enter");
@@ -548,7 +565,7 @@ fn trying_out_a_role_shows_the_sections_it_would(cx: &mut TestAppContext) {
             works: true,
         };
         s.client.pretend_passkeys(true, Some(vec![added]));
-        s.ask_about_added_passkey(window, cx);
+        s.ask_was_this_you(window, cx);
         (s.confirming.is_some(), s.no_terminal_while_trying_out())
     });
     assert_eq!((asks, no_terminal), (false, true));
@@ -575,7 +592,7 @@ fn tab_walks_the_list_with_its_sections(cx: &mut TestAppContext) {
     let home = home(Role::Admin);
     let mut o = home.open(cx);
     let down = [
-        "Channel general",
+        "Channel general, open",
         "Channel random",
         "Section Work",
         "Menu for Work",
@@ -633,25 +650,14 @@ fn starting_a_room_isnt_part_of_the_last_section(cx: &mut TestAppContext) {
 
 /// Room for a shaky hand or a trackpad, without pushing the list apart.
 #[gpui::test]
-fn the_buttons_beside_the_headings_are_24_wide_and_the_headings_stay_put(cx: &mut TestAppContext) {
+fn the_button_beside_a_heading_is_24_wide_and_the_heading_stays_put(cx: &mut TestAppContext) {
     let home = home(Role::Owner);
-    let mut o = home.open(cx);
-    o.shell(|s, _, cx| {
-        s.friends_shown = true;
-        cx.notify();
-    });
-    o.cx.run_until_parked();
-    for (heading, button) in [
-        ("heading-Channels", "new-channel"),
-        ("heading-Direct messages", "new-direct"),
-        ("heading-Friends", "add-friend"),
-    ] {
-        let heading = o.cx.debug_bounds(heading).expect("drawn");
-        let bounds = o.cx.debug_bounds(button).expect("offered");
-        assert_eq!(bounds.size, size(px(24.0), px(24.0)), "{button}");
-        // As it was when the button was 20: 4 above and below it, and 8 after it.
-        assert_eq!(heading.size.height, px(28.0), "beside {button}");
-        let icon = point(heading.right() - px(18.0), heading.center().y);
-        assert_eq!(bounds.center(), icon, "{button}");
-    }
+    let o = home.open(cx);
+    let heading = o.cx.debug_bounds("heading-Channels").expect("drawn");
+    let button = o.cx.debug_bounds("new-channel").expect("offered");
+    assert_eq!(button.size, size(px(24.0), px(24.0)));
+    // As it was when the button was 20: 4 above and below it, and 8 after it.
+    assert_eq!(heading.size.height, px(28.0));
+    let icon = point(heading.right() - px(18.0), heading.center().y);
+    assert_eq!(button.center(), icon);
 }

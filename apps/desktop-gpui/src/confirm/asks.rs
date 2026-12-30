@@ -1,5 +1,7 @@
 //! The questions the confirm dialog asks: each names who or what, and says what happens.
 
+use yapp_domain::DOC_BIN_DAYS;
+
 use super::Ask;
 
 /// The longest bit of a message quoted in "Delete this message?".
@@ -68,9 +70,10 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
     }
 }
 
-pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
+/// `username` too: someone else there may have the same name.
+pub fn remove_from_channel(name: &str, username: &str, channel: &str) -> Ask {
     Ask {
-        title: format!("Remove {name} from #{channel}?"),
+        title: format!("Remove {name} (@{username}) from #{channel}?"),
         detail: format!(
             "{name} can no longer read or write in this private channel. Someone in it can \
              add them again."
@@ -84,6 +87,63 @@ pub fn cancel_event(name: &str) -> Ask {
         title: format!("Cancel {name}?"),
         detail: "Everyone who answered is told, and it can’t be brought back.".into(),
         action: "Cancel event",
+    }
+}
+
+/// `kind`: "page" or "folder"; `inside`: how many others go with it.
+pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> Ask {
+    let what = match inside {
+        0 => "it".to_owned(),
+        1 => format!("this {kind} and the doc in it"),
+        n => format!("this {kind} and the {n} docs in it"),
+    };
+    Ask {
+        title: format!("Delete {title}?"),
+        detail: format!(
+            "Everyone in {workspace} loses {what}. It stays in the bin for {DOC_BIN_DAYS} days."
+        ),
+        action: "Delete",
+    }
+}
+
+/// Before a doc goes where others see it than now: `sees` says who.
+pub fn move_doc(title: &str, to: &str, sees: String) -> Ask {
+    Ask {
+        title: format!("Move {title} to {to}?"),
+        detail: sees,
+        action: "Move",
+    }
+}
+
+/// Before a comment on a doc is deleted, with the `answers` to it.
+pub fn delete_doc_comment(answers: usize) -> Ask {
+    let detail = match answers {
+        0 => "It can’t be brought back.".to_owned(),
+        1 => "The answer to it goes too. They can’t be brought back.".to_owned(),
+        n => format!("The {n} answers to it go too. They can’t be brought back."),
+    };
+    Ask {
+        title: "Delete this comment?".into(),
+        detail,
+        action: "Delete",
+    }
+}
+
+/// Before leaving a doc that's being written.
+pub fn discard_doc() -> Ask {
+    Ask {
+        title: "Discard what you wrote?".into(),
+        detail: "It isn’t saved, and it can’t be brought back.".into(),
+        action: "Discard",
+    }
+}
+
+/// Before what you wrote in the page `title`, and couldn't be joined with it, is dropped.
+pub fn discard_doc_copy(title: &str) -> Ask {
+    Ask {
+        title: format!("Discard your copy of {title}?"),
+        detail: "What you wrote in it is nowhere else, and it can’t be brought back.".into(),
+        action: "Discard",
     }
 }
 
@@ -388,28 +448,69 @@ pub fn delete_webhook(name: &str, channel: &str) -> Ask {
     }
 }
 
-/// Signing out here, with a voice message that isn't sent if `unsent`.
-pub fn sign_out(unsent: bool) -> Ask {
-    let voice = if unsent {
-        "Your voice message isn't sent and is deleted too. "
-    } else {
-        ""
-    };
+/// What's only here and goes with signing out, or with quitting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unsent {
+    /// A voice message.
+    pub voice: bool,
+    /// Files or a GIF attached to a message that isn't sent.
+    pub files: bool,
+    /// Something written in Docs.
+    pub doc: bool,
+    /// What was written in a page and couldn't be joined with it.
+    pub copies: bool,
+}
+
+impl Unsent {
+    /// Whether something is unsent that wasn't when it was `before`.
+    pub fn goes_beyond(self, before: Unsent) -> bool {
+        (self.voice && !before.voice)
+            || (self.files && !before.files)
+            || (self.doc && !before.doc)
+            || (self.copies && !before.copies)
+    }
+}
+
+/// Signing out here, which deletes what's `unsent`.
+pub fn sign_out(unsent: Unsent) -> Ask {
+    let mut goes = String::new();
+    if unsent.voice {
+        goes += "Your voice message isn't sent and is deleted too. ";
+    }
+    if unsent.doc {
+        goes += "What you wrote last in Docs isn't saved on the server and is deleted too. ";
+    }
+    if unsent.copies {
+        goes += "Your copies of pages in Docs are deleted too. ";
+    }
     Ask {
         title: "Sign out of this device?".into(),
         detail: format!(
             "YAPP deletes what it keeps on this computer: messages, drafts and settings. \
-             {voice}Signing in again needs your password."
+             {goes}Signing in again needs your password."
         ),
         action: "Sign out",
     }
 }
 
-/// Quitting (or restarting) with a voice message that isn't sent.
-pub fn lose_voice_message() -> Ask {
+/// Quitting (or restarting) with something that isn't sent or saved.
+pub fn quit_and_lose(unsent: Unsent) -> Ask {
+    let lost = [
+        (unsent.voice, "your voice message"),
+        (unsent.files, "what you attached to a message"),
+        (unsent.doc, "what you wrote in Docs"),
+    ];
+    let lost: Vec<_> = (lost.into_iter())
+        .filter_map(|(is, what)| is.then_some(what))
+        .collect();
+    let detail = match (&lost[..], unsent.doc) {
+        ([_], true) => "It isn't saved yet, and it's only kept while YAPP is open.",
+        ([_], false) => "It isn't sent yet, and it's only kept while YAPP is open.",
+        _ => "None of it is sent or saved yet, and it's only kept while YAPP is open.",
+    };
     Ask {
-        title: "Quit and lose your voice message?".into(),
-        detail: "It isn't sent yet, and it's only kept while YAPP is open.".into(),
+        title: format!("Quit and lose {}?", lost.join(" and ")),
+        detail: detail.into(),
         action: "Quit",
     }
 }
@@ -585,11 +686,8 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
-        assert!(
-            remove_from_channel("Markus", "secret")
-                .title
-                .contains("#secret")
-        );
+        let removes = remove_from_channel("Markus", "markus2", "secret").title;
+        assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));
         assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));
@@ -625,18 +723,53 @@ mod tests {
     }
 
     #[test]
+    fn signing_out_names_all_that_goes_with_it() {
+        let says = |voice, doc, copies| {
+            let unsent = Unsent {
+                voice,
+                doc,
+                copies,
+                ..Unsent::default()
+            };
+            sign_out(unsent).detail
+        };
+        let nothing = says(false, false, false);
+        for words in ["voice message", "in Docs", "Your copies"] {
+            assert!(!nothing.contains(words), "{nothing}");
+            assert!(says(true, true, true).contains(words));
+        }
+        assert!(says(false, false, true).contains("Your copies of pages in Docs are deleted too."));
+    }
+
+    #[test]
+    fn quitting_names_all_that_goes_with_it() {
+        let ask = |voice, files, doc| {
+            quit_and_lose(Unsent {
+                voice,
+                files,
+                doc,
+                copies: false,
+            })
+        };
+        let files = ask(false, true, false);
+        assert_eq!(files.title, "Quit and lose what you attached to a message?");
+        assert!(files.detail.starts_with("It isn't sent yet"));
+        assert!(ask(false, false, true).detail.starts_with("It isn't saved"));
+        let two = ask(true, false, true);
+        assert_eq!(
+            two.title,
+            "Quit and lose your voice message and what you wrote in Docs?"
+        );
+        assert!(two.detail.starts_with("None of it is sent or saved"));
+    }
+
+    #[test]
     fn the_button_says_the_action() {
         assert_eq!(remove_member("a", "b").action, "Remove");
         assert_eq!(ban("a", "b").action, "Ban");
         assert_eq!(block("a").action, "Block");
         assert_eq!(revoke_invite(None, 0, 1).action, "Revoke");
-        assert_eq!(sign_out(false).action, "Sign out");
-        assert!(!sign_out(false).detail.contains("voice message"));
-        assert!(
-            sign_out(true)
-                .detail
-                .contains("Your voice message isn't sent")
-        );
+        assert_eq!(sign_out(Unsent::default()).action, "Sign out");
         assert_eq!(delete_message("x").action, "Delete");
     }
 

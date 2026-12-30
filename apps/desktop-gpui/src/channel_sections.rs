@@ -18,7 +18,7 @@ mod shell_tests;
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Context, FocusHandle, Window, actions};
+use gpui::{App, Context, FocusHandle, Pixels, Point, Window, actions};
 use yapp_client_core::cache::{ChannelSummary, SectionView, WorkspaceView};
 use yapp_client_core::{ChannelListPrefs, ClientHandle};
 use yapp_domain::{ChannelId, SectionId, WorkspaceId};
@@ -49,6 +49,8 @@ pub(crate) struct ChannelList {
     menu: ContextMenu<SectionId>,
     keys: Keys,
     carrying: Option<carrying::Carrying>,
+    /// Where something to pick up was pressed last.
+    pressed: Point<Pixels>,
     /// A change waits for the server; another isn't asked for meanwhile, so a held key
     /// doesn't send a row flying.
     changing: bool,
@@ -81,6 +83,11 @@ struct Held {
 }
 
 impl ChannelList {
+    /// The menu of a section closes.
+    pub(crate) fn dismiss_menu(&mut self) {
+        self.menu.dismiss();
+    }
+
     pub(crate) fn new(client: &ClientHandle, cx: &mut App) -> Self {
         ChannelList {
             held: HashMap::new(),
@@ -89,6 +96,7 @@ impl ChannelList {
             menu: ContextMenu::new(cx),
             keys: Keys::default(),
             carrying: None,
+            pressed: Point::default(),
             changing: false,
             #[cfg(test)]
             asked: Vec::new(),
@@ -333,7 +341,10 @@ impl Shell {
         }
 
         let mut rows = list.keys.rows.iter();
-        let Some((&on, _)) = rows.find(|(_, keys)| keys.is_focused(window)) else {
+        let on = rows.find(|(_, keys)| keys.is_focused(window));
+        let on = on.map(|(channel, _)| *channel);
+        self.keys_are_on(on, cx);
+        let Some(on) = on else {
             return;
         };
         let blocks = self.channel_blocks();

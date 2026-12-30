@@ -22,6 +22,8 @@ pub enum MediaSource {
     /// The sound of what is shared.
     ScreenShareAudio,
     Camera,
+    /// Your second window or screen, as video (`share.second.v1`).
+    SecondScreen,
     /// A source a newer server allows that this build doesn't know.
     #[serde(other)]
     Unknown,
@@ -49,9 +51,41 @@ pub struct ShareDto {
     pub since: OffsetDateTime,
 }
 
+/// Which of the two shares one person may have on at once (`share.second.v1`,
+/// docs/plans/2026-12-27-two-screens.md). Each starts and stops without the other. An app
+/// without the feature knows the first only, and only the first can have sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ShareSlot {
+    #[default]
+    First,
+    Second,
+}
+
+impl ShareSlot {
+    pub const BOTH: [ShareSlot; 2] = [ShareSlot::First, ShareSlot::Second];
+
+    /// As a request says it.
+    pub fn of(second: bool) -> Self {
+        match second {
+            true => ShareSlot::Second,
+            false => ShareSlot::First,
+        }
+    }
+
+    pub fn is_second(self) -> bool {
+        self == ShareSlot::Second
+    }
+
+    /// Its place in a list of both.
+    pub fn index(self) -> usize {
+        usize::from(self.is_second())
+    }
+}
+
 /// `PUT /v1/voice/share`: you started sharing from the device that holds your seat (or
 /// switched to another window or screen: `since` stays). Forbidden where you may not
 /// share; not found without a seat on this device. `DELETE /v1/voice/share` stops it.
+/// `/v1/voice/second-share` does the same for a second one (`share.second.v1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StartShareRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,0 +1,10 @@
+{
+  "d": {
+    "doing": {
+      "kind": "playing",
+      "name": "Counter-Strike 2"
+    },
+    "user_id": "01900000-0000-7000-8000-000000000002"
+  },
+  "t": "friend.doing"
+}

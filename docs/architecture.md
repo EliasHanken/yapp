@@ -44,6 +44,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | **What the app knows and does**, whatever it looks like | `crates/client-core/src/`: `engine.rs` keeps in touch with the server, `cache/` is the SQLite copy, `composer/` is what's suggested while you type |
 | Joining a call, devices, volumes | `crates/client-core/src/call/` for the rules, `crates/media-livekit/` for the sound and pictures |
 | **What the server allows and stores** | `apps/server/src/`: one module for each feature. `authz.rs` says who may do what, `messaging.rs` stores messages, `gateway.rs` and `hub.rs` send news to everyone connected |
+| Docs | `apps/server/src/docs/`: `tree.rs` and `access.rs` say who sees which, `live/` is typing together, `search.rs` finds words in their text. In the app `apps/desktop-gpui/src/docs/`, with the list in `page/overview/` |
 | The database | a new file in `apps/server/migrations/`, never a change to an old one |
 | **What the app and the server say to each other** | `crates/protocol/`; read [ADR-0007](adr/0007-wire-protocol.md) first |
 | A bot of ours | `crates/official-bots/` |
@@ -65,9 +66,10 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, video-file, web-game |
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-content, app-manifest, crash, global-keys, helper-program, marks, picture-size, rendition, single-instance, terminal |
 | `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
-| `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot, panel |
+| `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot, mcp-lines, panel |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet, in a window of its own or as a picture for the app ([ADR-0021](adr/0021-web-games.md)) | web-game |
+| `apps/agent` | AGPL-3.0-only | `yapp-agent`: joins a person's own Claude Code to YAPP as their agent, with walls around it. In no release yet (docs/plans/2026-12-29-agents-console.md) | yapp-bot, domain, mcp-lines, panel, server-address |
 | `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, protocol, server-address |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
@@ -76,6 +78,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit; playing voice messages, sounds and videos | client-core, protocol, ogg-opus, video-file |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/server-address` | Apache-2.0 OR MIT | Reads a server's address as people type it | none |
+| `crates/mcp-lines` | AGPL-3.0-only | Reads MCP over stdio, a message on each line | none |
 | `crates/helper-program` | AGPL-3.0-only | The programs beside the app that people start themselves: a copy that stays where it is, and the line for their shell | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
@@ -100,7 +103,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
 | `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |
-| `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS) | none |
+| `crates/global-keys` | AGPL-3.0-only | A shortcut that works outside the app (macOS, Windows) | none |
 | `crates/single-instance` | AGPL-3.0-only | One YAPP at a time; links go to the one running | none |
 | `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
 | `crates/game-package` | Apache-2.0 OR MIT | A game as one file that is never unpacked, for every kind of game | none |
@@ -153,7 +156,7 @@ Ports today:
 | `CallEngine`: a device in a call | `crates/client-core/src/call/` | LiveKit (`crates/media-livekit`); a stand-in for tests |
 | `ScreenSource`, `StillSource`, `CameraSource`: pictures to send | `crates/media-livekit/src/capture/` | each system's own (cameras: macOS and Windows so far); drawn ones for tests |
 | `Notifier`: system notifications | `apps/desktop-gpui/src/notifications.rs` | each system's own |
-| `GlobalKeys`: shortcuts outside the app | `crates/global-keys` | macOS |
+| `GlobalKeys`: shortcuts outside the app | `crates/global-keys` | macOS, Windows |
 
 ## Messages and sync
 
@@ -166,6 +169,10 @@ Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).
   message, and commits. It replies only after the commit. A retry with the same
   `(author, client_message_id)` returns the original message, so it never creates a
   duplicate.
+- **Small changes that can be taken back** (a reaction, a mute, a vote) show on the click
+  too, but aren't queued: `client-core/src/at_once.rs` keeps them in memory over what the
+  cache holds until the server answers, and forgets them if it refuses. Use it for the next
+  one, and never for deleting, permissions or removing people.
 - **Ordering:** each channel has a gap-free sequence number. Seq order is commit order,
   because seq is assigned while the transaction holds the channel row lock.
 - **Live path:** after commit, the server publishes to an in-process hub. Each gateway

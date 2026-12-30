@@ -5,12 +5,14 @@
 #![allow(clippy::duplicate_mod)]
 
 mod account;
+mod agents;
 mod ai_tokens;
 mod alone;
 mod apps;
 mod attachments;
 mod backlog;
 mod cache;
+mod call_answers;
 mod calls;
 mod camera;
 mod channel_access;
@@ -24,6 +26,9 @@ mod direct;
 mod direct_calls;
 mod directory;
 mod dm_requests;
+mod doc_pictures;
+mod docs;
+mod doing;
 mod e2e;
 mod editing;
 mod files_and_links;
@@ -39,6 +44,7 @@ mod inbox;
 mod interactions;
 mod invites;
 mod link_cards;
+mod live_docs;
 mod live_lines;
 mod looks;
 mod mentions_inbox;

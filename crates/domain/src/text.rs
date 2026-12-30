@@ -314,6 +314,12 @@ pub fn with_hidden_characters_written_out(text: &str) -> String {
     })
 }
 
+/// `text` less everything that draws nothing: what [`has_hidden_characters`] finds, and the
+/// marks and fillers of [`draws_nothing`]. To compare how names look, not to change one.
+pub fn only_whats_drawn(text: &str) -> String {
+    with_each_hidden(text, draws_nothing, |_, _| {})
+}
+
 /// `text`, where `put` says what stands for each character that's hidden, or that `also`
 /// finds at that place.
 fn with_each_hidden(
@@ -352,7 +358,7 @@ const EMOJI_PRESENTATION: char = '\u{FE0F}';
 const KEYCAP: char = '\u{20E3}';
 
 /// Cc, Cf, Zl or Zp: the categories [`has_hidden_characters`] starts from.
-fn is_hidden_char(c: char) -> bool {
+pub(crate) fn is_hidden_char(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
     matches!(
         c.general_category(),

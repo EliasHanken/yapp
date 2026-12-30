@@ -31,6 +31,8 @@ use crate::headless::Say;
 use crate::share::watch::tracks_of;
 use crate::{Headless, Pace, SAMPLE_RATE};
 
+mod only_sound;
+
 /// What the sharer's microphone says, and their share plays.
 const VOICE: f64 = 440.0;
 const SHARE: f64 = 1_000.0;
@@ -173,9 +175,21 @@ impl Sharer {
 
     /// Sends what `say` says from `source`.
     async fn says(&mut self, source: TrackSource, say: Say) {
-        let sound = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+        self.says_as("tone", source, say, Pace::Queued).await;
+    }
+
+    /// Sends a tone as a screen's sound, on a track of that name.
+    async fn shares_as(&mut self, name: &str, hz: f64) {
+        let tone = Headless::tone(hz);
+        self.says_as(name, TrackSource::ScreenshareAudio, tone, Pace::Queued)
+            .await;
+    }
+
+    async fn says_as(&mut self, name: &str, source: TrackSource, say: Say, pace: Pace) {
+        let options = AudioSourceOptions::default();
+        let sound = NativeAudioSource::new(options, SAMPLE_RATE, 1, pace.queue_ms());
         let track =
-            LocalAudioTrack::create_audio_track("tone", RtcAudioSource::Native(sound.clone()));
+            LocalAudioTrack::create_audio_track(name, RtcAudioSource::Native(sound.clone()));
         let options = TrackPublishOptions {
             source,
             dtx: false,
@@ -186,7 +200,7 @@ impl Sharer {
             .await
             .unwrap();
         self.tones
-            .push(headless::speak(sound, say, Pace::Queued, Gated::passing()));
+            .push(headless::speak(sound, say, pace, Gated::passing()));
     }
 
     async fn stops(&mut self, source: TrackSource) {
@@ -232,12 +246,17 @@ fn controls(deafened: bool, even_voices: bool) -> CallControls {
 impl Heard {
     /// `None` without a LiveKit. Whoever shares was sharing before you came if `first`.
     pub(super) async fn in_a_call(first: bool, deafened: bool) -> Option<Heard> {
+        Self::in_a_call_with("tone", first, deafened).await
+    }
+
+    /// As [`in_a_call`](Self::in_a_call), with the sound on a track of that `name`.
+    async fn in_a_call_with(name: &str, first: bool, deafened: bool) -> Option<Heard> {
         let turn = turn().await;
         let media = livekit()?;
         let channel = ChannelId::new();
         let mut ada = Sharer::joins(&media, channel).await;
         if first {
-            ada.sends(TrackSource::ScreenshareAudio, SHARE).await;
+            ada.shares_as(name, SHARE).await;
         }
         let (voices, shares) = (Arc::new(Ear::default()), Arc::new(Ear::default()));
         let witness = Witness::default();
@@ -260,7 +279,7 @@ impl Heard {
         .await
         .unwrap();
         if !first {
-            ada.sends(TrackSource::ScreenshareAudio, SHARE).await;
+            ada.shares_as(name, SHARE).await;
         }
         let heard = Heard {
             _turn: turn,
@@ -299,18 +318,31 @@ impl Heard {
     fn open(&self) {
         let volume = ShareVolume::FULL;
         self.you.set_share_volume(&self.ada.identity, volume);
-        self.you.watch(&self.ada.identity, ShareFrames::new(|_| {}));
+        self.you.watch(
+            &self.ada.identity,
+            ShareSlot::First,
+            ShareFrames::new(|_| {}),
+        );
     }
 
     fn close(&self) {
-        self.you.unwatch(&self.ada.identity);
+        self.you.unwatch(&self.ada.identity, ShareSlot::First);
     }
 
     /// The packets of sound that came so far, over all shares.
     async fn packets(&self) -> u64 {
+        self.packets_of(|_, _| true).await
+    }
+
+    /// Of the shares' sounds that are `counted`, by who sends them and the track's name.
+    async fn packets_of(&self, counted: impl Fn(&str, &str) -> bool) -> u64 {
         let ids: Vec<String> = (self.you.room.remote_participants().values())
-            .flat_map(|p| p.track_publications().into_values())
-            .filter(|p| is_share_sound(p.source()))
+            .flat_map(|who| {
+                let theirs = who.track_publications().into_values();
+                theirs.map(|p| (who.identity().to_string(), p))
+            })
+            .filter(|(who, p)| is_share_sound(p.source()) && counted(who, &p.name()))
+            .map(|(_, p)| p)
             .filter_map(|p| p.track().map(|t| t.rtc_track().id()))
             .collect();
         // One connection carries both ways, so what comes may be in either list.
@@ -524,6 +556,32 @@ async fn a_shares_volume_and_its_sharers_voice_leave_each_other_alone() {
     heard.ends().await;
 }
 
+/// As when a headset stops giving sound: their share goes on, so they are still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_that_gives_nothing_stops_the_voice_and_not_what_else_comes() {
+    let Some(mut heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    // As a real one hands it over: a queue would go on with silence by itself.
+    let (from, voice) = (TrackSource::Microphone, Headless::tone(VOICE));
+    heard.ada.says_as("mic", from, voice, Pace::Live).await;
+    heard.open();
+    heard.comes_to_hear(SHARE, 100.0).await;
+    heard.voices.comes_to_hear(VOICE, 100.0).await;
+    heard.ada.tones.pop().expect("her voice").abort();
+    tokio::time::sleep(LAST_PACKETS).await;
+    let before = heard.you.stats().await.unwrap().people;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let after = heard.you.stats().await.unwrap().people;
+    let ([was], [is]) = (&before[..], &after[..]) else {
+        panic!("only ada: {before:?}, {after:?}");
+    };
+    assert!(is.voice.is_some(), "it should come: {is:?}");
+    assert_eq!(is.voice, was.voice, "it doesn't");
+    assert!(is.besides_voice > was.besides_voice, "{was:?}, {is:?}");
+    heard.ends().await;
+}
+
 /// Someone who talks on and on, in made-up words of 0.3 s: louder than any tone here.
 fn talking() -> Say {
     Arc::new(|n, frame| {
@@ -672,7 +730,7 @@ async fn a_sharer_who_went_to_another_room_and_back_isnt_heard_unasked() {
     let elsewhere = Sharer::joins(&heard.media, ChannelId::new()).await;
     let ada = std::mem::replace(&mut heard.ada, elsewhere);
     ada.room.close().await.unwrap();
-    heard.you.unwatch(&ada.identity);
+    heard.you.unwatch(&ada.identity, ShareSlot::First);
     heard.ada.sends(TrackSource::ScreenshareAudio, SHARE).await;
     let quiet = Duration::from_secs(1);
     heard.shares.stays_quiet(quiet, "from another room").await;
@@ -748,6 +806,23 @@ pub(super) async fn shares_through(
     sources: &[MediaSource],
     url: Option<&str>,
 ) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
+    let (bo, said) = joins(heard, sources, url).await;
+    let started = bo
+        .share(ShareSlot::First, ShareTarget::Screen(1), true)
+        .await
+        .unwrap();
+    assert_eq!(started.sound, Some(SoundOf::Computer));
+    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "not asked");
+    bo.share_sound(true, 0);
+    (bo, said)
+}
+
+/// An app of ours in the room of `heard`, with what is drawn to share.
+async fn joins(
+    heard: &Heard,
+    sources: &[MediaSource],
+    url: Option<&str>,
+) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
     let mut pass = pass(&heard.media, heard.channel, sources);
     if let Some(url) = url {
         pass.url = url.to_owned();
@@ -769,10 +844,6 @@ pub(super) async fn shares_through(
     )
     .await
     .unwrap();
-    let started = bo.share(ShareTarget::Screen(1)).await.unwrap();
-    assert_eq!(started.sound, Some(SoundOf::Computer));
-    assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "not asked");
-    bo.share_sound(true);
     (bo, said)
 }
 
@@ -796,7 +867,9 @@ async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
 
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     // A fifth as loud as a headless call's tone.
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
 
@@ -806,7 +879,7 @@ async fn a_drawn_screens_tone_goes_with_the_share_and_ends_with_it() {
     tokio::time::timeout(T, back).await.expect("back");
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
 
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     assert!(!sent_from(&bo, TrackSource::Screenshare));
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     heard
@@ -851,7 +924,9 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &MUTED).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     let quiet = Duration::from_secs(1);
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
@@ -863,7 +938,7 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
         heard.lets_send(&bo, &MUTED).await;
     }
     heard.shares.stays_quiet(quiet, "muted again").await;
-    bo.stop_sharing().await;
+    bo.stop_sharing(ShareSlot::First).await;
     heard.lets_send(&bo, &SHARING).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio), "stopped");
@@ -880,7 +955,9 @@ async fn held_back_by_our_server_your_shares_sound_goes_out_until_its_over() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     bo.hold_back(true);
     said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
@@ -889,8 +966,8 @@ async fn held_back_by_our_server_your_shares_sound_goes_out_until_its_over() {
     // Whatever the media server gives back, and whatever is pressed.
     heard.lets_send(&bo, &MUTED).await;
     heard.lets_send(&bo, &SHARING).await;
-    bo.share_sound(false);
-    bo.share_sound(true);
+    bo.share_sound(false, 0);
+    bo.share_sound(true, 0);
     heard.shares.stays_quiet(quiet, "still held back").await;
     assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
     bo.hold_back(false);
@@ -908,7 +985,9 @@ async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     heard.lets_send(&bo, &MUTED).await;
     // Out of the room before the reconnect begins; a mute in the middle of one is
@@ -941,14 +1020,14 @@ async fn a_sound_turned_off_while_muted_stays_off_once_you_may_speak_again() {
     said_of_sound(&mut said, ShareSoundState::On).await;
     heard.lets_send(&bo, &MUTED).await;
     said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
-    bo.share_sound(false);
+    bo.share_sound(false, 0);
     said_of_sound(&mut said, ShareSoundState::Off).await;
     heard.lets_send(&bo, &SHARING).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
     // And it can still be turned on.
-    bo.share_sound(true);
+    bo.share_sound(true, 0);
     said_of_sound(&mut said, ShareSoundState::On).await;
     Box::new(bo).hang_up().await;
     heard.ends().await;
@@ -974,7 +1053,8 @@ async fn a_reconnect_that_loses_the_picture_ends_the_sound_with_it() {
         }
         let how = SimulateScenario::FullReconnect;
         bo.room.simulate_scenario(how).await.unwrap();
-        let ended = async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(_))) {} };
+        let ended =
+            async { while !matches!(said.recv().await, Some(CallEvent::ShareEnded(..))) {} };
         tokio::time::timeout(T, ended).await.expect("said");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!sent_from(&bo, ScreenshareAudio), "without {lost:?}");
@@ -1007,7 +1087,9 @@ async fn a_shares_sound_arrives_in_stereo_without_the_calls_own_voices() {
     assert!(heard.witness.frames().is_empty(), "only for who watches");
 
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     let before = heard.witness.frames().len();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1052,27 +1134,31 @@ async fn a_shares_sound_is_turned_on_and_off_without_the_picture() {
     let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
     let who = bo.room.local_participant().identity().to_string();
     heard.you.set_share_volume(&who, ShareVolume::FULL);
-    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(&who, ShareSlot::First, ShareFrames::new(|_| {}));
     let quiet = Duration::from_secs(1);
     for _ in 0..2 {
         said_of_sound(&mut said, ShareSoundState::On).await;
         heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
-        bo.share_sound(false);
+        bo.share_sound(false, 0);
         said_of_sound(&mut said, ShareSoundState::Off).await;
         heard.shares.stays_quiet(quiet, "turned off").await;
         assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
         assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
-        bo.share_sound(true);
+        bo.share_sound(true, 0);
     }
     // Off and on in one go: the last one counts.
     for _ in 0..3 {
-        bo.share_sound(false);
-        bo.share_sound(true);
+        bo.share_sound(false, 0);
+        bo.share_sound(true, 0);
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     // Another share starts without.
-    bo.share(ShareTarget::Screen(2)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(2), true)
+        .await
+        .unwrap();
     heard.shares.stays_quiet(quiet, "of another share").await;
     assert!(!sent_from(&bo, TrackSource::ScreenshareAudio));
     Box::new(bo).hang_up().await;
@@ -1086,7 +1172,9 @@ async fn a_share_turned_all_the_way_down_isnt_even_asked_for() {
     };
     let ada = &heard.ada.identity;
     heard.you.set_share_volume(ada, ShareVolume::SILENT);
-    heard.you.watch(ada, ShareFrames::new(|_| {}));
+    heard
+        .you
+        .watch(ada, ShareSlot::First, ShareFrames::new(|_| {}));
     heard.nothing_comes("turned all the way down").await;
     assert!(!heard.sound().unwrap().is_desired());
     assert!(heard.witness.frames().is_empty(), "it never came");
@@ -1105,7 +1193,9 @@ async fn your_volume_is_on_a_sound_from_its_first_frame() {
         let outside = heard.outside();
         let ada = &heard.ada.identity;
         heard.you.set_share_volume(ada, ShareVolume::new(10));
-        heard.you.watch(ada, ShareFrames::new(|_| {}));
+        heard
+            .you
+            .watch(ada, ShareSlot::First, ShareFrames::new(|_| {}));
         if busy {
             let held_up = heard.you.share_sounds.held_up();
             let until = Instant::now() + T;
@@ -1232,6 +1322,7 @@ impl ScreenSource for Stalling {
     fn open(
         &self,
         _: ShareTarget,
+        _: bool,
         _: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Ok(Box::new(self.clone()))
@@ -1296,9 +1387,11 @@ async fn shares_with_its_sound_on_its_way(heard: &Heard) -> (LiveKitCall, Stalli
     let (bo, _) = LiveKitCall::connect(engine, pass, controls, people, devices, events)
         .await
         .unwrap();
-    bo.share(ShareTarget::Screen(1)).await.unwrap();
+    bo.share(ShareSlot::First, ShareTarget::Screen(1), true)
+        .await
+        .unwrap();
     captured(&screen, true).await;
-    bo.share_sound(true);
+    bo.share_sound(true, 0);
     // Past the moment it's asked for.
     tokio::time::sleep(Duration::from_millis(300)).await;
     (bo, screen)
@@ -1319,7 +1412,7 @@ async fn a_share_stopped_before_its_sound_is_in_ends_at_once_and_leaves_no_sound
         return;
     };
     let (bo, screen) = shares_with_its_sound_on_its_way(&heard).await;
-    let stopping = tokio::spawn(bo.stop_sharing());
+    let stopping = tokio::spawn(bo.stop_sharing(ShareSlot::First));
     captured(&screen, false).await;
     screen.silence.store(false, Ordering::SeqCst);
     tokio::time::timeout(T, stopping).await.unwrap().unwrap();
@@ -1404,18 +1497,18 @@ async fn a_sound_that_wont_start_or_stops_says_so_and_one_called_off_captures_no
             }
         }
     };
-    own.turn_on(room.clone());
-    own.offer(Some(moody.clone()));
+    own.turn_on(room.clone(), 0);
+    drop(own.offer(Some(moody.clone())));
     tokio::time::sleep(Duration::from_millis(100)).await;
     capturing(0).await;
 
     moody.refuses.store(true, Ordering::SeqCst);
-    own.turn_on(room.clone());
+    own.turn_on(room.clone(), 0);
     said_of_sound(&mut said, ShareSoundState::Failed("not today".into())).await;
     moody.refuses.store(false, Ordering::SeqCst);
 
     // This call may send its microphone alone.
-    own.turn_on(room.clone());
+    own.turn_on(room.clone(), 0);
     said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
     capturing(1).await;
     let out = moody.out.lock().unwrap().clone().unwrap();
@@ -1424,7 +1517,7 @@ async fn a_sound_that_wont_start_or_stops_says_so_and_one_called_off_captures_no
     capturing(0).await;
 
     moody.slow.store(true, Ordering::SeqCst);
-    own.turn_on(room.clone());
+    own.turn_on(room.clone(), 0);
     own.turn_off(room.clone());
     said_of_sound(&mut said, ShareSoundState::Off).await;
     moody.slow.store(false, Ordering::SeqCst);
@@ -1432,7 +1525,7 @@ async fn a_sound_that_wont_start_or_stops_says_so_and_one_called_off_captures_no
     capturing(0).await;
     assert!(said.try_recv().is_err(), "nothing more to say");
 
-    own.turn_on(room.clone());
+    own.turn_on(room.clone(), 0);
     capturing(1).await;
     own.fall_silent();
     capturing(0).await;

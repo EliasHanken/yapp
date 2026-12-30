@@ -115,6 +115,7 @@ is the price for not leaving holes.
 | Good (up to 150 ms) | none | nothing |
 | Middling (up to 400 ms) | two of three bars, amber | "weak connection" |
 | Bad (above) | one of three bars, red | "poor connection" |
+| Nothing comes from them | none of the bars lit | "connection lost" |
 
 The lines are today's `CallQuality::of_delay`; the bars are the voice bar's (`voice.rs::signal`), drawn small. Told apart
 by the number of bars, not by colour. To keep it calm: it appears after 3 seconds of being worse, and goes after 10
@@ -122,8 +123,11 @@ seconds of good (guesses, to be tried).
 
 - **The number, the side and what it is made of:** on hover or focus of the bars (`Figure::hover` as today), as the last
   line of the tile's menu, and in Call details, unchanged.
-- **Lost sound per person:** the figure today is delay only, and loss is known for your own connection. If loss per person
-  is not at hand, the sign says delay only. Not found in the code; check before promising it.
+- **Lost sound per person** ([#636](https://github.com/EliasHanken/yapp/issues/636)): the bars also count LiveKit's word on each person. It comes every five seconds and only
+  from about 8 % lost (LiveKit 1.14). Someone gone for 2 to 10 s had "poor" from it 8 to 13 s after it began, when they were
+  back. So the app sees itself that nothing comes from someone unmuted while other things do, after three seconds, and
+  LiveKit's word on them is passed over for 30 s after. While their camera or share still comes it is their microphone and
+  not their connection, and nothing is said. In a direct call what is lost of their voice counts instead.
 - **Coming in:** for people being called the state exists (`stage/ringing.rs`). For someone whose sound has not arrived
   yet none was found.
 - **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
@@ -240,6 +244,14 @@ Opened by right-click, the Menu key or ⇧F10, and the tile's More button.
 | **Show everyone this:** one asks, each presses Look or Keep mine | M. A message through the server; only what is large is sent, never your whole arrangement | Yes, after arranging. Never forced |
 | **The room's own look** | S to M | Not now. Teams retires its Together Mode; pretty rooms are looked at for a minute. Dimming round a film is the useful part and can come with Large |
 | **A friend over your game** | M on the Mac, more for all three systems | **Yes, moved up:** slice 4 |
+
+**Built, 2026-12-27** ([#739](https://github.com/EliasHanken/yapp/issues/739)): from the tile's menu, **Throw a reaction**, at the spot that was right-clicked, or in the middle by the
+keys. The menu stays open to throw more. It goes through the server (`POST /v1/voice/reaction`, `voice.reaction`,
+`yapp_protocol::thrown`), and not over the call's data channel as planned: media passes let only who shares a terminal send
+data, and there nothing but each app would hold anyone to five a second, a block, a mute by staff or a time-out. It works in
+a direct call too. The price is a request for each, at most five a second. "Point" sends far more, and stays on the data
+channel. Not on terminals, whose text is cut off differently for everyone, and a tile that is popped out shows them on its
+place in the call.
 
 120 frames: nothing here may redraw a tile's content for a moving effect. Glides are 180 ms (`glide.rs`). With less
 motion: no glide, a steady ring instead of the pulse, the reaction appears and goes.
@@ -481,7 +493,7 @@ you start to watch is bigger by itself while you watch; that isn't kept for the 
 
 ### Slice 7: light and reactions (S, then M)
 
-`lit_faces.rs`, `stage.rs`; then the data channel, shared with "Point".
+`lit_faces.rs`, `stage.rs`; then reactions, `thrown.rs` (section 8).
 
 ### Slice 8: outside YAPP (M)
 

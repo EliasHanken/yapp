@@ -56,7 +56,7 @@ pub(crate) fn quieter_item<A>(turn_on: bool, action: A) -> MenuItem<A> {
     MenuItem::new(action, QUIETER).checked(!turn_on)
 }
 
-fn glyph(volume: ShareVolume) -> Icon {
+pub(crate) fn glyph(volume: ShareVolume) -> Icon {
     match volume.percent() {
         0 => Icon::Silent,
         1..=50 => Icon::Quieter,
@@ -75,7 +75,9 @@ impl Shell {
         let volume = self.client.share_volume(user);
         let says = format!("{} % for you", volume.percent());
         let by_it = self.tile_menu.opener() == Some(Opener::Button);
-        let menu = by_it.then(|| self.brings(TileId::Share(user))).flatten();
+        let menu = by_it
+            .then(|| self.brings(TileId::Share(user.into())))
+            .flatten();
         let menu = menu.and_then(|tile| {
             // Alone in the window, the button is at its bottom.
             let edge = if tile.alone {
@@ -94,7 +96,7 @@ impl Shell {
                     .hint(format!("Sound of this share: {says}"))
                     .build(&self.theme)
                     .on_click(cx.listener(move |this, click, window, cx| {
-                        if let Some(tile) = this.brings(TileId::Share(user)) {
+                        if let Some(tile) = this.brings(TileId::Share(user.into())) {
                             let of = MenuOf::tile(&tile);
                             this.tile_menu.button_clicked(of, click, window, cx);
                         }

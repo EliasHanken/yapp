@@ -3,6 +3,7 @@
 use gpui::{App, Context};
 use yapp_client_core::composer::sources::{Builtin, PLAY_GAME, START_PRIVATE_ROOM, START_ROOM};
 use yapp_domain::{Power, UserId};
+use yapp_protocol::share::ShareSlot;
 
 use crate::camera::CameraAction;
 use crate::share::{ShareAction, share_action};
@@ -27,8 +28,20 @@ pub struct Here {
     /// Your call is up, this device can share, and your role may there.
     pub may_share: bool,
     pub sharing: bool,
+    /// You share one, and could share another beside it now.
+    pub may_share_another: bool,
+    /// Whether the first and the second share could show something else now.
+    pub may_switch: [bool; 2],
+    /// The second of two is on, or on its way.
+    pub sharing_second: bool,
     /// A terminal of yours could be shared in your call from this app.
     pub terminal: bool,
+    /// The sound of a program may be shared alone in your call, and one of yours is.
+    pub only_sound: bool,
+    pub sharing_only_sound: bool,
+    /// Someone else shares one you don't hear now, and you hear one.
+    pub more_to_hear: bool,
+    pub listening: bool,
     /// The server has a game, and this app a window for it.
     pub games: bool,
     /// You may add a bot's panel to the open channel.
@@ -60,6 +73,8 @@ pub struct Here {
     pub requests: bool,
     pub activity: bool,
     pub events: bool,
+    /// The server has docs.
+    pub docs: bool,
     pub threads: bool,
     pub reminders: bool,
     pub sentences: bool,
@@ -79,6 +94,7 @@ impl Shell {
         // Starting a room or a game is the app's own action already.
         let own =
             |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM, PLAY_GAME].contains(*builtin);
+        let community = self.channel.and_then(|channel| self.workspace_of(channel));
         Here {
             in_voice: client.my_voice_channel().is_some(),
             sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
@@ -86,9 +102,16 @@ impl Shell {
                 share,
                 Some(ShareAction::SystemPicker | ShareAction::OurPicker)
             ),
-            sharing: share == Some(ShareAction::Stop),
+            sharing: client.your_share(ShareSlot::First).target().is_some(),
+            may_share_another: self.may_share_another(),
+            may_switch: ShareSlot::BOTH.map(|slot| self.may_switch(slot)),
+            sharing_second: client.your_share(ShareSlot::Second).target().is_some(),
             terminal: crate::terminal_start::offered(client, cx),
-            games: crate::games::offered(client, cx),
+            only_sound: crate::only_sound::offered(client) && self.call_is_connected(),
+            sharing_only_sound: self.shares_only_sound(),
+            more_to_hear: self.sharers().iter().any(|sharer| !sharer.heard),
+            listening: self.sharers().iter().any(|sharer| sharer.heard),
+            games: crate::games::offered(client, community, cx),
             panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
@@ -106,12 +129,13 @@ impl Shell {
             requests: client.server_has_dm_requests(),
             activity: client.server_has_inbox(),
             events: client.server_has_events(),
+            docs: client.server_has_docs(),
             threads: client.server_has_threads(),
             reminders: client.server_has_reminders(),
             sentences: client.server_has_profile_extras(),
             restart: crate::updates::restart_waits(cx)
-                && crate::updates::restart_blocked(client.call_state(), &client.screen_share())
-                    .is_none(),
+                && !self.signing_out
+                && !self.restart_has_to_wait(),
             in_composer: in_composer.iter().filter(own).copied().collect(),
         }
     }

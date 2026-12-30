@@ -13,11 +13,12 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{
-    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, VoiceCompanyDto,
-    WatchedShareDto,
+    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, StopRequest, VoiceCompanyDto,
+    WatchRequest, WatchedShareDto,
 };
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::ReclaimVoiceRequest;
+use yapp_protocol::http::{ReclaimVoiceRequest, VoiceStateDto};
+use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{FEATURES, VOICE_COMPANY, VOICE_LISTEN, app_features};
 
 fn uid(n: u128) -> Uuid {
@@ -52,6 +53,7 @@ fn company() -> VoiceCompanyDto {
             user_id: user(1),
             watchers: vec![user(2), user(6)],
         }],
+        second_shares: Vec::new(),
         sounds: vec![OnlySoundDto {
             user_id: user(6),
             from: Some("Music".into()),
@@ -70,10 +72,45 @@ fn company_types() {
     let from = Some("Music".to_owned());
     check(
         "only_sound_request",
-        &OnlySoundRequest { from: from.clone() },
+        &OnlySoundRequest {
+            channel_id: room(),
+            from: from.clone(),
+        },
     );
-    check("only_sound_request_unnamed", &OnlySoundRequest::default());
-    check("listen_request", &ListenRequest { user_id: user(6) });
+    let unnamed = OnlySoundRequest {
+        channel_id: room(),
+        from: None,
+    };
+    check("only_sound_request_unnamed", &unnamed);
+    let watch = WatchRequest {
+        channel_id: room(),
+        user_id: user(1),
+        second: false,
+    };
+    check("watch_request", &watch);
+    let second = WatchRequest {
+        second: true,
+        ..watch
+    };
+    check("watch_request_second", &second);
+    let watched = VoiceCompanyDto {
+        second_shares: vec![WatchedShareDto {
+            user_id: user(1),
+            watchers: vec![user(6)],
+        }],
+        ..VoiceCompanyDto::none(room())
+    };
+    check(
+        "frame_voice_company_second_share",
+        &ServerFrame::VoiceCompany(watched),
+    );
+    let listen = ListenRequest {
+        channel_id: room(),
+        user_id: user(6),
+    };
+    check("listen_request", &listen);
+    let stop = StopRequest { channel_id: room() };
+    check("stop_only_sound_or_listening_request", &stop);
     let since = datetime!(2026-12-26 20:00:00 UTC);
     let going_on = ReclaimVoiceRequest {
         only_sound: Some(OnlySoundGoingOn { from, since }),
@@ -82,14 +119,32 @@ fn company_types() {
     check("reclaim_voice_request_only_sound", &going_on);
 }
 
+/// An app from before second shares says and reads the first as it did.
+#[test]
+fn a_second_share_is_told_apart_from_the_first() {
+    let old: WatchRequest =
+        serde_json::from_value(json!({ "channel_id": room(), "user_id": user(1) })).unwrap();
+    assert!(!old.second);
+    let since = datetime!(2026-12-27 20:00:00 UTC);
+    let seat = json!({
+        "user_id": user(1),
+        "channel_id": room(),
+        "second_share": { "kind": "window", "since": "2026-12-27T20:00:00Z" },
+    });
+    let seat: VoiceStateDto = serde_json::from_value(seat).unwrap();
+    assert_eq!(seat.share(ShareSlot::First), None);
+    assert_eq!(seat.share(ShareSlot::Second).map(|s| s.since), Some(since));
+    assert!(seat.shares_a_screen());
+    check("voice_state_second_share", &seat);
+}
+
 #[test]
 fn an_app_names_only_what_it_does() {
     assert_eq!(VOICE_COMPANY, "voice.company.v1");
     assert_eq!(VOICE_LISTEN, "voice.listen.v1");
     assert!(FEATURES.contains(&VOICE_COMPANY) && FEATURES.contains(&VOICE_LISTEN));
     let app = app_features();
-    assert!(!app.contains(&VOICE_COMPANY), "it doesn't say yet");
-    assert!(!app.contains(&VOICE_LISTEN), "it can't listen yet");
+    assert!(app.contains(&VOICE_COMPANY) && app.contains(&VOICE_LISTEN));
 }
 
 #[test]
@@ -113,7 +168,10 @@ fn what_a_newer_server_adds_is_ignored() {
 fn a_programs_name_isnt_written_out() {
     let from = Some("Secret player".to_owned());
     let since = time::OffsetDateTime::UNIX_EPOCH;
-    let asked = yapp_protocol::company::OnlySoundRequest { from: from.clone() };
+    let asked = yapp_protocol::company::OnlySoundRequest {
+        channel_id: room(),
+        from: from.clone(),
+    };
     let going_on = yapp_protocol::company::OnlySoundGoingOn {
         from: from.clone(),
         since,

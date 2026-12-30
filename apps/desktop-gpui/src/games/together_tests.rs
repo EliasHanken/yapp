@@ -69,6 +69,7 @@ impl Evening<'_> {
                 kind: game.kind,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
+            table: None,
         }
     }
 
@@ -210,9 +211,11 @@ fn the_list_has_every_game_and_works_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn in_a_small_window_the_words_give_way_and_the_button_stays(cx: &mut TestAppContext) {
+fn with_little_room_the_words_give_way_and_the_button_stays(cx: &mut TestAppContext) {
     let mut e = evening(cx);
-    e.app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    e.app
+        .cx
+        .simulate_resize(size(px(crate::shell_fixture::TIGHT), px(400.0)));
     let long = person("Bartholomew Featherstonehaugh-Cholmondeley");
     let said = message(e.games, 4, &long, "hi");
     let cache = e.app.cache.clone();
@@ -247,7 +250,10 @@ fn who_cant_play_sees_who_does_and_why_not(cx: &mut TestAppContext) {
     cx.update(pretend_none);
     let mut e = evening_without_a_window(cx);
     e.sits(e.seat(&e.ada, &e.lantern, 1));
-    e.reads("Ada is playing Lantern. Games run on Macs for now", &[]);
+    e.reads(
+        "Ada is playing Lantern. Games run on Macs and Windows for now",
+        &[],
+    );
     e.app.shell(|_, _, cx| {
         cx.set_global(NoGames::OldMacos);
         cx.notify();
@@ -507,4 +513,19 @@ fn nobody_seeing_it_is_said_with_the_reason(cx: &mut TestAppContext) {
     let off = "games are turned off in this community's channels";
     let said = says(NotShown::Other(off.into())).unwrap();
     assert_eq!(said, format!("Nobody sees that you play: {off}."));
+}
+
+#[gpui::test]
+fn too_many_games_at_the_server_is_said_in_the_row(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.yours(GameNow::Open);
+    let game = e.lantern.id;
+    let mut waits = |waits: bool| {
+        e.app
+            .shell(move |s, _, _| s.client.pretend_game_waits_for_room(game, waits));
+        e.row().unwrap().0
+    };
+    let said = "You are playing Lantern. Too many games are going on. YAPP tries again soon";
+    assert_eq!(waits(true), said);
+    assert_eq!(waits(false), "You are playing Lantern. In its own window");
 }

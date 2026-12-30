@@ -21,7 +21,9 @@
   <!-- Voice channels and the microphone test; the camera, only from the person's own
        click (crates/media-livekit/src/capture/mac_camera.rs). Without a usage string
        macOS ends the app when it asks. Screen sharing uses ScreenCaptureKit's system
-       picker, which needs no usage string. -->
+       picker, which needs no usage string. The sound of one program, which macOS asks about
+       the first time it's shared (crates/media-livekit/src/capture/mac_programs/): without
+       a usage string it gives silence and never asks. -->
   <!-- yapp://invite/<host>/<code> links open the app, which asks before anything
        happens (apps/desktop-gpui/src/app_links.rs). The dev build doesn't claim the
        scheme, so it never takes links meant for the installed app. -->
@@ -35,6 +37,7 @@
   </array>
   <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
   <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>YAPP records what one program plays only while you share its sound, for the people in your call who listen.</string>
   <key>NSLocalNetworkUsageDescription</key><string>YAPP reaches a computer on your own network when your server runs there, or when the person you're in a call with is there too.</string>
 </dict>
 </plist>

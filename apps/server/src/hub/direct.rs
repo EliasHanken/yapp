@@ -83,22 +83,26 @@ impl Hub {
 
     /// The call in `channel` may go direct: tell the device holding `to`'s seat there, with
     /// `session` the device holding `user`'s, which hears it in its join's answer. The offer
-    /// stands from then on ([`Hub::offered_direct`]). Decided again under one lock: false,
-    /// with nothing sent, unless `to` is still [`Hub::direct_peer`] of that seat.
+    /// stands from then on ([`Hub::offered_direct`]). Decided again under one lock: None,
+    /// with nothing sent, unless `to` is still [`Hub::direct_peer`] of that seat. One that
+    /// stands between these two seats isn't made again, or their apps would start anew: as
+    /// one connects while the other joins, both ask, and the second is told it still stands.
     pub fn offer_direct(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
         to: UserId,
-    ) -> bool {
+    ) -> Option<DirectOffer> {
         let mut out = Outbox::default();
         {
             let mut inner = self.write();
             let peer = inner.direct_peer(user, session, channel);
-            let Some(peer) = peer.filter(|(peer, _)| *peer == to) else {
-                return false;
-            };
+            let peer = peer.filter(|(peer, _)| *peer == to)?;
+            // A seat taken again starts without one, also from the same device.
+            if inner.seats.offered_direct(user) == Some((channel, session, peer)) {
+                return Some(DirectOffer::StillOffered);
+            }
             inner.seats.offer_direct((user, session), peer);
             let offered = ServerFrame::CallDirect {
                 channel_id: channel,
@@ -107,7 +111,7 @@ impl Hub {
             inner.tell_direct(&mut out, peer, &offered);
         }
         self.finish_voice(out);
-        true
+        Some(DirectOffer::Offered)
     }
 
     /// The call `user` is in and the other person in it, if they were offered a direct

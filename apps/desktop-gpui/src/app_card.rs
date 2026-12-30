@@ -174,7 +174,7 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
                 div()
                     .id("app-card-official")
                     .role(Role::Label)
-                    .aria_label(meaning.clone())
+                    .aria_value(meaning.clone())
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(meaning),
@@ -319,6 +319,7 @@ mod tests {
 
     fn dice() -> WorkspaceAppDto {
         WorkspaceAppDto {
+            app_id: None,
             bot: UserDto {
                 id: UserId::new(),
                 username: "dice-bot".into(),
@@ -358,6 +359,7 @@ mod tests {
             let heard = self.heard.clone();
             let content = AppCardContent {
                 app: WorkspaceAppDto {
+                    app_id: None,
                     official: self.official,
                     ..dice()
                 },

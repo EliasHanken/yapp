@@ -7,7 +7,8 @@
 #   db       its database, in the dev Postgres container
 #   dir      its folder: logs, pid files, accounts, files people upload
 #
-# YAPP_PG_CONTAINER and YAPP_PG_PORT name another Postgres than the dev one. With YAPP_BUILT=1
+# YAPP_PG_CONTAINER and YAPP_PG_PORT name another Postgres than the dev one. YAPP_PG_BIN is for
+# one that runs without Docker: the folder with its programs, such as psql. With YAPP_BUILT=1
 # the programs that are there are used as they are, without asking cargo.
 
 # Said here once: a name forgotten above stops at this line.
@@ -125,8 +126,24 @@ build() {
   cargo build -q "${packages[@]}"
 }
 
+# Run Postgres' own program $1 with the rest, as yapp.
+postgres() {
+  local program="$1"
+  shift
+  if [[ -n "${YAPP_PG_BIN:-}" ]]; then
+    PGPASSWORD=yapp-dev-only "$YAPP_PG_BIN/$program" -h 127.0.0.1 -p "${YAPP_PG_PORT:-55532}" \
+      -U yapp "$@"
+  else
+    docker exec --env PGOPTIONS "$pg" "$program" -U yapp "$@"
+  fi
+}
+
 # After a restart of the computer the dev database is there, but stopped.
 start_postgres() {
+  if [[ -n "${YAPP_PG_BIN:-}" ]]; then
+    postgres pg_isready -q || fail "no Postgres answers on port ${YAPP_PG_PORT:-55532}"
+    return
+  fi
   docker info >/dev/null 2>&1 ||
     fail "Docker isn't running. Start it, wait until it says it runs, and try again."
   case "$(docker container inspect -f '{{.State.Running}}' "$pg" 2>/dev/null)" in
@@ -144,14 +161,14 @@ start_postgres() {
   fail "the database didn't start (docker logs $pg)"
 }
 
-sql_of_all() { docker exec "$pg" psql -U yapp -d postgres -tAc "$1"; }
+sql_of_all() { postgres psql -d postgres -tAc "$1"; }
 
 has_database() { sql_of_all "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1; }
 
 make_database() {
   start_postgres
   only_ours
-  has_database || docker exec "$pg" createdb -U yapp "$db"
+  has_database || postgres createdb "$db"
   # Whose it is, for [only_ours].
   sql_of_all "COMMENT ON DATABASE $db IS '$(sed "s/'/''/g" <<<"$here")'" >/dev/null
 }
@@ -159,8 +176,7 @@ make_database() {
 drop_database() {
   start_postgres
   only_ours
-  docker exec --env PGOPTIONS=--client-min-messages=warning "$pg" \
-    dropdb -U yapp --if-exists --force "$db"
+  PGOPTIONS=--client-min-messages=warning postgres dropdb --if-exists --force "$db"
 }
 
 # Start the server, with "$@" beside what every throwaway has, and wait until it answers.
@@ -169,7 +185,8 @@ start_server() {
   ! curl -s -o /dev/null "$server/healthz" || fail "something else answers on port $port"
   local klipy=()
   [[ -f "$HOME/.config/yapp/klipy.key" ]] && klipy=(--klipy-key-file "$HOME/.config/yapp/klipy.key")
-  start server target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" \
+  # Docs are off unless a server is told; one from before them takes no notice.
+  YAPP_DOCS=1 start server target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" \
     --data-dir "$dir/server-data" ${klipy[@]+"${klipy[@]}"} "$@"
   for _ in $(seq 120); do
     curl -fs "$server/healthz" >/dev/null 2>&1 && return

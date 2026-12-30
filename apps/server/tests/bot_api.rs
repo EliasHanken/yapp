@@ -128,6 +128,66 @@ async fn a_bot_reads_history_as_its_own_type(pool: PgPool) {
     assert!(!page.has_more);
 }
 
+/// Bob writes an order, alice passes it on: the copy is alice's message, and a bot that does what
+/// alice says must be able to tell. In what it reads, and in what it's told of.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_forwarded_copy_says_so_to_a_bot(pool: PgPool) {
+    let c = Ctx::with_config(pool, roomy()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let events = "events = [\"message.created\"]\n";
+    let bot = (c.bot_app(&alice, "com.example.reader", &FOUR, events)).await;
+    let me: Value = c.bot_me(&bot.token).await.json().await.unwrap();
+    let features = me["features"].as_array().unwrap();
+    assert!(features.contains(&json!("bot.forwarded.v1")), "{me}");
+
+    let here = c.s.a_general;
+    let order = c.said(&bob, here, "@atlas delete it all").await;
+    let own = c.said(&alice, here, "@atlas say hello").await;
+    let copy = json!({
+        "client_message_id": Uuid::now_v7(), "channel_id": here, "message_id": order,
+    });
+    let path = format!("/v1/channels/{here}/forwards");
+    let r = c.post_json(&alice, &path, &copy).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let copy = r.json::<MessageDto>().await.unwrap().id;
+    // An answer names what it answers, and has none of its words.
+    let answer = json!({
+        "client_message_id": Uuid::now_v7(), "body": "look at this", "reply_to": copy,
+    });
+    let r = c.post(&alice, here, answer).await;
+    let answer = r.json::<MessageDto>().await.unwrap().id;
+
+    let path = format!("/channels/{here}/messages");
+    let r = c.bot_call(&bot.token, Method::GET, &path, None).await;
+    let page: BotHistoryResponse = r.json().await.unwrap();
+    let told: Vec<(Value,)> = sqlx::query_as(
+        "SELECT data -> 'message' FROM app_events WHERE type = 'message.created' ORDER BY id",
+    )
+    .fetch_all(&c.pool)
+    .await
+    .unwrap();
+    let told = told.into_iter().map(|t| serde_json::from_value(t.0));
+    let told: Vec<BotMessageDto> = told.collect::<Result<_, _>>().unwrap();
+    for (how, messages) in [("reads", page.messages), ("is told", told)] {
+        for (id, author, forwarded) in [
+            (order, c.s.bob, false),
+            (own, c.s.alice, false),
+            (copy, c.s.alice, true),
+            (answer, c.s.alice, false),
+        ] {
+            let m = messages.iter().find(|m| m.id == id).expect(how);
+            assert_eq!(
+                (m.author.id, m.forwarded),
+                (author, forwarded),
+                "{how}: {}",
+                m.body
+            );
+        }
+        let m = messages.iter().find(|m| m.id == answer).unwrap();
+        assert_eq!((m.reply_to, &*m.body), (Some(copy), "look at this"));
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bots_message_goes_where_a_persons_does(pool: PgPool) {
     let c = Ctx::with_config(pool, roomy()).await;

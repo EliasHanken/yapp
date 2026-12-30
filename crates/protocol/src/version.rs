@@ -20,6 +20,10 @@ pub const DIRECTORY: &str = "directory.v1";
 /// `call.ringing`, `call.ring_ended`, `call.declined` (added later; apps that don't know
 /// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
+/// Ringing one person of a call again: `POST /v1/channels/{id}/call/ring/{user_id}` and the
+/// `call.rung` frame ([`crate::calls`]). An app offers it only on a server with it; an older
+/// app is rung as by any call, and ignores the frame.
+pub const CALLS_AGAIN: &str = "calls.again.v1";
 
 /// Screen sharing (M2b): `sources` in media passes, `sharing` in voice states, and
 /// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
@@ -87,6 +91,10 @@ pub const ACCOUNT: &str = "account.v1";
 /// Crash reports (beta slice 8, docs/plans/2026-12-18-beta-slice8.md):
 /// `POST /v1/crash-reports`. An app sends a report only to a server that lists it.
 pub const CRASH_REPORTS: &str = "crash_reports.v1";
+
+/// "How was the call?" ([`crate::call_answers`]): `POST /v1/call-answers`. An app asks only
+/// on a server that lists it.
+pub const CALL_ANSWERS: &str = "call_answers.v1";
 
 /// Templates and the welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md):
 /// `template` in `CreateWorkspaceRequest`, `GET`/`PUT /v1/workspaces/{id}/welcome`,
@@ -189,6 +197,12 @@ pub const VOICE_HOST: &str = "voice.host.v1";
 /// the field, and are never sent what's on a terminal. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const TERMINAL: &str = "terminal.v1";
+/// Whose terminal you watch, and whom you take off yours, stand in the request's body and not
+/// in its address, which a proxy may log ([`crate::terminal`]): `PUT` and `DELETE
+/// /v1/voice/terminal/watching` and `DELETE /v1/voice/terminal/watchers`. Goes with
+/// [`TERMINAL`], whose older routes stay for the apps that know only them. An app uses the
+/// new ones where the server names this, and the old ones otherwise.
+pub const TERMINAL_WATCHING: &str = "terminal.watching.v1";
 
 /// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
 /// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
@@ -211,6 +225,11 @@ pub const EVENTS: &str = "events.v1";
 /// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
+
+/// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
+/// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
+/// a `#123` there leads to. Older apps show the number as text.
+pub const CHANNEL_REPOSITORY: &str = "channel.repository.v1";
 
 /// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
 /// [`crate::voice_messages`]): `voice` when uploading a message's file, and
@@ -255,6 +274,19 @@ pub const GAMES: &str = "games.v1";
 /// and the `game.snapshot`, `game.joined` and `game.left` frames, which reach only
 /// connections that name this.
 pub const GAMES_TOGETHER: &str = "games.together.v1";
+
+/// Tables of games ([`crate::game_tables`]): `GET /v1/games/table`, and `table` in
+/// [`crate::game_seats`]. An app that doesn't name it, and one at an older server, plays and is
+/// seen playing as before, and its games talk to nobody.
+pub const GAMES_TABLE: &str = "games.table.v1";
+
+/// Games' own programs ([`crate::game_program`]): `GET /v1/bot/games` for the program, and for
+/// people, being known to it by a number: `GET /v1/games/players` and
+/// `/v1/workspaces/{id}/apps/{app}/player`, and `program` in [`crate::games::GameDto`]. An app
+/// that names it keeps what such a game stores apart for each community, and nothing for a guest.
+/// One without it is answered as on an unknown route, isn't offered games that have a program,
+/// and gets no seat at one: their programs would know its guests again.
+pub const GAMES_PROGRAM: &str = "games.program.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -324,6 +356,13 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// What became of your use of an app ([`crate::interactions::InteractionOutcome`]): `GET
+/// /v1/channels/{id}/interactions/{interaction_id}`. An app that was offline when the bot
+/// answered asks there, and gets an answer that was only for its person too, for a few minutes.
+/// A server without it has no such route, and there an answer sent meanwhile is lost; an app
+/// without it never asks.
+pub const ANSWER_KEPT: &str = "answer.kept.v1";
+
 /// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
 /// server without it refuses a page that has them.
 pub const LINES: &str = "lines.v1";
@@ -349,7 +388,7 @@ pub const PANELS_2: &str = "panels.v2";
 pub const APPS_MAKE: &str = "apps.make.v1";
 
 /// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
-/// /v1/voice/share/{user_id}/watch`, and the `voice.company` frame, which reaches only the
+/// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
 /// devices in the call that name this. An app that names it says so before it receives
 /// someone's share, and tells its person first that the others see it. A server without it
 /// has no such routes; an app without it is answered as on an unknown route, and the others
@@ -361,6 +400,75 @@ pub const VOICE_COMPANY: &str = "voice.company.v1";
 /// the server says that its person shares one, and only to whoever asked to listen. A server
 /// without it has no such routes; an app without it is answered as on an unknown route.
 pub const VOICE_LISTEN: &str = "voice.listen.v1";
+/// Throwing a reaction at a spot on a tile in a call ([`crate::thrown`]): `POST
+/// /v1/voice/reaction`, and the `voice.reaction` frame, which reaches only the devices in the
+/// call that name this. A server without it has no such route, and an app offers it only where
+/// it's named.
+pub const VOICE_REACT: &str = "voice.react.v1";
+
+/// A second window or screen shared beside the first ([`crate::share::ShareSlot`]): `PUT` and
+/// `DELETE /v1/voice/second-share`, `second_share` in a voice state, `second` in a
+/// [`crate::company::WatchRequest`], and `second_screen` among a pass's sources. An app without
+/// it goes on seeing the first; a server without it has no such routes.
+pub const SHARE_SECOND: &str = "share.second.v1";
+
+/// A workspace's docs ([`crate::docs`]): their routes under `/v1/workspaces/{id}/docs` and
+/// `/v1/docs/{id}`. A server without it has none of them, and an app offers no Docs there.
+pub const DOCS: &str = "docs.v1";
+
+/// Docs in a tree ([`crate::docs`], docs/plans/2026-12-27-docs.md): folders, pages in pages, and
+/// `PUT /v1/docs/{id}/place`. An app without it is sent every page and no folders, and can't
+/// delete a page that holds others; to a server without it nothing says what's in what.
+pub const DOCS_TREE: &str = "docs.tree.v1";
+
+/// Who sees and who changes a doc ([`crate::docs`], docs/plans/2026-12-27-docs.md):
+/// `GET`/`PUT /v1/docs/{id}/access`, and `closed` and `may_change` on a doc. An app without it
+/// is sent only the docs its person sees all the same, and is refused what they can't change.
+pub const DOCS_ACCESS: &str = "docs.access.v1";
+
+/// Pictures in docs ([`crate::docs`], docs/plans/2026-12-27-docs.md): sending one, and
+/// `yapp:<id>` in a text. An app without it shows that as the text it is.
+pub const DOCS_PICTURES: &str = "docs.pictures.v1";
+/// Typing together in a doc ([`crate::docs_live`], docs/plans/2026-12-27-docs.md): opening a page,
+/// its edits and cursors, who has it open, and the frames `doc.*` and `docs.*`, which reach only
+/// connections that name this. An app without it saves whole pages as before: the server makes an
+/// edit of what differs.
+pub const DOCS_LIVE: &str = "docs.live.v1";
+/// Comments on docs, and mentions in both ([`crate::docs_comments`],
+/// docs/plans/2026-12-27-docs.md). The frames `doc.comments` and `doc.mentions` go to connections
+/// that name [`DOCS_LIVE`]; one that doesn't know them passes over them.
+pub const DOCS_COMMENTS: &str = "docs.comments.v1";
+/// Finding words in the text of docs ([`crate::docs_search`]). An app without it finds pages by
+/// name only, in the list it has; so does any app on a server without it.
+pub const DOCS_SEARCH: &str = "docs.search.v1";
+/// What your friends are doing ([`crate::doing`], docs/plans/2026-12-30-playing.md): `PUT
+/// /v1/account/doing` and the frame `friend.doing`, which reaches only connections that name
+/// this. An app says nothing to a server without it; an app without it is answered as on an
+/// unknown route.
+pub const DOING: &str = "doing.v1";
+/// Everything of docs. Listed only by a server its operator started with `--docs`.
+pub const DOCS_FEATURES: &[&str] = &[
+    DOCS,
+    DOCS_TREE,
+    DOCS_ACCESS,
+    DOCS_PICTURES,
+    DOCS_LIVE,
+    DOCS_COMMENTS,
+    DOCS_SEARCH,
+];
+
+/// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
+/// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
+pub const AGENTS: &str = "agents.v1";
+
+/// Agents that change pages ([`crate::agents::ChangeDocRequest`]), where their owner lets them in to
+/// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
+pub const AGENTS_WRITE: &str = "agents.write.v1";
+
+/// Bots are told that a message is a forwarded copy
+/// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
+/// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
+pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -383,6 +491,7 @@ pub const FEATURES: &[&str] = &[
     READ_UNREAD,
     ACCOUNT,
     CRASH_REPORTS,
+    CALL_ANSWERS,
     WELCOME,
     TWO_FACTOR,
     PROFILE_EXTRAS,
@@ -399,6 +508,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
     VIDEOS,
@@ -420,6 +530,7 @@ pub const FEATURES: &[&str] = &[
     GAMES,
     PANELS,
     ANSWER_LATER,
+    ANSWER_KEPT,
     APPS_MAKE,
     GAMES_TOGETHER,
     LINES,
@@ -428,6 +539,22 @@ pub const FEATURES: &[&str] = &[
     PANELS_2,
     VOICE_COMPANY,
     VOICE_LISTEN,
+    GAMES_TABLE,
+    GAMES_PROGRAM,
+    SHARE_SECOND,
+    DOCS,
+    DOCS_TREE,
+    DOCS_ACCESS,
+    DOCS_PICTURES,
+    DOCS_LIVE,
+    DOCS_COMMENTS,
+    DOCS_SEARCH,
+    CALLS_AGAIN,
+    AGENTS,
+    AGENTS_WRITE,
+    TERMINAL_WATCHING,
+    DOING,
+    VOICE_REACT,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -437,10 +564,7 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-///
-/// `voice.company.v1` is here until the app says what it watches, and `voice.listen.v1` until
-/// it can share only sound, and listen.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_COMPANY, VOICE_LISTEN];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

@@ -1,6 +1,8 @@
 //! The sound of others' shares: a track of its own beside the picture, received and played
 //! only while you have that share open, never while you're deafened, and at a volume of
-//! your own for each sharer.
+//! your own for each sharer. So too the sound of a program that someone shares without a
+//! picture, received only while you listen to it, one person's at a time. The name of a track
+//! says which of the two it is ([`Kind`]), so opening a share never lets the other in.
 //!
 //! Everyone else's audio is received as it's published. This isn't: somebody shares to the
 //! room, and only who opens the share asked to hear it. So it's subscribed to once it's to be
@@ -36,6 +38,53 @@ pub(crate) fn is_share_sound(source: TrackSource) -> bool {
     source == TrackSource::ScreenshareAudio
 }
 
+/// Which of a person's sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
+    /// A screen share's.
+    #[default]
+    Screen,
+    /// A program's, without a picture.
+    Program,
+}
+
+impl Kind {
+    /// The name of its track: what others' apps go by.
+    pub(crate) fn track(self) -> &'static str {
+        match self {
+            Kind::Screen => "screen_audio",
+            Kind::Program => "only-sound",
+        }
+    }
+
+    /// Any other name is a screen's, as it was before there were two.
+    fn of(publication: &RemoteTrackPublication) -> Kind {
+        match publication.name() == Kind::Program.track() {
+            true => Kind::Program,
+            false => Kind::Screen,
+        }
+    }
+}
+
+/// A sound somebody shares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Theirs {
+    /// Their identity.
+    who: String,
+    kind: Kind,
+}
+
+impl Theirs {
+    fn new(who: &str, kind: Kind) -> Self {
+        let who = who.to_owned();
+        Theirs { who, kind }
+    }
+
+    fn of(publication: &RemoteTrackPublication, by: &RemoteParticipant) -> Self {
+        Theirs::new(by.identity().as_str(), Kind::of(publication))
+    }
+}
+
 /// The sound of everybody's shares in one call.
 pub(crate) struct ShareSounds {
     /// Held while a track is brought in line with it too, so that of two changes at once
@@ -51,14 +100,13 @@ pub(crate) struct ShareSounds {
 
 struct State {
     deafened: bool,
-    /// By the sharer's identity.
-    sharers: HashMap<String, Sharer>,
+    sharers: HashMap<Theirs, Sharer>,
 }
 
-/// One person's shares, as you hear them.
+/// One person's shares, or the program whose sound they share, as you hear them.
 #[derive(Default)]
 struct Sharer {
-    /// You have their share open.
+    /// You have their share open, or listen to the program.
     open: bool,
     volume: ShareVolume,
     /// What [`Playing`] goes by: the volume in percent, 0 while it isn't to be heard.
@@ -81,8 +129,8 @@ impl Sharer {
 }
 
 impl State {
-    fn hears(&self, identity: &str) -> bool {
-        let sharer = self.sharers.get(identity);
+    fn hears(&self, sound: &Theirs) -> bool {
+        let sharer = self.sharers.get(sound);
         sharer.is_some_and(|sharer| sharer.heard(self.deafened))
     }
 }
@@ -114,7 +162,7 @@ impl ShareSounds {
 
     /// You opened the share of `identity`, or closed it.
     pub(crate) fn open(self: &Arc<Self>, room: &Arc<Room>, identity: &str, open: bool) {
-        self.change(room, identity, |sharer| sharer.open = open);
+        self.change_share(room, identity, |sharer| sharer.open = open);
     }
 
     /// How loud the shares of `identity` play, now and later in this call.
@@ -124,10 +172,27 @@ impl ShareSounds {
         identity: &str,
         volume: ShareVolume,
     ) {
-        self.change(room, identity, |sharer| sharer.volume = volume);
+        self.change_share(room, identity, |sharer| sharer.volume = volume);
     }
 
-    fn change(
+    /// You listen to the program whose sound `to` shares, that loud, and to nobody else's.
+    pub(crate) fn listen(self: &Arc<Self>, room: &Arc<Room>, to: Option<(&str, ShareVolume)>) {
+        let mut state = self.lock();
+        let State { deafened, sharers } = &mut *state;
+        if let Some((who, _)) = to {
+            sharers.entry(Theirs::new(who, Kind::Program)).or_default();
+        }
+        let programs = (sharers.iter_mut()).filter(|(sound, _)| sound.kind == Kind::Program);
+        for (sound, sharer) in programs {
+            let was = sharer.heard(*deafened);
+            let volume = to.and_then(|(who, volume)| (who == sound.who).then_some(volume));
+            sharer.open = volume.is_some();
+            sharer.volume = volume.unwrap_or(sharer.volume);
+            self.carry_out(room, sound, sharer, was, *deafened);
+        }
+    }
+
+    fn change_share(
         self: &Arc<Self>,
         room: &Arc<Room>,
         identity: &str,
@@ -135,18 +200,19 @@ impl ShareSounds {
     ) {
         let mut state = self.lock();
         let deafened = state.deafened;
-        let sharer = state.sharers.entry(identity.to_owned()).or_default();
+        let sound = Theirs::new(identity, Kind::Screen);
+        let sharer = state.sharers.entry(sound.clone()).or_default();
         let was = sharer.heard(deafened);
         change(sharer);
-        self.carry_out(room, identity, sharer, was, deafened);
+        self.carry_out(room, &sound, sharer, was, deafened);
     }
 
     /// You're deafened, or not any more.
     pub(crate) fn deafen(self: &Arc<Self>, room: &Arc<Room>, deafened: bool) {
         let mut state = self.lock();
         let before = std::mem::replace(&mut state.deafened, deafened);
-        for (identity, sharer) in &state.sharers {
-            self.carry_out(room, identity, sharer, sharer.heard(before), deafened);
+        for (sound, sharer) in &state.sharers {
+            self.carry_out(room, sound, sharer, sharer.heard(before), deafened);
         }
     }
 
@@ -154,7 +220,7 @@ impl ShareSounds {
     fn carry_out(
         self: &Arc<Self>,
         room: &Arc<Room>,
-        identity: &str,
+        sound: &Theirs,
         sharer: &Sharer,
         was_heard: bool,
         deafened: bool,
@@ -162,32 +228,32 @@ impl ShareSounds {
         sharer.play(deafened);
         let heard = sharer.heard(deafened);
         if heard && !was_heard {
-            ask(room, identity);
+            ask(room, sound);
         }
         if heard {
-            receive(room, identity, true);
+            receive(room, sound, true);
         }
         if heard != was_heard {
-            self.settle(room, identity);
+            self.settle(room, sound);
         }
     }
 
-    /// Goes back to the sound of `identity` after it began or ended: pauses it once it has
+    /// Goes back to that `sound` after it began or ended: pauses it once it has
     /// faded, and then says once more how it stands.
-    fn settle(self: &Arc<Self>, room: &Arc<Room>, identity: &str) {
+    fn settle(self: &Arc<Self>, room: &Arc<Room>, sound: &Theirs) {
         let (sounds, room) = (Arc::downgrade(self), Arc::downgrade(room));
-        let identity = identity.to_owned();
+        let sound = sound.clone();
         yapp_client_core::spawning::spawn(async move {
             tokio::time::sleep(FADED).await;
             // As it is by then: opened again, perhaps.
             if let (Some(sounds), Some(room)) = (sounds.upgrade(), room.upgrade()) {
                 let state = sounds.lock();
-                receive(&room, &identity, state.hears(&identity));
+                receive(&room, &sound, state.hears(&sound));
             }
             tokio::time::sleep(SETTLED).await;
             if let Some(room) = room.upgrade() {
-                for sound in sounds_of(&room, &identity) {
-                    receiving::say_again(&sound);
+                for track in tracks_with(&room, &sound) {
+                    receiving::say_again(&track);
                 }
             }
         });
@@ -206,8 +272,8 @@ impl ShareSounds {
         let Ok(state) = self.state.try_lock() else {
             return;
         };
-        for identity in state.sharers.keys().filter(|who| state.hears(who)) {
-            open_again(sounds_of(room, identity));
+        for sound in state.sharers.keys().filter(|sound| state.hears(sound)) {
+            open_again(tracks_with(room, sound));
         }
     }
 
@@ -220,7 +286,7 @@ impl ShareSounds {
         let source = publication.source();
         is_share_sound(source)
             && as_it_says(publication.kind(), source)
-            && self.lock().hears(by.identity().as_str())
+            && self.lock().hears(&Theirs::of(publication, by))
     }
 
     /// The sound of a share of `by` arrives from now on. You may have closed the share
@@ -234,7 +300,8 @@ impl ShareSounds {
         let mut state = self.lock();
         let deafened = state.deafened;
         let identity = by.identity().to_string();
-        let sharer = state.sharers.entry(identity.clone()).or_default();
+        let sound = Theirs::of(publication, by);
+        let sharer = state.sharers.entry(sound).or_default();
         let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(
             sharer.plays_at.clone(),
             self.quieter.step_back(&identity),
@@ -268,30 +335,32 @@ impl ShareSounds {
     }
 }
 
-fn sounds_of(room: &Room, identity: &str) -> Vec<RemoteTrackPublication> {
-    tracks_of(room, identity, TrackSource::ScreenshareAudio)
+fn tracks_with(room: &Room, sound: &Theirs) -> Vec<RemoteTrackPublication> {
+    let mut tracks = tracks_of(room, &sound.who, TrackSource::ScreenshareAudio);
+    tracks.retain(|track| Kind::of(track) == sound.kind);
+    tracks
 }
 
-/// Asks for the sound of the shares of `identity`, now that it's to be heard. Also for one
+/// Asks for that `sound`, now that it's to be heard. Also for one
 /// asked for before that never came, as with the picture ([`super::watch`]).
-fn ask(room: &Room, identity: &str) {
-    for sound in sounds_of(room, identity) {
-        if !sound.is_subscribed() {
-            sound.set_subscribed(true);
+fn ask(room: &Room, sound: &Theirs) {
+    for track in tracks_with(room, sound) {
+        if !track.is_subscribed() {
+            track.set_subscribed(true);
         }
     }
 }
 
-/// Has the sound of the shares of `identity` received, or paused.
+/// Has that `sound` received, or paused.
 ///
 /// It's asked for only to be heard. On its way in it's silent until [`Playing`] has it
 /// ([`crate::arriving`]).
-fn receive(room: &Room, identity: &str, on: bool) {
-    for sound in sounds_of(room, identity) {
-        match sound.is_subscribed() {
-            true => receiving::set(&sound, on),
+fn receive(room: &Room, sound: &Theirs, on: bool) {
+    for track in tracks_with(room, sound) {
+        match track.is_subscribed() {
+            true => receiving::set(&track, on),
             // On its way, `subscribed` decides once it's here.
-            false if on && !sound.is_desired() => sound.set_subscribed(true),
+            false if on && !track.is_desired() => track.set_subscribed(true),
             false => {}
         }
     }

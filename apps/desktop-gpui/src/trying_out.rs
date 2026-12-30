@@ -42,7 +42,7 @@ impl Shell {
     pub(crate) fn try_out(&mut self, trial: Trial, window: &mut Window, cx: &mut Context<Self>) {
         let (standing, roles) = (trial.standing, trial.roles.clone());
         self.client.try_out(trial.workspace, standing, roles);
-        let (aside, here) = (self.put_modal_aside(), self.channel);
+        let (aside, here) = (self.put_modal_aside(cx), self.channel);
         let (aside, channel) = match self.trying_out.take() {
             Some(first) => (first.aside, first.channel),
             None => (aside, here),
@@ -77,7 +77,7 @@ impl Shell {
         if let Some(aside) = tried.aside {
             self.bring_modal_back(aside, window, cx);
         }
-        self.ask_about_added_passkey(window, cx);
+        self.ask_was_this_you(window, cx);
         cx.notify();
     }
 
@@ -101,8 +101,12 @@ impl Shell {
     fn forget_refusals(&mut self) {
         self.drop_problem_in(ComposeTarget::Channel);
         self.drop_problem_in(ComposeTarget::Thread);
-        let share = &mut self.your_share.note;
-        for note in [share, &mut self.your_camera.note, &mut self.terminals.note] {
+        for note in [
+            &mut self.your_share.note,
+            &mut self.your_second_share.note,
+            &mut self.your_camera.note,
+            &mut self.terminals.note,
+        ] {
             note.take_if(|said| said.contains(TRYING_OUT));
         }
     }
@@ -173,6 +177,7 @@ mod tests {
             slow_mode_s: 0,
             room: None,
             access: Default::default(),
+            repository: None,
         }
     }
 
@@ -453,7 +458,7 @@ mod tests {
                     works: true,
                 };
                 s.client.pretend_passkeys(true, Some(vec![added]));
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
             })
         });
         assert!(!asked(opened.cx), "it waits");

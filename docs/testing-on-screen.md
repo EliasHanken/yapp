@@ -17,6 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
+scripts/sandbox.sh say bob general "hi"   # bob writes a message (as alice, bob or carol)
 scripts/sandbox.sh panels        # made-up panels and their bot, in six channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
@@ -69,6 +70,54 @@ The programs run with your rights and aren't signed, so read the change first, a
 before building it yourself. GitHub deletes the download after three days; run it again if
 you need it later. **Settings → About** says which commit you're looking at.
 
+### On Windows, without a PC
+
+GitHub's own Windows can open the app for you: a sandbox with its made-up people, the real app
+in a real window, and the steps in a file done with a real mouse and keys. You get pictures to
+look at. It's free, as the repository is public, and starting one takes write access.
+
+```sh
+gh workflow run windows-look.yml --ref <branch>                      # the tour
+gh workflow run windows-look.yml --ref <branch> -F steps=@steps.txt  # steps of your own
+gh run list -w windows-look -b <branch>                              # which run it is
+gh run download <run id> -n windows-look -D look                     # once it's done
+```
+
+In the browser it's **Actions → windows-look → Run workflow**, with the name of a file of steps
+in the branch. An older branch merges `main` first. The tour is
+[`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt).
+
+It takes seven or eight minutes, and three with other steps for the same code: the programs of the
+last three days are used again. One that fails says which line it was, and `stopped.png` is the
+whole screen then. The logs of the app and the server are beside the pictures.
+
+The steps are written as for [`look`](#without-a-window), and these are the same there: `size`,
+`light` and `dark` (here Windows' own colors), `open`, `click`, `double-click`, `right-click`,
+`move`, `hold`, `let-go`, `scroll`, `key`, `type`, `press`, `wait`, `until`, `names`, `picture`. The
+app is alice's. A place is an `x y`, not a `@selector`, and is the same number in a picture's inside,
+which starts under the title bar. `press` is a click on what a screen reader calls that,
+so it has to be in view. These are only here:
+
+| Step | What it does |
+|---|---|
+| `screen all.png` | A picture of the whole screen, with the taskbar and what's over the window |
+| `minimize`, `maximize`, `close` | A click on that button of the title bar. `maximize` again goes back |
+| `clock`, `clock menu` | A click, or a right-click, on YAPP's icon by the clock. `press` then chooses in the menu |
+| `say bob general hello` | Bob writes that in #general |
+| `app bob` | Opens the app as bob too, and goes on in that one |
+| `setup` | Makes the installer from this branch's programs, and starts it. A terminal opens beside the YAPP it installs, as beside every debug build |
+| `window Setup` | From now on the steps go to the window with that in its title; `window` alone: to YAPP's again |
+| `windows` | Prints the windows that are on the screen |
+
+**It can't show** a real microphone, headset or camera, any sound, a real graphics card (Windows
+draws in software here), how fast or smooth it feels, two displays, or a display at 150 %. It's
+Windows Server 2025, which looks and behaves as Windows 11 does in most of this, but isn't it.
+Windows that YAPP keeps out of captures aren't in the pictures: those of "Send part of your screen",
+and what isn't to be seen in a share. There's no LiveKit, so nobody is in a call with you; the camera and the screen you'd share are drawn
+([running.md](running.md): `YAPP_TEST_CAMERA`, `YAPP_TEST_SCREEN`). The programs are debug builds and
+weren't downloaded, so Windows' warning about an unsigned installer doesn't come. So somebody with a
+PC still looks at a release before people get it.
+
 ## The test lab
 
 The sandbox is small and tidy: three people and a few messages. The **lab** is a throwaway
@@ -101,7 +150,7 @@ scripts/lab.sh reset             # stop, and delete its database and files
   your computer but a copy of its own script, and is gone when it stops.
 - **#control-room** has a bot, [Server watch](../examples/server-watch), that shows how the
   machine is in one message and keeps it true. Break the machine and look there; a change
-  takes up to ten seconds. Mira is named while it's broken, so it shows in her Activity.
+  takes up to ten seconds. Mira is named while it's broken, so it shows under For you.
 - Beside the game, a pretend greenhouse answers on `http://127.0.0.1:7296`: something to
   watch that isn't a game.
 - It's isolated like the sandbox: port 7295, database `yapp_lab`, files in
@@ -238,9 +287,9 @@ microphone or speakers, and deletes its database afterwards.
 
 `scripts/lab/internet.sh` puts four made-up people in one call, two of them behind an internet that
 loses packets, is slow, or goes away for 2, 10 and 40 seconds; then the server is behind it. It
-prints what each person heard and what their app showed, and ends with an error if somebody muted
-was heard or a microphone opened by itself. It takes eleven minutes and installs nothing: what
-makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
+prints what each person heard, what their app showed and what the others' tiles said of their
+connection, and ends with an error if somebody muted was heard or a microphone opened by itself.
+It takes twelve minutes and installs nothing: what makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
 put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
 
 ## Without a window
@@ -270,17 +319,20 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
-| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good, `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, and `call 4 chip` has you about to talk aside to the first two; the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own (`second` a window beside it, `second picking` one you still pick), of a whole screen with YAPP on it or not as Settings › Sharing says, and `call 4 sound` one with its sound, `call 4 terminal` has you share a terminal that two of them watch, `call 4 weak` gives some a connection that isn't good (and with five or more in it, one that's lost), `call 4 aside` has the last of them talk aside, and `call 4 out` shows the first one's tile as popped out, and `call 4 folded` folds the call to its row of faces, `call 4 chip` has you about to talk aside to the first two and `call 4 held` doing it, `call 1 alone` has the app leave it within half a minute, `call 4 plays` has the first one share only a sound, which the second hears, and `call 4 yours-plays` has you share one that both hear (`unheard`: that the others may hear nothing of), and `call 4 seen` has a share on which others see YAPP, `call 4 stopping` one that only ends (with `YAPP_TEST_SCREEN=1` the list of programs to share has made-up ones), and `call 4 thrown` has them throw reactions at tiles, there for two seconds; the words work together. The cameras' and the share's pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
+| `hold x y`, `let-go` | The left button goes down there (or `hold @selector`) and stays down, so that each `move x y` drags; then it comes up |
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
+| `call-over` | You leave the made-up call, as after some minutes. The app asks how it was, once in a data folder: delete `call-question.json` there to be asked again |
 | `no-games` | As on a system that can't play games |
+| `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen, on a Mac with macOS 27; **Settings › Developer › Play games inside YAPP** turns it off |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
@@ -301,7 +353,7 @@ Settings › About, or opens by itself as after an update once `whats-new-seen` 
 the account's folder (`target/sandbox/look-alice`).
 
 Time, the network and animations are real. The rest of the computer isn't there: no
-microphone, speakers, camera or screen capture, no keychain, and the clipboard,
+microphone, speakers or screen capture, a drawn camera (`YAPP_TEST_CAMERA` says how it behaves), no keychain, and the clipboard,
 notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
 one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
 too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal
@@ -315,10 +367,18 @@ It **adds** to a walk and doesn't replace the last look on a real screen. It can
 - writing with an input method, and what VoiceOver really says;
 - how fast it feels: the times aren't those of a screen;
 - how the window behaves as one: covered, hidden, moved to another display, full screen;
-- Windows: only a Mac and a Linux machine with a graphics card can draw this way.
+- Windows: only a Mac and a Linux machine with a graphics card can draw this way
+  ([On Windows, without a PC](#on-windows-without-a-pc) is for that).
 
 It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
 alone and never in a release.
+
+## A new macOS
+
+Games open inside YAPP's window only on a macOS whose first number is in `SEEN_ON`
+(`crates/web-game/src/link/inside.rs`), and the place can stay empty without any error. So **look at each new
+27.x too**, though it's on that list already: a game inside, its keys, Pop out and back. If something is
+wrong there, take 27 off the list until it's mended; then games have their own window.
 
 ## What it's for
 

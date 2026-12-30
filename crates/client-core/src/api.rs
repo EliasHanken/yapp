@@ -13,13 +13,16 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::{
-    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
-    MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
-    SoundId, StickerId, StickerName, UserId, WorkspaceId,
+    AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, DocId,
+    InviteId, MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq,
+    SessionId, SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::docs::DocPictureDto;
+use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -39,10 +42,11 @@ use yapp_protocol::http::{
     UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
-use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::soundboard::{
     EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
 };
+use yapp_protocol::terminal::WatchTerminalRequest;
 use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::voice_messages::{self, Waveform};
 
@@ -440,6 +444,14 @@ fn lines_path(at: &crate::live_lines::LinesPlace) -> Result<String, ApiError> {
     ))
 }
 
+/// Where the server hears of your share in `slot`.
+fn share_path(slot: ShareSlot) -> &'static str {
+    match slot {
+        ShareSlot::First => "/v1/voice/share",
+        ShareSlot::Second => "/v1/voice/second-share",
+    }
+}
+
 fn join(base: &Url, path: &str) -> Url {
     let mut u = base.clone();
     u.set_path(path);
@@ -549,7 +561,16 @@ impl Api {
     }
 
     pub(crate) fn gateway_url(&self) -> Url {
-        let mut u = join(&self.base, "/v1/gateway");
+        self.socket_url("/v1/gateway")
+    }
+
+    /// Where a game's page talks to the others at its table.
+    pub(crate) fn table_url(&self) -> Url {
+        self.socket_url("/v1/games/table")
+    }
+
+    fn socket_url(&self, path: &str) -> Url {
+        let mut u = join(&self.base, path);
         // http → ws and https → wss are permitted special-scheme changes.
         let scheme = if self.base.scheme() == "https" {
             "wss"
@@ -847,6 +868,20 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// [`Api::send`] with `query`'s pairs after `path` ([`Api::get_json_query`]).
+    pub(crate) async fn send_query(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<(), ApiError> {
+        let mut url = join(&self.base, path);
+        url.query_pairs_mut().extend_pairs(query);
+        let sent = self.http.change(method, url)?;
+        let resp = sent.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
+    }
+
     /// Authenticated POST of JSON already encoded, sent byte for byte; no answer body.
     pub(crate) async fn post_json_bytes(&self, path: &str, body: Vec<u8>) -> Result<(), ApiError> {
         let resp = self
@@ -1049,9 +1084,13 @@ impl Api {
             .map(drop)
     }
 
-    /// [`Api::start_share`], for one that is on in the call already.
-    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
-        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+    /// [`Api::start_share`], for the one in `slot` that is on in the call already.
+    pub(crate) async fn share_is_on(
+        &self,
+        slot: ShareSlot,
+        req: &StartShareRequest,
+    ) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, share_path(slot)));
         self.said(on.json(req)).await
     }
 
@@ -1076,8 +1115,8 @@ impl Api {
             .map(drop)
     }
 
-    pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
-        self.send(Method::DELETE, "/v1/voice/share").await
+    pub(crate) async fn stop_share(&self, slot: ShareSlot) -> Result<(), ApiError> {
+        self.send(Method::DELETE, share_path(slot)).await
     }
 
     /// From now on you talk aside to `to` in the call this device holds (`voice.aside.v1`).
@@ -1132,15 +1171,79 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }
 
-    /// You watch `user`'s terminal, or need a fresh screen of it.
-    pub(crate) async fn watch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+    /// You watch the terminal that `req` names, or need a fresh screen of it
+    /// (`terminal.watching.v1`).
+    pub(crate) async fn watch_terminal(&self, req: &WatchTerminalRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/terminal/watching", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn unwatch_terminal(
+        &self,
+        req: &WatchTerminalRequest,
+    ) -> Result<(), ApiError> {
+        self.send_json(Method::DELETE, "/v1/voice/terminal/watching", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::watch_terminal`] on a server from before `terminal.watching.v1`.
+    pub(crate) async fn watch_terminal_by_address(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/terminal/{user}/watch");
         self.send(Method::PUT, &path).await
     }
 
-    pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+    pub(crate) async fn unwatch_terminal_by_address(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/terminal/{user}/watch");
         self.send(Method::DELETE, &path).await
+    }
+
+    /// You watch the screen that `req` names (`voice.company.v1`).
+    pub(crate) async fn watch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/watching", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn unwatch_share(&self, req: &WatchRequest) -> Result<(), ApiError> {
+        self.send_json(Method::DELETE, "/v1/voice/watching", req)
+            .await
+            .map(drop)
+    }
+
+    /// You share the sound of a program without a picture (`voice.listen.v1`).
+    pub(crate) async fn share_only_sound(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/only-sound", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::share_only_sound`], for one that is on in the call already.
+    pub(crate) async fn only_sound_is_on(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/only-sound"));
+        self.said(on.json(req)).await
+    }
+
+    pub(crate) async fn stop_only_sound(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/only-sound", &req)
+            .await
+            .map(drop)
+    }
+
+    /// You listen to the sound that `req` names, and to no other (`voice.listen.v1`).
+    pub(crate) async fn listen(&self, req: &ListenRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/listening", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn stop_listening(&self, channel_id: ChannelId) -> Result<(), ApiError> {
+        let req = StopRequest { channel_id };
+        self.send_json(Method::DELETE, "/v1/voice/listening", &req)
+            .await
+            .map(drop)
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).
@@ -1155,6 +1258,16 @@ impl Api {
     /// Stop the conversation's call ringing you, on all your devices.
     pub(crate) async fn decline_call(&self, channel: ChannelId) -> Result<(), ApiError> {
         let path = format!("/v1/channels/{channel}/call/decline");
+        self.send(Method::POST, &path).await
+    }
+
+    /// Ring `user` again in the conversation's call that you're in.
+    pub(crate) async fn ring_again(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/call/ring/{user}");
         self.send(Method::POST, &path).await
     }
 
@@ -1345,6 +1458,15 @@ impl Api {
             .json()
             .await
             .map_err(transport)
+    }
+
+    pub(crate) async fn interaction_outcome(
+        &self,
+        channel: ChannelId,
+        id: yapp_domain::InteractionId,
+    ) -> Result<yapp_protocol::interactions::InteractionOutcome, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/interactions/{id}"))
+            .await
     }
 
     pub(crate) async fn channel_members(
@@ -1999,6 +2121,12 @@ impl Api {
         Ok(r.games)
     }
 
+    /// The apps whose games' programs know this account by a number.
+    pub(crate) async fn known_to(&self) -> Result<Vec<KnownToDto>, ApiError> {
+        let r: GamePlayersResponse = self.get_json("/v1/games/players").await?;
+        Ok(r.known_to)
+    }
+
     /// `game`'s package, or `None` if it's longer than `at_most` bytes.
     pub(crate) async fn game_package(
         &self,
@@ -2065,6 +2193,15 @@ impl Api {
         self.send_json(Method::PUT, &path, &req).await.map(drop)
     }
 
+    pub(crate) async fn throw_reaction(
+        &self,
+        req: &yapp_protocol::thrown::ThrowReactionRequest,
+    ) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::POST, "/v1/voice/reaction", req)
+            .await
+            .map(drop)
+    }
+
     pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {
         self.send_json(reqwest::Method::POST, "/v1/voice/sound", req)
             .await
@@ -2118,6 +2255,26 @@ impl Api {
             )?
             .timeout(TRANSFER_TIMEOUT)
             .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn add_doc_picture(
+        &self,
+        doc: DocId,
+        bytes: Vec<u8>,
+    ) -> Result<DocPictureDto, ApiError> {
+        let resp = self
+            .http
+            .change(
+                Method::POST,
+                join(&self.base, &format!("/v1/docs/{doc}/pictures")),
+            )?
+            .bearer_auth(self.token.expose())
+            .timeout(TRANSFER_TIMEOUT)
+            .body(bytes)
             .send()
             .await
             .map_err(transport)?;

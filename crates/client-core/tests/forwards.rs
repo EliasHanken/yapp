@@ -15,7 +15,7 @@ use yapp_client_core::{ClientError, ClientHandle, ConnectionState};
 use yapp_domain::ChannelId;
 use yapp_protocol::forward::ForwardedDto;
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

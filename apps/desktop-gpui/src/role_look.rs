@@ -4,7 +4,7 @@
 
 use gpui::{
     Div, Hsla, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use yapp_domain::{ProfileColour, RoleIcon, Switch, Switches};
 use yapp_protocol::http::MemberDto;
@@ -14,6 +14,7 @@ use crate::avatar::Paint;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::theme::contrast::{Need, legible_on};
+use crate::ui_font::{ui_font, width_of};
 
 /// The colours a role may have.
 pub(crate) const COLOURS: [ProfileColour; 8] = [
@@ -117,6 +118,16 @@ fn built_in(role: yapp_domain::Role) -> Option<BuiltInRole> {
     }
 }
 
+/// [`held`] by a member as they were last seen: what a role lets someone do isn't
+/// remembered, so it isn't said.
+pub(crate) fn held_when_seen(member: &MemberDto, roles: &[RoleDto]) -> Vec<RoleLook> {
+    let mut looks = held(member, roles);
+    for look in &mut looks {
+        look.says = "You'll see what this role lets someone do once you're connected.".into();
+    }
+    looks
+}
+
 /// The roles `member` has beyond every member's, as `roles` describes them: the built-in
 /// one first. On a server without custom roles `roles` is empty, and the built-in ones look
 /// as they do everywhere.
@@ -190,16 +201,16 @@ pub(crate) fn tag(look: &RoleLook, t: &Theme) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .max_w(px(180.0))
-        .px(px(6.0))
+        .gap(px(TAG_GAP))
+        .max_w(px(TAG_WIDEST))
+        .px(px(TAG_SIDE))
         .py(px(1.0))
         .rounded(px(t.radius.sm))
         .border_1()
         .border_color(c.line)
         .text_size(px(t.size.caption))
         .text_color(c.muted)
-        .child(icon(glyph(look.icon).0, 12.0, ink(look.colour, t)))
+        .child(icon(glyph(look.icon).0, TAG_ICON, ink(look.colour, t)))
         .child(div().min_w_0().truncate().child(look.name.clone()))
 }
 
@@ -211,6 +222,49 @@ pub(crate) fn said(looks: &[RoleLook]) -> SharedString {
         _ => format!("Roles: {}", names.join(", ")),
     }
     .into()
+}
+
+const TAG_ICON: f32 = 12.0;
+const TAG_GAP: f32 = 4.0;
+const TAG_SIDE: f32 = 6.0;
+const TAG_WIDEST: f32 = 180.0;
+
+/// How many of `looks` as [`tags`] have room in `width`, with how many more there are after
+/// them: at most `most`, and one even where it gets cut.
+pub(crate) fn fitting(
+    looks: &[RoleLook],
+    most: usize,
+    width: f32,
+    window: &Window,
+    t: &Theme,
+) -> usize {
+    let words = |words: &str| {
+        f32::from(width_of(
+            window.text_system(),
+            words,
+            t.size.caption,
+            ui_font(),
+        ))
+    };
+    // Its border is a pixel on each side.
+    let tag = |look: &RoleLook| {
+        let all = TAG_ICON + TAG_GAP + words(&look.name) + 2.0 * (TAG_SIDE + 1.0);
+        all.min(TAG_WIDEST)
+    };
+    let fits = |shown: usize| {
+        let tags: f32 = looks
+            .iter()
+            .take(shown)
+            .map(|look| tag(look) + TAG_GAP)
+            .sum();
+        let more = match looks.len() - shown {
+            0 => -TAG_GAP,
+            more => words(&format!("+{more}")),
+        };
+        tags + more <= width
+    };
+    let most = most.min(looks.len());
+    (2..=most).rev().find(|shown| fits(*shown)).unwrap_or(1)
 }
 
 /// How many more roles there are than are `shown`.
@@ -239,11 +293,11 @@ pub(crate) fn tags(
         div()
             .id(id)
             .role(Role::Label)
-            .aria_label(said(looks))
+            .aria_value(said(looks))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(TAG_GAP))
             .children(looks.iter().take(shown).map(|l| tag(l, t)))
             .children(more(looks, shown, t)),
     )
@@ -365,5 +419,23 @@ pub(crate) mod tests {
             assert!(!glyphs.contains(&glyph.path()), "{icon:?}");
             glyphs.push(glyph.path());
         }
+    }
+
+    /// Two of a usual length fit the column; long ones leave room for how many more.
+    #[gpui::test]
+    fn as_many_roles_show_as_fit(cx: &mut gpui::TestAppContext) {
+        let t = Theme::load(true);
+        let look = |name: &str| RoleLook::of(&a_role(name, &[]));
+        let short = [look("Moderator"), look("Event crew"), look("Admin")];
+        let long = [look("Keeper of the kettle"), look("Bridge night planners")];
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let fits = |looks: &[RoleLook], width| fitting(looks, 2, width, window, &t);
+            assert_eq!(fits(&short, 1000.0), 2, "never more than it's asked for");
+            assert_eq!(fits(&long, 1000.0), 2);
+            assert_eq!(fits(&long, 130.0), 1);
+            assert_eq!(fits(&short, 10.0), 1, "one, even cut");
+            assert_eq!(fits(&short[..1], 1000.0), 1);
+        });
     }
 }

@@ -92,13 +92,14 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - On macOS, `scripts/dev-app.sh` wraps the debug build as `target/debug/YAPP Dev.app` (bundle id `dev.yapp.desktop.dev`), so accessibility and screen-capture tools can find it; run its `Contents/MacOS/yapp-gpui` with the same variables.
   Useful while developing: macOS asks for keychain permission again after each rebuild,
   because the binary's signature changes.
-- `YAPP_TEST_CAMERA=1` (debug builds only): a drawn camera (moving bars) in place of this machine's, and calls open no microphone or speakers: you send silence and hear nothing. `unplug` goes away after ten seconds, `denied` has no permission, `in-use` is held by another app, `slow` takes four seconds to close.
-- `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. Each has a quiet tone of its own for its sound (330, 440 and 550 Hz), sent to whoever opens the share once you turn it on in the bar at the top. With `YAPP_SOUNDS=off` or `YAPP_TEST_CAMERA=1` too, calls open no microphone or speakers. Use a server of your own: apps up to 0.0.3 play any sound in a call without being asked, so on a server other people use, the tone reaches everyone in the call.
+- `YAPP_TEST_CAMERA=1` (debug builds only): a drawn camera (moving bars) in place of this machine's, and calls open no microphone or speakers: you send silence and hear nothing. `unplug` goes away after ten seconds, `denied` has no permission, `in-use` is held by another app, `none` isn't there, `slow` takes four seconds to close.
+- `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K or Ctrl+K › "Send part of your screen", macOS and Windows) gets drawn pictures of the displays, which cover them until you choose or press Esc. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. `real` is this computer's own screens after all, picked by hand, for trying a share with the silent calls below. Each drawn one has a quiet tone of its own for its sound (330, 440 and 550 Hz), sent to whoever opens the share once you turn it on in the bar at the top. With `YAPP_SOUNDS=off` or `YAPP_TEST_CAMERA=1` too, calls open no microphone or speakers. Use a server of your own: apps up to 0.0.3 play any sound in a call without being asked, so on a server other people use, the tone reaches everyone in the call.
 - `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
 - `YAPP_TEST_ALONE=<seconds>` (debug builds only): you leave a call this long after you're alone in it, whether or not anyone was there, and your bar says so for the last half of that (30 seconds at most). For walking what otherwise takes 2 or 10 minutes.
+- `YAPP_TEST_STARTUP='Software\YAPP-test'` (debug builds only, Windows): Settings offers starting with Windows, and keeps it in this key of your registry instead of the one Windows reads. Without it a debug build doesn't offer it, so no build folder ends up in your startup. Delete the key afterwards.
 - `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
 - `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
-- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. Off until somebody has seen it work on a real PC; without it they're files to save.
+- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. They did on one real PC; off for everyone else until the founder decides whether that waits for slice 6 of [the plan](plans/2026-12-24-videos-in-chat.md). Without it they're files to save.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio
@@ -117,8 +118,8 @@ YAPP_MEDIA_URL=ws://127.0.0.1:17890 YAPP_MEDIA_API_URL=http://127.0.0.1:17890 \
   cargo run -p yapp-server -- serve --migrate
 ```
 
-Joining a voice channel in the desktop app then connects audio with the microphone and
-speakers. macOS asks once for microphone access (for the terminal, or for
+Joining a voice channel in the desktop app (double-click it in the side bar, or press
+**Join**) then connects audio with the microphone and speakers. macOS asks once for microphone access (for the terminal, or for
 `YAPP Dev.app`). To also run the call engine's test against that LiveKit in
 `scripts/check.sh` (it is skipped otherwise), set `YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890
 YAPP_TEST_LIVEKIT_KEY=devkey YAPP_TEST_LIVEKIT_SECRET=secret`. Stop LiveKit with
@@ -154,7 +155,7 @@ yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
 yc history "Dev Collective/general" --json --all
-yc inbox                                           # Activity: all that needs you
+yc inbox                                           # For you: all that needs you
 yc inbox done <id> …                               # finish rows by the ids it prints
 yc inbox back <message id> …                       # put mentions and replies back
 yc logout                                          # revokes the session, deletes local data

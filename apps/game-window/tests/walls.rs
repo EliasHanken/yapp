@@ -6,7 +6,7 @@ use yapp_web_game::held::WALLS;
 use yapp_web_game::package::digest;
 
 /// The files the walls round a game are in.
-const FILES: [(&str, &[u8]); 11] = [
+const FILES: [(&str, &[u8]); 14] = [
     (
         "apps/game-window/src/locks/mod.rs",
         include_bytes!("../src/locks/mod.rs"),
@@ -48,6 +48,18 @@ const FILES: [(&str, &[u8]); 11] = [
         include_bytes!("../src/window.rs"),
     ),
     (
+        "apps/game-window/src/talk.rs",
+        include_bytes!("../src/talk.rs"),
+    ),
+    (
+        "apps/game-window/src/yapp.js",
+        include_bytes!("../src/yapp.js"),
+    ),
+    (
+        "crates/web-game/src/link/talk.rs",
+        include_bytes!("../../../crates/web-game/src/link/talk.rs"),
+    ),
+    (
         "crates/web-game/src/page.rs",
         include_bytes!("../../../crates/web-game/src/page.rs"),
     ),
@@ -75,8 +87,8 @@ fn library(lock: &str, name: &str) -> String {
 
 /// Their number and what they were then.
 const KNOWN: (u32, &str) = (
-    2,
-    "b183c62d65534fa515d910d98a34f55ea4b9510b19030a118fbb43c9ef5b4279",
+    3,
+    "d130fb403ed3de6e6ef4d1267af06be1c3df5b75bc26fb2567e6040ad87de8e4",
 );
 
 #[test]

@@ -454,7 +454,7 @@ mod tests {
             "talk ",
             "talk ended closed",
             "talk {}",
-            r#"talk "listens""#,
+            r#"talk "begins""#,
             r#"talk {"say":{"to":"all","m":1}} "#,
             r#"talk  {"say":{"to":"all","m":1}}"#,
             r#"hear {"say":{"to":"all","m":1}}"#,

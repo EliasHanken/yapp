@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{TerminalId, UserId};
 use yapp_protocol::http::ErrorCode;
-use yapp_protocol::terminal::FRESH_EVERY_S;
+use yapp_protocol::terminal::{FRESH_EVERY_S, WatchTerminalRequest};
 use yapp_terminal::wire::{PACKET, PARTS};
 use yapp_terminal::{Took, View};
 
@@ -53,6 +53,8 @@ pub enum TerminalWatch {
 /// A terminal you watch.
 #[derive(Debug)]
 struct Watched {
+    /// Your stay in which you asked ([`crate::voice::Voices::stay`]): it's over with that.
+    stay: u64,
     share: TerminalId,
     state: TerminalWatch,
     view: View,
@@ -66,8 +68,9 @@ struct Watched {
 }
 
 impl Watched {
-    fn of(share: TerminalId) -> Watched {
+    fn of(share: TerminalId, stay: u64) -> Watched {
         Watched {
+            stay,
             share,
             state: TerminalWatch::Opening,
             view: View::default(),
@@ -170,6 +173,7 @@ fn forget(sh: &Shared, keep: impl Fn(UserId, &Watched) -> bool) {
 /// You want to watch what `user` shares now.
 pub(super) fn watch(sh: &Shared, user: UserId) {
     let watching = &sh.calls.terminals.watching;
+    let stay = sh.voice.stay();
     let (Some(begin), Some(share)) = (watching.begin.get(), shared_by(sh, user)) else {
         return;
     };
@@ -178,10 +182,10 @@ pub(super) fn watch(sh: &Shared, user: UserId) {
     }
     {
         let mut all = watching.lock();
-        if (all.get(&user)).is_some_and(|w| w.share == share && !w.is_over()) {
+        if (all.get(&user)).is_some_and(|w| (w.share, w.stay) == (share, stay) && !w.is_over()) {
             return;
         }
-        if let Some(before) = all.insert(user, Watched::of(share)) {
+        if let Some(before) = all.insert(user, Watched::of(share, stay)) {
             before.end.cancel();
         }
     }
@@ -240,7 +244,10 @@ pub(super) async fn run(sh: Arc<Shared>) {
             woke = wake.recv() => match woke {
                 Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
                 | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    forget(&sh, |user, w| shared_by(&sh, user) == Some(w.share));
+                    let stay = sh.voice.stay();
+                    forget(&sh, |user, w| {
+                        w.stay == stay && shared_by(&sh, user) == Some(w.share)
+                    });
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -264,7 +271,7 @@ async fn keep_asking(sh: Arc<Shared>, user: UserId, turn: Arc<tokio::sync::Mutex
     while !end.is_cancelled() {
         let asked = Instant::now();
         let mut again = asked + AGAIN;
-        match sh.api.watch_terminal(user).await {
+        match say(&sh, user, true).await {
             Ok(()) => {}
             Err(ApiError::Status {
                 code: ErrorCode::Forbidden,
@@ -303,9 +310,22 @@ async fn keep_asking(sh: Arc<Shared>, user: UserId, turn: Arc<tokio::sync::Mutex
         }
     }
     if shared_by(&sh, user) == Some(share)
-        && let Err(e) = sh.api.unwatch_terminal(user).await
+        && let Err(e) = say(&sh, user, false).await
     {
         tracing::warn!(error = %e, "couldn't say that a terminal isn't watched any more");
+    }
+}
+
+/// Tells the server that you watch `user`'s terminal, or no longer do. Whose it is stays out
+/// of the address where the server can take it in the body, as a proxy may log addresses.
+async fn say(sh: &Shared, user: UserId, watching: bool) -> Result<(), ApiError> {
+    let req = WatchTerminalRequest { user_id: user };
+    let in_body = sh.server_terminal_watching.load(Ordering::Relaxed);
+    match (in_body, watching) {
+        (true, true) => sh.api.watch_terminal(&req).await,
+        (true, false) => sh.api.unwatch_terminal(&req).await,
+        (false, true) => sh.api.watch_terminal_by_address(user).await,
+        (false, false) => sh.api.unwatch_terminal_by_address(user).await,
     }
 }
 
@@ -377,7 +397,7 @@ fn take(watched: &mut Watched, packet: &[u8], up: bool) {
 #[cfg(feature = "testing")]
 pub(super) fn pretend(sh: &Shared, user: UserId, packets: Vec<Vec<u8>>) {
     let share = shared_by(sh, user).unwrap_or_else(TerminalId::new);
-    let mut watched = Watched::of(share);
+    let mut watched = Watched::of(share, sh.voice.stay());
     for packet in packets {
         take(&mut watched, &packet, true);
     }

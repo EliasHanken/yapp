@@ -11,7 +11,7 @@ use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use yapp_client_core::call::{CaptureEnd, SoundOf};
+use yapp_client_core::call::{CaptureEnd, SoundOf, Unheard};
 
 use super::{Capture, CaptureError};
 use crate::headless::SAMPLE_RATE;
@@ -41,8 +41,9 @@ pub struct ShareSound {
 pub trait SoundSource: Send + Sync {
     /// Capture it into `out` until the [`Capture`] is dropped. If it stops by itself, say so
     /// with [`SoundOut::ended`]. May block (call it off the async workers). Must never bring
-    /// up a permission prompt, and never capture anything this app plays: others in the call
-    /// would hear themselves. If that can't be ruled out, it fails.
+    /// up a permission prompt (on macOS the sound of a program does, for that is the only way
+    /// to be asked there), and never capture anything this app plays: others in the call would
+    /// hear themselves. If that can't be ruled out, it fails.
     fn start(&self, out: SoundOut) -> Result<Capture, CaptureError>;
 }
 
@@ -51,6 +52,7 @@ pub trait SoundSource: Send + Sync {
 pub struct SoundOut {
     to: mpsc::Sender<Vec<i16>>,
     ended: Arc<dyn Fn(CaptureEnd) + Send + Sync>,
+    unheard: Arc<dyn Fn(Option<Unheard>) + Send + Sync>,
     said_ended: Arc<AtomicBool>,
 }
 
@@ -62,14 +64,32 @@ impl SoundOut {
     ) -> (Self, NativeAudioSource, JoinHandle<()>) {
         let options = AudioSourceOptions::default();
         let source = NativeAudioSource::new(options, SAMPLE_RATE, CHANNELS as u32, QUEUE_MS);
-        let (to, pieces) = mpsc::channel(WAITING);
+        let (out, pieces) = SoundOut::channel(ended);
         let feeding = yapp_client_core::spawning::spawn(feed(pieces, source.clone()));
+        (out, source, feeding)
+    }
+
+    /// Sound goes to what's returned; `ended` hears once if capture stops by itself.
+    pub fn channel(
+        ended: impl Fn(CaptureEnd) + Send + Sync + 'static,
+    ) -> (Self, mpsc::Receiver<Vec<i16>>) {
+        let (to, pieces) = mpsc::channel(WAITING);
         let out = SoundOut {
             to,
             ended: Arc::new(ended),
+            unheard: Arc::new(|_| {}),
             said_ended: Arc::default(),
         };
-        (out, source, feeding)
+        (out, pieces)
+    }
+
+    /// `unheard` hears why there is nothing to hear, each time that changes, where the capture
+    /// can tell.
+    pub fn with_unheard(self, unheard: impl Fn(Option<Unheard>) + Send + Sync + 'static) -> Self {
+        SoundOut {
+            unheard: Arc::new(unheard),
+            ..self
+        }
     }
 
     /// Send some sound, captured now: 48 kHz, left and right in turn, of any length. Never
@@ -78,6 +98,11 @@ impl SoundOut {
         if self.to.try_send(samples).is_err() {
             tracing::trace!("a piece of a share's sound was dropped");
         }
+    }
+
+    /// There is nothing to hear for that reason, or for none that's known any more.
+    pub fn unheard(&self, why: Option<Unheard>) {
+        (self.unheard)(why);
     }
 
     /// Capture stopped by itself. Said once, however often called.

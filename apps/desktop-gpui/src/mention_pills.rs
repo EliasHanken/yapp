@@ -4,12 +4,9 @@
 
 use std::ops::Range;
 
-use gpui::{
-    AnyElement, Bounds, Hsla, IntoElement as _, ParentElement as _, Pixels, Styled as _, div,
-    point, px,
-};
+use gpui::{Bounds, Hsla, Pixels, point, px};
+use yapp_client_core::format::Segment;
 
-use crate::flags;
 use crate::theme::Theme;
 
 /// The names that mention everyone reading the channel.
@@ -47,6 +44,17 @@ pub fn pills(text: &str, me: &str) -> Vec<Pill> {
             Pill { range, named }
         })
         .collect()
+}
+
+/// `pills` less those in a link among `segments`: a name in a link is the link's.
+pub fn outside_links(mut pills: Vec<Pill>, segments: &[Segment]) -> Vec<Pill> {
+    let links = segments.iter().filter(|s| s.style.link.is_some());
+    let links: Vec<_> = links.map(|s| &s.range).collect();
+    pills.retain(|pill| {
+        let next = links.partition_point(|link| link.end <= pill.range.start);
+        (links.get(next)).is_none_or(|link| pill.range.end <= link.start)
+    });
+    pills
 }
 
 /// How a pill looks: its fill and its text.
@@ -90,39 +98,6 @@ pub fn pill_bounds(row: Bounds<Pixels>) -> Bounds<Pixels> {
 /// How round a pill's corners are.
 pub const RADIUS: f32 = crate::theme::RADIUS.xs;
 
-/// A short piece of text (a word, where a message is laid out word by word) as an
-/// element, its mentions as pills.
-pub fn word(text: &str, me: &str, t: &Theme) -> AnyElement {
-    let pills = pills(text, me);
-    let plain = |s: &str| flags::word(s).into_any_element();
-    if pills.is_empty() {
-        return plain(text);
-    }
-    let mut parts = Vec::with_capacity(pills.len() * 2 + 1);
-    let mut at = 0;
-    for pill in pills {
-        if pill.range.start > at {
-            parts.push(plain(&text[at..pill.range.start]));
-        }
-        let colors = PillColors::of(pill.named, t);
-        parts.push(
-            div()
-                .px(px(PAD_X))
-                .mx(px(-PAD_X))
-                .rounded(px(RADIUS))
-                .bg(colors.fill)
-                .text_color(colors.text)
-                .child(text[pill.range.clone()].to_owned())
-                .into_any_element(),
-        );
-        at = pill.range.end;
-    }
-    if at < text.len() {
-        parts.push(plain(&text[at..]));
-    }
-    div().flex().children(parts).into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +118,15 @@ mod tests {
                 ("@channel", Named::Everyone),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_in_a_link_is_the_links() {
+        let body = "@ada https://a.example/@bob @cy [@di](https://a.example) @ed";
+        let shown = yapp_client_core::format::rendered(body);
+        let left = outside_links(pills(&shown.text, "ada"), &shown.segments);
+        let left: Vec<_> = left.into_iter().map(|p| &shown.text[p.range]).collect();
+        assert_eq!(left, ["@ada", "@cy", "@ed"]);
     }
 
     #[test]

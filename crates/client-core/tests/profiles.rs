@@ -11,7 +11,7 @@ use support::{Env, eventually};
 use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, ProfileImage};
 use yapp_protocol::http::UserDto;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// A valid 1×1 PNG.
 const PNG: &[u8] = &[
@@ -165,4 +165,25 @@ async fn pictured(env: &Env, c: &ClientHandle) -> UserDto {
     std::fs::write(&path, PNG).unwrap();
     let changed = c.set_profile_image(ProfileImage::Avatar, &path).await;
     changed.unwrap().user
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_was_seen_of_someone_goes_as_you_block_them(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let who = env.s.bob;
+    bob.update_profile(None, Some("Paints boats."))
+        .await
+        .unwrap();
+    assert_eq!(alice.remembered_profile(who), None, "never asked for");
+    alice.profile(who).await.unwrap();
+    let bio = || alice.remembered_profile(who).map(|p| p.bio);
+    assert_eq!(bio().as_deref(), Some("Paints boats."));
+    alice.block(who).await.unwrap();
+    assert!(eventually(T, || async { bio().is_none() }).await);
+    // Asked again, it isn't kept.
+    let _ = alice.profile(who).await;
+    assert_eq!(bio(), None);
 }

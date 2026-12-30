@@ -27,8 +27,9 @@ assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage str
 assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
 assert info["NSCameraUsageDescription"].strip(), "the camera's usage string"
 assert info["NSLocalNetworkUsageDescription"].strip(), "why a call reaches for the local network"
+assert info.get("NSAudioCaptureUsageDescription", "").strip(), "why a program's sound is recorded: without it macOS gives silence"
 dev_app = open("scripts/dev-app.sh").read()
-for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
+for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSAudioCaptureUsageDescription"):
     assert f"<key>{key}</key><string>{info[key]}</string>" in dev_app, f"the dev build says the same {key}"
 
 ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))
@@ -132,6 +133,15 @@ assert "HKLM" not in iss and "HKCR" not in iss, "only the user's own registry"
 assert 'Subkey: "Software\\Classes\\yapp\\shell\\open\\command"' in iss
 assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted argument"
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
+# YAPP may run with its window away: Setup and the uninstaller end it by themselves.
+assert re.search(r"^CloseApplications=force$", iss, re.M), "an update goes on while YAPP runs"
+icon_window = re.search(r"ClockIcon = '([^']+)';", iss).group(1)
+staying = open("apps/desktop-gpui/src/staying/windows.rs").read()
+assert f'let class = w!("{icon_window}");' in staying, "the uninstaller asks the icon's window to close"
+startup = open("apps/desktop-gpui/src/startup/windows.rs").read()
+assert r"RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'YAPP');" in iss \
+    and r'r"Software\Microsoft\Windows\CurrentVersion"' in startup and 'w!("YAPP")' in startup, \
+    "nothing starts with Windows once YAPP is removed"
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
 # The app looks for yapp-term, yapp-game and yapp-panel beside itself, whichever way it came.

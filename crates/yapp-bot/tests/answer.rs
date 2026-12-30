@@ -49,7 +49,7 @@ fn client(addr: &str) -> Client {
 async fn a_rate_limited_answer_is_tried_again_while_there_is_time() {
     let (addr, seen) = scripted(vec![LIMITED, ANSWERED]).await;
     let id = InteractionId::new();
-    let expires = OffsetDateTime::now_utc() + time::Duration::seconds(3);
+    let expires = OffsetDateTime::now_utc() + time::Duration::seconds(30);
     client(&addr)
         .answer(id, expires, &BotAnswerRequest::default())
         .await
@@ -64,8 +64,10 @@ async fn a_rate_limited_answer_is_tried_again_while_there_is_time() {
 
 #[tokio::test]
 async fn a_rate_limited_answer_gives_up_when_the_wait_would_be_too_late() {
-    let (addr, seen) = scripted(vec![LIMITED]).await;
-    let expires = OffsetDateTime::now_utc() + time::Duration::milliseconds(800);
+    // Far apart, for a slow machine: making the client and asking once took all of 800 ms on CI.
+    let long = LIMITED.replace("Retry-After: 1\r", "Retry-After: 90\r");
+    let (addr, seen) = scripted(vec![String::leak(long)]).await;
+    let expires = OffsetDateTime::now_utc() + time::Duration::seconds(60);
     let started = tokio::time::Instant::now();
     let r = client(&addr)
         .answer(InteractionId::new(), expires, &BotAnswerRequest::default())
@@ -75,10 +77,9 @@ async fn a_rate_limited_answer_gives_up_when_the_wait_would_be_too_late() {
         "{r:?}"
     );
     assert!(
-        matches!(r, Err(Error::Api { retry_after: Some(d), .. }) if d == Duration::from_secs(1))
+        matches!(r, Err(Error::Api { retry_after: Some(d), .. }) if d == Duration::from_secs(90))
     );
-    // Waiting out the 1 s retry would take at least 1 s; anything under it means it
-    // gave up at once, however slow the machine (a 500 ms bound flaked on CI).
-    assert!(started.elapsed() < Duration::from_secs(1), "didn't wait");
+    // Waiting until it expires, or for as long as it was told, takes a minute or more.
+    assert!(started.elapsed() < Duration::from_secs(30), "didn't wait");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }

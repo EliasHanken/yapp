@@ -401,7 +401,7 @@ impl Render for ChannelEditor {
             .flatten();
         let too_long = hint.as_ref().is_some_and(|(_, over)| *over);
         let button: SharedString = if self.busy { "Saving…" } else { "Save" }.into();
-        let can_save = !self.busy && !too_long && name_problem.is_none();
+        let ready = !too_long && name_problem.is_none();
         form::trap_focus(div().id("channel-editor"), &self.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())
@@ -454,8 +454,14 @@ impl Render for ChannelEditor {
                         ),
                     )
                     .child(
-                        button::primary_button("channel-editor-save", button, can_save, &t)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                        button::answering_button(
+                            "channel-editor-save",
+                            button,
+                            ready,
+                            self.busy,
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
             .into_any_element()
@@ -464,15 +470,22 @@ impl Render for ChannelEditor {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::form::testing::{distinct, offline_client, tab_stops};
+    use crate::a11y_tree;
+    use crate::form::testing::{distinct, offline_client, press, tab_stops};
 
-    #[gpui::test]
-    fn tab_walks_both_fields_and_the_buttons_and_wraps_inside_the_dialog(cx: &mut TestAppContext) {
+    /// The dialog for #general.
+    fn open(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ChannelEditor>,
+        &mut VisualTestContext,
+        (tokio::runtime::Runtime, tempfile::TempDir),
+    ) {
         cx.update(crate::keys::bind_keys);
-        let (rt, client, _dir) = offline_client();
+        let (rt, client, dir) = offline_client();
         let target = ChannelTarget {
             channel: ChannelId::new(),
             name: "general".into(),
@@ -488,6 +501,25 @@ mod tests {
             ChannelEditor::new(handle, client, Theme::load(true), target, window, cx)
         });
         cx.run_until_parked();
+        (view, cx, (rt, dir))
+    }
+
+    #[gpui::test]
+    fn save_with_a_name_that_wont_do_isnt_disabled_and_says_why(cx: &mut TestAppContext) {
+        let (view, cx, _kept) = open(cx);
+        view.update(cx, |d, cx| {
+            d.name.update(cx, |name, cx| name.set_text("no!", cx))
+        });
+        cx.run_until_parked();
+        let why = name_change("no!", "general").unwrap_err();
+        assert!(!a11y_tree::tree(cx).labelled("Save").disabled);
+        press(cx, "channel-editor-save");
+        assert!(a11y_tree::tree(cx).has("Alert", &why), "{why}");
+    }
+
+    #[gpui::test]
+    fn tab_walks_both_fields_and_the_buttons_and_wraps_inside_the_dialog(cx: &mut TestAppContext) {
+        let (view, cx, _kept) = open(cx);
         let (dialog, name, topic) = view.read_with(cx, |d, cx| {
             (
                 d.focus.clone(),

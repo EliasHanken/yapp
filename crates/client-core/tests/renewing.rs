@@ -14,7 +14,7 @@ use tokio::sync::broadcast::Receiver;
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, WorkspaceInvite};
 use yapp_domain::{ChannelId, Status, UserId};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 /// Wait for the connection to be renewed; it never says it's anything but online.
 async fn renewed(events: &mut Receiver<ClientEvent>) {

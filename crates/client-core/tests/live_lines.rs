@@ -15,7 +15,7 @@ use yapp_client_core::live_lines::{FollowState, Following, LinesPlace, LiveRow};
 use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientHandle, ConnectionState};
 
-const T: Duration = Duration::from_secs(8);
+const T: Duration = support::PATIENCE;
 
 /// #general with a panel that has a live sheet; alice looks after it, bob reads it.
 struct Room {

@@ -532,6 +532,45 @@ async fn ending_a_friendship_ends_it_on_your_side_first(pool: PgPool) {
     two.low.closes(0).await;
 }
 
+/// One connects again just as the other joins, and the server asks for each of them whether
+/// the call may go direct: it's offered once, and what was begun goes on.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn connecting_again_as_the_other_joins_begins_once(pool: PgPool) {
+    let two = Two::new(pool).await;
+    two.low.app.join_voice(two.room).await.unwrap();
+    assert!(state_becomes(&two.low.app, CallState::Connected).await);
+    let session: uuid::Uuid = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(two.low.id.as_uuid())
+        .fetch_one(&two.env.pool)
+        .await
+        .unwrap();
+    let session = yapp_domain::SessionId::from_uuid(session);
+
+    // The other takes their seat, and the rule can't be read for them yet.
+    let mut held = two.env.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE friendships IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let joining = tokio::spawn({
+        let (app, room) = (two.high.app.clone(), two.room);
+        async move { app.join_voice(room).await }
+    });
+    let hub = &two.env.hub;
+    let seated = || async { hub.voice_states(&[two.room]).len() == 2 };
+    assert!(eventually(T, seated).await);
+    // It was read for the one who connected, as the server does then.
+    let offered = hub.offer_direct(two.low.id, session, two.room, two.high.id);
+    assert_eq!(offered, Some(DirectOffer::Offered));
+    hub.tell_direct_again(two.low.id, session);
+    let begun = [Asked::Offer(FIRST, two.high.id.to_string())];
+    two.low.comes_to(0, &begun).await;
+    assert!(!joining.is_finished(), "still asking");
+    held.rollback().await.unwrap();
+    joining.await.unwrap().unwrap();
+    two.connect().await;
+}
+
 /// Joining again, a device is offered a direct connection or it has none any more, and
 /// the other one is told.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

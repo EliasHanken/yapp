@@ -26,7 +26,7 @@ use yapp_protocol::inbox::InboxKind;
 use yapp_server::app::Config;
 
 /// Generous: a loaded computer can stall for seconds, and a passing test never waits it.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = support::PATIENCE;
 
 async fn online(clients: &[&ClientHandle]) {
     for c in clients {

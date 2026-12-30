@@ -12,16 +12,18 @@
 use livekit::prelude::*;
 
 /// Everything we ever send.
-const SOURCES: [TrackSource; 4] = [
+const SOURCES: [TrackSource; 5] = [
     TrackSource::Microphone,
     TrackSource::Screenshare,
     TrackSource::ScreenshareAudio,
     TrackSource::Camera,
+    // A second screen.
+    TrackSource::Unknown,
 ];
 
 /// Which of [`SOURCES`] you may send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct May([bool; 4]);
+pub(super) struct May([bool; SOURCES.len()]);
 
 impl May {
     pub(super) fn by(may: impl Fn(TrackSource) -> bool) -> Self {
@@ -108,9 +110,9 @@ impl<S: PartialEq> HeldRights<S> {
 mod tests {
     use super::*;
 
-    const ALL: May = May([true; 4]);
-    const MUTED: May = May([false, true, false, true]);
-    const NOTHING: May = May([false; 4]);
+    const ALL: May = May([true; 5]);
+    const MUTED: May = May([false, true, false, true, true]);
+    const NOTHING: May = May([false; 5]);
 
     fn reconnecting(held: May) -> HeldRights<u8> {
         let mut rights = HeldRights::new(held, 1);

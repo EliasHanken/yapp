@@ -130,6 +130,7 @@ impl State {
     /// brought you to; a room nobody spoke of, neither you nor whoever moved you, you
     /// enter muted.
     pub(super) fn seat_goes(&mut self, to: Option<ChannelId>) {
+        self.stay += 1;
         let moved_there = self.arrival.is_some_and(|a| Some(a.moved.to) == to);
         // Those on their way back were in the room you're leaving.
         self.others_back_by = None;

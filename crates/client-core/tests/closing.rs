@@ -26,7 +26,7 @@ use yapp_domain::{ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass, Present};
 
-const T: Duration = Duration::from_secs(10);
+const T: Duration = support::PATIENCE;
 
 /// An engine without devices that starts what it's asked and never finishes.
 #[derive(Debug, Default)]

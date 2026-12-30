@@ -32,10 +32,13 @@ use crate::screen_lock::TellsOfLocks;
 use crate::shell::{CloseTopmost, Shell};
 use crate::stage::TileId;
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent};
+use crate::terminal_start;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::alert;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
+use crate::updates;
 
 /// What the question before your terminal is shared says.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,26 +72,11 @@ pub(crate) fn question(place: &str, others: usize, told: bool) -> Question {
     }
 }
 
-/// How wide the strip's words are before its buttons go below them.
-const WORDS_WIDE: f32 = 240.0;
+/// How wide a strip's words are before its buttons go below them.
+pub(crate) const WORDS_WIDE: f32 = 240.0;
 /// What of the window's height is left to the buttons and the chat at least, by words that
 /// scroll if there are more of them.
 const BESIDE_WORDS: f32 = 140.0;
-
-/// Everyone who watches, by name, however many: you should know who sees it.
-pub(crate) fn watched_by(names: &[String]) -> String {
-    who_watches(names, None)
-}
-
-/// The same of `what`, where you share more than that.
-pub(crate) fn who_watches(names: &[String], what: Option<&str>) -> String {
-    let what = what.map_or_else(String::new, |what| format!(" {what}"));
-    match names {
-        [] => format!("Nobody's watching{what} yet."),
-        [one] => format!("{one} is watching{what}."),
-        [first @ .., last] => format!("{} and {last} are watching{what}.", first.join(", ")),
-    }
-}
 
 /// What to tell you when your terminal went from `before` to `now`: why it isn't shared any
 /// more, unless you ended it yourself.
@@ -221,9 +209,13 @@ impl Shell {
         }
         if yours != YourTerminal::Asking {
             let note = self.terminals.note.clone()?;
-            return Some(self.render_note_bar("terminal-note-bar", note, cx, |this| {
-                this.terminals.note = None
-            }));
+            let get_yapp = (note == terminal_start::missing()).then(|| {
+                secondary_button("terminal-get-yapp", updates::GO_TO_DOWNLOAD, &t)
+                    .debug_selector(|| "terminal-get-yapp".to_owned())
+                    .on_click(|_, _, cx| cx.open_url(updates::DOWNLOAD_PAGE))
+            });
+            let close = |this: &mut Self| this.terminals.note = None;
+            return Some(self.render_note_bar_with("terminal-note-bar", note, get_yapp, cx, close));
         }
         let asked = question(place, others, TellsOfLocks::now(cx));
         let words = div()
@@ -233,7 +225,6 @@ impl Shell {
             .flex_shrink_1()
             .min_w_0()
             .max_h(window.viewport_size().height - px(BESIDE_WORDS))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -241,7 +232,8 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(asked.title.clone()),
             )
-            .child(div().text_color(c.soft).child(asked.detail.clone()));
+            .child(div().text_color(c.soft).child(asked.detail.clone()))
+            .scrolls(&t);
         let refuse = secondary_button("terminal-stop", "Don't share", &t)
             .debug_selector(|| "terminal-stop".to_owned())
             .flex_none()
@@ -373,11 +365,8 @@ impl Shell {
         if !self.watch_terminal(user, cx) {
             return;
         }
+        self.makes_room_in_the_call();
         self.terminals.opened = Some(user);
-        self.large_press = Default::default();
-        // One thing fills the main area at a time.
-        self.enlarged_share = None;
-        self.enlarged_camera = None;
         self.keep_for_later(window.focused(cx), cx);
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());
@@ -463,9 +452,19 @@ impl Shell {
             true => Place::Alone,
             false => Place::Open,
         };
-        screen.update(cx, |screen, _| screen.drawn_in(place));
+        let tile = self.brings(TileId::Terminal(user));
+        let watchers = tile.as_ref().and_then(|tile| tile.watched_by.clone());
+        let news = screen.update(cx, |screen, _| {
+            screen.drawn_in(place);
+            screen.is_watched_by(watchers)
+        });
+        if news {
+            // Afterwards: the window is being drawn now.
+            let screen = screen.clone();
+            cx.defer(move |cx| screen.update(cx, |_, cx| cx.notify()));
+        }
         let view = div().id("terminal-and-its-menu");
-        let view = match self.brings(TileId::Terminal(user)) {
+        let view = match tile {
             Some(tile) => self.large_with_menu(view, &tile, cx),
             None => view,
         };
@@ -516,10 +515,6 @@ mod shell_tests;
 mod tests {
     use super::*;
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| (*n).to_owned()).collect()
-    }
-
     #[test]
     fn the_question_says_who_could_see_it_and_what() {
         let asks = |others| question("Game night", others, true);
@@ -538,17 +533,6 @@ mod tests {
         for promise in ["protected", "safe", "secure"] {
             assert!(!detail.contains(promise), "{detail}");
         }
-    }
-
-    #[test]
-    fn while_it_is_shared_everyone_who_watches_is_named() {
-        assert_eq!(watched_by(&[]), "Nobody's watching yet.");
-        let detail = |list: &[&str]| watched_by(&names(list));
-        assert_eq!(detail(&["Bob"]), "Bob is watching.");
-        assert_eq!(
-            detail(&["Bob", "Ida", "Ola", "Per"]),
-            "Bob, Ida, Ola and Per are watching."
-        );
     }
 
     #[test]

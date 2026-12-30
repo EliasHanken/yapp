@@ -117,12 +117,21 @@ impl Heard {
         false
     }
 
-    /// Whether nothing you say from now on is heard, for `long`.
+    /// Whether nothing you say from now on is heard, for `long`, once what's on its way has
+    /// played: however long a busy machine takes for that, but it ends.
     async fn silent_for(&self, long: Duration) -> bool {
         tokio::time::sleep(ON_ITS_WAY).await;
+        let until = Instant::now() + T;
+        let last = || *self.last.lock().unwrap();
+        while last().is_some_and(|at| at.elapsed() < ON_ITS_WAY) {
+            if Instant::now() > until {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let from = Instant::now();
         tokio::time::sleep(long).await;
-        !self.last.lock().unwrap().is_some_and(|at| at > from)
+        !last().is_some_and(|at| at > from)
     }
 
     /// Past the end of a reconnect under way.

@@ -15,6 +15,7 @@ use crate::icons::Icon;
 use crate::settings::find::{Findable as _, SOUNDBOARD, available};
 use crate::sounds::Sound;
 use crate::theme::Theme;
+use crate::ui::focus::says_disabled;
 use crate::ui::icon_button::IconButton;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
@@ -155,6 +156,7 @@ impl SettingsPanel {
                 .aria_toggled(selected.into())
                 .when(on, |d| d.focusable())
                 .tab_stop(on)
+                .when(!on, says_disabled)
                 .px(Theme::space(3))
                 .py(px(4.0))
                 .rounded(px(t.radius.sm))

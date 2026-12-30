@@ -25,6 +25,7 @@ use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
 use crate::app_widgets::BotPress;
+use crate::composer::ComposeTarget;
 use crate::search::Target;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
@@ -846,7 +847,7 @@ fn an_answer_in_the_chat_takes_you_there_unless_you_left(cx: &mut TestAppContext
     o.run_jobs();
     assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
     assert!(writing(&mut o));
-    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+    assert!(o.shell(|s, _, _| s.found_row().is_some()), "it's marked");
 
     open_nth(&mut o, 1);
     taken(&mut o);
@@ -882,10 +883,6 @@ fn an_answer_in_the_chat_leaves_you_where_you_write(cx: &mut TestAppContext) {
     assert!(!taken(&mut o), "your status is being written");
     o.shell(|s, window, cx| s.close_profile_card(window, cx));
 
-    o.cx.simulate_keystrokes("cmd-j");
-    assert!(!taken(&mut o), "what you can do is being chosen");
-    o.cx.simulate_keystrokes("escape");
-
     o.tab_to("Chat and panels");
     assert!(!taken(&mut o), "the keys are elsewhere");
 
@@ -903,12 +900,10 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
     };
     open_nth(&mut o, 0);
     answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
-    for keys in ["cmd-k", "cmd-j"] {
-        o.cx.simulate_keystrokes(keys);
-        assert!(!page_has_them(&mut o), "{keys}");
-        o.cx.simulate_keystrokes("escape");
-        assert!(page_has_them(&mut o), "{keys}");
-    }
+    o.cx.simulate_keystrokes("cmd-k");
+    assert!(!page_has_them(&mut o));
+    o.cx.simulate_keystrokes("escape");
+    assert!(page_has_them(&mut o));
     o.shell(|s, window, cx| {
         // Nothing had them that they could go back to.
         window.blur(cx);
@@ -916,6 +911,83 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
         s.close_profile_card(window, cx);
     });
     assert!(page_has_them(&mut o), "a card");
+}
+
+/// Your message is deleted under a panel, while you were editing it: what you had written is
+/// in the message box when you're back in the chat, and no Enter sends it.
+#[gpui::test]
+fn no_enter_sends_what_came_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, games) = games(cx, &["Scores"]);
+    let you = UserDto {
+        id: o.shell(|s, _, _| s.client.user_id()),
+        ..person("You")
+    };
+    let said = message(games, 1, &you, "First");
+    let keeps = |o: &mut Opened<'_>, message| {
+        let kept = o.cache.apply_messages(vec![message]);
+        o.rt.block_on(kept).expect("kept");
+        let came = ClientEvent::MessagesChanged { channel_id: games };
+        o.shell(|s, _, cx| {
+            s.refresh_list();
+            s.on_event(Some(came), cx);
+        });
+        o.cx.run_until_parked();
+    };
+    let box_has = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            let input = s.composer.input.read(cx);
+            let keys = input.focus_handle(cx).is_focused(window);
+            (input.text().to_owned(), keys)
+        })
+    };
+    keeps(&mut o, said.clone());
+    o.shell(|s, window, cx| {
+        let row = s.client.message(said.id).expect("read").expect("kept");
+        s.start_edit(ComposeTarget::Channel, &row, window, cx);
+        let input = s.editing.as_ref().expect("editing").input.clone();
+        input.update(cx, |input, cx| input.set_text("Firstly", cx));
+    });
+    open_nth(&mut o, 0);
+    o.cx.run_until_parked();
+    keeps(
+        &mut o,
+        yapp_protocol::http::MessageDto {
+            deleted: true,
+            body: String::new(),
+            rev: 1,
+            ..said
+        },
+    );
+    assert!(o.shell(|s, _, _| s.open_panel().is_some() && s.editing.is_none()));
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), false));
+    // You go there yourself.
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.run_until_parked();
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), true));
+}
+
+/// ⌘J's list is drawn over the message box, which isn't there under a panel.
+#[gpui::test]
+fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    let actions = |o: &mut Opened<'_>| o.shell(|s, _, _| s.actions.is_some());
+    let page_has_them =
+        |o: &mut Opened<'_>| o.shell(|s, window, _| s.panels.page.is_focused(window));
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
+    o.cx.simulate_keystrokes("cmd-j");
+    assert!(!actions(&mut o));
+    assert!(page_has_them(&mut o));
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    // It's open over the chat when you go to the panel.
+    o.cx.simulate_keystrokes("ctrl-pageup cmd-j");
+    assert!(actions(&mut o));
+    o.cx.simulate_keystrokes("ctrl-pagedown");
+    o.cx.run_until_parked();
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert!(!actions(&mut o) && page_has_them(&mut o));
 }
 
 /// A pin, a file or a link in Details, a search's find: all go to their message this way.
@@ -929,16 +1001,48 @@ fn going_to_a_message_puts_the_panel_away(cx: &mut TestAppContext) {
         s.show_target(channel, Target::Local(1), window, cx);
     });
     assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
-    assert!(o.shell(|s, _, _| s.highlighted.is_some()), "it's marked");
+    assert!(o.shell(|s, _, _| s.found_row().is_some()), "it's marked");
 }
 
+/// The message box is under the panel, with an answer to Ann: no key puts a file into it or
+/// has the answer go elsewhere.
 #[gpui::test]
-fn attaching_a_file_puts_the_panel_away(cx: &mut TestAppContext) {
-    let (mut o, _) = games(cx, &["Scores"]);
+fn the_keys_of_the_message_box_do_nothing_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &["Scores"]);
+    let kept = o
+        .cache
+        .apply_messages(vec![message(channel, 1, &person("Ann"), "Again?")]);
+    o.rt.block_on(kept).expect("kept");
+    o.shell(|s, window, cx| {
+        s.client.pretend_server_has_threads(true);
+        s.refresh_list();
+        let said = s.list.as_mut().and_then(|l| l.row(0)).expect("said");
+        s.start_reply(ComposeTarget::Channel, &said, window, cx);
+    });
+    let elsewhere = |o: &mut Opened<'_>| {
+        o.shell(|s, _, _| {
+            let answer = s.composer.replying_to().expect("answering");
+            answer.thread_root().is_some()
+        })
+    };
     open_nth(&mut o, 0);
-    o.cx.dispatch_action(crate::shell::AttachFiles);
-    assert_eq!(tabs(&mut o)[0], ("Chat".to_owned(), true));
-    assert!(writing(&mut o));
+    let had = o.cx.update(|window, cx| window.focused(cx));
+    for key in ["cmd-shift-t", "cmd-u", "cmd-shift-g", "cmd-shift-r"] {
+        o.press(key);
+        o.cx.run_until_parked();
+        assert!(!o.cx.did_prompt_for_paths(), "{key}: files");
+        assert!(!elsewhere(&mut o), "{key}: the answer");
+        let nothing = |s: &mut Shell| s.thread.is_none() && !s.has_modal() && !s.is_recording();
+        assert!(o.shell(|s, _, _| nothing(s)), "{key}");
+        assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true), "{key}");
+        let has = o.cx.update(|window, cx| window.focused(cx));
+        assert_eq!(had, has, "{key}: the keys stay");
+    }
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.press("cmd-shift-t");
+    assert!(elsewhere(&mut o), "in sight it does");
+    o.press("cmd-u");
+    assert!(o.cx.did_prompt_for_paths(), "in sight it does");
 }
 
 /// Its message box is out of sight, so what would show above it shows on the panel.
@@ -997,6 +1101,24 @@ fn a_bot_that_needs_longer_says_so_on_the_panel_until_it_answers(cx: &mut TestAp
     pressed(&mut o, Some("First to 11."));
     assert!(!says(&mut o, line));
     assert!(says(&mut o, "First to 11."));
+}
+
+/// It isn't said when the time is over, only once the server has said so.
+#[gpui::test]
+fn that_a_bot_didnt_answer_shows_once_its_known(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    let channel_id = pressed(&mut o, None);
+    assert!(says(&mut o, "waiting for Game night"));
+    o.shell(|s, _, cx| {
+        let button = the_button(s);
+        s.client.pretend_not_answered(button, "Game night");
+        s.interactions_redraw = None;
+        s.on_event(Some(ClientEvent::InteractionsChanged { channel_id }), cx);
+        assert!(s.interactions_redraw.is_some(), "it goes by itself");
+    });
+    assert!(says(&mut o, "Game night didn't answer"));
 }
 
 /// While you try a panel out, an answer meant for everyone comes only to you.

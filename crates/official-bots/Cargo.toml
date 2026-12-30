@@ -17,6 +17,7 @@ yapp-bot = { path = "../yapp-bot" }
 yapp-domain = { path = "../domain" }
 yapp-protocol = { path = "../protocol" }
 anyhow = "1"
+cozy-chess = "=0.3.4"
 fastrand = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
@@ -24,9 +25,12 @@ serde_json = "1"
 time = { version = "0.3", features = ["serde-well-known"] }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
+uuid = "1"
 
 [dev-dependencies]
 yapp-app-manifest = { path = "../app-manifest" }
+yapp-game-package = { path = "../game-package" }
+yapp-web-game = { path = "../web-game" }
 tempfile = "3"
 time = { version = "0.3", features = ["macros"] }
 tokio = { version = "1", features = ["full", "test-util"] }

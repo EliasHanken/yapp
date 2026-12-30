@@ -17,7 +17,7 @@ use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::{cut_off, png_chunk};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = support::PATIENCE;
 
 async fn online(c: &ClientHandle) {
     assert!(eventually(T, || async { c.connection() == ConnectionState::Online }).await);

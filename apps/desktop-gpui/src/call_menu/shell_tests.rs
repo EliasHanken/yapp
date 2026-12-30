@@ -9,8 +9,8 @@ use yapp_client_core::NoiseSuppression;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CameraEffect, DeviceConnection,
-    PretendCall, ShareStarted, ShareTarget, YourCamera,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, DeviceConnection, PretendCall,
+    ShareStarted, ShareTarget, YourCamera,
 };
 
 use crate::a11y_tree::tree;
@@ -20,11 +20,12 @@ use crate::call_controls::shell_tests::{focused, in_call, to_the_bar};
 use crate::call_controls::shell_tests::{seated, terminal_is};
 use crate::camera::{self, testing::Offered};
 use crate::camera_view::shell_tests::OneCamera;
+use crate::effects_picker::LIGHT_BLUR;
 use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
 use crate::palette::Command;
 use crate::running::RunPage;
-use crate::shell::ModalKind;
+use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::Opened;
 
 /// A headset beside what the computer has itself.
@@ -113,8 +114,8 @@ fn the_arrows_go_into_the_choices_in_more_and_back(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut o), "More");
     o.press("enter");
     assert!(tree(o.cx).has("Menu", "More"));
-    // Microphone, then Sound.
-    o.cx.simulate_keystrokes("down down right");
+    // A sound alone to share, Microphone, then Sound.
+    o.cx.simulate_keystrokes("down down down right");
     assert!(tree(o.cx).has("Menu", "Sound"));
     assert_eq!(ticked(&mut o, "System default (Speakers)"), Some(true));
     o.cx.simulate_keystrokes("left");
@@ -153,7 +154,7 @@ fn the_camera_has_its_effects_and_picking_one_turns_nothing_on(cx: &mut TestAppC
     assert_eq!(ticked(&mut o, "Strong blur"), Some(true), "as at first");
     // Preview, then the effects from the last.
     o.cx.simulate_keystrokes("end up up enter");
-    assert_eq!(client.camera_effect(), CameraEffect::LightBlur);
+    assert_eq!(client.camera_effect(), LIGHT_BLUR);
     o.cx.run_until_parked();
     assert_eq!(ticked(&mut o, "Light blur"), Some(true));
     assert!(!call.catch_up(), "still off");
@@ -266,23 +267,42 @@ fn save_and_share_stay_apart(o: &mut Opened<'_>, open: ModalKind) {
     press(o, SHARE);
     let names = [SaveChanges.name(), ToggleShare.name()];
     assert_eq!(*ran.borrow(), names.map(Some));
-    assert!(o.shell(|s, _, _| s.modal_is(open)));
+    // The picker is over the settings, which are a page, and in no dialog's place.
+    let there = |s: &Shell| match open {
+        ModalKind::Settings => s.settings_page().is_some(),
+        _ => s.modal_is(open),
+    };
+    assert!(o.shell(|s, _, _| there(s)));
 }
 
 #[gpui::test]
 fn the_calls_keys_leave_an_open_dialog_alone(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);
     let (mut call, _offered) = with_a_camera(&mut o);
-    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    o.shell(|s, window, cx| {
+        s.open_run(0, RunPage::Roles, window, cx);
+    });
     for key in [CAMERA, SHARE, STOP_EVERYTHING] {
         press(&mut o, key);
         assert!(
-            o.shell(|s, _, _| s.modal_is(ModalKind::Settings)),
+            o.shell(|s, _, _| s.modal_is(ModalKind::Run)),
             "{}",
             key.does
         );
     }
     assert!(!call.catch_up());
+}
+
+/// The settings are a page: what a key of the call asks first is asked over them.
+#[gpui::test]
+fn the_cameras_key_works_in_the_settings_and_leads_back_there(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    press(&mut o, CAMERA);
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
+    o.press("escape");
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
 }
 
 #[cfg(unix)]

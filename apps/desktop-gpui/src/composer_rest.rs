@@ -11,7 +11,7 @@ use crate::shell::Shell;
 
 impl Shell {
     /// Whether `target`'s text, or one of the tools around it, has the keys.
-    fn keys_are_in(&self, target: ComposeTarget, window: &Window, cx: &App) -> bool {
+    pub(crate) fn keys_are_in(&self, target: ComposeTarget, window: &Window, cx: &App) -> bool {
         let around = match target {
             ComposeTarget::Channel => &self.composer_focus,
             ComposeTarget::Thread => &self.thread_composer_focus,

@@ -3,9 +3,8 @@
 //!
 //! A page says something, the game's window reads it and writes it on the pipe, and
 //! [`super::window`] reads it once more, with a door of its own, before a [`Table`] gets it.
-//! What a table says a page hears goes back the same way, through [`Ears`]. The table on the
-//! server comes with the next slice and is put in with [`Tables`]. Until then a game talks to
-//! nobody: [`Nobody`] is at the table.
+//! What a table says a page hears goes back the same way, through [`Ears`]. The server's
+//! tables are in [`super::table`].
 
 use yapp_domain::GameId;
 pub use yapp_web_game::link::talk::{Heard, Message, Said, To, Who};
@@ -43,21 +42,8 @@ impl Ears {
     }
 }
 
-/// No table yet: what a page says is counted at the door and goes nowhere.
-pub(super) struct Nobody;
-
-impl Tables for Nobody {
-    fn open(&self, _game: GameId, _ears: Ears) -> Box<dyn Table> {
-        Box::new(Nobody)
-    }
-}
-
-impl Table for Nobody {
-    fn said(&mut self, _said: Said) {}
-}
-
 /// A table that says back whatever a page says, as if it came from `seat`: a stand-in for
-/// tests, until there's a table on the server.
+/// tests.
 #[cfg(any(test, feature = "testing"))]
 pub struct Echo {
     pub seat: u8,
@@ -85,7 +71,7 @@ impl Table for Echoes {
             Said::Say { m, .. } => Heard::Say { from, m },
             Said::Now { m } => Heard::Now { from, m },
             // Somebody who comes in afresh is told what there is, which is nothing here.
-            Said::Afresh => return,
+            Said::Afresh | Said::Listens => return,
         });
     }
 }

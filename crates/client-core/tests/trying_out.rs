@@ -24,7 +24,7 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     let env = Env::new(pool.clone()).await;
     let alice = env.client("alice").await;
     let there = || async { alice.connection() == ConnectionState::Online };
-    assert!(eventually(Duration::from_secs(10), there).await);
+    assert!(eventually(support::PATIENCE, there).await);
     let (ws, general) = (env.s.ws_a, env.s.a_general);
     let standing = |c: &ClientHandle| {
         let all = c.workspaces().unwrap();
@@ -71,6 +71,11 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     );
     let refused = alice.create_section(ws, "Work").await;
     assert!(matches!(refused, Err(ClientError::Refused(_))));
+    // What shows on the click otherwise doesn't look done either.
+    let mutes = alice.set_muted(general, true);
+    let all = alice.workspaces().unwrap();
+    assert!(!all.iter().flat_map(|w| &w.channels).any(|c| c.muted));
+    assert!(matches!(mutes.await, Err(ClientError::Refused(_))));
     let refused = alice.retry(1).await;
     assert!(
         matches!(refused, Err(ClientError::Refused(_))),
@@ -85,7 +90,7 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     assert!(roles.iter().all(|r| r.name != "Host"));
     alice.send_message(general, "back").await.unwrap();
     let sent = || async { messages().await > before };
-    assert!(eventually(Duration::from_secs(5), sent).await);
+    assert!(eventually(support::PATIENCE, sent).await);
     assert_eq!(messages().await, before + 1, "nothing had waited");
 }
 
@@ -95,7 +100,7 @@ async fn what_was_held_for_undo_waits_until_you_stop(pool: PgPool) {
     let env = Env::new(pool.clone()).await;
     let alice = env.client("alice").await;
     let there = || async { alice.connection() == ConnectionState::Online };
-    assert!(eventually(Duration::from_secs(10), there).await);
+    assert!(eventually(support::PATIENCE, there).await);
     let options = SendOptions {
         hold: Some(Duration::from_secs(3)),
         ..SendOptions::default()
@@ -133,7 +138,7 @@ async fn what_only_moderators_may_isnt_offered_to_others(pool: PgPool) {
         assert_eq!(now, (rooms, events), "{as_who}");
     };
     let there = || async { alice.may_start_rooms(ws) && alice.may_make_events(ws) };
-    assert!(eventually(Duration::from_secs(10), there).await);
+    assert!(eventually(support::PATIENCE, there).await);
     alice.try_out(ws, Standing::built_in(Role::Member), Vec::new());
     may("a member", false, false);
     let host = Switches::of(&[Switch::HostRooms]);
