@@ -117,6 +117,12 @@ impl Ladder {
         }
     }
 
+    /// Slow frames in the window being counted.
+    #[cfg(test)]
+    pub(crate) fn slow(&self) -> u32 {
+        self.slow
+    }
+
     /// How the effect runs now; `None` while it has given up (every frame fully blurred,
     /// no masks made).
     pub(crate) fn step(&self) -> Option<Step> {
