@@ -21,6 +21,12 @@ use cxx::SharedPtr;
 pub use webrtc_sys::capture_processing::CaptureProcessor;
 use webrtc_sys::capture_processing::{ffi as sys_cp, CaptureProcessorWrapper};
 
+/// The 10 ms frames captured since the process began, with or without a processor. It
+/// stands still once the thread that captures has ended, whatever the device module says.
+pub fn frames_captured() -> u64 {
+    sys_cp::capture_frames_processed()
+}
+
 /// The post-processor slot of an audio processing module. Holds at most one
 /// [`CaptureProcessor`]; empty, captured audio passes as it is.
 #[derive(Clone)]

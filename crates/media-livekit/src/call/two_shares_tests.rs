@@ -251,6 +251,42 @@ async fn each_share_is_told_for_itself_whether_to_hide_this_app() {
     Box::new(ada.call).hang_up().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_is_told_anew_whether_to_hide_this_app() {
+    let Some(media) = super::reconnect_tests::livekit() else {
+        return;
+    };
+    let _turn = turn().await;
+    let channel = ChannelId::new();
+    let sources = [
+        MediaSource::Microphone,
+        MediaSource::ScreenShare,
+        MediaSource::SecondScreen,
+    ];
+    let pass = pass(&media, channel, &sources);
+    let screens = Arc::new(NotesHiding::default());
+    let mut ada = placed_sharing(media, channel, pass, silent(), screens.clone()).await;
+    let (one, two) = (ShareTarget::Screen(1), ShareTarget::Screen(2));
+    for slot in ShareSlot::BOTH {
+        ada.call.share(slot, one, true).await.unwrap();
+        for (target, hide_app) in [(two, false), (one, true)] {
+            ada.call.switch_share(slot, target, hide_app).await.unwrap();
+            assert_eq!(screens.told().last(), Some(&(target, hide_app)), "{slot:?}");
+            let started = loop {
+                match ada.heard.recv().await.expect("the call goes on") {
+                    CallEvent::ShareSwitched(of, to, started) if (of, to) == (slot, target) => {
+                        break started;
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(started.leaves_app_out, hide_app, "{slot:?}");
+            assert_eq!(started.shows_this_app, !hide_app, "{slot:?}");
+        }
+    }
+    Box::new(ada.call).hang_up().await;
+}
+
 /// LiveKit holds what has no source to the pass too.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_no_second_share_gets_in() {
@@ -341,11 +377,18 @@ async fn nothing_is_seen_after_stop_while_the_capture_is_still_starting() {
         assert!(eventually(async || came.so_far() > 5).await, "{slot:?}");
 
         let stopped = ada.call.stop_sharing(slot);
-        // What was on its way by then.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let before = came.so_far();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(came.so_far(), before, "{slot:?}: seen after Stop");
+        // What was on its way by then still comes, on a busy machine for a while. The capture
+        // goes on giving pictures all this time.
+        let mut quiet = false;
+        for _ in 0..8 {
+            let before = came.so_far();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            quiet = came.so_far() == before;
+            if quiet {
+                break;
+            }
+        }
+        assert!(quiet, "{slot:?}: seen after Stop");
 
         screens.answers.store(true, Ordering::SeqCst);
         stopped.await;

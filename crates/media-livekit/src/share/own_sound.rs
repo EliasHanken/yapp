@@ -59,6 +59,9 @@ struct Now {
     offered: Option<Arc<dyn SoundSource>>,
     /// Which sound is captured, or is to be.
     kind: Kind,
+    /// How often the share came to show something else since it started: a word about the sound
+    /// of one before doesn't count for this one's.
+    switched: u64,
     /// Counts turning it on and off, so that a capture which starts late, or ends late,
     /// counts only for the time it was started for.
     turn: u64,
@@ -71,10 +74,10 @@ struct Now {
 
 impl Now {
     /// Nothing is captured from here on.
-    fn fall_silent(&mut self) {
+    fn fall_silent(&mut self) -> Silenced {
         self.turn += 1;
-        self.playing = None;
         self.in_stereo = None;
+        Silenced(self.playing.take())
     }
 
     /// The sound of the share is captured now.
@@ -82,6 +85,12 @@ impl Now {
         self.kind == Kind::Screen && self.playing.is_some()
     }
 }
+
+/// What was captured until now, if anything was. Dropping it asks the system to stop, which may
+/// wait for a callback of its own that wants a lock of ours: so never while one is held.
+#[must_use = "dropped once nothing is locked"]
+#[derive(Default)]
+pub(crate) struct Silenced(#[allow(dead_code)] Option<Playing>);
 
 /// The sound captured now.
 struct Playing {
@@ -118,26 +127,47 @@ impl OwnSound {
 
     /// A share is on whose sound is `sound`, if it can have any, or none is on any more. It's
     /// off until [`turn_on`](Self::turn_on). A program's sound goes on.
-    pub(crate) fn offer(&self, sound: Option<Arc<dyn SoundSource>>) {
+    pub(crate) fn offer(&self, sound: Option<Arc<dyn SoundSource>>) -> Silenced {
+        self.offer_after(sound, |_| 0)
+    }
+
+    /// The share shows something else now, whose sound is `sound`.
+    pub(crate) fn offer_next(&self, sound: Option<Arc<dyn SoundSource>>) -> Silenced {
+        self.offer_after(sound, |switched| switched + 1)
+    }
+
+    fn offer_after(
+        &self,
+        sound: Option<Arc<dyn SoundSource>>,
+        count: impl Fn(u64) -> u64,
+    ) -> Silenced {
         let mut now = self.lock();
-        self.silence(&mut now, Kind::Screen);
+        now.switched = count(now.switched);
+        let before = self.silence(&mut now, Kind::Screen);
         now.offered = sound;
         if now.offered.is_some() {
             // Whatever was last said was of the share before.
             self.say_of_share(&now, ShareSoundState::Off);
         }
+        before
     }
 
     /// Capture the sound of the share there is now, and send it into `room`, in place of a
-    /// program's. Nothing waits for that: the share can be stopped meanwhile.
-    pub(crate) fn turn_on(&self, room: Arc<Room>) {
-        let (source, turn) = {
+    /// program's. Nothing waits for that: the share can be stopped meanwhile. Not if it
+    /// `switched` more often than whoever asks knows.
+    pub(crate) fn turn_on(&self, room: Arc<Room>, switched: u64) {
+        let (source, (turn, before)) = {
             let mut now = self.lock();
+            if now.switched != switched {
+                tracing::info!("the sound of what was shared before isn't turned on");
+                return;
+            }
             let Some(source) = now.offered.clone().filter(|_| !now.is_shares_on()) else {
                 return;
             };
             (source, self.begin(&mut now, Kind::Screen))
         };
+        drop(before);
         self.capture(room, source, turn, None);
     }
 
@@ -148,7 +178,8 @@ impl OwnSound {
         room: Arc<Room>,
         source: Arc<dyn SoundSource>,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
-        let turn = self.begin(&mut self.lock(), Kind::Program);
+        let (turn, before) = self.begin(&mut self.lock(), Kind::Program);
+        drop(before);
         let (started, starts) = oneshot::channel();
         self.capture(room, source, turn, Some(started));
         // Stopped before it started, nobody says.
@@ -157,25 +188,26 @@ impl OwnSound {
 
     /// Stop capturing a program's sound, and take it out of `room`.
     pub(crate) fn stop_program(&self, room: Arc<Room>) {
-        self.silence(&mut self.lock(), Kind::Program);
+        let before = self.silence(&mut self.lock(), Kind::Program);
+        drop(before);
         self.tidy(room);
     }
 
     /// Whatever was captured is over. Returns the turn of the sound of that `kind`, which
-    /// comes now.
-    fn begin(&self, now: &mut Now, kind: Kind) -> u64 {
-        let before = now.kind;
-        self.silence(now, before);
+    /// comes now, and what was captured.
+    fn begin(&self, now: &mut Now, kind: Kind) -> (u64, Silenced) {
+        let before = self.silence(now, now.kind);
         now.kind = kind;
-        now.turn
+        (now.turn, before)
     }
 
     /// Nothing is captured any more, if that was a sound of that `kind`.
-    fn silence(&self, now: &mut Now, kind: Kind) {
-        if now.kind == kind {
-            now.fall_silent();
-            self.sent.forget();
+    fn silence(&self, now: &mut Now, kind: Kind) -> Silenced {
+        if now.kind != kind {
+            return Silenced::default();
         }
+        self.sent.forget();
+        now.fall_silent()
     }
 
     /// Start capturing `source` for that `turn`. A program's `started` hears whether it did.
@@ -237,25 +269,22 @@ impl OwnSound {
 
     /// Stop capturing the share's, and take it out of `room`. The share goes on.
     pub(crate) fn turn_off(&self, room: Arc<Room>) {
-        {
+        let before = {
             let mut now = self.lock();
-            self.silence(&mut now, Kind::Screen);
+            let before = self.silence(&mut now, Kind::Screen);
             self.say_of_share(&now, ShareSoundState::Off);
-        }
+            before
+        };
+        drop(before);
         self.tidy(room);
-    }
-
-    /// The share is over, and its sound with it.
-    pub(super) async fn stop(&self, room: &Room) {
-        self.offer(None);
-        self.sent.tidy(room).await;
     }
 
     /// The call is over: nothing is captured any more, a program's sound neither. The room
     /// isn't told.
     pub(crate) fn fall_silent(&self) {
-        self.offer(None);
-        self.silence(&mut self.lock(), Kind::Program);
+        drop(self.offer(None));
+        let program = self.silence(&mut self.lock(), Kind::Program);
+        drop(program);
     }
 
     /// Take out of `room` what isn't to be in it.
@@ -275,13 +304,13 @@ impl OwnSound {
 
     /// Capture stopped by itself, or never started, in that `turn`.
     async fn ended(&self, room: &Room, turn: u64, why: CaptureEnd) {
-        {
+        let before = {
             let mut now = self.lock();
             if now.turn != turn {
                 return;
             }
             tracing::info!(?why, kind = ?now.kind, "the sound you share ended by itself");
-            now.fall_silent();
+            let before = now.fall_silent();
             self.sent.forget();
             match (now.kind, why) {
                 (Kind::Program, why) => {
@@ -295,7 +324,9 @@ impl OwnSound {
                     self.say_of_share(&now, ShareSoundState::Off);
                 }
             }
-        }
+            before
+        };
+        drop(before);
         self.sent.tidy(room).await;
     }
 

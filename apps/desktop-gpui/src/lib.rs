@@ -430,8 +430,7 @@ fn install_quick_capture(cx: &mut App) {
     #[cfg(debug_assertions)]
     let stills = {
         match dev_screen::mode(std::env::var(dev_screen::VAR).ok().as_deref()) {
-            Ok(Some(test)) => Some(test.stills()),
-            Ok(None) => platform_stills(),
+            Ok(test) => (test.and_then(dev_screen::Mode::stills)).or_else(platform_stills),
             Err(e) => {
                 eprintln!("yapp-gpui: {e}");
                 std::process::exit(2);

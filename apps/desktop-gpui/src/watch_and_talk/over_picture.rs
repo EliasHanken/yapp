@@ -99,8 +99,8 @@ pub(crate) struct OnLarge {
     pub watched_by: Option<AnyElement>,
     /// They come with the pointer and the keys, in this order.
     pub buttons: Vec<AnyElement>,
-    /// It stands there all the while.
-    pub ends: Option<AnyElement>,
+    /// They stand there all the while: one more share, and the end of this one.
+    pub ends: Vec<AnyElement>,
 }
 
 impl Shell {
@@ -337,7 +337,7 @@ impl Shell {
             .flex()
             .gap(px(4.0))
             .child(come)
-            .children(on.ends.map(|ends| backed().child(ends)));
+            .children(on.ends.into_iter().map(|one| backed().child(one)));
         [label.into_any_element(), buttons.into_any_element()]
     }
 

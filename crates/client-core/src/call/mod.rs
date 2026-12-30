@@ -120,11 +120,11 @@ pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
+use share::{Asks, ShareAsk, YourShare};
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     ShareId, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
-use share::{ShareAsk, YourShare};
 pub use share_volume::ShareVolume;
 pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
@@ -335,6 +335,21 @@ pub trait Call: Send {
         Box::pin(async { Err(CallError::Share("this app can't share a screen".into())) })
     }
 
+    /// Capture `target` in place of what is shared in `slot` now, without a break: what is
+    /// shared goes on until the first picture of `target`, and those who watch go on watching.
+    /// If there comes none, it goes on as it was, and why is the answer. The change itself is
+    /// said with [`CallEvent::ShareSwitched`], so that it has its place among the other events
+    /// of the share. The sound is off after it. Dropping the future calls it off.
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = (slot, target, hide_app);
+        Box::pin(async { Err(CallError::Share("this app can't switch a share".into())) })
+    }
+
     /// Stop capturing and take the share in `slot` out of the call. Fine if there's none,
     /// and safe while [`Call::share`] is still starting it (that one is stopped too).
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
@@ -345,9 +360,11 @@ pub trait Call: Send {
     /// Capture the sound of the first share, which is on, and send it beside the picture, or stop
     /// that. Every share starts without, and one that can have it says so
     /// ([`ShareStarted::sound`]). How it goes comes as [`CallEvent::ShareSound`]; the
-    /// picture goes on either way.
-    fn share_sound(&self, on: bool) {
-        let _ = on;
+    /// picture goes on either way. `switched`: how many times the share came to show something
+    /// else ([`CallEvent::ShareSwitched`]) before this was asked for. If it did once more since,
+    /// nothing is captured: that's another sound.
+    fn share_sound(&self, on: bool, switched: u64) {
+        let _ = (on, switched);
     }
 
     /// Whom you talk aside to, who else is in the call, and whether you hold the key. While
@@ -584,6 +601,9 @@ pub enum CallEvent {
     /// Whether what your share there captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
     ShareShowsThisApp(ShareSlot, bool),
+    /// Your share there is of something else now ([`Call::switch_share`]): what, and what it
+    /// captures. What is said of a share after this is of that one.
+    ShareSwitched(ShareSlot, ShareTarget, ShareStarted),
     /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
     /// off ([`Call::stop_camera`]) and tells the server.
     CameraEnded(CaptureEnd),
@@ -754,8 +774,9 @@ pub(crate) struct Calls {
 pub(crate) enum CallCommand {
     Start(ShareAsk, oneshot::Sender<Result<(), ShareError>>),
     Stop(ShareSlot, oneshot::Sender<()>),
-    /// Send the sound of your share too, or not.
-    ShareSound(bool),
+    /// Send the sound of your share too, as it was after that many
+    /// [switches](ClientHandle::share_switches), or not.
+    ShareSound(bool, u64),
     OnlySoundOn(OnlySoundAsk),
     OnlySoundOff,
     /// The shares you want to watch, how your own is shown, or how cameras are
@@ -1103,9 +1124,21 @@ impl Calls {
         if share.target().is_none() {
             yours.since = None;
         }
+        changed |= yours.switching.take().is_some();
+        if matches!(
+            (&yours.share, &share),
+            (ScreenShare::On(_), ScreenShare::On(_))
+        ) {
+            yours.switches += 1;
+        }
         yours.share = share;
         yours.started = started;
         changed
+    }
+
+    /// Your share there is to be of something else soon, or not after all.
+    pub(crate) fn set_switching(&self, slot: ShareSlot, to: Option<ShareTarget>) {
+        self.lock().yours_mut(slot).switching = to;
     }
 
     /// Others last saw your share in `slot` on since then, if it's on.
@@ -1290,7 +1323,7 @@ impl ClientHandle {
         slot: ShareSlot,
         target: ShareTarget,
     ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
-        let asked = self.ask_to_share(slot, target);
+        let asked = self.ask_to_share(slot, target, Asks::Start);
         async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
     }
 
@@ -1303,6 +1336,7 @@ impl ClientHandle {
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        asks: Asks,
     ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         if !self.may_here(ChannelUse::Share) {
@@ -1313,10 +1347,41 @@ impl ClientHandle {
         }
         let calls = &self.shared.calls;
         let (reply, answer) = oneshot::channel();
-        if !calls.command(CallCommand::Start(calls.share_ask(slot, target), reply)) {
+        if !calls.command(CallCommand::Start(
+            calls.share_ask(slot, target, asks),
+            reply,
+        )) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         Ok(answer)
+    }
+
+    /// Show `target` in your share in `slot` instead of what it shows now. Those who watch go
+    /// on watching, and see what was there until the first picture of `target`; if it can't be
+    /// shared, or nothing is picked, they go on seeing that. Its sound is off afterwards, and
+    /// whether this app is left out of it is decided anew ([`Self::app_in_share`]). Only a
+    /// share that is on can be switched: this never starts one.
+    pub fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let asked = self.ask_to_share(slot, target, Asks::Switch);
+        async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
+    }
+
+    /// What your share in `slot` is about to show instead ([`Self::switch_share`]), if
+    /// something is on its way or being picked. Changes come with
+    /// [`crate::ClientEvent::ShareChanged`].
+    pub fn switching_share(&self, slot: ShareSlot) -> Option<ShareTarget> {
+        self.shared.calls.lock().yours(slot).switching
+    }
+
+    /// How many times a share of yours in `slot` came to show something else. What it shows
+    /// may read the same before and after ([`ShareTarget::SystemPicker`]), so only this tells
+    /// whether a switch came.
+    pub fn share_switches(&self, slot: ShareSlot) -> u64 {
+        self.shared.calls.lock().yours(slot).switches
     }
 
     /// What this device can share, and how the person picks it (from the app's call
