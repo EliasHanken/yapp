@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALL_ANSWERS, CALLS_AGAIN,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN,
     CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
     DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM,
     FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK,
@@ -227,6 +227,8 @@ pub(crate) struct Shared {
     pub(crate) server_apps_dev: std::sync::atomic::AtomicBool,
     /// It has YAPP's official bots (`official_apps.v1`).
     pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
+    /// Bots can play in its voice rooms (`bots.voice.v1`).
+    pub(crate) server_bot_voice: std::sync::atomic::AtomicBool,
     /// Whether it takes voice messages (`voice_messages.v1`).
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
     /// Whether it has a soundboard (`soundboard.v1`).
@@ -813,6 +815,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_official_apps.store(
                 ready.features.iter().any(|f| f == OFFICIAL_APPS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_bot_voice.store(
+                ready.features.iter().any(|f| f == BOTS_VOICE),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_voice_messages.store(

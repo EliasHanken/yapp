@@ -272,6 +272,7 @@ mod views;
 mod voice;
 mod voice_host;
 mod voice_message;
+mod voice_rooms;
 mod watch_and_talk;
 mod watchers;
 mod watching;

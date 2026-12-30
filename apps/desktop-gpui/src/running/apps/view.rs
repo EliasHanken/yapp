@@ -25,6 +25,7 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::voice_rooms;
 
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
@@ -43,6 +44,9 @@ impl Render for AppsPage {
             .text_size(px(t.size.small));
         if let Some((making, _)) = &self.making {
             return page.child(making.clone());
+        }
+        if let Some((rooms, _)) = &self.voice_rooms {
+            return page.child(rooms.clone());
         }
         let notice = self.notice.clone().map(|n| outcome(n, &t));
         page.child(div().text_color(c.muted).child(format!(
@@ -63,6 +67,11 @@ impl Render for AppsPage {
 }
 
 impl AppsPage {
+    /// Whether there are voice rooms to choose for it.
+    fn plays(&self, installation: &InstallationDto) -> bool {
+        self.client.server_has_bot_voice() && voice_rooms::speaks(&installation.scopes)
+    }
+
     fn render_make(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         div()
@@ -316,6 +325,15 @@ impl AppsPage {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.start(id, name.clone(), cx)),
                             )
+                    }))
+                    .children(self.plays(i).then(|| {
+                        let (bot, name) = (i.bot.id, i.bot.display_name.clone());
+                        secondary_button(("apps-voice-rooms", ix), "Voice rooms", &t)
+                            .aria_label(SharedString::from(voice_rooms::title(&name)))
+                            .when_some(self.voice_buttons.get(&bot), |d, keys| d.track_focus(keys))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_voice_rooms(bot, name.clone(), cx)
+                            }))
                     }))
                     // The server gives YAPP's own bots theirs, and a code gives yours its own.
                     .when(!i.official && !yours, |d| {
