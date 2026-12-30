@@ -25,7 +25,6 @@ use crate::aside::words::listed;
 use crate::icons::{Icon, icon};
 use crate::only_sound::{SOUND_RECORDING_SETTINGS, Trouble, the_sound_of};
 use crate::screen_lock::TellsOfLocks;
-use crate::share::ANOTHER;
 use crate::share_sound::{SECOND_IS_SILENT, SoundSwitch, without_sound};
 use crate::shell::Shell;
 use crate::terminals::UNNOTICED;
@@ -646,9 +645,8 @@ impl Shell {
             let row = MenuItem::new(SignAction::Settings, "Open System Settings…");
             menu = menu.item(row.icon(Icon::Settings)).separator();
         }
-        if self.may_share_another() {
-            let row = MenuItem::new(SignAction::ShareAnother, ANOTHER);
-            menu = menu.item(row.icon(Icon::Share)).separator();
+        if let Some(another) = self.another_share() {
+            menu = menu.item(another.row(SignAction::ShareAnother)).separator();
         }
         for End { of, words } in &sign.ends {
             let row = MenuItem::new(SignAction::Stop(*of), words.clone());
