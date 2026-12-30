@@ -41,5 +41,11 @@ chmod 600 "$conf/storagebox_ed25519"
 if ! FAKE_EXIT_borg=1 run >/dev/null 2>&1; then expect "a borg warning passes" passed failed; fi
 if FAKE_EXIT_borg=2 run >/dev/null 2>&1; then expect "a borg error fails" failed passed; fi
 
+# Whoever prunes is reminded once the oldest archive is past its 11 weeks.
+days_ago() { date -u -d "$1 days ago" +%Y-%m-%dT0315 2>/dev/null || date -u -v-"$1"d +%Y-%m-%dT0315; }
+sed -i.bak "s|^exit|[ \"\$1\" != list ] \|\| echo \"yapp-\$OLDEST\"\n&|" "$scratch/bin/borg"
+expect_lacks "11 weeks are fine" "prune-backups.sh" "$(OLDEST=$(days_ago 77) run 2>&1)"
+expect_has "a day more isn't" "prune-backups.sh" "$(OLDEST=$(days_ago 78) run 2>&1)"
+
 [ "$fail" = 0 ] && echo "backup-nightly: ok"
 exit "$fail"

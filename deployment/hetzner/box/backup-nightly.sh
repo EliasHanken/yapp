@@ -46,3 +46,11 @@ if [ "$rc" = 1 ]; then
 elif [ "$rc" != 0 ]; then
     exit "$rc"
 fi
+
+# The person who prunes may have forgotten. With a prune a week no archive gets older than
+# 11 weeks (prune-backups.sh), so an older one means what people deleted is still in there.
+limit=$(date -u -d '77 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-77d +%Y-%m-%d)   # GNU, then BSD
+oldest=$(borg list --short --first 1 --glob-archives 'yapp-*') || exit 0      # tonight's is made
+if [[ -n $oldest && ${oldest#yapp-} < $limit ]]; then
+    echo "warning: $oldest is older than 11 weeks: run prune-backups.sh on the founder's Mac" >&2
+fi

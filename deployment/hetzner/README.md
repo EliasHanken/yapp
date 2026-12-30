@@ -310,18 +310,27 @@ database. The team's data must go in **before** that, while the database is stil
    **The last command must not open an SFTP session**: the forced command runs Borg
    instead. If it does open one, the Storage Box ignores `command=`, and the server
    could delete backups. Stop and tell the lead (T49's evidence).
-7. **[Founder] Pruning**, weekly or monthly, from your Mac only:
+7. **[Founder] Pruning, once a week**, from your Mac only. Open `prune-reminder.ics` once
+   and your calendar reminds you every Sunday. The command:
 
    ```sh
    BORG_REPO=ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg \
      deployment/hetzner/prune-backups.sh ~/.ssh/yapp-borg-admin
    ```
 
-   It runs `borg check`, lists the newest archives, and asks you to confirm they look
-   right (one a night, none missing). Then it keeps 14 daily and 8 weekly and compacts.
-   Pruning in normal mode makes permanent anything a hacked server marked deleted. If a
-   server might have been compromised, **don't prune**: follow Borg's append-only
-   recovery notes (linked above) first.
+   It runs `borg check`, lists the archives, shows what would go, and asks you to confirm.
+   Then it keeps 14 daily and 8 weekly and compacts. **Done every week, what somebody
+   deletes is out of the last backup after 11 weeks at the latest** (10 weeks, and up to one
+   until you run it). Each week you skip adds one; past 11 weeks, `journalctl -u
+   yapp-backup` says so every night.
+
+   No timer on the server can do this: its key may only add, so that whoever breaks in
+   can't take the backups away. Pruning makes permanent anything a hacked server marked
+   deleted, and a hacked server could add archives with made-up times to push out good ones.
+   So the script says `ODD:` when a night is missing or double, or an archive comes from the
+   future, and then takes only `prune anyway`. A night the server was down, or a backup you
+   started by hand, explains itself. If a server might have been compromised, **don't
+   prune**: follow Borg's append-only recovery notes (linked above) first.
 
 ## 8. Restore rehearsal (before strangers arrive, then monthly)
 
@@ -579,6 +588,10 @@ Each of these is an assumption in the files above, not a checked fact:
    `/run/yapp-bots` and the key file comes out `-rw-r----- yapp yapp-bots`; that a restart
    of the server restarts it; and its memory (`systemctl show yapp-bots -p MemoryPeak`),
    which should be under 30 MB.
-10. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
+10. The cleaning, **not tried on a machine yet**: that rsyslog is on the image at all and stays off
+   after `systemctl mask`, that PostgreSQL's lines come in `journalctl -t postgres`, and that
+   `yapp-clean-old.service` may delete in `/var/log` and `/var/lib/yapp-predeploy` from its
+   sandbox (`sudo systemctl start yapp-clean-old && journalctl -u yapp-clean-old`).
+11. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
    the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
    path without its leading `/`.

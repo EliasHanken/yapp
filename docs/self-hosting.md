@@ -656,7 +656,14 @@ checksums, into a new directory. It's safe to run while the server runs. It need
 0 3 * * * set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/backup.sh /var/backups/yapp/$(date +\%F)
 ```
 
-Copy the backups off the machine, and delete old ones. Two things aren't in them, so keep them
+Copy the backups off the machine, and delete old ones, there too: what people delete stays in
+them. This line, beside the other, deletes those older than 10 weeks:
+
+```sh
+30 3 * * * find /var/backups/yapp -mindepth 1 -maxdepth 1 -mtime +69 -exec rm -rf {} +
+```
+
+Two things aren't in them, so keep them
 somewhere safe yourself: your settings (`/etc/yapp/yapp.env`, which holds passwords), and which
 version of the server you ran, since an older one refuses a newer one's database.
 

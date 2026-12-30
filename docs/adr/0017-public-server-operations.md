@@ -54,7 +54,8 @@ agents: nobody is on call.
      never remove committed data (Borg's "append-only mode" notes; that the Storage Box
      honours a forced command is *to verify*, with a check in the playbook). Pruning to
      14 daily and 8 weekly, and compacting, happen only from the founder's Mac, with a
-     separate admin key that never lives on a server, after a `borg check`.
+     separate admin key that never lives on a server, after a `borg check`. Once a week,
+     so that nothing deleted stays in a backup for more than 11 weeks.
    - **The server's process can't read the backup's credentials.** Backups run as a
      separate `yapp-backup` user that owns the Storage Box key and the passphrase; the
      server's unit can't see them (`InaccessiblePaths`). The backup reads Postgres
