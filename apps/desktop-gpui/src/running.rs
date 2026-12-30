@@ -12,9 +12,9 @@ use std::future::Future;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Role as AriaRole, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task,
-    Window, div, prelude::FluentBuilder, px,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::RememberedPeople;
@@ -31,7 +31,6 @@ use crate::blocking::shown_name;
 use crate::confirm::{Ask, Confirmation, asks};
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
-use crate::form;
 use crate::icons::Icon;
 use crate::keeping_out::known::{KeptOutHere, Term};
 use crate::message_list::now_ms;
@@ -39,16 +38,15 @@ use crate::paged::find::Findable as _;
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
-use crate::role_look::{self, RoleLook, held, held_when_seen};
+use crate::role_look::{RoleLook, held, held_when_seen};
 use crate::status;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::icon_button::{IconButton, danger_icon_button};
-use crate::ui::in_view::in_view;
+use crate::ui::icon_button::danger_icon_button;
+use crate::ui::list::FACE;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
-use crate::ui::waiting::waiting;
 use crate::workspace_apps::WorkspaceApps;
 
 /// Said when the channel a link was to open in is gone.
@@ -62,6 +60,7 @@ mod event_settings;
 mod game_settings;
 mod github;
 mod invite_form;
+mod listed;
 pub(crate) mod look;
 mod moderation;
 pub(crate) mod pages;
@@ -172,6 +171,8 @@ pub struct RunPanel {
     roles: Vec<RoleDto>,
     /// Each one's roles as their row shows them, worked out as they arrive.
     looks: HashMap<UserId, Vec<RoleLook>>,
+    /// The lists of people, as they're listed on the page.
+    lists: listed::Lists,
     /// What people are looked for by.
     finding: people::Finding,
     /// Whose roles are being set, in a card of its own.
@@ -224,8 +225,6 @@ pub struct RunPanel {
 
 /// A person's picture in a row, in points.
 const ROW_AVATAR: f32 = crate::ui::avatar::AvatarSize::Message.px();
-/// Roles shown in a row before the rest is counted.
-const ROW_ROLES: usize = 3;
 /// The place of the people when none were ever seen here.
 const PEOPLE_PLACE: (f32, f32) = (420.0, 160.0);
 
@@ -268,20 +267,20 @@ impl RunPanel {
     fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<_> = Vec::new();
         let seen = self.seen.as_ref().map(|seen| &seen.members);
-        if let Some(list) = self.members.loaded().or(seen) {
-            ids.extend(list.iter().filter_map(|m| m.user.avatar));
-        }
-        if let Some(Remote::Loaded(list)) = &self.channel_members {
-            ids.extend(list.iter().filter_map(|u| u.avatar));
-        }
-        if let Some(Remote::Loaded(list)) = &self.bans {
-            ids.extend(list.iter().filter_map(|b| b.user.avatar));
-        }
-        for id in ids {
+        let here = self.members.loaded().or(seen).into_iter().flatten();
+        let here = here.filter_map(|m| m.user.avatar);
+        ids.extend(here.map(|id| (id, FACE.px())));
+        let inside = self.channel_members.as_ref().and_then(Remote::loaded);
+        let inside = inside.into_iter().flatten().filter_map(|u| u.avatar);
+        ids.extend(inside.map(|id| (id, FACE.px())));
+        let bans = self.bans.as_ref().and_then(Remote::loaded);
+        let banned = bans.into_iter().flatten().map(|ban| &ban.user);
+        let timed_out = self.peace.timed_out();
+        let others = banned.chain(timed_out).filter_map(|u| u.avatar);
+        ids.extend(others.map(|id| (id, ROW_AVATAR)));
+        for (id, size) in ids {
             self.images
-                .picture(id, ROW_AVATAR, &self.client, &self.rt, cx, |p| {
-                    &mut p.images
-                });
+                .picture(id, size, &self.client, &self.rt, cx, |p| &mut p.images);
         }
     }
 
@@ -313,8 +312,10 @@ impl RunPanel {
         let seen = client
             .remembered_people(target.workspace)
             .map(SeenPeople::of);
+        let frame = Frame::new::<Self>(RunPage::People, &theme, window, cx);
+        let lists = listed::Lists::new(&frame.scroll, cx);
         let mut panel = RunPanel {
-            frame: Frame::new::<Self>(RunPage::People, &theme, window, cx),
+            frame,
             theme,
             rt,
             me: client.user_id(),
@@ -353,6 +354,7 @@ impl RunPanel {
             not_refreshed: None,
             roles: Vec::new(),
             looks: HashMap::new(),
+            lists,
             finding,
             roles_of: None,
             busy: false,
@@ -795,7 +797,7 @@ impl RunPanel {
         let ask = if leaving {
             asks::leave_channel(name)
         } else {
-            asks::remove_from_channel(shown_name(user), name)
+            asks::remove_from_channel(shown_name(user), &user.username, name)
         };
         let user = user.id;
         self.ask(ask, cx, move |this, _, cx| {
@@ -977,256 +979,6 @@ impl RunPanel {
             this.invite_form.toggle_sign_up();
             cx.notify();
         }))
-    }
-
-    fn render_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        // Until they're here, as they were last seen.
-        let (here, seen) = (self.members.loaded(), self.seen.as_ref());
-        let shown = here.map(|list| (list, &self.looks));
-        let shown = shown.or(seen.map(|seen| (&seen.members, &seen.looks)));
-        let why = match &self.members {
-            Remote::Failed(e) => Some(problem(e.clone(), &t)),
-            _ => (self.not_refreshed.as_ref())
-                .map(|why| problem(format!("This list may be old. {why}"), &t)),
-        };
-        let body = match shown {
-            None if why.is_some() => div(),
-            None => div().child(waiting(
-                SharedString::from(format!("people-coming-{}", self.target.workspace)),
-                "Loading people…",
-                PEOPLE_PLACE,
-                &t,
-            )),
-            Some((list, looks_of)) => {
-                let people = people_and_apps(list).0;
-                let bar = self.finding.bar(people.len(), &t);
-                let looks = |m: &MemberDto| looks_of.get(&m.user.id).map_or(&[][..], Vec::as_slice);
-                let asked_for =
-                    |m: &MemberDto| bar.is_none() || self.finding.takes(m, looks(m), cx);
-                let shown: Vec<_> = people.into_iter().filter(|(_, m)| asked_for(m)).collect();
-                let none = shown.is_empty();
-                let rows: Vec<_> = (shown.into_iter())
-                    .map(|(i, m)| match here {
-                        Some(_) => self.member_row(i, m, cx),
-                        None => self.seen_row(i, m, looks(m)),
-                    })
-                    .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(2))
-                    .children(bar.map(|bar| in_view("people-finding", bar)))
-                    .children(rows)
-                    .when(none, |d| {
-                        d.child(div().text_color(c.muted).child("Nobody like that here."))
-                    })
-            }
-        };
-        section(format!("People in {}", self.target.workspace_name), &t)
-            .children(self.render_time_out(None, cx))
-            .children(why)
-            .child(body)
-            .when(self.target.standing.level() != Level::Owner, |d| {
-                let leave = form::link("leave-workspace", "Leave workspace", c.danger, &t)
-                    .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx)));
-                d.child(in_view("leave-part", leave))
-            })
-    }
-
-    /// "Apps in …": the bots of the apps installed here, after the people; nothing when
-    /// there are none.
-    fn render_workspace_apps(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let Remote::Loaded(list) = &self.members else {
-            return None;
-        };
-        let apps = people_and_apps(list).1;
-        if apps.is_empty() {
-            return None;
-        }
-        let rows: Vec<_> = apps
-            .into_iter()
-            .map(|(i, m)| self.member_row(i, m, cx))
-            .collect();
-        Some(
-            section(
-                format!("Apps in {}", self.target.workspace_name),
-                &self.theme,
-            )
-            .child(div().flex().flex_col().gap(Theme::space(2)).children(rows)),
-        )
-    }
-
-    /// Someone as they were last seen: what you may do to them comes with the newest, and
-    /// its button's place is kept.
-    fn seen_row(&self, i: usize, m: &MemberDto, looks: &[RoleLook]) -> gpui::AnyElement {
-        let (t, id) = (self.theme, m.user.id);
-        let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
-        let roles = roles.map(IntoElement::into_any_element);
-        let shown = (!m.user.bot).then(|| self.client.status_of(id));
-        let colour = avatar::chosen_colour(&self.client, id);
-        let official = self.apps.official(id);
-        person_row(&m.user, colour, roles, shown, &self.images, official, &t)
-            .child(div().flex_none().size(px(t.layout.icon_button)))
-            .into_any_element()
-    }
-
-    /// One member's row with what you may do to them; an app's bot has no status (bots
-    /// aren't online or away) and is managed on Apps.
-    fn member_row(&self, i: usize, m: &MemberDto, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme;
-        let id = m.user.id;
-        let (for_click, for_button, for_keys) = (m.clone(), m.clone(), m.clone());
-        let label = format!("Actions for {}", shown_name(&m.user));
-        let shown = Some(self.client.status_of(id));
-        let official = self.apps.official(id);
-        let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
-        let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
-        let roles = roles.map(IntoElement::into_any_element);
-        let colour = avatar::chosen_colour(&self.client, id);
-        let row = person_row(&m.user, colour, roles, shown, &self.images, official, &t)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, press, window, cx| {
-                    this.person_right_clicked(&for_click, press, window, cx)
-                }),
-            )
-            // The Menu key or ⇧F10 while the row's ⋯ button has the keys.
-            .on_action(
-                cx.listener(move |this, _: &crate::ui::menu::ShowMenu, window, cx| {
-                    this.person_keyed(&for_keys, window, cx)
-                }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        IconButton::new(("member-more", i), Icon::More, label)
-                            .build(&t)
-                            .on_click(cx.listener(move |this, click, window, cx| {
-                                this.person_button_clicked(&for_button, click, window, cx)
-                            })),
-                    )
-                    .children(self.render_person_menu(id, cx)),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(Theme::space(2))
-            .child(in_view(entry_id("member-part", id), row))
-            .children(self.render_time_out(Some(id), cx))
-            .children(self.render_roles_of(id, cx))
-            .into_any_element()
-    }
-
-    fn render_channel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (channel, name) = self.target.private_channel.clone()?;
-        let in_channel = self.channel_members.as_ref()?;
-        let t = self.theme;
-        let c = t.colors;
-        // Its maker takes people out of a room, as those who manage channels do.
-        let room = self.client.room(channel);
-        let manages = self.target.standing.may(Power::ManageChannels)
-            || room.is_some_and(|r| r.made_by == Some(self.me));
-        let body = match in_channel {
-            Remote::Loading => div().text_color(c.muted).child("Loading…"),
-            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(list) => {
-                let rows: Vec<_> = list
-                    .iter()
-                    .map(|u| {
-                        let (id, me) = (u.id, u.id == self.me);
-                        let (glyph, label) = if me {
-                            (Icon::SignOut, "Leave the channel".to_owned())
-                        } else {
-                            let label = format!("Remove {} from #{name}", shown_name(u));
-                            (Icon::RemovePerson, label)
-                        };
-                        let (user, name) = (u.clone(), name.clone());
-                        let row = person_row(
-                            u,
-                            avatar::chosen_colour(&self.client, u.id),
-                            None,
-                            Some(self.client.status_of(id)),
-                            &self.images,
-                            false,
-                            &t,
-                        )
-                        .when(me || manages, |d| {
-                            d.child(
-                                danger_icon_button(
-                                    entry_id("channel-remove", id),
-                                    glyph,
-                                    label,
-                                    &t,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.remove_from_channel((channel, &name), &user, cx)
-                                    },
-                                )),
-                            )
-                        });
-                        in_view(entry_id("channel-part", id), row).into_any_element()
-                    })
-                    .collect();
-                div().flex().flex_col().gap(Theme::space(2)).children(rows)
-            }
-        };
-        // Workspace members not yet in the channel, to add.
-        let addable: Vec<UserDto> = match (&self.members, in_channel) {
-            (Remote::Loaded(all), Remote::Loaded(inside)) => all
-                .iter()
-                .filter(|m| inside.iter().all(|u| u.id != m.user.id))
-                .map(|m| m.user.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let add_rows: Vec<_> = addable
-            .iter()
-            .map(|u| {
-                let id = u.id;
-                let row = person_row(
-                    u,
-                    None,
-                    None,
-                    Some(self.client.status_of(id)),
-                    &self.images,
-                    false,
-                    &t,
-                )
-                .child(
-                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t)
-                        .aria_label(format!("Add {} to #{name}", shown_name(u)))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
-                        ),
-                );
-                in_view(entry_id("channel-add-part", id), row).into_any_element()
-            })
-            .collect();
-        Some(section(format!("People in #{name}"), &t).child(body).when(
-            !add_rows.is_empty(),
-            |d| {
-                d.child(
-                    div()
-                        .pt(Theme::space(2))
-                        .text_size(px(t.size.caption))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.muted)
-                        .child("Add from the workspace"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(Theme::space(2))
-                        .children(add_rows),
-                )
-            },
-        ))
     }
 }
 
@@ -1445,15 +1197,21 @@ impl RunPanel {
     }
 
     /// What `page` holds, in order.
-    fn sections(&self, page: RunPage, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn sections(
+        &self,
+        page: RunPage,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let sections = match page {
             RunPage::Reports => vec![self.render_reports(cx).map(IntoElement::into_any_element)],
             RunPage::Held => vec![self.render_held(cx), self.render_word_filter(cx)],
             RunPage::People => vec![
                 self.render_keep_the_peace(cx),
-                self.render_channel(cx).map(IntoElement::into_any_element),
-                Some(self.render_workspace(cx).into_any_element()),
-                self.render_workspace_apps(cx)
+                self.render_channel(window, cx)
+                    .map(IntoElement::into_any_element),
+                Some(self.render_workspace(window, cx).into_any_element()),
+                self.render_workspace_apps(window, cx)
                     .map(IntoElement::into_any_element),
             ],
             RunPage::Channels => vec![
@@ -1657,6 +1415,8 @@ impl Render for RunPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
         self.fetch_pictures(cx);
+        self.settle_people(window, cx);
+        self.close_person_menu_unless_drawn(window, cx);
         // Where you stand changed, and the page went with it.
         if !self.offers(self.frame.tab, cx) {
             self.select_tab(RunPage::People, cx);
@@ -1666,7 +1426,7 @@ impl Render for RunPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(5))
-            .children(self.sections(self.frame.tab, cx));
+            .children(self.sections(self.frame.tab, window, cx));
         // Under the page, so it's seen from wherever on it the button was.
         let failed = (self.error.clone()).map(|why| {
             problem(why, &t)

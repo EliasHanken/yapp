@@ -239,6 +239,21 @@ impl Shell {
         }
     }
 
+    /// Run the workspace `ix`, from the first page there is for you.
+    pub(crate) fn run_from_first(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(ix) else {
+            return;
+        };
+        if let Some(first) = pages::pages_for(ws.standing, &self.client).first() {
+            self.show_run(ix, *first, window, cx);
+        }
+    }
+
     fn is_open_workspace(&self, id: WorkspaceId) -> bool {
         (self.workspaces.get(self.ws_ix)).is_some_and(|w| w.id == id)
     }
@@ -372,12 +387,7 @@ impl Shell {
             Action::NewChannel => self.new_channel_in(self.workspaces[ix].id, window, cx),
             Action::NewSection => self.new_section(None, window, cx),
             Action::Quiet => self.toggle_quiet(cx),
-            Action::Run => {
-                let pages = pages::pages_for(self.workspaces[ix].standing, &self.client);
-                if let Some(first) = pages.first() {
-                    self.show_run(ix, *first, window, cx);
-                }
-            }
+            Action::Run => self.run_from_first(ix, window, cx),
             Action::Members => self.show_run(ix, RunPage::People, window, cx),
             Action::Welcome => self.open_welcome_in(ix, window, cx),
             Action::ChangeLook => self.show_run(ix, RunPage::Look, window, cx),

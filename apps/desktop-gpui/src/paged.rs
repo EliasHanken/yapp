@@ -470,6 +470,7 @@ fn list<V: Paged>(
         .child(
             div()
                 .id(SharedString::from(format!("{}-tabs", V::NAME)))
+                .debug_selector(|| format!("{}-tabs", V::NAME))
                 .flex_1()
                 .min_h_0()
                 .px(Theme::space(3))

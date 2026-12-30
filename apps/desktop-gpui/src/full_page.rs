@@ -12,10 +12,12 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    Window, div, prelude::FluentBuilder as _,
 };
 
+use crate::activity::FOR_YOU;
 use crate::confirm::{Ask, Confirmation};
 use crate::paged::Paged;
 use crate::palette::Command;
@@ -151,13 +153,16 @@ impl Shell {
                 self.sections.call.clone().into(),
                 cx,
             );
+            if let Some(open) = &self.friends {
+                open.page.update(cx, |page, _| page.rooms_out_of_sight());
+            }
         }
     }
 
     /// What it's over, by name.
     fn under_the_full_page(&self) -> SharedString {
         let page = [
-            (self.activity_open(), "Activity"),
+            (self.in_for_you(), FOR_YOU),
             (self.events_open(), "Events"),
             (self.docs_open(), "Docs"),
             (self.requests_open(), "Message requests"),
@@ -270,12 +275,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let there = self.has_full_page() && self.sidebar_is() == Sits::Beside;
-        let call = there.then(|| self.render_call_on_bar(window, cx)).flatten();
+        let call = there
+            .then(|| self.render_call_on_bar(None, window, cx))
+            .flatten();
         let t = self.theme;
         div()
             .when_some(call, |d, call| {
-                let frame = crate::user_card::bar_frame(&t).child(call);
-                d.px(Theme::space(2)).pb(Theme::space(2)).child(frame)
+                let frame = crate::call_box::bar_frame(&t)
+                    .debug_selector(|| "call-under-list".to_owned())
+                    .child(call);
+                d.p(Theme::space(2)).child(frame)
             })
             .into_any_element()
     }
@@ -289,7 +298,8 @@ pub(crate) fn leaves_full_page(picked: &SearchEvent) -> bool {
         SearchEvent::Open { .. } | SearchEvent::OpenPanel(_) | SearchEvent::OpenPerson(_) => true,
         SearchEvent::Run(command) => matches!(
             command,
-            Command::Activity
+            Command::YourPlace
+                | Command::Activity
                 | Command::Events
                 | Command::Docs
                 | Command::CatchUp

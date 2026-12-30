@@ -212,7 +212,7 @@ mod tests {
         client.pretend_events(Some(Vec::new()), &[]);
         client.pretend_docs(true);
         let pages: [(&str, Page); 5] = [
-            ("Activity", |s, window, cx| s.open_activity(window, cx)),
+            ("For you", |s, window, cx| s.open_activity(window, cx)),
             ("Requests", |s, window, cx| s.open_requests(window, cx)),
             ("Friends", |s, window, cx| s.open_friends(window, cx)),
             ("Events", |s, window, cx| s.open_events(window, cx)),
@@ -240,13 +240,26 @@ mod tests {
                     o.cx.simulate_keystrokes(key);
                     labels.extend(focused(o));
                 }
-                let general = labels.iter().any(|l| l == "Channel general");
-                assert!(general, "{key} on {page}: {labels:?}");
+                let beside = match page {
+                    // It's in your place.
+                    "For you" => "Settings",
+                    _ => "Channel general",
+                };
+                let there = labels.iter().any(|l| l == beside);
+                assert!(there, "{key} on {page}: {labels:?}");
             }
             o.cx.update(|window, cx| window.focus(&on_page, cx));
             assert_eq!(walk(o, "tab", 1), first, "{page}: its own first");
             assert_eq!(draft(o), written, "nothing typed under {page}");
-            o.cx.simulate_keystrokes("alt-down");
+            to_the_channel(o, page);
+        });
+    }
+
+    /// ⌥↓ goes to a channel, or from your place, which has none here, ⌘1 to Home's.
+    fn to_the_channel(o: &mut Opened<'_>, page: &str) {
+        o.cx.simulate_keystrokes(match page {
+            "For you" => "cmd-1",
+            _ => "alt-down",
         });
     }
 
@@ -259,8 +272,10 @@ mod tests {
     #[gpui::test]
     fn a_click_on_a_channel_after_a_page_lets_you_type(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
-            let row = o.cx.debug_bounds("row-general").expect("in the sidebar");
-            o.cx.simulate_click(row.center(), Modifiers::none());
+            match o.cx.debug_bounds("row-general") {
+                Some(row) => o.cx.simulate_click(row.center(), Modifiers::none()),
+                None => to_the_channel(o, page),
+            }
             let before = draft(o);
             o.cx.simulate_input("!");
             assert_eq!(draft(o), before + "!", "after {page}");
@@ -270,7 +285,7 @@ mod tests {
     #[gpui::test]
     fn so_does_stepping_to_a_channel(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
-            o.cx.simulate_keystrokes("alt-down");
+            to_the_channel(o, page);
             let before = draft(o);
             o.cx.simulate_input("!");
             assert_eq!(draft(o), before + "!", "after {page}");
@@ -360,6 +375,10 @@ mod tests {
     #[gpui::test]
     fn a_channel_opened_with_enter_keeps_the_keys_on_its_row(cx: &mut TestAppContext) {
         under_each_page(cx, |o, page| {
+            if page == "For you" {
+                // The channels aren't beside it.
+                return to_the_channel(o, page);
+            }
             o.tab_to("Channel general");
             o.press("enter");
             assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");

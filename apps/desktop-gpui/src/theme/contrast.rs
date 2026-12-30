@@ -88,6 +88,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, AddedPill, Need::Words),
         (Danger, RemovedPill, Need::Words),
         (Success, AddedPill, Need::Mark),
+        // Code among words: on every row it's on, see `rich_text.rs`.
+        (Text, Code, Need::Words),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),

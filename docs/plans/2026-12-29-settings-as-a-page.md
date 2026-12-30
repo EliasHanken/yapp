@@ -19,7 +19,7 @@ do the same.
 | The workspace that's open already, in the rail | Puts them away too | A click there that did nothing would look broken |
 | A secret you haven't copied | Asked about first, on every one of those ways. A notification that can't ask leaves them open | It's shown once |
 | `⌘K` and dialogs | Over them, and back to them | The camera's dialog and the share picker are a call's, and you're in your settings |
-| Your call | Its box at the foot of the list, with all its buttons. In a window under 760 wide it's in the rail | As with the sidebar: one place, never two |
+| Your call | Its box at the foot of the list, with all its buttons. In a window under 760 wide or 480 high it's in the rail | As with the sidebar: one place, never two. In a low one it left room for two pages of the list |
 | A hidden sidebar | The list is there all the same, and the sidebar stays hidden after | Without it there's no way to another page |
 | What else is at the top of the page (that you share, offline) | A line over the list and the page | It must be seen here too |
 | Tab | Goes round the whole window, as on Activity | It's a page: the rail and the call must be in reach |

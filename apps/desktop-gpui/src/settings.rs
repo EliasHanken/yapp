@@ -14,6 +14,7 @@ use yapp_client_core::ClientHandle;
 use yapp_domain::{InviteId, SessionId, WorkspaceId};
 use yapp_protocol::http::{InviteDto, RateLimitHitDto, SessionDto, UserDto};
 
+use crate::avatar::ProfileImages;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
@@ -25,6 +26,7 @@ use crate::shell::{CloseTopmost, input_colors};
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::list::{People, Room};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
@@ -223,6 +225,8 @@ pub enum SettingsEvent {
     Restart(crate::updates::RestartPress),
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Open the camera's window (Settings › Video).
+    YourCamera,
     /// Play a game from a file (development builds, `play.rs`).
     TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
@@ -257,6 +261,8 @@ pub struct SettingsPanel {
     /// Recent rate-limit hits; `None` unless this user is an instance admin.
     rate_limits: Option<Remote<Vec<RateLimitHitDto>>>,
     blocked: Remote<Vec<UserDto>>,
+    blocked_list: People,
+    blocked_images: ProfileImages,
     /// Outcome of the last invite action. The link itself is never kept: it goes
     /// straight to the clipboard.
     invite_result: Option<Result<String, String>>,
@@ -426,8 +432,13 @@ impl SettingsPanel {
             // Its tab shows once the page knows a workspace allows AI tools.
             subs.push(cx.observe(page, |_, _, cx| cx.notify()));
         }
+        // It may have been turned off in Windows since.
+        crate::startup::look(cx);
         let voice = voice::VoicePage::new(theme, cx);
-        let video = cx.new(|cx| video::VideoPage::new(rt.clone(), client.clone(), theme, cx));
+        let video = cx.new(|_| video::VideoPage::new(client.clone(), theme));
+        subs.push(cx.subscribe(&video, |_, _, _: &video::OpenCamera, cx| {
+            cx.emit(SettingsEvent::YourCamera)
+        }));
         let recovery = recovery::RecoveryCodesState::new(&theme, cx);
         subs.push(cx.subscribe_in(
             &recovery.password,
@@ -469,6 +480,7 @@ impl SettingsPanel {
             // The button wakes as the username is typed.
             subs.push(cx.observe(input, |_, _, cx| cx.notify()));
         }
+        let blocked_list = People::new(frame.scroll.clone(), Room::Middle, cx);
         let mut panel = SettingsPanel {
             theme,
             rt,
@@ -479,6 +491,8 @@ impl SettingsPanel {
             invites: None,
             rate_limits: None,
             blocked: Remote::Loading,
+            blocked_list,
+            blocked_images: ProfileImages::default(),
             invite_result: None,
             current,
             new,
@@ -1070,15 +1084,10 @@ impl SettingsPanel {
             )
     }
 
-    /// Let go of the camera the Video page's preview holds, if any.
-    pub(crate) fn close_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.left(cx));
-    }
-
-    /// Start preview, on the Video page.
+    /// The button on the Video page.
     #[cfg(test)]
-    pub(crate) fn start_camera_preview(&mut self, cx: &mut Context<Self>) {
-        self.video.update(cx, |page, cx| page.start_preview(cx));
+    pub(crate) fn open_your_camera(&mut self, cx: &mut Context<Self>) {
+        self.video.update(cx, |_, cx| cx.emit(video::OpenCamera));
     }
 
     fn show_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1090,7 +1099,6 @@ impl SettingsPanel {
         }
         // Another page's keys are its own.
         self.stop_picking_capture_keys(cx);
-        self.close_camera_preview(cx);
         // Leaving AI tools forgets a token on screen and what was typed.
         if let (SettingsTab::AiTools, Some(page)) = (self.frame.tab, &self.ai_tools) {
             page.update(cx, |p, cx| p.left(cx));
@@ -1102,9 +1110,6 @@ impl SettingsPanel {
         self.frame.turn_to(tab);
         if tab == SettingsTab::Voice {
             self.voice_page_opened(cx);
-        }
-        if tab == SettingsTab::Video {
-            self.video.update(cx, |p, cx| p.opened(cx));
         }
         if tab == SettingsTab::Privacy {
             self.privacy.reload();
@@ -1310,6 +1315,7 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_blocked(window, cx);
         let footer = match self.frame.tab {
             SettingsTab::Profile => self.profile.update(cx, |profile, cx| profile.save_bar(cx)),
             _ => None,
@@ -1331,7 +1337,7 @@ impl Render for SettingsPanel {
                 .child(self.render_delete_account(window, cx))
                 .into_any_element(),
             SettingsTab::Devices => self.render_sessions(cx).into_any_element(),
-            SettingsTab::Blocked => self.render_blocked(cx).into_any_element(),
+            SettingsTab::Blocked => self.render_blocked(window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(cx).into_any_element(),
             SettingsTab::Messages => self.render_messages(cx).into_any_element(),
             SettingsTab::Voice => self.render_voice(cx).into_any_element(),
@@ -1611,6 +1617,53 @@ mod tests {
                 crate::form::testing::run_jobs_until(&rt, cx, |_| client.stay_prefs().on == on);
             assert!(kept, "{on}");
         }
+    }
+
+    #[gpui::test]
+    fn starting_with_windows_is_off_until_chosen_and_stays_off_if_windows_says_so(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut nodes = tree.nodes.iter();
+            let node = nodes.find(|n| {
+                n.label
+                    .as_ref()
+                    .is_some_and(|l| l.starts_with(find::STARTS))
+            })?;
+            Some((node.label.clone()?, node.toggled.as_deref() == Some("True")))
+        };
+        let choose = |on, view: &Entity<SettingsPanel>, cx: &mut VisualTestContext| {
+            view.update(cx, |panel, cx| panel.choose_to_start(on, cx));
+            redraw(view, cx);
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        let list = cx.update(|_, cx| crate::startup::tests::pretend(cx));
+        redraw(&view, cx);
+        assert_eq!(row(cx).map(|r| r.1), Some(false));
+        choose(true, &view, cx);
+        assert!(list.on.get());
+        assert_eq!(row(cx).map(|r| r.1), Some(true));
+
+        list.off_in_windows.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        let (says, on) = row(cx).expect("still there");
+        assert!(
+            says.contains("You turned this off in Windows") && !on,
+            "{says}"
+        );
+
+        list.off_in_windows.set(false);
+        list.refuses.set(true);
+        cx.update(|_, cx| crate::startup::look(cx));
+        redraw(&view, cx);
+        choose(true, &view, cx);
+        assert!(has_label(
+            cx,
+            "Couldn't change what starts with Windows: no"
+        ));
     }
 
     #[gpui::test]
@@ -2176,13 +2229,12 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).frame.focus.clone(), cx));
         cx.simulate_keystrokes("shift-x");
         let tree = a11y_tree::tree(cx);
-        assert!(
-            tree.one("Alert")
-                .label
-                .as_deref()
-                .unwrap()
-                .starts_with("Use ⌘ or Ctrl")
-        );
+        let why = match cfg!(target_os = "macos") {
+            true => "Use ⌘ or Ctrl",
+            false => "Use Ctrl and Shift",
+        };
+        let said = tree.one("Alert").label.as_deref();
+        assert!(said.unwrap().starts_with(why), "{said:?}");
         cx.simulate_keystrokes("ctrl-shift-x");
         assert_eq!(keys.registered(), ["ctrl-shift-x"]);
         redraw(&view, cx);

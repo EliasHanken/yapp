@@ -24,7 +24,7 @@ const COLUMN: f32 = 640.0;
 /// What it has of the window around it.
 #[derive(Clone, Default)]
 pub(crate) struct Fills {
-    /// Where it leads back to: "#general", "Activity". Empty if there's no place to name.
+    /// Where it leads back to: "#general", "For you". Empty if there's no place to name.
     pub back_to: SharedString,
     /// Your call, at the foot of the list.
     pub call: Option<AnyView>,

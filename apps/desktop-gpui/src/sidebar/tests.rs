@@ -33,7 +33,8 @@ fn wide(o: &mut Opened<'_>, width: f32) {
 
 fn sits(o: &mut Opened<'_>) -> Sits {
     let sits = o.shell(|s, _, _| s.sidebar_is());
-    let drawn = o.cx.debug_bounds("channels").is_some();
+    let one = |what| o.cx.debug_bounds(what).is_some();
+    let drawn = ["channels", "your-place"].map(one).contains(&true);
     assert_eq!(drawn, sits != Sits::Away, "{sits:?}");
     sits
 }
@@ -67,11 +68,11 @@ fn the_keys_hide_it_and_the_page_gets_its_room(cx: &mut TestAppContext) {
     let mut o = home(cx);
     assert_eq!(sits(&mut o), Sits::Beside);
     let title = at(&mut o, "channel-title").left();
-    let room = o.shell(|s, _, _| s.room_beside_the_sidebar());
+    let room = o.shell(|s, _, _| s.room_of_the_channel());
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);
     assert!(at(&mut o, "channel-title").left() < title - px(150.0));
-    assert_eq!(o.shell(|s, _, _| s.room_beside_the_sidebar()), room + 236.0);
+    assert_eq!(o.shell(|s, _, _| s.room_of_the_channel()), room + 236.0);
     assert!(at(&mut o, "ws-1").size.width > px(0.0), "the rail stays");
     assert!(writing(&mut o), "you write on");
     o.press(HIDE);
@@ -256,7 +257,8 @@ fn what_hung_in_it_closes_with_it(cx: &mut TestAppContext) {
     assert!(writing(&mut o));
 
     o.press(HIDE);
-    click(&mut o, "user-bar");
+    click(&mut o, "your-picture");
+    click(&mut o, "your-name");
     assert!(o.shell(|s, _, cx| s.is_open(Layer::ProfileCard, cx)));
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);
@@ -277,7 +279,7 @@ fn every_page_has_the_button_at_the_same_place(cx: &mut TestAppContext) {
     type Page =
         fn(&mut crate::shell::Shell, &mut gpui::Window, &mut gpui::Context<crate::shell::Shell>);
     let pages: [(&str, Page); 4] = [
-        ("Activity", |s, window, cx| s.open_activity(window, cx)),
+        ("For you", |s, window, cx| s.open_activity(window, cx)),
         ("Requests", |s, window, cx| s.open_requests(window, cx)),
         ("Friends", |s, window, cx| s.open_friends(window, cx)),
         ("Events", |s, window, cx| s.open_events(window, cx)),
@@ -291,6 +293,8 @@ fn every_page_has_the_button_at_the_same_place(cx: &mut TestAppContext) {
         assert_eq!(sits(&mut o), Sits::Over, "{page}");
         o.shell(open_it);
         assert_eq!(sits(&mut o), Sits::Away, "{page}");
+        // For you has your place's sidebar.
+        o.press("cmd-1");
     }
 }
 
@@ -329,6 +333,10 @@ fn whats_unread_stays_in_the_rail_and_the_button_tells_of_the_rest(cx: &mut Test
         s.reload_workspaces();
         cx.notify();
     });
+    // It's not in this sidebar: your picture says so, and the button while you're there.
+    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_none());
+    assert!(o.cx.debug_bounds("your-dot").is_some());
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
     assert!(o.cx.debug_bounds("new-in-the-sidebar").is_some());
     let tree = a11y_tree::tree(o.cx);
     let says = tree.labelled("Sidebar, hidden").description.clone();
@@ -530,7 +538,7 @@ fn a_long_name_leaves_the_button_its_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn your_card_opens_in_sight_while_your_bar_is_away(cx: &mut TestAppContext) {
+fn your_card_opens_in_sight_while_the_sidebar_is_away(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press(HIDE);
     o.shell(|s, window, cx| s.write_status(window, cx));
@@ -539,10 +547,7 @@ fn your_card_opens_in_sight_while_your_bar_is_away(cx: &mut TestAppContext) {
         card.left() >= px(56.0) && card.bottom() <= px(700.0),
         "{card:?}"
     );
-    assert!(
-        card.top() > px(100.0),
-        "at the foot of the window: {card:?}"
-    );
+    assert!(card.top() < px(100.0), "beside your picture: {card:?}");
 }
 
 /// Its message box is covered: what you type next isn't for it.
@@ -569,12 +574,12 @@ fn another_workspace_by_its_keys_leaves_the_covered_box_alone(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_button_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
+fn your_picture_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press(HIDE);
     let mira = person("Mira");
     let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
-    let dot = |o: &mut Opened<'_>| o.cx.debug_bounds("new-in-the-sidebar").is_some();
+    let dot = |o: &mut Opened<'_>| o.cx.debug_bounds("your-dot").is_some();
     assert!(!dot(&mut o));
 
     let lists = serde_json::from_value(serde_json::json!({

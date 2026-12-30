@@ -2,7 +2,8 @@
 //! `client_core::format`, shared by the composer (markers shown, dimmed) and message
 //! bodies (markers already taken out). Bold and italic are the font's; code is the
 //! platform's monospace on a quiet fill (a code block's, on its box); a link is the
-//! accent, underlined.
+//! accent, underlined. The fill isn't in the runs, for GPUI draws a line without its runs'
+//! backgrounds: whoever draws the text draws it first, behind [`code_ranges`].
 
 use std::ops::Range;
 
@@ -13,6 +14,7 @@ use gpui::{
 use yapp_client_core::format::Segment;
 
 use crate::theme::Theme;
+use crate::theme::contrast::{Need, legible_on, over};
 
 /// The monospace family code is set in; GPUI falls back to its own stack where it's
 /// missing.
@@ -30,18 +32,27 @@ pub struct RichColors {
     /// Markup while writing: `**`, `` ` ``, a link's address.
     pub marker: Hsla,
     pub link: Hsla,
-    /// Behind code.
+    /// Code among words: readable on its fill, on a lit row too.
+    pub code: Hsla,
+    /// Behind code among words.
     pub code_fill: Hsla,
+    /// Behind a code block, while it's written.
+    pub block_fill: Hsla,
 }
 
 impl RichColors {
     /// `t`'s colours, with text in `text`.
     pub fn of(t: &Theme, text: Hsla) -> RichColors {
+        let c = t.colors;
+        let rows = [c.bg, c.hover, over(c.mention_me, c.bg).into()];
+        let fills = rows.map(|row| over(c.code, row).into());
         RichColors {
             text,
-            marker: t.colors.muted,
-            link: t.colors.accent_text,
-            code_fill: t.colors.hover,
+            marker: c.muted,
+            link: c.accent_text,
+            code: legible_on(t, text, &fills, Need::Words),
+            code_fill: c.code,
+            block_fill: c.hover,
         }
     }
 }
@@ -63,17 +74,18 @@ pub fn styled_runs(segments: &[Segment], font: &Font, colors: &RichColors) -> Ve
             if style.code {
                 font.family = SharedString::new_static(MONO);
             }
+            let among_words = style.code && !style.block;
             let color = match () {
                 _ if style.marker => colors.marker,
                 _ if style.link.is_some() => colors.link,
+                _ if among_words => colors.code,
                 _ => colors.text,
             };
             TextRun {
                 len: s.range.len(),
                 font,
                 color,
-                // A block's code sits on the block's box instead.
-                background_color: (style.code && !style.block).then_some(colors.code_fill),
+                background_color: None,
                 underline: style.link.is_some().then(|| underline(colors.link)),
                 strikethrough: (style.strike && !style.marker).then(|| StrikethroughStyle {
                     thickness: px(1.0),
@@ -82,6 +94,20 @@ pub fn styled_runs(segments: &[Segment], font: &Font, colors: &RichColors) -> Ve
             }
         })
         .collect()
+}
+
+/// Where there's code among the words of `segments`, in order, its markers with it: what has a
+/// fill. A block's code sits on the block's box instead.
+pub fn code_ranges(segments: &[Segment]) -> Vec<Range<usize>> {
+    let code = segments.iter().filter(|s| s.style.code && !s.style.block);
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for range in code.map(|s| &s.range).filter(|range| !range.is_empty()) {
+        match ranges.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => ranges.push(range.clone()),
+        }
+    }
+    ranges
 }
 
 /// `runs` with each of `spans` (byte ranges, in order) in its own colour: mentions.
@@ -207,7 +233,9 @@ mod tests {
             text: hsla(0., 0., 0.1, 1.),
             marker: hsla(0., 0., 0.5, 1.),
             link: hsla(0.6, 0.8, 0.5, 1.),
+            code: hsla(0., 0., 0.2, 1.),
             code_fill: hsla(0., 0., 0.9, 1.),
+            block_fill: hsla(0., 0., 0.8, 1.),
         }
     }
 
@@ -273,7 +301,11 @@ mod tests {
         assert_eq!((bold.color, bold.font.weight), (c.text, FontWeight::BOLD));
         let code = &runs[6];
         assert_eq!(code.font.family.as_ref(), MONO);
-        assert_eq!(code.background_color, Some(c.code_fill));
+        assert_eq!(code.color, c.code);
+        assert_eq!(
+            code_ranges(&segments("a **b** `c`")).first(),
+            Some(&(8..11))
+        );
         assert_eq!(runs[0].font.family.as_ref(), "X");
     }
 
@@ -284,7 +316,37 @@ mod tests {
         let runs = styled_runs(&shown.segments, &font("X"), &c);
         assert_eq!(lens(&runs), ["let x;".len()]);
         assert_eq!(runs[0].font.family.as_ref(), MONO);
-        assert_eq!(runs[0].background_color, None);
+        assert_eq!(runs[0].color, c.text);
+        assert!(code_ranges(&shown.segments).is_empty());
+    }
+
+    #[test]
+    fn code_has_one_fill_with_its_markers_and_whatever_it_is_in() {
+        let text = "**run `ls -l`** or `go`";
+        assert_eq!(code_ranges(&segments(text)), [6..13, 19..23]);
+        let shown = rendered(text);
+        assert_eq!(shown.text, "run ls -l or go");
+        assert_eq!(code_ranges(&shown.segments), [4..9, 13..15]);
+    }
+
+    /// The fill can be seen on every row a message has, and what's on it read there.
+    #[test]
+    fn code_shows_and_reads_on_any_row_in_both_themes() {
+        use crate::theme::contrast::ratio;
+        for dark in [false, true] {
+            let t = Theme::load(dark);
+            let c = t.colors;
+            for text in [c.text, c.muted, c.danger] {
+                let rich = RichColors::of(&t, text);
+                for row in [c.bg, c.hover, c.mention_me] {
+                    let row = over(row, c.bg);
+                    let fill = over(rich.code_fill, row.into());
+                    assert!(ratio(fill, row) > 1.09, "dark {dark}: {row:?}");
+                    let got = ratio(rich.code.into(), fill);
+                    assert!(got >= 4.5, "dark {dark}: {got:.2} on {row:?}");
+                }
+            }
+        }
     }
 
     #[test]

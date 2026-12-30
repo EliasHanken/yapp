@@ -225,6 +225,7 @@ impl Shell {
                 // quiet (#166).
                 .mt(px(4.0))
                 .self_start()
+                .max_w_full()
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
@@ -254,15 +255,22 @@ impl Shell {
                 .children(faces)
                 .child(
                     div()
+                        .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.accent_text)
                         .child(count.to_owned()),
                 )
-                .child(div().text_color(c.muted).child(if rest.is_empty() {
-                    String::new()
-                } else {
-                    format!("· {rest}")
-                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.muted)
+                        .child(if rest.is_empty() {
+                            String::new()
+                        } else {
+                            format!("· {rest}")
+                        }),
+                )
                 .into_any_element(),
         )
     }
