@@ -59,6 +59,7 @@ pub(crate) struct ListRow {
     path: Option<AnyElement>,
     cells: Vec<Div>,
     actions: Option<AnyElement>,
+    always: Option<AnyElement>,
 }
 
 impl ListRow {
@@ -77,6 +78,7 @@ impl ListRow {
             path: None,
             cells: Vec::new(),
             actions: None,
+            always: None,
         }
     }
 
@@ -126,6 +128,13 @@ impl ListRow {
     /// they're in its menu too.
     pub(crate) fn actions(mut self, actions: impl IntoElement) -> Self {
         self.actions = Some(actions.into_any_element());
+        self
+    }
+
+    /// What can be done with it, in sight without the pointer too: as wide as it is, at the
+    /// right end.
+    pub(crate) fn always(mut self, actions: impl IntoElement) -> Self {
+        self.always = Some(actions.into_any_element());
         self
     }
 
@@ -201,7 +210,8 @@ impl ListRow {
                 })
                 .child(actions)
         });
-        let no_actions = actions.is_none() && !over;
+        let always = (self.always).map(|actions| div().flex_none().child(actions));
+        let no_actions = actions.is_none() && always.is_none() && !over;
         div()
             .id(id)
             .role(self.role)
@@ -232,6 +242,7 @@ impl ListRow {
             .children(self.cells)
             .when(no_actions, |d| d.child(div().flex_none().w(px(ACTIONS))))
             .children(actions)
+            .children(always)
     }
 }
 

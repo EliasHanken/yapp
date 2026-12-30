@@ -70,9 +70,10 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
     }
 }
 
-pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
+/// `username` too: someone else there may have the same name.
+pub fn remove_from_channel(name: &str, username: &str, channel: &str) -> Ask {
     Ask {
-        title: format!("Remove {name} from #{channel}?"),
+        title: format!("Remove {name} (@{username}) from #{channel}?"),
         detail: format!(
             "{name} can no longer read or write in this private channel. Someone in it can \
              add them again."
@@ -685,11 +686,8 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
-        assert!(
-            remove_from_channel("Markus", "secret")
-                .title
-                .contains("#secret")
-        );
+        let removes = remove_from_channel("Markus", "markus2", "secret").title;
+        assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));
         assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));

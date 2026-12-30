@@ -20,7 +20,10 @@ fn on_the_last_of_many(p: &mut Page<'_>) {
         p._tasks.clear();
         p.pretend_members(people, cx);
     });
-    tab_to(p, MORE);
+    // The list is one stop: End to the last of them, and Tab to what can be done.
+    tab_to(p, "People in Gamers");
+    p.cx.simulate_keystrokes("end tab");
+    assert_eq!(has_keys(p).as_deref(), Some(MORE));
 }
 
 fn tab_to(p: &mut Page<'_>, label: &str) {

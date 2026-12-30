@@ -6,11 +6,13 @@
 //! - [`Column`]: how wide a column is in each room, and whether it's there.
 //! - [`ListRow`]: one line: what it is, its name, what stands beside the name, and its cells.
 //! - [`Heights`]: which rows are in sight, so that a long list draws only those.
+//! - [`People`]: a list of people, each the same wherever they're listed, and its keys.
 //!
 //! The view keeps the list's focus: the list is one Tab stop, the arrows move in it, and the row
 //! the keys are on is drawn as [`Held::Keys`].
 
 mod heights;
+mod people;
 mod row;
 
 use gpui::{
@@ -19,6 +21,7 @@ use gpui::{
 };
 
 pub(crate) use heights::Heights;
+pub(crate) use people::{Asked, FACE, People, PeopleKey, Person};
 pub(crate) use row::{AFTER_LEAD, Held, ListRow};
 
 use crate::theme::Theme;

@@ -56,6 +56,7 @@ use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
 use crate::ui::in_view;
+use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -437,6 +438,10 @@ pub struct Shell {
     pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
+    /// Who the details panel lists, the apps, and what they scroll in.
+    pub(crate) details_people: Rc<People>,
+    pub(crate) details_apps: Rc<People>,
+    pub(crate) details_scroll: ScrollHandle,
     /// How long each Join has shown there.
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
@@ -741,6 +746,7 @@ impl Shell {
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let yours = crate::your_place::YourPlace::new(&client, fixture);
         let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
+        let details_scroll = ScrollHandle::default();
         let mut shell = Shell {
             theme,
             rt,
@@ -889,6 +895,9 @@ impl Shell {
             channel_members: Default::default(),
             ahead: Default::default(),
             going_on: Default::default(),
+            details_people: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
+            details_apps: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
+            details_scroll,
             details_joins: HashMap::new(),
             member_roles: Default::default(),
             kept_out_here: Default::default(),
