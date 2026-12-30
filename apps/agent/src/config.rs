@@ -1,13 +1,15 @@
 //! `agent.toml`, beside the token and never in the project: what the owner decided at this
 //! computer. Nothing from YAPP changes it.
 
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use yapp_domain::{ChannelId, UserId};
 
+use crate::folder::is_there;
 use crate::own::{Kind, Own};
 
 /// What it doesn't know it refuses: a setting that's passed over in silence is one its owner
@@ -62,6 +64,31 @@ impl Config {
     pub fn keep(&self, own: &Own) -> Result<()> {
         own.put(&own.config(), &toml::to_string(self)?, Kind::Kept)
     }
+}
+
+/// Where each agent that's set up in `agents` works, by its real path. One whose settings can't be
+/// read could work anywhere, so that's an error, which says how to go on.
+pub fn folders(agents: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(agents) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(|| format!("Can't read {}", agents.display()))?,
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let own = Own::at(entry?.path());
+        if !is_there(&own.config()) {
+            continue;
+        }
+        let config = Config::read(&own).with_context(|| {
+            format!(
+                "Nobody can tell where one of your agents works, so nothing starts. Mend its \
+                 file, or delete {} if you don't need that agent any more",
+                own.path().display()
+            )
+        })?;
+        folders.push(config.folder.canonicalize().unwrap_or(config.folder));
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]

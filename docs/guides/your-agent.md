@@ -60,7 +60,8 @@ folder once. On a Mac it opens a made-up app for a moment, without a window, to 
 at all outside the sandbox. macOS may keep that app's name in its own list of apps, though it's gone.
 
 **Run it again after each update of Claude Code, and after a big one of your system.** Until then the
-start says that nobody tried. It can't prove that there's no way out: only that these don't work.
+start says that nobody tried. Each run forgets what the one before found: if it doesn't end clean,
+none of your agents on that computer starts in Auto until one does. It can't prove that there's no way out: only that these don't work.
 On a Mac it doesn't try the keychain, where your sign-in for Claude is.
 
 On Linux and WSL 2 it needs `bubblewrap` and `socat`, as Claude Code's sandbox does
@@ -79,9 +80,12 @@ with `Can't create file …/.git/hooks`, make that folder in the project: `mkdir
 - **Only your own words are an order**, by your account and not your name. Others hear whose agent
   it is, and nothing of theirs goes to the console. What you pass on, change, or wrote before the
   console opened or more than ten minutes ago isn't one either. Write it again.
-- It takes one at a time. The next waits until the first is answered. Each message is read once
-  more right before it goes in: one that you deleted or changed meanwhile, or that has waited for
-  more than ten minutes, doesn't.
+- **You can write while it works.** It says "Seen. I answer after this step", and the AI gets it as
+  soon as the step that runs is over. A long command is one step, so that can take a while. It went
+  in at once, so changing or deleting it doesn't take it back: write `@atlas stop`.
+- What waits for the end of something else, such as a turn that's nearly over, is read once more
+  right before it goes in: one that you deleted or changed meanwhile, or that has waited for more
+  than ten minutes, doesn't.
 - At the first message the console shows a "hello": it proves that our hook is there. Without it no
   order goes in.
 - **While it works it shows as typing**, and one message says how far it is: its last three steps,
@@ -174,6 +178,10 @@ again for one of them, run `together` again too. `yapp-agent apart atlas` ends i
   written by another. That's a sign to the AI and not a wall: **what you let Forge do without asking it
   may do for Atlas too**, in its folder, with your list, and in the pages it was let into. So words that
   somebody planted where Atlas reads can reach Forge. For everything else Forge's console asks you.
+- **In Auto too**: what one does for the other, its console asks you about as in "ask me", at the computer. So
+  it is as well when it goes on with an answer to its own question, and after Claude Code started our part of the
+  console again. It ends with your next order to that agent, once the turn before is over. `@forge auto` doesn't
+  end it, and doesn't let the two go on after 6 messages either.
 - **`@atlas stop` stops Forge too, if it's at work for Atlas**, and nothing goes between them until you
   write to one of them again. Forge itself goes on only once you write to Forge. `@atlas @forge stop`
   stops both, whatever they do. What was asked before a Stop doesn't come back.
@@ -181,6 +189,41 @@ again for one of them, run `together` again too. `yapp-agent apart atlas` ends i
 - **Each can read the last 30 messages of its channel**, also what others wrote there. It gets them
   marked as something to read, and nothing in them is an order, also not yours.
 - To have both work on one plan, let both into the page with `--write` (above).
+
+## Let it work on by itself: Auto
+
+In Auto nobody is asked. A second AI of Claude Code's looks at each command, and stops what goes
+beyond what you asked for or can't be undone. **It isn't a wall, and it misses things**: what holds
+is what `check` tries. So use it in a project of your own, in a clone that you can lose.
+
+1. `yapp-agent check` has to be clean, for this Claude Code (2.1.345 or newer) and this computer. In
+   a network with nothing but a proxy it can't be tried whole, and then there's no Auto.
+2. Start the console with the same line and `--auto` after it. If it says that it doesn't know that,
+   run `yapp-agent setup` again: a script from before can't. There's no Auto on a console that's
+   open already, and none on Windows itself.
+3. Write what to do, best as a list.
+
+- `@atlas ask me` switches to being asked, and `@atlas auto` back. Just that, as a message of its
+  own without quotes, and only from you. It counts from the next step on, and all in the channel read who did it
+  and when. In a console started without `--auto` the second does nothing but say so.
+- **In "ask me"** your console asks about each command that isn't on your list, more strictly than
+  else: also about one that only looks, and about a listed one with a full path, quotes or `--config`
+  in it. And before its file tools write anything with a dot in front, such as `.envrc` or
+  `.cargo/config.toml`, and a few like `lefthook.yml`. A name with æ, ø, å or any other letter that
+  isn't plain English asks too, as a Mac's disk takes some letters for others.
+- **What Auto stopped**: the channel says that and how many. Which, only the console shows: type
+  `/permissions` there and look under "Recently blocked". Press `r` to let it try one again, then
+  Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.
+- After three in a row, or 20 in all, Claude Code asks you in the console, and the channel says so.
+- **It still doesn't commit or push**: it can't write in `.git`, and has no sign-in and no network.
+- **On Linux and WSL 2** a command can make a `CLAUDE.md`, `.github` or another name it never writes
+  in a new folder: no wall stops that there, and in Auto you aren't asked first. The console sees it
+  at the next step and refuses every one from then on. `start --auto` says so. Look at it and take it away before you
+  start again: the next start names it once, and then it counts as yours.
+- **Its file tools don't ask either** in Auto, also not for `.cargo/config.toml` and the like. So
+  `yapp-agent look` counts more.
+- **Whoever gets into your account in YAPP** can switch such a console to Auto and give it orders.
+  Close it when you don't need it.
 
 ## Stop it
 
@@ -231,7 +274,7 @@ it read already and you change to "stop" later, it doesn't see.
 - **Don't use `/add-dir` or `/cd` in this console.** The first opens folders outside the project to
   the agent, and loads skills from folders further down. The second takes the console elsewhere,
   with the settings there, and every step is refused until you start it again.
-- In another mode than the one that asks, in another folder, or when `yapp-agent` doesn't answer,
+- In another mode than the one it was started in or the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 
 ## Read this before you run something in its folder

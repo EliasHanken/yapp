@@ -20,7 +20,7 @@ use crate::words::Me;
 const EVERY: Duration = Duration::from_secs(2);
 /// After a failure, so that a server that comes back isn't met by all at once.
 const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
-const AT_ONCE: u16 = 50;
+pub const AT_ONCE: u16 = 50;
 /// How long the start of a console waits for YAPP.
 const AT_THE_START: Duration = Duration::from_secs(3);
 /// How often a post is tried while the server can't be reached.

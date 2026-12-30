@@ -58,7 +58,13 @@ pub enum Word {
 /// "@atlas @forge stop" is for both. "Stopp" is the same in Norwegian.
 /// `Some(true)` if it says nothing else. "Stop using tabs" is a wish while nothing runs.
 pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
-    let is_a_name = |word: &&str| word.starts_with('@') || me.is_named_in(word);
+    // The other agent's name counts in every form that its own does, as both hear the same Stop.
+    let is_the_others = |word: &str| {
+        let with = me.partner.as_ref();
+        with.is_some_and(|with| is_named(&with.username, word))
+    };
+    let is_a_name =
+        |word: &&str| word.starts_with('@') || me.is_named_in(word) || is_the_others(word);
     let mut words = text.split_whitespace().filter(|word| !is_a_name(word));
     let sign = |c: char| !c.is_alphanumeric();
     let first = words.next()?.trim_matches(sign);
@@ -66,6 +72,52 @@ pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
         .iter()
         .any(|stop| first.eq_ignore_ascii_case(stop))
         .then(|| words.next().is_none())
+}
+
+/// Who decides about a command that isn't on the owner's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Its person, each time.
+    AskMe,
+    /// Claude Code's own check, in their place.
+    Auto,
+}
+
+/// Whether `text` switches how it works: "@atlas auto" or "@atlas ask me", its name and nothing
+/// else. An answer without the name can be one to a question of its own. "Auto" counts only as plain
+/// words: what's quoted, struck out or shown as code is about it. "Ask me" only narrows.
+pub fn says_mode(text: &str, me: &Me) -> Option<Mode> {
+    says_mode_to(text, &me.username)
+}
+
+/// The same for the bot `username`.
+pub fn says_mode_to(text: &str, username: &str) -> Option<Mode> {
+    let (names, rest): (Vec<&str>, Vec<&str>) = text
+        .split_whitespace()
+        .partition(|word| is_named(username, word));
+    let sign = |c: char| !c.is_alphanumeric();
+    let rest: Vec<_> = rest
+        .iter()
+        .map(|word| word.trim_matches(sign).to_ascii_lowercase())
+        .collect();
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match (names.is_empty(), &rest[..]) {
+        (false, ["auto"]) => is_plain(text).then_some(Mode::Auto),
+        (false, ["ask", "me"]) => Some(Mode::AskMe),
+        _ => None,
+    }
+}
+
+/// Whether `text` is words alone, with nothing around one but the signs a sentence has.
+fn is_plain(text: &str) -> bool {
+    text.split_whitespace().all(|word| {
+        let word = word.trim_matches([',', '.', '!', ':']);
+        let word = word.strip_prefix('@').unwrap_or(word);
+        let inside = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        word.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && word.chars().all(inside)
+            && !word.ends_with(['-', '_'])
+    })
 }
 
 /// What `message` is, `age` after it was written. `is_ours` knows the agent's own messages.
@@ -151,6 +203,82 @@ pub(crate) mod tests {
             ("", None),
         ] {
             assert_eq!(says_stop(text, &me), says, "{text}");
+        }
+    }
+
+    /// Both hear the same Stop, however the names are written.
+    #[test]
+    fn a_stop_for_one_of_two_is_one_on_both_sides() {
+        let atlas = me();
+        let forge = Me {
+            agent: UserId::new(),
+            username: "forge-bot".into(),
+            partner: Some(Partner {
+                agent: atlas.agent,
+                username: atlas.username.clone(),
+            }),
+            ..atlas.clone()
+        };
+        let atlas = Me {
+            partner: Some(Partner {
+                agent: forge.agent,
+                username: forge.username.clone(),
+            }),
+            ..atlas
+        };
+        for text in [
+            "@atlas stop",
+            "**@atlas** stop",
+            "(@atlas) stop",
+            "*@atlas-bot*, stop",
+            "(@forge) (@atlas) stop",
+            "**@forge** stop!",
+        ] {
+            for me in [&atlas, &forge] {
+                assert_eq!(
+                    says_stop(text, me),
+                    Some(true),
+                    "{text} for {}",
+                    me.username
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_is_its_name_and_that_alone() {
+        let me = me();
+        for (text, says) in [
+            ("@atlas auto", Some(Mode::Auto)),
+            ("@Atlas-bot, Auto!", Some(Mode::Auto)),
+            ("@atlas ask me", Some(Mode::AskMe)),
+            ("Ask me, @atlas.", Some(Mode::AskMe)),
+            ("auto", None),
+            ("ask me", None),
+            ("@atlas ask me before you push", None),
+            ("@atlas auto please", None),
+            ("@atlas automatic", None),
+            ("@atlas is auto on?", None),
+            ("@atlas ask", None),
+            ("@atlas", None),
+            ("@forge auto", None),
+            ("@atlas: auto.", Some(Mode::Auto)),
+            // About it, and not it.
+            (">@atlas auto", None),
+            ("> @atlas auto", None),
+            ("`@atlas auto`", None),
+            ("```\n@atlas auto\n```", None),
+            ("~~@atlas auto~~", None),
+            ("||@atlas auto||", None),
+            ("\"@atlas auto\"", None),
+            ("“@atlas auto”", None),
+            ("(@atlas auto)", None),
+            ("@atlas auto?", None),
+            ("_@atlas auto_", None),
+            ("**@atlas ask me**", Some(Mode::AskMe)),
+            (">@atlas ask me", Some(Mode::AskMe)),
+        ] {
+            assert_eq!(says_mode(text, &me), says, "{text}");
         }
     }
 

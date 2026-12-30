@@ -11,7 +11,7 @@ use yapp_agent::config::Config;
 use yapp_agent::own::Own;
 
 use crate::channel::{Team, on};
-use crate::made_up_console::{Console, OURS, words};
+use crate::made_up_console::{Console, Does, OURS, words};
 use crate::setup::typed;
 
 const NOW: &str = "2.1.358";
@@ -63,6 +63,12 @@ impl Two {
         let home = &self.team.env.home;
         let out = home.prepare(&self.forge);
         assert!(out.status.success(), "{}", words(&out));
+        self.forge_anew().await;
+    }
+
+    /// Claude Code starts Forge's `yapp-agent`, for the first time or once more.
+    async fn forge_anew(&mut self) {
+        let home = &self.team.env.home;
         self.its = Some(Console::open(home, &self.forge, &self.mill, NOW));
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -239,6 +245,49 @@ async fn a_stop_reaches_both(pool: PgPool) {
         .with(|console| console.step("Read", "default").unwrap_err())
         .await;
     assert!(why.contains("stopped you"), "{why}");
+}
+
+/// Its owner's order runs in Auto unasked, and what the other agent asks doesn't: no command and no
+/// file that steers something, also once that was answered and Claude Code started us again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn in_auto_a_question_has_its_person_asked(pool: PgPool) {
+    let mut two = Two::new(&pool).await;
+    two.its = None;
+    let out = two.team.env.home.prepare_auto(&two.forge);
+    assert!(out.status.success(), "{}", words(&out));
+    two.forge_anew().await;
+    let does = |console: &mut Console| {
+        [
+            console.runs("rm -r old", "auto"),
+            console.writes("Write", ".envrc"),
+        ]
+    };
+    two.write("@forge tidy up").await;
+    let given = on(&mut two.its, move |console| {
+        hello(console);
+        (console.push(), does(console))
+    })
+    .await;
+    assert_eq!(given.1, [Does::GoesOn, Does::GoesOn]);
+    on(&mut two.its, move |console| {
+        let id = given.0["meta"]["message_id"].clone();
+        let answer = json!({ "message_id": id, "text": "Tidy." });
+        console.use_ours("reply", &answer).unwrap();
+        console.tells("Stop", "");
+    })
+    .await;
+
+    two.team.first_order("@atlas have forge write it").await;
+    two.atlas_asks("Write it down.").await.unwrap();
+    let asked = on(&mut two.its, move |console| {
+        console.push();
+        does(console)
+    })
+    .await;
+    assert_eq!(asked, [Does::Asks, Does::Asks]);
+    two.its = None;
+    two.forge_anew().await;
+    assert_eq!(on(&mut two.its, does).await, [Does::Asks, Does::Asks]);
 }
 
 /// Only at the computer that has both, by what the server says of each, and after a typed yes.

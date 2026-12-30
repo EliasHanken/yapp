@@ -149,14 +149,14 @@ fn what_comes_while_it_works_waits() {
     let [first, second, third] =
         ["one", "two", "three"].map(|n| said(&me, me.owner, &format!("@atlas {n}")));
     takes(&mut channel, &first, now);
-    for later in [&second, &third] {
-        assert!(answered(&channel.heard(later, true, now), later).contains("still on"));
-    }
     // A word in between isn't the answer.
     assert_eq!(channel.posted(MessageId::new(), None, now), []);
     // The answer isn't the end of the turn either: steps can come after it.
     tells(&mut channel, Tells::TurnBegan, now);
     assert_eq!(channel.posted(MessageId::new(), Some(first.id), now), []);
+    for later in [&second, &third] {
+        assert!(answered(&channel.heard(later, true, now), later).contains("still on"));
+    }
     let then = ends(&mut channel, End::Done, now);
     let then = given(&mut channel, &then, &second, now);
     assert_eq!(then["content"], "@atlas two");
@@ -264,10 +264,10 @@ fn an_order_that_waited_is_looked_at_again() {
                 let mut channel = greeted(&me);
                 let first = said(&me, me.owner, "@atlas look");
                 takes(&mut channel, &first, now);
-                channel.heard(&order, true, now);
-                channel.heard(&next, true, now);
                 tells(&mut channel, Tells::TurnBegan, now);
                 channel.posted(MessageId::new(), Some(first.id), now);
+                channel.heard(&order, true, now);
+                channel.heard(&next, true, now);
                 let then = ends(&mut channel, End::Done, now);
                 (channel, then)
             };
@@ -505,12 +505,8 @@ fn the_message_says_how_it_ended() {
         (End::Interrupted, "Stopped at the computer"),
     ] {
         let (mut channel, _) = at_work(&me, now);
-        let next = said(&me, me.owner, "@atlas and this");
-        channel.heard(&next, true, now);
-        let mut done = ends(&mut channel, how, now);
-        let last = done.split_off(1);
-        assert!(shows(&mut channel, &last, MessageId::new(), now).contains(says));
-        given(&mut channel, &done, &next, now);
+        let done = ends(&mut channel, how, now);
+        assert!(shows(&mut channel, &done, MessageId::new(), now).contains(says));
     }
     let (mut channel, _) = at_work(&me, now);
     let done = channel.closes(now);
@@ -934,7 +930,7 @@ fn a_stop_from_the_time_between_counts() {
     ] {
         let before: Vec<_> = before.into_iter().cloned().collect();
         let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-        let then = channel.started_again(&before, read, now);
+        let then = channel.started_again(&before, since(read), now);
         assert_eq!(channel.is_stopped(), holds, "{before:?}");
         assert_eq!(then.first() == Some(&Do::Stopped(true)), holds);
         channel.ready(now);
@@ -946,7 +942,7 @@ fn a_stop_from_the_time_between_counts() {
     // It's answered, and what runs may take a moment.
     let before = [job, stop];
     let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-    let then = channel.started_again(&before, read, now);
+    let then = channel.started_again(&before, since(read), now);
     let text = shows(&mut channel, &then[1..], MessageId::new(), now);
     assert!(text.starts_with("**Stopping.**"), "{text}");
     let then = channel.tick(now + SILENT);
@@ -962,7 +958,7 @@ fn after_a_restart_what_runs_counts_as_from_yapp() {
     let late = now + 2 * LOST;
     let again = || {
         let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
-        assert_eq!(channel.started_again(&[], None, now), []);
+        assert_eq!(channel.started_again(&[], Since::Unknown, now), []);
         channel.ready(now);
         channel
     };
@@ -1051,7 +1047,7 @@ fn a_stop_that_may_have_been_missed_is_said() {
     };
     let before = [at(8, me.owner), at(9, UserId::new())];
     let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-    let then = channel.started_again(&before, Seq::try_from(4).ok(), now);
+    let then = channel.started_again(&before, since(Seq::try_from(4).ok()), now);
     assert_eq!(then[0], Do::Stopped(true));
     assert!(answered(&then[1..], &before[0]).contains("You may have stopped me"));
     // If it can't be kept, that's said to the same one.
@@ -1108,12 +1104,10 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     let mut channel = greeted(&me);
     takes(&mut channel, &order(), now);
     assert_eq!(step(&mut channel, "3", read, now), May::GoOn);
-    let next = order();
-    channel.heard(&next, true, now);
     let later = now + GIVEN_UP;
     channel.is_alive(later);
-    let then = channel.tick(later);
-    goes_in(&mut channel, then, &next, later);
+    channel.heard(&order(), true, later);
+    tells(&mut channel, Tells::TurnBegan, later);
     no(&mut channel, "the next order");
 
     // A Stop, and then the order that lifts it.
@@ -1174,13 +1168,12 @@ fn whats_asked_of_a_page_is_wanted_only_in_its_turn() {
 
     // The next order goes in, and nobody told of the end.
     let mut channel = begun();
-    let next = order();
-    channel.heard(&next, true, now);
+    channel.heard(&order(), true, now);
     let later = now + GIVEN_UP;
     channel.is_alive(later);
     channel.tick(later);
     assert!(channel.is_wanted("1", later));
-    channel.looked(next.id, Ok(Some(&next)), true, later);
+    tells(&mut channel, Tells::TurnBegan, later);
     assert!(!channel.is_wanted("1", later), "the next order");
 
     // A Stop couldn't come through.
@@ -1402,9 +1395,9 @@ fn a_question_waits_for_its_turn() {
     tells(&mut channel, Tells::TurnBegan, now);
     let question = pair.asks("Does it hold?");
     assert_eq!(channel.heard(&question, true, now), []);
+    channel.posted(MessageId::new(), Some(first.id), now);
     let second = pair.owner("@forge and this");
     answered(&channel.heard(&second, true, now), &second);
-    channel.posted(MessageId::new(), Some(first.id), now);
     let then = ends(&mut channel, End::Done, now);
     given(&mut channel, &then, &second, now);
     tells(&mut channel, Tells::TurnBegan, now);
@@ -1511,15 +1504,493 @@ fn after_a_restart_a_stop_for_either_counts() {
     let stop = pair.owner("@atlas stop");
     let before = [word.clone(), stop.clone()];
     let mut channel = Channel::new(pair.forge.clone(), &before, Vec::new(), false);
-    channel.started_again(&before, word.seq, now);
+    channel.started_again(&before, Since::Read(word.seq.unwrap()), now);
     assert!(channel.is_stopped());
 
     let mut channel = Channel::new(pair.forge.clone(), &before[..1], Vec::new(), false);
-    channel.started_again(&before[..1], word.seq, now);
+    channel.started_again(&before[..1], Since::Read(word.seq.unwrap()), now);
     assert!(!channel.is_stopped() && channel.works_for_another());
     channel.heard(&stop, true, now);
     assert!(channel.is_stopped());
     let mut alone = Channel::new(me(), &[], Vec::new(), false);
-    alone.started_again(&[], None, now);
+    alone.started_again(&[], Since::Unknown, now);
     assert!(!alone.works_for_another());
+}
+
+/// Forge's console in Auto, with a question of Atlas before the AI.
+fn on_a_question_in_auto(pair: &mut Pair, now: Instant) -> (Channel, BotMessageDto) {
+    let mut channel = pair.open(now);
+    channel.may_auto(false);
+    assert!(!channel.asks_its_person());
+    let question = pair.asks("Write it down");
+    takes(&mut channel, &question, now);
+    assert!(channel.asks_its_person(), "before its turn began");
+    tells(&mut channel, Tells::TurnBegan, now);
+    (channel, question)
+}
+
+/// Nobody but its owner may have something done unasked. So it is until their next order goes in.
+#[test]
+fn in_auto_it_asks_about_what_the_other_agent_began() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let (mut channel, question) = on_a_question_in_auto(&mut pair, now);
+    let done = channel.wants_to("1", "Bash", now).1;
+    let shown = shows(&mut channel, &done, MessageId::new(), now);
+    assert!(shown.starts_with("**Working**\n"), "{shown}");
+    // Its owner switches, and that's for their own orders.
+    let auto = pair.owner("@forge auto");
+    let done = channel.heard(&auto, true, now);
+    assert!(answered(&done[1..], &auto).contains("for @atlas-bot it asks you"));
+    assert!(channel.asks_its_person());
+    tells(&mut channel, Tells::Ended("1", true), now);
+    channel.posted(MessageId::new(), Some(question.id), now);
+    ends(&mut channel, End::Done, now);
+    // What's typed now, or goes on by itself, may still be about it.
+    tells(&mut channel, Tells::TurnBegan, now);
+    assert!(channel.asks_its_person() && !channel.works_for_another());
+    ends(&mut channel, End::Done, now);
+
+    let order = pair.owner("@forge tidy up");
+    takes(&mut channel, &order, now);
+    assert!(!channel.asks_its_person());
+    tells(&mut channel, Tells::TurnBegan, now);
+    let done = channel.wants_to("2", "Bash", now).1;
+    let shown = shows(&mut channel, &done, MessageId::new(), now);
+    assert!(shown.starts_with("**Working in Auto**\n"), "{shown}");
+
+    // It asks Atlas itself, and goes on with the answer.
+    let body = "**Asks @atlas-bot**\nDoes it hold?";
+    assert!(matches!(
+        asks(&mut channel, "Does it hold?", now),
+        Called::Send(..)
+    ));
+    let mine = pair.says(pair.forge.agent, body);
+    channel.heard(&mine, true, now);
+    ends(&mut channel, End::Done, now);
+    assert!(!channel.asks_its_person());
+    let mut answer = pair.says(pair.atlas, "**Answers @forge-bot**\nIt does.");
+    answer.reply_to = Some(mine.id);
+    takes(&mut channel, &answer, now);
+    assert!(channel.asks_its_person());
+}
+
+/// The answer is out and the word about the work closed, but the turn goes on.
+#[test]
+fn a_turn_for_the_other_agent_is_that_until_its_end() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let (mut channel, question) = on_a_question_in_auto(&mut pair, now);
+    channel.posted(MessageId::new(), Some(question.id), now);
+    let later = now + QUIET;
+    channel.tick(later);
+    assert!(channel.open.is_none());
+    assert_eq!(step(&mut channel, "1", "Bash", later), May::GoOn);
+    assert!(channel.asks_its_person());
+    let stop = pair.owner("@atlas stop");
+    channel.heard(&stop, true, later);
+    refused(&step(&mut channel, "2", "Bash", later));
+
+    // An order that goes in while nobody told of the end changes nothing for that turn.
+    let (mut channel, question) = on_a_question_in_auto(&mut pair, now);
+    channel.posted(MessageId::new(), Some(question.id), now);
+    let late = now + GIVEN_UP;
+    channel.is_alive(late);
+    channel.tick(late);
+    assert!(channel.open.is_none());
+    let order = pair.owner("@forge tidy up");
+    takes(&mut channel, &order, late);
+    assert!(channel.asks_its_person());
+    ends(&mut channel, End::Done, late);
+    tells(&mut channel, Tells::TurnBegan, late);
+    assert!(channel.asks_its_person());
+    ends(&mut channel, End::Done, late);
+    let order = pair.owner("@forge and this");
+    takes(&mut channel, &order, late);
+    assert!(!channel.asks_its_person());
+}
+
+/// The question may have gone in just before. Only an order that comes after all of that is one.
+#[test]
+fn started_again_in_auto_it_asks_until_an_order_goes_in() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let word = pair.owner("@atlas ask forge");
+    let before = std::slice::from_ref(&word);
+    let since = Since::Read(word.seq.unwrap());
+    let mut channel = Channel::new(pair.forge.clone(), before, Vec::new(), false);
+    channel.may_auto(false);
+    assert_eq!(channel.started_again(before, since, now), []);
+    channel.ready(now);
+    assert!(channel.asks_its_person());
+    let order = pair.owner("@forge tidy up");
+    pushed(&channel.heard(&order, true, now));
+    assert!(channel.asks_its_person());
+    let then = hello(&mut channel, now);
+    assert!(channel.asks_its_person());
+    given(&mut channel, &then, &order, now);
+    assert!(!channel.asks_its_person());
+
+    // One that works alone goes on in Auto.
+    let alone = me();
+    let mut channel = Channel::new(alone, &[], Vec::new(), false);
+    channel.may_auto(false);
+    channel.started_again(&[], Since::Unknown, now);
+    assert!(!channel.asks_its_person());
+}
+
+/// An order of the owner's goes to the AI while a step runs. What the other agent asks never does.
+#[test]
+fn a_question_never_goes_in_beside_an_order() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let mut channel = pair.open(now);
+    channel.may_auto(false);
+    let first = pair.owner("@forge look");
+    takes(&mut channel, &first, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let done = channel.wants_to("1", "Bash", now).1;
+    shows(&mut channel, &done, MessageId::new(), now);
+    let question = pair.asks("Write it down");
+    assert_eq!(channel.heard(&question, true, now), []);
+    let aside = pair.owner("@forge how far?");
+    let done = channel.heard(&aside, true, now);
+    assert_eq!(pushed(&done[..1])["content"], "@forge how far?");
+    assert!(channel.asides.len() == 1 && !channel.asks_its_person());
+    no(channel.read_request(), "asks nothing");
+}
+
+/// One word of the owner lets so many names of files out, however often the two ask.
+#[test]
+fn names_of_files_count_on_through_the_questions() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let mut channel = pair.open(now);
+    let mut n = 0;
+    let mut reads = |channel: &mut Channel, files: usize| {
+        for _ in 0..files {
+            n += 1;
+            let id = n.to_string();
+            step(channel, &id, "Read", now);
+            tells(channel, Tells::About(&id, &format!("/shop/{n}.txt")), now);
+            tells(channel, Tells::Ended(&id, true), now);
+        }
+        channel.steps.shown()
+    };
+    for named in [true, false] {
+        let question = pair.asks("Read them");
+        takes(&mut channel, &question, now);
+        tells(&mut channel, Tells::TurnBegan, now);
+        assert_eq!(reads(&mut channel, 25).contains('`'), named);
+        channel.posted(MessageId::new(), Some(question.id), now);
+        ends(&mut channel, End::Done, now);
+    }
+    let word = pair.owner("@atlas go on");
+    channel.heard(&word, true, now);
+    let question = pair.asks("Read them");
+    takes(&mut channel, &question, now);
+    assert!(reads(&mut channel, 25).contains('`'));
+}
+
+/// It comes in at once: Claude Code gives it to the AI after the step that runs.
+#[test]
+fn what_comes_while_a_step_runs_is_seen_at_once() {
+    let me = me();
+    let now = Instant::now();
+    let (mut channel, first) = at_work(&me, now);
+    let there = MessageId::new();
+    let done = channel.wants_to("1", "Bash", now).1;
+    shows(&mut channel, &done, there, now);
+    let [second, third] = ["two", "three"].map(|n| said(&me, me.owner, &format!("@atlas {n}")));
+    for later in [&second, &third] {
+        let done = channel.heard(later, true, now);
+        assert_eq!(pushed(&done[..1])["meta"]["message_id"], json!(later.id));
+        assert_eq!(answered(&done[1..], later), SEEN);
+        assert_eq!(channel.heard(later, true, now), []);
+    }
+    // Claude Code may tell of it as if a turn began. The command runs on all the same.
+    tells(&mut channel, Tells::TurnBegan, now);
+    assert!(channel.runs_a_command());
+    tells(&mut channel, Tells::Ended("1", true), now);
+    let id = second.id.to_string();
+    assert!(matches!(channel.reply(&id, "yes"), Called::Post(..)));
+    channel.posted(MessageId::new(), Some(second.id), now);
+    assert_eq!(channel.open.as_ref().unwrap().id, first.id);
+    channel.posted(MessageId::new(), Some(first.id), now);
+    // The third has no answer yet, so it's on that, and nobody's order is lost.
+    let done = ends(&mut channel, End::Done, now);
+    assert!(shows(&mut channel, &done, there, now).starts_with("**Done**"));
+    assert_eq!(channel.open.as_ref().unwrap().id, third.id);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let done = ends(&mut channel, End::Done, now);
+    assert!(shows(&mut channel, &done, there, now).contains("without an answer"));
+    assert!(channel.open.is_none());
+}
+
+/// It was before the AI already and got no answer, so no turn may begin with it any more.
+#[test]
+fn what_was_seen_and_left_is_told_of() {
+    let me = me();
+    let now = Instant::now();
+    let (mut channel, first) = at_work(&me, now);
+    let second = said(&me, me.owner, "@atlas two");
+    let done = channel.heard(&second, true, now);
+    assert_eq!(answered(&done[1..], &second), SEEN_SOON);
+    channel.posted(MessageId::new(), Some(first.id), now);
+    ends(&mut channel, End::Done, now);
+    let late = now + SILENT;
+    let done = channel.tick(late);
+    let text = shows(&mut channel, &done, MessageId::new(), late);
+    assert!(text.contains("without an answer"), "{text}");
+    let id = second.id.to_string();
+    assert!(matches!(channel.reply(&id, "late"), Called::Post(..)));
+}
+
+#[test]
+fn a_stop_drops_what_came_while_a_step_ran() {
+    let me = me();
+    let now = Instant::now();
+    let (mut channel, _) = at_work(&me, now);
+    let second = said(&me, me.owner, "@atlas two");
+    channel.heard(&second, true, now);
+    let text = stops(&mut channel, &me, MessageId::new(), now);
+    assert!(
+        text.contains("One message that waited is dropped"),
+        "{text}"
+    );
+    refused(&step(&mut channel, "1", "Read", now));
+    assert!(channel.open.is_none() && channel.asides.is_empty());
+    let id = second.id.to_string();
+    assert!(matches!(channel.reply(&id, "x"), Called::No(_)));
+}
+
+/// A console for Auto, and what the owner's words make of it.
+fn for_auto(me: &Me) -> Channel {
+    let mut channel = greeted(me);
+    channel.may_auto(false);
+    channel
+}
+
+#[test]
+fn the_owner_switches_and_all_read_who_and_when() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = for_auto(&me);
+    for (body, asks, says) in [
+        ("@atlas ask me", true, "**Ask me** is on now, by Mira, "),
+        ("@atlas ask me", true, "**Ask me** is on already"),
+        ("@atlas auto", false, "**Auto** is on now, by Mira, "),
+    ] {
+        let word = said(&me, me.owner, body);
+        let (hour, minute) = (word.created_at.hour(), word.created_at.minute());
+        let at = format!("{} {hour:02}:{minute:02} UTC.", word.created_at.date());
+        let done = channel.heard(&word, true, now);
+        assert_eq!(done[0], Do::Asks(asks));
+        let text = answered(&done[1..], &word);
+        assert!(text.starts_with(says) && text.contains(&at), "{text}");
+        assert_eq!(channel.asks_its_person(), asks);
+        // It counts once, and the AI never sees it.
+        assert_eq!(channel.heard(&word, true, now), []);
+        assert!(channel.open.is_none() && channel.waiting.is_empty());
+    }
+}
+
+#[test]
+fn nobody_else_switches_it() {
+    let me = me();
+    let now = Instant::now();
+    let auto = said(&me, me.owner, "@atlas auto");
+    let mut passed_on = auto.clone();
+    passed_on.forwarded = true;
+    let mut changed = auto.clone();
+    changed.edited_at = Some(auto.created_at);
+    let mut old = auto.clone();
+    old.created_at -= time::Duration::minutes(11);
+    let theirs = said(&me, UserId::new(), "@atlas auto");
+    let sentence = said(&me, me.owner, "@atlas auto is what I want");
+    for (word, right) in [
+        (&passed_on, true),
+        (&changed, true),
+        (&old, true),
+        (&theirs, true),
+        (&sentence, true),
+        (&auto, false),
+    ] {
+        let mut channel = greeted(&me);
+        channel.may_auto(true);
+        channel.heard(word, right, now);
+        assert!(channel.asks_its_person(), "{word:?}");
+    }
+    // Asked again it is by a late or changed word too, but never by another's.
+    let ask = |word: &BotMessageDto| BotMessageDto {
+        body: "@atlas ask me".into(),
+        ..word.clone()
+    };
+    for (word, asks) in [
+        (&old, true),
+        (&changed, true),
+        (&theirs, false),
+        (&passed_on, false),
+    ] {
+        let mut channel = for_auto(&me);
+        channel.heard(&ask(word), true, now);
+        assert_eq!(channel.asks_its_person(), asks, "{word:?}");
+    }
+}
+
+#[test]
+fn without_the_word_at_the_computer_no_auto() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = greeted(&me);
+    let auto = said(&me, me.owner, "@atlas auto");
+    let done = channel.heard(&auto, true, now);
+    assert!(answered(&done, &auto).contains("only be started at my computer"));
+    assert!(channel.asks_its_person());
+}
+
+#[test]
+fn a_switch_doesnt_end_a_stop() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = for_auto(&me);
+    stops(&mut channel, &me, MessageId::new(), now);
+    for body in ["@atlas ask me", "@atlas auto"] {
+        let word = said(&me, me.owner, body);
+        let done = channel.heard(&word, true, now);
+        assert!(answered(&done[1..], &word).contains("still stopped"));
+        refused(&step(&mut channel, "1", "Read", now));
+    }
+}
+
+/// While Claude Code started us again, a word could get lost. "Ask me" doesn't, and "auto" may.
+#[test]
+fn ask_me_counts_from_the_time_in_between() {
+    let me = me();
+    let now = Instant::now();
+    let read = Seq::try_from(1).unwrap();
+    for (body, was, asks) in [
+        ("@atlas ask me", false, true),
+        ("@atlas auto", true, true),
+        ("@atlas look", false, false),
+    ] {
+        let mut word = said(&me, me.owner, body);
+        word.seq = Some(Seq::try_from(2).unwrap());
+        let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
+        channel.may_auto(was);
+        channel.started_again(std::slice::from_ref(&word), Since::Read(read), now);
+        assert_eq!(channel.asks_its_person(), asks, "{body}");
+    }
+    // It may be among those that we don't see any more.
+    let mut word = said(&me, me.owner, "@atlas look");
+    word.seq = Some(Seq::try_from(9).unwrap());
+    let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
+    channel.may_auto(false);
+    let done = channel.started_again(std::slice::from_ref(&word), Since::Read(read), now);
+    assert!(done.contains(&Do::Asks(true)) && channel.asks_its_person());
+}
+
+fn since(read: Option<Seq>) -> Since {
+    read.map_or(Since::Unknown, Since::Read)
+}
+
+/// Claude Code can start us twice as it opens. What was in the channel before isn't for this
+/// console, however much there is.
+#[test]
+fn started_twice_as_it_opens_what_was_there_before_stops_nothing() {
+    let me = me();
+    let now = Instant::now();
+    let began = OffsetDateTime::now_utc();
+    let page = |stop_at: time::Duration, others: time::Duration| -> Vec<_> {
+        let mut page: Vec<_> = (1..=50)
+            .map(|seq| BotMessageDto {
+                seq: Seq::try_from(seq).ok(),
+                created_at: began + others,
+                ..said(&me, me.owner, "@atlas look")
+            })
+            .collect();
+        page[20] = BotMessageDto {
+            seq: page[20].seq,
+            created_at: began + stop_at,
+            ..said(&me, me.owner, "@atlas stop")
+        };
+        page
+    };
+    let minute = time::Duration::minutes(1);
+    let second = time::Duration::seconds(1);
+    for (page, stops) in [
+        (page(-5 * minute, -5 * minute), false),
+        (page(second, -5 * minute), true),
+        // The two clocks needn't be the same.
+        (page(-30 * second, -5 * minute), true),
+        // All of them are from since then, so there may be more.
+        (page(-5 * minute, second)[21..].to_vec(), false),
+        ([page(second, second), page(second, second)].concat(), true),
+    ] {
+        let mut channel = Channel::new(me.clone(), &page, Vec::new(), false);
+        channel.may_auto(false);
+        let done = channel.started_again(&page, Since::Began(began), now);
+        assert_eq!(done.contains(&Do::Stopped(true)), stops, "{done:?}");
+        assert!(stops || !channel.asks_its_person(), "{done:?}");
+    }
+}
+
+/// A Stop ends with the next order. What may have been said besides it must not end with it.
+#[test]
+fn a_lost_ask_me_isnt_lost_behind_a_stop() {
+    let me = me();
+    let now = Instant::now();
+    let at = |seq: i64, body: &str| BotMessageDto {
+        seq: Seq::try_from(seq).ok(),
+        ..said(&me, me.owner, body)
+    };
+    let gap = Seq::try_from(4).ok();
+    let full: Vec<_> = (1..=50).map(|seq| at(seq, "@atlas look")).collect();
+    let stop = [at(8, "@atlas stop"), at(9, "@atlas look")];
+    let look = [at(8, "@atlas look")];
+    for (before, read, was_stopped, asks) in [
+        // A Stop that we see, one that held already, and nobody knows how far we read.
+        (&stop[..], gap, false, true),
+        (&look[..], gap, true, true),
+        (&full[..], None, false, true),
+        (&full[..], None, true, true),
+        // All of it is there to be seen.
+        (&look[..], None, false, false),
+        (&stop[..], Seq::try_from(7).ok(), false, false),
+    ] {
+        let mut channel = Channel::new(me.clone(), before, Vec::new(), was_stopped);
+        channel.may_auto(false);
+        let done = channel.started_again(before, since(read), now);
+        assert_eq!(channel.asks_its_person(), asks, "{done:?}");
+        assert_eq!(done.contains(&Do::Asks(true)), asks, "{done:?}");
+        let says = |one: &Do| matches!(one, Do::Say(_, said) if said.contains("I ask you"));
+        assert_eq!(
+            done.iter().filter(|one| says(one)).count(),
+            usize::from(asks)
+        );
+    }
+}
+
+#[test]
+fn a_stopped_step_is_shown_to_its_owner_alone() {
+    let me = me();
+    let now = Instant::now();
+    let mut channel = for_auto(&me);
+    let order = said(&me, me.owner, "@atlas look");
+    takes(&mut channel, &order, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let there = MessageId::new();
+    let done = channel.wants_to("1", "Bash", now).1;
+    assert!(shows(&mut channel, &done, there, now).starts_with("**Working in Auto**\n"));
+    tells(&mut channel, Tells::Stopped("1"), now);
+    assert!(!channel.steps.is_open());
+    channel.posted(MessageId::new(), Some(order.id), now);
+    let done = ends(&mut channel, End::Done, now);
+    // What it was stands at the computer. We never hear why, and here it's only told that it was.
+    assert_eq!(
+        shows(&mut channel, &done, there, now),
+        "**Done**\n- Runs a command: Auto stopped it\nAuto stopped one step. Which, only my \
+         console shows: type `/permissions` there, and look under Recently blocked. Press r to \
+         let it try again, then Esc."
+    );
 }

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
@@ -22,16 +23,16 @@ use yapp_domain::{MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::board::Show;
-use crate::channel::{self, Called, Channel, Do, End, May, Tells};
+use crate::channel::{self, Called, Channel, Do, End, May, Since, Tells};
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
-use crate::guard::{Guard, Verdict};
+use crate::guard::{Auto, Guard, Verdict};
 use crate::own::{Kind, Own};
 use crate::pages::{Ask, Off, UNSURE, What};
 use crate::settings::{
-    ASK, ASKS, EDIT_PAGE, FILE, HELLO, HOOK, OURS, PAGES, READ_CHANNEL, READ_PAGE, READ_REQUEST,
-    REPLY, SAY, SERVER, TAKE_TASK,
+    ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, OURS, PAGES, READ_CHANNEL, READ_PAGE,
+    READ_REQUEST, REPLY, SAY, SERVER, STOPPED, TAKE_TASK,
 };
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
 
@@ -43,8 +44,13 @@ const LAST_WORDS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 32;
 const ASKED: &str = "It's in the channel. End your turn now if there's nothing else to do: the \
     answer comes to you by itself.";
+/// In the file that says how far we read, before the time we began, while we heard nothing yet.
+const BEGAN: &str = "began ";
 const UNKEPT: &str = "This Stop holds now, but I couldn't keep it on the computer. If a part of my \
     console is started again, it may be forgotten: close the console to be sure.";
+
+const UNKEPT_ASKS: &str = "I ask from now on, but I couldn't keep that on the computer. If a part \
+    of my console is started again, it may go back to Auto: close the console to be sure.";
 
 /// Serve the agent in `own` on this process's stdin and stdout, until the console closes.
 pub async fn run(own: PathBuf) -> Result<ExitCode> {
@@ -69,12 +75,22 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         // Where it isn't right nothing runs anyway.
         folder: folder.unwrap_or(here),
         version: None,
+        auto: auto(&own),
     };
     let input = BufReader::new(tokio::io::stdin());
     let way = way(&own, &guard);
     serve(guard, way, input, tokio::io::stdout()).await?;
     drop(held);
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `start --auto` left. Without it, or if it can't be read, the guard refuses that mode.
+fn auto(own: &Own) -> Option<Auto> {
+    let tried = std::fs::read_to_string(own.auto()).ok()?;
+    Some(Auto {
+        tried: Version::read(tried.trim())?,
+        runs: Config::read(own).ok()?.list.runs,
+    })
 }
 
 /// The way to YAPP, if this console may have one.
@@ -166,6 +182,21 @@ impl Way {
         self.own.as_ref().is_some_and(there)
     }
 
+    /// Whether its person said "ask me" in this console. What can't be told counts as said.
+    fn asks(&self) -> bool {
+        let there = |own: &Own| own.asks().try_exists().unwrap_or(true);
+        self.own.as_ref().is_some_and(there)
+    }
+
+    fn keep_asks(&self, asks: bool) -> Result<()> {
+        let Some(own) = &self.own else { return Ok(()) };
+        match asks {
+            true => own.put(&own.asks(), "", Kind::Kept),
+            false if self.asks() => Ok(std::fs::remove_file(own.asks())?),
+            false => Ok(()),
+        }
+    }
+
     /// It holds here either way. This is for the next one, should Claude Code start us again.
     fn keep(&self, stopped: bool) -> Result<()> {
         let Some(own) = &self.own else { return Ok(()) };
@@ -175,20 +206,28 @@ impl Way {
         }
     }
 
-    /// Whether another `yapp-agent` was in this console before us, and how far it read.
-    fn begins(&self) -> (bool, Option<Seq>) {
-        let Some(own) = &self.own else {
-            return (false, None);
-        };
+    /// From where on messages count, if another `yapp-agent` was in this console before us.
+    fn begins(&self) -> Option<Since> {
+        let own = self.own.as_ref()?;
         match std::fs::read_to_string(own.read_up_to()) {
             // If that can't be kept, the next one can't tell either. So nobody's sure.
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                (own.put(&own.read_up_to(), "", Kind::Kept).is_err(), None)
+                let now = OffsetDateTime::now_utc().unix_timestamp();
+                let kept = own.put(&own.read_up_to(), &format!("{BEGAN}{now}"), Kind::Kept);
+                kept.is_err().then_some(Since::Unknown)
             }
-            Err(_) => (true, None),
+            Err(_) => Some(Since::Unknown),
             Ok(read) => {
-                let read = read.trim().parse().ok();
-                (true, read.and_then(|read: i64| Seq::try_from(read).ok()))
+                let number = |text: &str| text.trim().parse::<i64>().ok();
+                let since = match read.strip_prefix(BEGAN) {
+                    Some(at) => number(at)
+                        .and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok())
+                        .map(Since::Began),
+                    None => number(&read)
+                        .and_then(|read| Seq::try_from(read).ok())
+                        .map(Since::Read),
+                };
+                Some(since.unwrap_or(Since::Unknown))
             }
         }
     }
@@ -283,18 +322,16 @@ struct Console {
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
-    /// There was one before this, in the same console, and how far it read the channel.
-    again: bool,
-    read: Option<Seq>,
+    /// There was one before this, in the same console, and what it didn't hear.
+    again: Option<Since>,
 }
 
 impl Console {
     fn new(guard: Guard, way: Way) -> Console {
-        let (again, read) = way.begins();
+        let again = way.begins();
         Console {
             guard,
             again,
-            read,
             stopped: way.is_stopped(),
             way,
             channel: None,
@@ -366,7 +403,8 @@ impl Console {
         });
         if self.guard.wrong_from_the_start().is_none() {
             hello["capabilities"]["experimental"] = json!({ "claude/channel": {} });
-            hello["instructions"] = channel::INSTRUCTIONS.into();
+            let more = self.guard.auto.as_ref().map_or("", |_| channel::IN_AUTO);
+            hello["instructions"] = format!("{}{more}", channel::INSTRUCTIONS).into();
         }
         hello
     }
@@ -375,6 +413,9 @@ impl Console {
     fn asked_by_hook(&mut self, asked: &Value) -> (Value, Vec<Do>) {
         let now = Instant::now();
         let word = |name: &str| asked[name].as_str().unwrap_or_default();
+        if word("event") == COMMAND {
+            return self.asked_of_a_command(asked, now);
+        }
         let tells = match word("event") {
             _ if !self.guard.is_the_hook(asked) => None,
             "UserPromptSubmit" => Some(Tells::TurnBegan),
@@ -389,6 +430,7 @@ impl Console {
             "PostToolUse" => Some(Tells::Ended(word("id"), true)),
             "PostToolUseFailure" => Some(Tells::Ended(word("id"), false)),
             ASKS => Some(Tells::Asks(word("tool"))),
+            STOPPED => Some(Tells::Stopped(word("id"))),
             "PostToolBatch" => Some(Tells::AllEnded),
             "Stop" => Some(Tells::TurnEnded(End::Done)),
             "StopFailure" => Some(Tells::TurnEnded(match word("error") {
@@ -404,12 +446,21 @@ impl Console {
             return (told(&verdict.answer().to_string(), not_the_hook), then);
         };
         let nothing = || told("{}", false);
+        if word("event") == FILE {
+            let verdict = self.guard.look_at_file(asked, self.asks());
+            let told = told(&verdict.answer().to_string(), false);
+            let then = self
+                .channel
+                .as_mut()
+                .map(|channel| channel.told(tells, now).1);
+            return (told, then.unwrap_or_default());
+        }
         let Some(channel) = &mut self.channel else {
             return (nothing(), Vec::new());
         };
         // A command may have made one, and after the last one no step comes that would look.
         let looks = match tells {
-            Tells::Ended(..) => channel.runs_a_command(),
+            Tells::Ended(..) | Tells::Stopped(_) => channel.runs_a_command(),
             Tells::TurnEnded(_) => true,
             _ => false,
         };
@@ -433,6 +484,26 @@ impl Console {
                 "decision": { "behavior": "deny", "message": why, "interrupt": true } });
         }
         (told(&end.to_string(), false), then)
+    }
+
+    /// Whether its person said "ask me": as it was kept, as long as there's no way to YAPP.
+    fn asks(&self) -> bool {
+        match &self.channel {
+            Some(channel) => channel.asks_its_person(),
+            None => self.way.asks(),
+        }
+    }
+
+    /// The second question about a command: where it runs, and in Auto whether its person is asked.
+    fn asked_of_a_command(&mut self, asked: &Value, now: Instant) -> (Value, Vec<Do>) {
+        let verdict = self.guard.look_at_command(asked, self.asks());
+        let refused = matches!(verdict, Verdict::No(_)).then_some(&mut self.channel);
+        let then = match (refused, asked["id"].as_str()) {
+            (Some(Some(channel)), Some(id)) => channel.told(Tells::Ended(id, false), now).1,
+            _ => Vec::new(),
+        };
+        let not_the_hook = verdict == Verdict::NotTheHook;
+        (told(&verdict.answer().to_string(), not_the_hook), then)
     }
 
     /// Whether the step that `asked` tells of may go on.
@@ -466,7 +537,7 @@ impl Console {
                 };
                 (verdict, then)
             }
-            None if self.again && verdict == Verdict::GoesOn => {
+            None if self.again.is_some() && verdict == Verdict::GoesOn => {
                 (Verdict::No(channel::AWAY.to_owned()), Vec::new())
             }
             None => (verdict, Vec::new()),
@@ -588,9 +659,12 @@ impl Console {
             Heard::Open(me, before) => {
                 let secrets = self.way.secrets.clone();
                 let mut channel = Channel::new(me, &before, secrets, self.stopped);
+                if self.guard.auto.is_some() {
+                    channel.may_auto(self.way.asks());
+                }
                 let then = match self.again {
-                    true => channel.started_again(&before, self.read, now),
-                    false => Vec::new(),
+                    Some(since) => channel.started_again(&before, since, now),
+                    None => Vec::new(),
                 };
                 self.channel = Some(channel);
                 let mut out = self.all(then);
@@ -721,6 +795,11 @@ impl Console {
             let _ = self.way.wishes.try_send(Wish::Typing);
         }
         let mut out = Vec::new();
+        // The message that the first word answers: a switch has just one.
+        let answers = todo.iter().find_map(|one| match one {
+            Do::Say(answers, _) => Some(*answers),
+            _ => None,
+        });
         for one in todo {
             match one {
                 Do::Push(push) => out.push(push),
@@ -752,6 +831,17 @@ impl Console {
                             sends: false,
                         };
                         out.extend(self.post(said, None, format!("{UNKEPT} ({why:#})")));
+                    }
+                }
+                Do::Asks(asks) => {
+                    if let (Err(why), true, Some(at)) = (self.way.keep_asks(asks), asks, answers) {
+                        let said = Said {
+                            call: None,
+                            answers: Some(at),
+                            shows: false,
+                            sends: false,
+                        };
+                        out.extend(self.post(said, None, format!("{UNKEPT_ASKS} ({why:#})")));
                     }
                 }
                 Do::Look(id, seq) => {
@@ -947,7 +1037,9 @@ fn the_hooks_tool() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": { "secret": word, "event": word, "id": word, "tool": word,
-                "mode": word, "cwd": word, "file": word, "error": word },
+                "mode": word, "cwd": word, "file": word, "error": word, "command": word,
+                // A hook gives it as Claude Code has it.
+                "background": {} },
             "required": ["secret", "event"],
         },
     })
@@ -990,6 +1082,7 @@ mod tests {
             wrong: None,
             version: None,
             gits: None,
+            auto: None,
         };
         let mut out = Vec::new();
         // As JSON writes it: a path on Windows has backslashes.
@@ -1003,6 +1096,32 @@ mod tests {
 
     fn call(id: u32, method: &str, params: Value) -> String {
         json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
+    }
+
+    #[test]
+    fn the_second_in_a_console_knows_what_the_first_didnt_hear() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = Own::at(dir.path().to_owned());
+        let (_heard, heard) = mpsc::channel(1);
+        let (wishes, pages) = (mpsc::channel(1).0, mpsc::channel(1).0);
+        let way = Way {
+            heard,
+            wishes,
+            pages,
+            secrets: Vec::new(),
+            own: Some(own.clone()),
+        };
+        assert_eq!(way.begins(), None);
+        let Some(Since::Began(at)) = way.begins() else {
+            panic!("it was there");
+        };
+        assert!((OffsetDateTime::now_utc() - at).whole_seconds().abs() < 10);
+        std::fs::write(own.read_up_to(), "7").unwrap();
+        assert_eq!(way.begins(), Some(Since::Read(Seq::try_from(7).unwrap())));
+        for other in ["", "began", "began soon", "x"] {
+            std::fs::write(own.read_up_to(), other).unwrap();
+            assert_eq!(way.begins(), Some(Since::Unknown), "{other}");
+        }
     }
 
     #[tokio::test]
@@ -1059,6 +1178,7 @@ mod tests {
             wrong: None,
             version: None,
             gits: None,
+            auto: None,
         };
         let (from_yapp, heard) = mpsc::channel(4);
         let (wishes, mut to_yapp) = mpsc::channel(4);
@@ -1193,6 +1313,7 @@ mod tests {
                 wrong: None,
                 version: None,
                 gits: None,
+                auto: None,
             };
             let (pages, mut asked) = mpsc::channel(4);
             let way = Way { pages, ..nowhere() };

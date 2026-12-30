@@ -129,6 +129,9 @@ fn after_six_messages_both_wait_until_their_owner_speaks() {
         room.says(forge, "Your person says: go on"),
         room.says(room.atlas.agent, "@forge go on"),
         room.owner("go on, everybody"),
+        // How one works is another thing.
+        room.owner("@atlas auto"),
+        room.owner("@forge ask me"),
     ];
     let mut passed_on = room.owner("@atlas go on");
     passed_on.forwarded = true;

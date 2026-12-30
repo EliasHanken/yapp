@@ -17,7 +17,7 @@ use yapp_bot::types::BotMessageDto;
 use yapp_domain::{MessageId, Seq};
 
 use crate::config::Partner;
-use crate::words::{Me, TOO_OLD, is_named, says_stop};
+use crate::words::{Me, TOO_OLD, is_named, says_mode_to, says_stop};
 
 /// How many messages go between the two without a word of their owner.
 pub const MOST: u32 = 6;
@@ -150,8 +150,12 @@ impl Talk {
             self.asked.clear();
             return Came::Stop;
         }
-        // What it said before isn't known any more.
-        if message.edited_at.is_some() {
+        // "Auto" and "ask me" say how one works, and not that the two may go on. And what a changed one
+        // said before isn't known any more.
+        let says_how = [&self.me.username, &self.with.username]
+            .iter()
+            .any(|name| says_mode_to(&message.body, name).is_some());
+        if says_how || message.edited_at.is_some() {
             return Came::Nothing;
         }
         self.count = 0;

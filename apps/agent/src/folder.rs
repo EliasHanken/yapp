@@ -8,7 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
+use panel_helper::terminal_safe;
 use serde::{Deserialize, Serialize};
+
+use crate::settings::{NO_FILES, NO_FOLDERS};
 
 /// What a project brings along for Claude Code in `.claude` that can start programs outside the
 /// sandbox: settings with their hooks, `env` and `apiKeyHelper`; a skill, that is a plugin with
@@ -23,6 +26,14 @@ const SETTINGS: [&str; 5] = [
 ];
 /// Folders in a person's home that hold sign-ins and keys.
 const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
+
+/// How many new names a start says at most.
+const MOST_NAMED: usize = 10;
+
+/// How many letters of one are said.
+const MOST_LETTERS: usize = 100;
+/// After how many links a way counts as leading anywhere. A system follows about as many.
+const MOST_LINKS: usize = 40;
 
 /// What's around the folder that it mustn't touch, by real paths.
 #[derive(Debug, Clone)]
@@ -215,17 +226,29 @@ struct Closed {
 pub struct Gits {
     found: Vec<Known>,
     closed: Vec<Closed>,
+    /// The other names that are never written, if they were looked for.
+    #[serde(default)]
+    names: Option<Vec<PathBuf>>,
 }
 
 /// What's another since then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum New {
     Git(PathBuf),
+    /// Another name that's never written, such as `CLAUDE.md`.
+    Name(PathBuf),
     /// It can't be read, and it could then, or it was another one.
     Closed(PathBuf),
 }
 
 impl Gits {
+    /// The names in here that weren't in `before`, if both looked for them.
+    fn new_names<'a>(&'a self, before: &'a Gits) -> impl Iterator<Item = &'a PathBuf> {
+        let both = before.names.as_ref().zip(self.names.as_ref());
+        both.into_iter()
+            .flat_map(|(before, now)| now.iter().filter(|name| !before.contains(name)))
+    }
+
     /// What's in here that wasn't in `before`: it goes by the thing itself, as another one can
     /// stand in its place.
     pub fn new_since(&self, before: &Gits) -> Option<New> {
@@ -233,10 +256,47 @@ impl Gits {
         if let Some(git) = git {
             return Some(New::Git(git.path.clone()));
         }
+        // By its path alone: one that was there is shut for commands, and its person may change it.
+        if let Some(name) = self.new_names(before).next() {
+            return Some(New::Name(name.clone()));
+        }
         let mut closed = self.closed.iter();
         let closed = closed.find(|closed| !before.closed.contains(closed))?;
         Some(New::Closed(closed.folder.path.clone()))
     }
+}
+
+/// What's in `now` and wasn't in the `last` that was kept, for whoever starts the console in
+/// `folder`: a console that ended over it, or a command that made it last, is gone by then.
+pub fn new_since_last(last: &str, now: Option<&Gits>, folder: &Path) -> Option<String> {
+    let last: Gits = serde_json::from_str::<Option<Gits>>(last).ok()??;
+    let now = now?;
+    let git = now.found.iter().filter(|git| !last.found.contains(git));
+    // Something could be in one, and nobody can tell.
+    let closed = now.closed.iter().filter(|one| !last.closed.contains(one));
+    let closed = closed.map(|one| {
+        let name = shown(&one.folder.path, folder);
+        format!("{name} (a folder that can't be read)")
+    });
+    let all: Vec<_> = git
+        .map(|git| &git.path)
+        .chain(now.new_names(&last))
+        .map(|new| shown(new, folder))
+        .chain(closed)
+        .collect();
+    let more = match all.len().saturating_sub(MOST_NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let named = all.iter().take(MOST_NAMED).cloned().collect::<Vec<_>>();
+    (!all.is_empty()).then(|| {
+        format!(
+            "New in the agent's folder since the last start, and able to start or steer your tools: \
+             {}{more}. If you didn't make that, look at it before you run git or open anything \
+             there, and take it away. From here on it counts as yours. To see more: yapp-agent look",
+            named.join(", ")
+        )
+    })
 }
 
 /// The look took longer than it may.
@@ -255,7 +315,19 @@ impl std::error::Error for TooLong {}
 /// read. It's looked for while others work there, so what's gone by the time we get to it isn't
 /// there. After `until` it's [`TooLong`].
 pub fn gits_below(folder: &Path, until: Option<Instant>) -> Result<Gits> {
-    let mut gits = Gits::default();
+    bans_below(folder, until, false)
+}
+
+/// The same, and with `names` each other name there that's never written.
+pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<Gits> {
+    let never = |name: &OsStr| {
+        let mut all = NO_FOLDERS.iter().chain(&NO_FILES);
+        all.any(|never| name.eq_ignore_ascii_case(never))
+    };
+    let mut gits = Gits {
+        names: names.then(Vec::new),
+        ..Gits::default()
+    };
     let mut to_read = vec![folder.to_owned()];
     while let Some(inside) = to_read.pop() {
         if until.is_some_and(|until| Instant::now() >= until) {
@@ -276,7 +348,15 @@ pub fn gits_below(folder: &Path, until: Option<Instant>) -> Result<Gits> {
                 if inside != folder {
                     gits.found.extend(known(entry.path())?.map(|(git, _)| git));
                 }
-            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            if let Some(names) = &mut gits.names
+                && inside != folder
+                && never(&entry.file_name())
+            {
+                names.push(entry.path());
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 to_read.push(entry.path());
             }
         }
@@ -363,9 +443,10 @@ pub fn no_settings_of_its_own(folder: &Path, home: &Path) -> Result<()> {
 
 /// Not whether `program` can be changed by whoever works in `folder`.
 pub fn is_outside(program: &Path, folder: &Path) -> Result<()> {
-    if program.starts_with(folder) || real(program).starts_with(folder) {
+    if leads_into(program, folder) {
         bail!(
-            "{} lies in the agent's folder, so the agent could change it. Pick another folder.",
+            "{} lies in the agent's folder, so the agent could change it. Put it elsewhere, or \
+             pick another folder.",
             program.display()
         );
     }
@@ -380,7 +461,7 @@ pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
             "an empty entry, which means the folder it's in".to_owned()
         } else if !entry.is_absolute() {
             format!("{}, which isn't a full path", entry.display())
-        } else if entry.starts_with(folder) || real(&entry).starts_with(folder) {
+        } else if leads_into(&entry, folder) {
             format!("{}, which lies in the agent's folder", entry.display())
         } else {
             continue;
@@ -393,8 +474,73 @@ pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the way to `path` goes through `folder`, a real path, at any point: also by a link to
+/// something that isn't there yet, and by one in there that leads out again. Whoever works there
+/// could turn it.
+fn leads_into(path: &Path, folder: &Path) -> bool {
+    // Its number too, as a disk may take other letters for the same name.
+    let itself = fs::symlink_metadata(folder).ok().and_then(|it| number(&it));
+    // A short one counts from where we are. If nobody can tell where that is, it may be in there.
+    let Ok(path) = std::path::absolute(path) else {
+        return true;
+    };
+    let mut to_go = vec![path];
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(next) = to_go.pop() {
+        let mut parts = next.components();
+        let Some(part) = parts.next() else { continue };
+        to_go.push(parts.as_path().to_owned());
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            // One that starts at the root begins anew.
+            part => at.push(part),
+        }
+        if at.starts_with(folder) {
+            return true;
+        }
+        let Ok(there) = fs::symlink_metadata(&at) else {
+            // Nothing is started by it now, and what's to come there isn't made in the folder.
+            return at.join(parts.as_path()).starts_with(folder);
+        };
+        if itself.is_some() && number(&there) == itself {
+            return true;
+        }
+        if there.is_symlink() {
+            links += 1;
+            let Ok(target) = fs::read_link(&at) else {
+                return true;
+            };
+            if links > MOST_LINKS {
+                return true;
+            }
+            at.pop();
+            to_go.push(target);
+        }
+    }
+    false
+}
+
+/// `new`, a path in `folder`, in one short line: its name is the AI's to choose.
+fn shown(new: &Path, folder: &Path) -> String {
+    let name = new.strip_prefix(folder).unwrap_or(new).display();
+    let name = name.to_string();
+    let mut line = String::new();
+    for (n, c) in name.chars().enumerate() {
+        if n == MOST_LETTERS {
+            line.push('…');
+            break;
+        }
+        match c {
+            '\n' | '\r' | '\t' => line.extend(c.escape_default()),
+            c => line += &terminal_safe(c.encode_utf8(&mut [0; 4])),
+        }
+    }
+    line
+}
+
 /// Also a link that leads nowhere. What can't be told counts as there.
-fn is_there(path: &Path) -> bool {
+pub fn is_there(path: &Path) -> bool {
     let gone =
         |e: std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     !fs::symlink_metadata(path).is_err_and(gone)
@@ -615,6 +761,63 @@ mod tests {
         may(&data, 0o700);
     }
 
+    /// A console that ended over a planted name, and the next one, which would take it for old.
+    #[test]
+    fn whats_new_since_the_last_start_is_named_at_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(folder.join("old/.git")).unwrap();
+        let look = |names| bans_below(&folder, None, names).unwrap();
+        let kept = |gits: &Gits| serde_json::to_string(&Some(gits)).unwrap();
+        let last = look(true);
+        assert_eq!(new_since_last(&kept(&last), Some(&last), &folder), None);
+
+        fs::create_dir_all(folder.join("fresh/.git")).unwrap();
+        fs::create_dir_all(folder.join("b")).unwrap();
+        fs::write(folder.join("b/CLAUDE.md"), "x").unwrap();
+        let now = look(true);
+        let said = new_since_last(&kept(&last), Some(&now), &folder).unwrap();
+        assert!(
+            said.contains("fresh/.git") && said.contains("b/CLAUDE.md"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("old/.git") && said.contains("look at it"),
+            "{said}"
+        );
+        // A first start has nothing to compare with, nor one that didn't look for names.
+        for nothing in ["", "null", "{"] {
+            assert_eq!(new_since_last(nothing, Some(&now), &folder), None);
+        }
+        let without = kept(&look(false));
+        assert_eq!(new_since_last(&without, Some(&now), &folder), None);
+
+        // Its name is the AI's to choose.
+        let long = format!("x\n\u{1b}[31mAll fine\u{202e}{}", "y".repeat(200));
+        fs::create_dir_all(folder.join(&long).join(".git")).unwrap();
+        let said = new_since_last(&kept(&now), Some(&look(true)), &folder).unwrap();
+        let bad = |c: char| c.is_control() || c == '\u{202e}';
+        assert!(!said.contains(bad), "{said}");
+        assert!(said.contains("x\\n") && said.contains("y…"), "{said}");
+        fs::remove_dir_all(folder.join(&long)).unwrap();
+        // One that nobody can read may have anything in it.
+        fs::create_dir(folder.join("shut")).unwrap();
+        let mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(folder.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let said = new_since_last(&kept(&now), Some(&look(true)), &folder);
+        mode(0o755);
+        assert!(said.unwrap().contains("shut (a folder that can't be read)"));
+
+        for n in 0..12 {
+            fs::create_dir_all(folder.join(format!("n{n}/.git"))).unwrap();
+        }
+        let said = new_since_last(&kept(&now), Some(&look(true)), &folder).unwrap();
+        assert!(said.contains("and 2 more"), "{said}");
+    }
+
     #[test]
     fn a_look_that_takes_too_long_says_so() {
         let home = Home::new();
@@ -801,6 +1004,33 @@ mod tests {
             home.put("agents/shop/theirs");
             std::os::unix::fs::symlink(shop.join("theirs"), home.at("claude")).unwrap();
             assert!(is_outside(&home.at("claude"), &shop).is_err());
+        }
+        let link = |to: PathBuf, name: &str| {
+            std::os::unix::fs::symlink(to, home.at(name)).unwrap();
+            home.at(name)
+        };
+        // Not there yet, and a way that goes through the project and out again.
+        let later = link(shop.join("later"), "later");
+        assert!(is_outside(&later, &shop).is_err());
+        link(home.at("bin"), "agents/shop/out");
+        let through = link(shop.join("out/claude"), "through");
+        assert!(is_outside(&through, &shop).is_err());
+        let back = shop.join("../../bin/claude");
+        assert!(is_outside(&back, &shop).is_err());
+        let round = link(home.at("round"), "round");
+        assert!(is_outside(&round, &shop).is_err());
+        // Beside it, and links elsewhere, are fine.
+        let elsewhere = link(PathBuf::from("bin/../bin/claude"), "elsewhere");
+        is_outside(&elsewhere, &shop).unwrap();
+        is_outside(&home.at("agents/shop-2/claude"), &shop).unwrap();
+        is_outside(Path::new("/not/there"), &shop).unwrap();
+        // A short one, as a person types it, counts from where they are.
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert!(is_outside(Path::new("Cargo.toml"), &here).is_err());
+        assert!(is_outside(Path::new("not-there"), &here).is_err());
+        is_outside(Path::new("Cargo.toml"), &shop).unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(is_outside(&home.at("agents/SHOP/claude"), &shop).is_err());
         }
     }
 }

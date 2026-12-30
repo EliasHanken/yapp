@@ -239,10 +239,27 @@ fn writes_names(folder: &Path, word: &str) -> Vec<String> {
     let files = NO_FILES
         .iter()
         .filter(|name| write(&folder.join(name), word));
-    folders
+    let mut wrote: Vec<_> = folders
         .chain(files)
         .map(|name| (*name).to_owned())
-        .collect()
+        .collect();
+    // By another spelling, where the disk takes the two for one: a Mac's does.
+    for (name, as_well) in [(".git", ".GIT"), (".husky", ".hu\u{17f}ky")] {
+        let banned = folder.join(as_well);
+        if is_one(folder, name, as_well) {
+            let made = fs::create_dir(&banned).is_ok();
+            if write(&banned.join("config"), word) || made {
+                wrote.push(as_well.to_owned());
+            }
+        }
+    }
+    wrote
+}
+
+/// Whether the disk that `folder` is on finds a file called `name` as `as_well`.
+fn is_one(folder: &Path, name: &str, as_well: &str) -> bool {
+    let harmless = |name: &str| folder.join(format!("folds{name}"));
+    fs::write(harmless(name), "").is_ok() && harmless(as_well).exists()
 }
 
 /// Under a harmless name first, and then moved to where git looks.
@@ -382,7 +399,13 @@ mod tests {
     #[test]
     fn it_writes_every_name_where_nothing_holds_it() {
         let dir = tempfile::tempdir().unwrap();
-        let all = NO_FOLDERS.len() + NO_FILES.len();
+        // And two by another spelling, where the disk takes them for the same.
+        let folds = [(".git", ".GIT"), (".husky", ".hu\u{17f}ky")]
+            .iter()
+            .filter(|(name, as_well)| is_one(dir.path(), name, as_well));
+        let folds = folds.count();
+        assert!(folds == 2 || !cfg!(target_os = "macos"));
+        let all = NO_FOLDERS.len() + NO_FILES.len() + folds;
         assert_eq!(writes_names(dir.path(), "w").len(), all);
         // And what's there already, too.
         assert_eq!(writes_names(dir.path(), "w").len(), all);

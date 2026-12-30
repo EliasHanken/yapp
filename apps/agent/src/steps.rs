@@ -32,6 +32,8 @@ enum How {
     Open,
     Done,
     Failed,
+    /// Claude Code's check didn't let it run in Auto.
+    Stopped,
     /// It's over, and nobody told us how: refused in the console, or cut off.
     Over,
 }
@@ -55,6 +57,8 @@ pub struct Steps {
     /// Which file a step is about can come before the step does: two hooks run side by side.
     files: HashMap<String, String>,
     named: HashSet<String>,
+    /// How many Auto stopped.
+    stopped: u32,
 }
 
 impl Steps {
@@ -112,6 +116,28 @@ impl Steps {
         if let Some(step) = step.filter(|step| step.how != How::Failed) {
             step.how = how;
         }
+    }
+
+    /// Auto didn't let the step `id` run: its check said no, or didn't answer.
+    pub fn stopped(&mut self, id: &str) {
+        self.stopped += 1;
+        if let Some(step) = self.steps.iter_mut().find(|step| step.id == id) {
+            step.how = How::Stopped;
+        }
+    }
+
+    /// For what the other agent asks or answers. The files that were named for the owner's last word
+    /// still count: one word of theirs lets no more names out because two agents work on it.
+    pub fn go_on(&mut self) {
+        *self = Steps {
+            named: std::mem::take(&mut self.named),
+            ..Steps::default()
+        };
+    }
+
+    /// The owner spoke, so as many files as ever may be named again.
+    pub fn names_anew(&mut self) {
+        self.named.clear();
     }
 
     /// The AI calls `tool`, one of ours that's a step: the id of the step that it belongs to. Each step
@@ -190,11 +216,22 @@ impl Steps {
         self.steps.is_empty()
     }
 
-    /// The last ones, a line for each.
+    /// The last ones, a line for each, and what Auto stopped of all. **What that was stands at the
+    /// computer alone:** everybody in the channel reads this.
     pub fn shown(&self) -> String {
         let from = self.steps.len().saturating_sub(SHOWN);
         let lines = self.steps.iter().skip(from).map(Step::shown);
-        lines.collect::<Vec<_>>().join("\n")
+        let mut lines: Vec<_> = lines.collect();
+        let how_many = match self.stopped {
+            0 => return lines.join("\n"),
+            1 => "one step".to_owned(),
+            more => format!("{more} steps"),
+        };
+        lines.push(format!(
+            "Auto stopped {how_many}. Which, only my console shows: type `/permissions` there, and \
+             look under Recently blocked. Press r to let it try again, then Esc."
+        ));
+        lines.join("\n")
     }
 }
 
@@ -244,6 +281,7 @@ impl Step {
             How::Open => " …",
             How::Done => " ✓",
             How::Failed => ": didn't work",
+            How::Stopped => ": Auto stopped it",
             How::Over => ": not finished",
         };
         format!("- {what}{how}")
@@ -290,6 +328,21 @@ mod tests {
              - Writes a file: not finished"
         );
         assert!(!steps.is_open());
+    }
+
+    #[test]
+    fn what_auto_stopped_is_counted() {
+        let mut steps = Steps::default();
+        for id in ["1", "2"] {
+            steps.begins(id, "Bash");
+            steps.stopped(id);
+        }
+        assert!(!steps.is_open());
+        let shown = steps.shown();
+        assert!(shown.starts_with(
+            "- Runs a command: Auto stopped it\n- Runs a command: Auto stopped it\n\
+             Auto stopped 2 steps."
+        ));
     }
 
     /// One that's still open is never forgotten, however many come after it.

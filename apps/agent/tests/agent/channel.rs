@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use crate::made_up_console::{Console, words};
+use crate::made_up_console::{Console, Does, words};
 use crate::setup::Env;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -207,6 +207,11 @@ async fn an_order_that_was_taken_back_while_it_waited_isnt_done(pool: PgPool) {
     let mut team = Team::new(&pool).await;
     let mine = team.env.session.clone();
     let first = team.first_order("@atlas look").await;
+    // It answered, and its turn goes on: what comes now waits for the end.
+    let answer = json!({ "message_id": first["meta"]["message_id"], "text": "A shop." });
+    team.with(move |console| console.use_ours("reply", &answer).unwrap())
+        .await;
+    team.last(&pool, "@atlas look").await;
     let mut wait = Vec::new();
     for order in ["@atlas delete it all", "@atlas and that", "@atlas and this"] {
         wait.push(team.write(&mine, order, None).await["id"].take());
@@ -223,18 +228,70 @@ async fn an_order_that_was_taken_back_while_it_waited_isnt_done(pool: PgPool) {
             .execute(&pool);
         assert_eq!(done.await.unwrap().rows_affected(), 1);
     }
-    let answer = json!({ "message_id": first["meta"]["message_id"], "text": "A shop." });
     let next = team
-        .with(move |console| {
-            console.use_ours("reply", &answer).unwrap();
+        .with(|console| {
             console.tells("Stop", "");
             console.push()
         })
         .await;
     assert_eq!(next["content"], "@atlas and this");
-    let (_, told, to) = team.last(&pool, "A shop.").await;
-    assert!(told.contains("was changed"), "{told}");
-    assert_eq!(to.as_deref(), wait[1].as_str());
+    let (_, told, to) = said_of(&pool, "was changed").await;
+    assert_eq!(to.as_deref(), wait[1].as_str(), "{told}");
+}
+
+/// The newest message of the channel that has `part` in it.
+async fn said_of(pool: &PgPool, part: &str) -> (String, String, Option<String>) {
+    for _ in 0..200 {
+        let said = sqlx::query_as(
+            "SELECT id::text, body, reply_to::text FROM messages WHERE strpos(body, $1) > 0 \
+             ORDER BY id DESC LIMIT 1",
+        );
+        if let Some(said) = said.bind(part).fetch_optional(pool).await.unwrap() {
+            return said;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("nobody said {part}");
+}
+
+/// Its person started it for Auto, switches it from YAPP, and writes while a command runs. Bob
+/// can't switch it, and none of these words come before the AI but the order.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_owner_alone_switches_auto_from_yapp(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    team.console = None;
+    let home = &team.env.home;
+    let out = home.prepare_auto(&team.own);
+    assert!(out.status.success(), "{}", words(&out));
+    team.again().await;
+    let bob = team.env.sign_in("bob").await;
+    let mine = team.env.session.clone();
+    let first = team.first_order("@atlas tidy up").await;
+    let runs = |command: &'static str| move |console: &mut Console| console.runs(command, "auto");
+    assert_eq!(team.with(runs("rm -r old")).await, Does::GoesOn);
+    team.write(&mine, "@atlas how far?", None).await;
+    said_of(&pool, "Seen. I answer after this step.").await;
+    let aside = team.with(Console::push).await;
+    assert_eq!(aside["content"], "@atlas how far?");
+    team.write(&mine, "@atlas ask me", None).await;
+    said_of(&pool, "**Ask me** is on now, by Alice, ").await;
+    assert_eq!(team.with(runs("rm -r old")).await, Does::Asks);
+    // It's kept for the next `yapp-agent` in this console.
+    team.again().await;
+    team.write(&bob, "@atlas auto", None).await;
+    said_of(&pool, "I work for Alice.").await;
+    assert_eq!(team.with(runs("rm -r old")).await, Does::Asks);
+    team.write(&mine, "@atlas auto", None).await;
+    said_of(&pool, "**Auto** is on now, by Alice, ").await;
+    assert_eq!(team.with(runs("rm -r old")).await, Does::GoesOn);
+    assert!(!team.own.asks().exists());
+    // Auto stopped it. What we're told of that is its number.
+    team.with(|console| {
+        console.tells("PermissionDenied", "Bash");
+        console.nothing_came();
+    })
+    .await;
+    assert_ne!(first["meta"]["message_id"], aside["meta"]["message_id"]);
 }
 
 /// Bob is in the community, reads the channel, and asks it to do things.

@@ -354,6 +354,24 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "yapp",
+            "tool": "hook",
+            "input": {
+              "secret": "s3cret",
+              "event": "Command",
+              "id": "${tool_use_id}",
+              "background": "${tool_input.run_in_background}"
+            },
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
       }
     ],
     "PermissionRequest": [
