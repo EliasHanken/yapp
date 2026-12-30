@@ -80,8 +80,8 @@ async fn record(
     may_add(&mut conn, actor, doc).await?;
     let number = |n: u32| i32::try_from(n).map_err(|e| AppError::Internal(e.into()));
     sqlx::query(
-        "INSERT INTO workspace_doc_pictures (id, doc_id, size, content_type, width, height) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO workspace_doc_pictures (id, doc_id, size, content_type, width, height, added_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id.as_uuid())
     .bind(doc.as_uuid())
@@ -89,6 +89,7 @@ async fn record(
     .bind(file.content_type)
     .bind(number(image.width)?)
     .bind(number(image.height)?)
+    .bind(actor.as_uuid())
     .execute(&mut *conn)
     .await
     .map_err(db::not_found_if_gone)?;

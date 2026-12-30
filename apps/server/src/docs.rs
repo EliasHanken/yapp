@@ -21,6 +21,7 @@ pub(crate) mod access;
 pub(crate) mod agents;
 pub(crate) mod bin;
 pub(crate) mod comments;
+pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
 pub(crate) mod pictures;
