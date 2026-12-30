@@ -210,6 +210,7 @@ pub(crate) mod tests {
             ("@atlas + @forge: stop", Some(true)),
             ("@atlas/@forge stop", Some(true)),
             ("@atlas, @forge, and @anvil stop", Some(true)),
+            ("@Åse and @atlas stop", Some(true)),
             ("Stop @atlas and @forge!", Some(true)),
             ("(@atlas) and **@forge** stop", Some(true)),
             ("@atlas - stop \u{1f6d1}", Some(true)),
@@ -277,6 +278,7 @@ pub(crate) mod tests {
             ("@atlas & @forge ask me", Some(Mode::AskMe)),
             ("@forge ask me", None),
             ("@atlas and @forge ask me first", None),
+            ("@atlas ask and @forge me", None),
             // Nobody is asked any more after this one, so it's said to each alone.
             ("@atlas @forge auto", None),
             ("@atlas and @forge auto", None),
