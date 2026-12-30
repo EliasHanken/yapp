@@ -181,13 +181,14 @@ impl Shell {
     }
 
     fn read_forum(&mut self, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel.filter(|&ch| self.is_forum(ch)) else {
+        let forum = self.current_channel().map(|ch| (ch.id, ch.latest_seq));
+        let Some((channel, newest)) = forum.filter(|&(ch, _)| self.is_forum(ch)) else {
             return;
         };
         if !self.window_active || self.channel_covered() || self.kept_unread == Some(channel) {
             return;
         }
-        if self.catching_up.reads_forum(self.unread_of(channel)) {
+        if self.unread_of(channel) > 0 && self.catching_up.reads_forum(newest) {
             self.mark_seen(channel, None, cx);
         }
     }

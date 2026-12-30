@@ -682,6 +682,40 @@ fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppC
 /// read until you see them.
 #[gpui::test]
 fn a_forum_isnt_read_by_opening_one_of_its_threads(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("home enter");
+    assert!(o.read(|s| s.thread.is_some()));
+    o.wait();
+    assert_eq!(o.unread(), 2);
+    // Its thread closed, the posts are there.
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+#[gpui::test]
+fn a_forum_is_read_by_opening_one_of_its_posts(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("down enter");
+    assert!(o.read(|s| s.thread.is_none() && s.channel == Some(s.workspaces[0].channels[1].id)));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+#[gpui::test]
+fn a_forum_is_read_with_its_posts_beside_the_thread(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("home enter");
+    o.wait();
+    assert_eq!(o.unread(), 2);
+    o.click("beside-whole");
+    assert!(o.read(|s| s.thread.is_some() && !s.thread_covers_the_chat()));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+/// For you, wide, with two mentions in the forum #design: one in a thread, one in a post.
+fn with_a_forum(cx: &mut TestAppContext) -> Opened<'_> {
     let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
     let messages = mentions(acme.channels[1].id);
     acme.channels[1].latest_seq = seq(2);
@@ -694,12 +728,5 @@ fn a_forum_isnt_read_by_opening_one_of_its_threads(cx: &mut TestAppContext) {
         cx.notify();
     });
     o.click("open-activity");
-    o.press("home enter");
-    assert!(o.read(|s| s.thread.is_some()));
-    o.wait();
-    assert_eq!(o.unread(), 2);
-    // Its thread closed, the posts are there.
-    o.shell(|s, window, cx| s.close_thread(window, cx));
-    o.wait();
-    assert_eq!(o.unread(), 0);
+    o
 }

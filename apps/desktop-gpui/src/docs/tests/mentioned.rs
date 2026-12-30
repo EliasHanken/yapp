@@ -209,14 +209,15 @@ fn a_page_you_lost_says_so_and_its_row_goes(cx: &mut TestAppContext) {
 fn a_page_you_lose_takes_its_number_away_while_youre_elsewhere(cx: &mut TestAppContext) {
     let mut f = gamers(cx, false);
     f.at_the_mention(None);
+    f.shell(|s, _, cx| s.switch_workspace(1, cx));
     f.click("open-docs");
     let says = |f: &mut Fx, what: &str| f.has("Button", what);
-    assert!(says(&mut f, "Activity, 1 new"), "{:#?}", f.named());
+    assert!(says(&mut f, "For you, 1 new"), "{:#?}", f.named());
     // What comes of the server saying so.
     let client = f.shell(|s, _, _| s.client.clone());
     client.pretend_doc_mentions(Vec::new());
     f.o.cx.run_until_parked();
-    assert!(says(&mut f, "Activity"), "{:#?}", f.named());
+    assert!(says(&mut f, "For you"), "{:#?}", f.named());
     assert!(f.shell(|s, _, _| !s.activity_open()));
 }
 
