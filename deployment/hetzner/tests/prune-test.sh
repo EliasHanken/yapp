@@ -10,15 +10,21 @@ chmod 600 "$scratch/admin"
 export BORG_REPO=ssh://u1-sub1@u1.your-storagebox.de:23/./yapp-borg
 export YAPP_PRUNE_LEFT="$scratch/state/left.json" REPO="$scratch/repo.json"
 fake borg
-# A Borg that has archives ($REPO), lists and deletes them, and with $MEANWHILE=N runs
+# A Borg that has archives ($REPO, in UTC), lists and deletes them, and with $MEANWHILE=N runs
 # $scratch/meanwhile before its Nth list.
 cat > "$scratch/says" <<'SAYS'
 case "$1" in
     list)
         echo x >> "$REPO.lists"
         [ "$(wc -l < "$REPO.lists" | tr -d ' ')" != "${MEANWHILE:-0}" ] || python3 "$REPO.meanwhile"
-        cat "$REPO" ;;
-    check) printf '%b' "${CHECK_SAYS:-}" ;;
+        # As Borg does, in the zone of whoever asks, without saying which.
+        python3 -c 'import datetime, json, os
+r = json.load(open(os.environ["REPO"]))
+for a in r["archives"]:
+    t = datetime.datetime.fromisoformat(a["time"]).replace(tzinfo=datetime.timezone.utc)
+    a["time"] = t.astimezone().replace(tzinfo=None).isoformat()
+print(json.dumps(r))' ;;
+    check) printf '%b' "${CHECK_SAYS:-}"; [ -z "${CHECK_FAILS:-}" ] || exit 1 ;;
     delete) shift; python3 -c 'import json, os, sys
 r = json.load(open(os.environ["REPO"])); gone = {n.removeprefix("::") if n[:2] == "::" else n for n in sys.argv[1:]}
 r["archives"] = [a for a in r["archives"] if a["name"] not in gone]
@@ -30,12 +36,12 @@ sed -i.bak "/^printf/r $scratch/says" "$scratch/bin/borg"
 cat > "$scratch/edit.py" <<'EDIT'
 import datetime, hashlib, json, os, sys
 r = json.load(open(os.environ["REPO"]))
-now = datetime.datetime.now().replace(hour=0, minute=1)
-def add(days, name=None, salt=""):
-    t = now - datetime.timedelta(days=days)
+now = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=1, second=7, tzinfo=None)
+def add(days, name=None, minutes=0):
+    t = now - datetime.timedelta(days=days, minutes=-minutes)
     name = name or f"yapp-{t:%Y-%m-%dT%H%M}"
     r["archives"].append({"name": name, "time": t.isoformat(),
-                          "id": hashlib.sha256(f"{name}{days}{salt}".encode()).hexdigest()})
+                          "id": hashlib.sha256(f"{name}{days}".encode()).hexdigest()})
 def drop(days):
     day = (now - datetime.timedelta(days=days)).date().isoformat()
     r["archives"] = [a for a in r["archives"] if a["time"][:10] != day]
@@ -43,7 +49,7 @@ exec(open(sys.argv[1]).read())
 json.dump(r, open(os.environ["REPO"], "w"))
 EDIT
 change() { echo "$1" > "$scratch/code"; python3 "$scratch/edit.py" "$scratch/code"; }
-# A server whose backups began 100 days ago, cleared a week ago, seven nights since.
+# A server whose backups began 107 days ago, cleared a week ago, seven nights since.
 settled() {
     if [ -d "$scratch/settled" ]; then        # made once: it takes a while
         cp "$scratch/settled/repo.json" "$REPO"
@@ -51,67 +57,72 @@ settled() {
         again; return
     fi
     echo '{"repository": {"id": "r1"}, "archives": []}' > "$REPO"
-    change 'for d in range(100, -1, -1): add(d)'
+    change 'for d in range(107, 6, -1): add(d)'
     echo "prune anyway" | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1
-    change 'for a in r["archives"]:
-    a["time"] = (datetime.datetime.fromisoformat(a["time"]) - datetime.timedelta(days=7)).isoformat()
-for d in range(6, -1, -1): add(d, f"yapp-2031-01-0{d + 1}T0315")'
+    change 'for d in range(6, -1, -1): add(d)'
     mkdir "$scratch/settled"
     cp "$REPO" "$YAPP_PRUNE_LEFT" "$scratch/settled/"
     again
 }
 again() { : > "$calls"; rm -f "$REPO.lists"; }
 ran() { cut -d'|' -f2 "$calls" | cut -d' ' -f1 | tr '\n' ' ' | sed 's/ $//'; }
-prune() { YAPP_PRUNE_YES=yes ./prune-backups.sh "$scratch/admin" 2>&1; }
+prune() { YAPP_PRUNE_YES=yes ./prune-backups.sh "$scratch/admin" 2>&1 < /dev/null; }
 count() { python3 -c 'import json, os; print(len(json.load(open(os.environ["REPO"]))["archives"]))'; }
 
 settled
 expect "the first clearing leaves 14 nights and 8 weeks, and seven came since" 29 "$(count)"
 said=$(prune)
 expect_lacks "nothing is odd" "ODD" "$said"
-expect "looked at before and after, compact last" "check list list delete check list compact" "$(ran)"
+expect "looked at before and after, compact last" "list list delete check list compact" "$(ran)"
 expect "14 nights and 8 weeks are left" 22 "$(count)"
 expect "exactly what it said goes went" "$(grep 'GOES ' <<<"$said" | grep -o "yapp-[0-9T-]*")" \
     "$(grep '^borg|delete' "$calls" | cut -d'|' -f2 | tr ' ' '\n' | grep -o "yapp-[0-9T-]*")"
+expect_has "everything that stays is read" "|check --verify-data|" "$(cat "$calls")"
 expect_has "nothing deleted is left lying" "|compact --threshold 0|" "$(cat "$calls")"
 expect_has "with the admin key" "rsh=ssh -i $scratch/admin -o IdentitiesOnly=yes" "$(cat "$calls")"
 again
 prune >/dev/null
-expect "with nothing to go, nothing is deleted" "check list list check list compact" "$(ran)"
+expect "with nothing to go, nothing is deleted" "list list check list compact" "$(ran)"
 
 settled
 echo no | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1 || true
-expect "without a yes, nothing goes" "check list" "$(ran)"
+expect "without a yes, nothing goes" "list" "$(ran)"
 again
-if FAKE_EXIT_borg=1 prune >/dev/null; then expect "a check that finds something stops it" stopped "went on"; fi
-expect "at once" "check" "$(ran)"
+if CHECK_FAILS=yes prune >/dev/null; then expect "a check that finds something stops it" stopped "went on"; fi
+expect "before anything is final" "list list delete check" "$(ran)"
 
 odd() { # what, the word it says, a change: it takes more than the usual yes
     settled
     change "$3"
     local said
     said=$(echo yes | YAPP_PRUNE_YES=yes ./prune-backups.sh "$scratch/admin" 2>&1) || true
-    expect "$1" "check list" "$(ran)"
+    expect "$1" "list" "$(ran)"
     expect_has "$1: it says so" "ODD: $2" "$said"
 }
 odd "one from the future" "from the future" 'add(-2)'
-odd "two in one night" "more than one from" 'add(3, "yapp-2031-02-02T0315")'
+odd "two in one night" "more than one from" 'add(3, minutes=5)'
 odd "a night missing" "none between" 'drop(3)'
 odd "none lately" "none between" 'drop(0); drop(1)'
-odd "the oldest gone, all else whole" "gone since the last clearing" 'r["archives"].pop(0)'
-odd "only the last nights left" "gone since the last clearing" 'r["archives"] = r["archives"][-7:]'
-odd "the same name on another archive" "gone since the last clearing" 'r["archives"][2]["id"] = "0" * 64'
+odd "the oldest gone, all else whole" "gone or changed since the last clearing" 'r["archives"].pop(0)'
+odd "only the last nights left" "gone or changed since the last clearing" 'r["archives"] = r["archives"][-7:]'
+odd "the same name on another archive" "gone or changed since the last clearing" 'r["archives"][2]["id"] = "0" * 64'
+odd "a time that was changed, in the name too" "gone or changed since the last clearing" \
+    'a = r["archives"][2]; a["time"] = a["time"].replace("00:01", "00:31"); a["name"] = a["name"][:-2] + "31"'
+odd "only its time was changed" "gone or changed since the last clearing" \
+    'a = r["archives"][2]; a["time"] = a["time"].replace("00:01", "00:31")'
+odd "a new one whose time isn't the one in its name" "its time isn't the one in its name" \
+    'a = r["archives"][-3]; a["time"] = a["time"].replace("T00:01", "T02:01")'
 odd "another repository" "this isn't the repository" 'r["repository"]["id"] = "r2"'
 odd "a name that only starts like ours" "not a nightly one" 'add(3, "yapp-2031-02-02T0315-x")'
 rm "$YAPP_PRUNE_LEFT"
-said=$(prune < /dev/null) || true
+said=$(prune) || true
 expect_has "a computer that knows no last clearing asks when the backups began" "The oldest is from" "$said"
 
 # Only the last nights, on a computer that knows nothing: no gap shows it, so it asks.
 echo '{"repository": {"id": "r1"}, "archives": []}' > "$REPO"
 change 'for d in range(6, -1, -1): add(d)'; again
-prune < /dev/null >/dev/null || true
-expect "a short history alone is never fine" "check list" "$(ran)"
+prune >/dev/null || true
+expect "a short history alone is never fine" "list" "$(ran)"
 echo "prune anyway" | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1
 expect_has "somebody who can explain it still can" "compact" "$(ran)"
 again
@@ -121,9 +132,13 @@ expect_has "and is asked once" "compact" "$(ran)"
 # A name can't hide a line or move the cursor, neither in our words nor in Borg's.
 settled
 change 'add(3, "yapp-2031-02-02T0315\x1b[2K\x1b[1A\r\x07\u202e")'
-said=$(CHECK_SAYS='found \033[2Kit\n' prune < /dev/null) || true
+said=$(CHECK_SAYS='found \033[2Kit\n' prune) || true
 expect "only plain characters reach the terminal" "" "$(LC_ALL=C tr -d '\n\40-\176' <<<"$said")"
 expect_has "a name shows what's in it" '\x1b[2K' "$said"
+
+# The computer's own zone changes nothing, and nor does moving to another.
+settled
+expect_lacks "a computer that has moved since" "ODD" "$(TZ=Pacific/Kiritimati prune)"
 
 # What changes after the look: before the yes counts (list 2), and before compact (list 3).
 meanwhile() { # what, before which list, a change, what ran
@@ -134,11 +149,13 @@ meanwhile() { # what, before which list, a change, what ran
     expect "$1" "$4" "$(ran)"
 }
 stays='r["archives"].pop()'
-meanwhile "one gone after the look: nothing is deleted" 2 "$stays" "check list list"
-meanwhile "one swapped after the look: nothing is deleted" 2 'r["archives"][0]["id"] = "0" * 64' "check list list"
-meanwhile "an odd one that came after the look: nothing is deleted" 2 'add(-3)' "check list list"
-meanwhile "one gone before compact: nothing is final" 3 "$stays" "check list list delete check list"
-meanwhile "tonight's may come" 2 'add(0, "yapp-2031-03-03T0315")' "check list list delete check list compact"
+meanwhile "one gone after the look: nothing is deleted" 2 "$stays" "list list"
+meanwhile "one swapped after the look: nothing is deleted" 2 'r["archives"][0]["id"] = "0" * 64' "list list"
+meanwhile "a time that changed after the look: nothing is deleted" 2 \
+    'a = r["archives"][0]; a["time"] = a["time"].replace("00:01", "00:31")' "list list"
+meanwhile "an odd one that came after the look: nothing is deleted" 2 'add(-3)' "list list"
+meanwhile "one gone before compact: nothing is final" 3 "$stays" "list list delete check list"
+meanwhile "tonight's may come" 2 'add(0, minutes=5)' "list list delete check list compact"
 
 settled
 : > "$calls"

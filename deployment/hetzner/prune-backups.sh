@@ -11,12 +11,14 @@
 #
 # It asks for the repository's passphrase (from the password manager) once.
 #
-# **`borg compact` makes final whatever a hacked server marked deleted**, which until then
-# Borg can bring back. So everything is looked at before it: `borg check` finds data that
-# is missing, prune-look.py finds archives that are missing (also compared with what the last
-# clearing left, kept in $YAPP_PRUNE_LEFT on this computer), double, or from the future. You
-# see which go, and exactly those are deleted, not whatever Borg would choose by then. Then
-# both looks once more, and only then compact. If anything changed meanwhile, it stops.
+# **`borg compact` makes final whatever a hacked server deleted or overwrote**, which until
+# then Borg can bring back. So everything is looked at before it:
+# 1. prune-look.py finds archives that are missing (also compared with what the last clearing
+#    left, kept in $YAPP_PRUNE_LEFT on this computer), double, or from the future.
+# 2. You see which go, and exactly those are deleted, not whatever Borg would choose by then.
+# 3. `borg check --verify-data` reads all that stays, down to the last byte, on this computer:
+#    a minute and a half for each GB at 100 Mbit/s. You needn't sit there.
+# If anything changed meanwhile or can't be read, it stops before anything is final.
 #
 # If a server may have been compromised, don't prune: follow Borg's append-only recovery
 # notes instead (https://borgbackup.readthedocs.io/en/stable/usage/notes.html).
@@ -30,6 +32,7 @@ mode=$(stat -c %a "$admin_key" 2>/dev/null || stat -f %Lp "$admin_key")   # GNU,
 [ "$mode" = 600 ] || { echo "$admin_key must be 0600 (is $mode)" >&2; exit 1; }
 export BORG_RSH="ssh -i $admin_key -o IdentitiesOnly=yes"
 export BORG_REMOTE_PATH=${BORG_REMOTE_PATH:-borg-1.2}
+export TZ=UTC      # as the archives are named
 if [ -t 0 ] && [ -z "${BORG_PASSPHRASE+set}${BORG_PASSCOMMAND+set}" ]; then
     read -rsp "The repository's passphrase: " BORG_PASSPHRASE; echo
     export BORG_PASSPHRASE
@@ -44,8 +47,6 @@ plan="$tmp/plan"
 quiet_borg() { borg "$@" 2>&1 | look plain; }
 stop() { echo "stopped: $*" >&2; exit 1; }
 
-echo "==> check (this reads every segment; it can take a while)"
-quiet_borg check || stop "the check found something. Nothing was deleted"
 echo "==> the archives"
 borg list --json > "$tmp/now"
 yes=yes rc=0
@@ -75,8 +76,8 @@ if [ "${#names[@]}" != 0 ]; then
     # without any name this would mean the whole repository.
     quiet_borg delete "::${names[0]:?}" "${names[@]:1}"
 fi
-echo "==> look again, before anything is final"
-quiet_borg check --archives-only || stop "the check found something. Not compacted, so Borg can still bring everything back"
+echo "==> read all that stays, before anything is final"
+quiet_borg check --verify-data || stop "the check found something. Not compacted, so Borg can still bring everything back"
 borg list --json > "$tmp/now"
 look still "$plan" left < "$tmp/now" || stop "something else changed. Not compacted, so Borg can still bring everything back"
 # Without a threshold Borg leaves deleted data where little of it lies together.

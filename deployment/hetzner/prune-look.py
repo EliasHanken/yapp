@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """prune-backups.sh's eyes: reads `borg list --json` on standard input, says what is odd, and
 decides which archives go. Nothing the list says is trusted, as the server that made the
-archives chose their names and times, and may be somebody else's by now.
+archives chose their names and times, and may be somebody else's by now. All times are UTC, as in the
+names: prune-backups.sh sets TZ, or they'd move with the summer and with the computer.
 
   look LEFT PLAN   Shows the archives and what would go, and writes that down in PLAN. LEFT
                    has what the last clearing left. Exits with 3 if something is odd.
@@ -15,7 +16,8 @@ Any other exit than 0 and 3 means: stop."""
 import datetime, json, os, re, sys
 
 DAILY, WEEKLY = 14, 8                       # how many nights stay, and weeks before those
-NIGHTLY = re.compile(r"yapp-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}")     # box/backup-nightly.sh
+NIGHTLY = re.compile(r"yapp-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4})")   # box/backup-nightly.sh
+HOUR = datetime.timedelta(hours=1)          # Borg may wait this long between name and time
 ODD = 3
 
 
@@ -35,11 +37,24 @@ def shown(a):
 
 
 def odd_by_itself(a, now):
-    if not NIGHTLY.fullmatch(a["name"]):
+    named = NIGHTLY.fullmatch(a["name"])
+    if not named:
         return f"not a nightly one, it stays for good: {shown(a)}"
-    if a["time"] > now + datetime.timedelta(hours=1):
+    if a["time"] > now + HOUR:
         return f"from the future: {shown(a)}"
+    try:
+        apart = abs(a["time"] - datetime.datetime.strptime(named[1], "%Y-%m-%dT%H%M"))
+    except ValueError:
+        apart = None
+    if apart is None or apart > HOUR:
+        return f"its time isn't the one in its name: {shown(a)}"
     return None
+
+
+def same(found):
+    """What makes an archive the same one. The time too: Borg's list has it from a place of its
+    own, where it can be changed and the id not, and by it we choose what stays."""
+    return {(a["id"], a["name"], a["time"]) for a in found}
 
 
 def nightly(found, now):
@@ -59,9 +74,8 @@ def odd(repository, found, before, now):
     elif before["repository"] != repository:
         said.append("this isn't the repository of the last clearing")
     else:
-        there = {(a["id"], a["name"]) for a in found}
-        said += [f"gone since the last clearing: {shown(a)}" for a in before["left"]
-                 if (a["id"], a["name"]) not in there]
+        said += [f"gone or changed since the last clearing: {shown(a)}" for a in before["left"]
+                 if not same([a]) <= same(found)]
     for night in sorted({n for n in nights if nights.count(n) > 1}):
         said.append(f"more than one from {night}")
     # A week that has any archive keeps its last one, so two can be 13 days apart.
@@ -130,15 +144,14 @@ def still(plan_file, which):
     now = datetime.datetime.now()
     plan = read(plan_file)
     repository, found = archives(json.load(sys.stdin))
-    there = {(a["id"], a["name"]) for a in found}
-    known = {a["id"] for a in plan["all"]}
-    said = [f"gone or changed: {shown(a)}" for a in plan[which] if (a["id"], a["name"]) not in there]
+    there, known = same(found), same(plan["all"])
+    said = [f"gone or changed: {shown(a)}" for a in plan[which] if not same([a]) <= there]
     if repository != plan["repository"]:
         said.append("another repository")
     if which == "left":
-        said += [f"it didn't go: {shown(a)}" for a in plan["go"] if (a["id"], a["name"]) in there]
+        said += [f"it didn't go: {shown(a)}" for a in plan["go"] if same([a]) <= there]
     # Tonight's may have come meanwhile.
-    said += [line for a in found if a["id"] not in known and (line := odd_by_itself(a, now))]
+    said += [line for a in found if not same([a]) <= known and (line := odd_by_itself(a, now))]
     for line in said:
         print(f"CHANGED MEANWHILE: {line}")
     return 1 if said else 0
