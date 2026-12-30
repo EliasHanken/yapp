@@ -179,8 +179,9 @@ impl Shell {
         (self.directs.iter().find(|d| d.id == channel)).map(|d| conversation_name(&d.others))
     }
 
-    /// In a conversation's header with no call going: start one (it rings the others).
-    pub(crate) fn render_call_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The conversation on screen, if a call can be started there: none is going, and you may
+    /// call them.
+    fn call_to_start(&self) -> Option<ChannelId> {
         if self.fixture {
             return None;
         }
@@ -190,17 +191,27 @@ impl Shell {
         }
         let here = self.client.voice_here() == Some(channel);
         let going = !self.client.voice_in(channel).is_empty();
-        let t = self.theme;
-        if !offers_start(here, going) {
-            return None;
-        }
-        // Starting one here moves you out of a call you're in elsewhere: say so.
-        let label = match self.client.my_voice_channel() {
+        offers_start(here, going).then_some(channel)
+    }
+
+    pub(crate) fn offers_call_here(&self) -> bool {
+        self.call_to_start().is_some()
+    }
+
+    /// What the button that starts a call says. One here moves you out of a call you're in
+    /// elsewhere.
+    pub(crate) fn call_words(&self) -> &'static str {
+        match self.client.my_voice_channel() {
             Some(_) => "Leave your call and start one here",
             None => "Start a call",
-        };
+        }
+    }
+
+    /// In a conversation's header with no call going: start one (it rings the others).
+    pub(crate) fn render_call_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.call_to_start()?;
         Some(
-            icon_button("call-start", Icon::Call, label, &t)
+            icon_button("call-start", Icon::Call, self.call_words(), &self.theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.place_call(channel, cx)))
                 .into_any_element(),
         )

@@ -5,6 +5,7 @@
 #![allow(clippy::duplicate_mod)]
 
 mod account;
+mod agents;
 mod ai_tokens;
 mod alone;
 mod apps;

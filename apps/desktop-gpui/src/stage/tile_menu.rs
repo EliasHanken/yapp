@@ -81,6 +81,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Message => (Icon::Message, "Message"),
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
+        TileAction::ShareAnother => (Icon::Share, crate::share::ANOTHER),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
         TileAction::Chat(place) => (Icon::Message, chat_place::named(place)),
         TileAction::LetKnow => (Icon::Profile, "Let it know me…"),
@@ -374,6 +375,7 @@ impl Shell {
             (TileAction::Message, _) => self.open_conversation_with(user, cx),
             (TileAction::StopWatching, TileId::Share(share)) => self.close_share(share, cx),
             (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
+            (TileAction::ShareAnother, _) => self.share_another(window, cx),
             (TileAction::StopSharing, TileId::Share(share)) => self.stop_share(share.slot, cx),
             (TileAction::StopSharing, TileId::Terminal(_)) => {
                 self.client.stop_terminal();

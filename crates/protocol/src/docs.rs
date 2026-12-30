@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{DocChangers, DocId, DocKind, DocPictureId, RoleId, UserId, WorkspaceId};
 
+use crate::agents::AgentHereDto;
 use crate::http::UserDto;
 
 /// A doc without its text, or one version of it.
@@ -89,6 +90,10 @@ pub struct DocInBinDto {
     pub doc: DocSummaryDto,
     /// How many others that you see come back with it.
     pub inside: usize,
+    /// It can't go back to where it was: that isn't there any more, or is too deep by now. It
+    /// would stand at the top then, for the owner and admins only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_gone: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub deleted_at: OffsetDateTime,
     /// Missing if their account is gone.
@@ -220,6 +225,10 @@ pub struct DocAccessResponse {
     /// The people who change it by name, when only some do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub change_people: Vec<UserDto>,
+    /// The agents that read it (`agents.v1`), as their owners let them in here or into something
+    /// it's in. Not part of what's set with it: see [`crate::agents`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentHereDto>,
 }
 
 /// Body of `PUT /v1/docs/{id}/access`: replaces all of it. Whoever sets it is added by name

@@ -114,11 +114,8 @@ fn a_ring_lights_right_where_the_face_is(cx: &mut TestAppContext) {
                 .map(|spot| spot.at)
         })
     };
-    // You light in the room, and on the bar.
     let yours = at(&mut call, Face::InRoom(you)).expect("you're listed");
     assert_eq!(call.o.cx.debug_bounds("lit-in-room"), Some(yours));
-    let bar = at(&mut call, Face::Yours).expect("on the bar");
-    assert_eq!(call.o.cx.debug_bounds("lit-yours"), Some(bar));
 
     call.speak(&[(someone, 0.4)]);
     let theirs = at(&mut call, Face::InRoom(someone)).expect("they're listed");

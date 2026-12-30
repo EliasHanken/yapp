@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use gpui::{AnyWindowHandle, App, Context, Global, WeakEntity, Window};
 
+use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
 use crate::confirm::asks::{self, Unsent};
 use crate::job::Jobs;
@@ -104,19 +105,36 @@ impl Shell {
         Box::pin(std::future::ready(()))
     }
 
-    /// Do `quit`, first asking if a voice message would be lost, or something written in Docs
-    /// that has to be saved. What's written in a page together is kept, and sent next time.
+    /// What quitting now would lose.
+    pub(crate) fn unsent(&self, cx: &App) -> Unsent {
+        Unsent {
+            voice: self.voice_messages.is_unsent(),
+            files: self.has_attached(),
+            doc: self.has_unsaved_doc(cx),
+            copies: false,
+        }
+    }
+
+    /// Whether files or a GIF wait in a message box to be sent, open or not: of a draft only
+    /// the text is saved.
+    fn has_attached(&self) -> bool {
+        let open = [ComposeTarget::Channel, ComposeTarget::Thread];
+        let mut open = open.into_iter().filter_map(|at| self.composer(at));
+        open.any(|composer| !composer.model().attachments().is_empty())
+            || self.parked_drafts.any_attached()
+            || !self.draft_gifs.is_empty()
+    }
+
+    /// Do `quit`, first asking if a voice message, attached files or something written in Docs
+    /// that has to be saved would be lost. What's written in a page together is kept, and sent
+    /// next time.
     pub(crate) fn before_quitting(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         quit: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let lost = Unsent {
-            voice: self.voice_messages.is_unsent(),
-            doc: self.has_unsaved_doc(cx),
-            copies: false,
-        };
+        let lost = self.unsent(cx);
         if lost == Unsent::default() {
             return quit(self, cx);
         }

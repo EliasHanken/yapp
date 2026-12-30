@@ -41,7 +41,7 @@ pub(crate) fn checked_code(typed: &str) -> Result<String> {
 }
 
 /// A wrong password says so; the rest as usual.
-fn password_error(e: ApiError) -> ClientError {
+pub(crate) fn password_error(e: ApiError) -> ClientError {
     match e {
         ApiError::Status {
             code: ErrorCode::WrongPassword,

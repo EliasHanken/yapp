@@ -73,6 +73,9 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (Text, Rail, Need::Words),
         (Text, AccentPill, Need::Words),
         (AccentText, AccentPill, Need::Words),
+        // Who wrote the message you were brought to and when (`small_moves/found.rs`).
+        (Muted, AccentPill, Need::Words),
+        (Danger, AccentPill, Need::Words),
         // A poll's bars, under its options' words and counts.
         (Soft, AccentPill, Need::Words),
         // A dot in a list, on the row the keys are on.
@@ -85,6 +88,8 @@ fn pairings() -> Vec<(Token, Token, Need)> {
         (AccentText, AddedPill, Need::Words),
         (Danger, RemovedPill, Need::Words),
         (Success, AddedPill, Need::Mark),
+        // Code among words: on every row it's on, see `rich_text.rs`.
+        (Text, Code, Need::Words),
         (Text, MentionMe, Need::Words),
         (Muted, MentionMe, Need::Words),
         (AccentText, MentionMe, Need::Words),

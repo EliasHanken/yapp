@@ -108,7 +108,6 @@ impl Shell {
             layout.day_separator.is_some(),
             new_line,
         );
-        let highlighted = self.highlighted == Some(row.local_id);
         let mentions_me = row.author.id != me && row.mentions(self.client.username());
         let time = time_label(row.created_at_ms, &self.tz);
         let name: SharedString = if row.author.display_name.is_empty() {
@@ -175,9 +174,6 @@ impl Shell {
             DeliveryState::Pending | DeliveryState::Held => c.muted,
             DeliveryState::Failed { .. } => c.danger,
         };
-        // With custom emoji in it, the text shows them as images (and isn't selectable).
-        let rich_body = self.render_body_with_emoji(&row.body, body_color);
-        let has_rich = rich_body.is_some();
         let local_id = row.local_id;
         // Selecting across rows is the channel's list's.
         let selection = self.text_selection.as_ref().filter(|_| in_channel);
@@ -199,8 +195,7 @@ impl Shell {
                 row.body.is_empty() || being_edited || collapsed || has_card,
                 |d| d.hidden(),
             )
-            .children(rich_body)
-            .when(!has_rich, |d| {
+            .map(|d| {
                 let shell = cx.entity().downgrade();
                 let on_select: OnSelect = std::rc::Rc::new(move |event, _, cx| {
                     if !in_channel {
@@ -214,7 +209,15 @@ impl Shell {
                     drag_active,
                 };
                 let key = local_id as u64 as usize;
-                d.child(self.render_message_text(shown, body_color, key, Some(selecting), cx))
+                let numbers = self.numbers_in(&row);
+                d.child(self.render_message_text(
+                    shown,
+                    body_color,
+                    key,
+                    numbers,
+                    Some(selecting),
+                    cx,
+                ))
             })
             .when(
                 edited_mark(row.edited, row.author.bot) == Some(Edited::Inline),
@@ -240,8 +243,7 @@ impl Shell {
                     self.keyboard_row(pane),
                 )
                 || self.row_menu_open_on(pane, local_id));
-        let lit = highlighted
-            || being_edited
+        let lit = being_edited
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
@@ -303,10 +305,10 @@ impl Shell {
                         )
                     })
                     .hover(|s| s.bg(c.hover))
+                    .children(self.render_found_mark(local_id, cx))
                     // The list takes the keys itself when the row is pressed, but not when
                     // a button in it is: pressing In while you write leaves the caret be.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.highlighted = None;
                         this.clicked_row(pane);
                         cx.notify();
                     }))
