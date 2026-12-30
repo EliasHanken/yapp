@@ -51,7 +51,10 @@ impl Evening {
     }
 
     async fn with(pool: PgPool, config: Config) -> Evening {
-        let c = Ctx::with_config(pool, config).await;
+        Evening::on(Ctx::with_config(pool, config).await).await
+    }
+
+    async fn on(c: Ctx) -> Evening {
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         Evening {
             general: c.s.a_general,
@@ -226,6 +229,8 @@ async fn where_and_to_what_one_may_ask(pool: PgPool) {
     refused(e.c.s.a_private, asks(e.game, ""), NONE, "a hidden channel").await;
     let nothing = GameId::from_uuid(Uuid::now_v7());
     refused(e.general, asks(nothing, ""), NONE, "no such game").await;
+    let alone = e.c.game_for("Patience", Some(1)).await;
+    refused(e.general, asks(alone, ""), BAD, "nobody could join").await;
     let long = "x".repeat(4000);
     refused(e.general, asks(e.game, &long), BAD, "longer than a message").await;
     let mut forged = asks(e.game, "");
@@ -533,8 +538,10 @@ async fn a_block_reads_as_over_and_changes_nothing(pool: PgPool) {
         e.c.as_admin(blocker, &path, Value::Null).await;
         for card in [&m, &over] {
             let answer = e.plays(&e.bob, card.id).await;
-            let said = (answer.seat, answer.card.table, answer.card.began);
-            assert_eq!(said, (None, None, true), "over");
+            let said = (answer.seat, answer.card.began);
+            assert_eq!(said, (None, true), "over");
+            let led_to = answer.card.table.expect("as one that's over has");
+            assert_ne!(led_to, table, "where she waits isn't said");
         }
         let kept = &e.c.history(&e.alice, e.general).await[0];
         let play = kept.play.as_ref().unwrap();
@@ -544,6 +551,103 @@ async fn a_block_reads_as_over_and_changes_nothing(pool: PgPool) {
     }
     // Anybody else's Play goes on as before, and so does his without a block.
     assert_eq!(e.sits(&e.bob, m.id).await, table);
+}
+
+/// Each field of the one answer is as in the other, but for what differs between any two cards.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_block_is_answered_like_a_game_that_is_over(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (over, waits) = (e.alice_asks().await, e.alice_asks().await);
+    e.sits(&e.alice, over.id).await;
+    e.sits(&e.bob, over.id).await;
+    e.gets_up(&e.bob).await;
+    e.gets_up(&e.alice).await;
+    let hers = e.sits(&e.alice, waits.id).await;
+    let answered = async |m: MessageId| {
+        let r = e.c.press(&e.bob, e.general, m).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<Value>().await.unwrap()
+    };
+    let really = answered(over.id).await;
+    let path = format!("/v1/account/blocks/{}", e.c.s.bob);
+    e.c.as_admin(&e.alice, &path, Value::Null).await;
+    let blocked = answered(waits.id).await;
+    assert!(!blocked.to_string().contains(&hers.to_string()));
+
+    let same = |a: &Value, b: &Value, own: &[&str]| {
+        let (a, b) = (a.as_object().unwrap(), b.as_object().unwrap());
+        assert!(a.keys().eq(b.keys()), "{a:?} and {b:?}");
+        for (field, said) in a {
+            match own.contains(&field.as_str()) {
+                true => assert_eq!(said.is_string(), b[field].is_string(), "{field}"),
+                false => assert_eq!(said, &b[field], "{field}"),
+            }
+        }
+    };
+    same(&really, &blocked, &["card", "rev"]);
+    same(&really["card"], &blocked["card"], &["table", "until"]);
+    assert!(really["card"]["table"].is_string(), "{really}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_card_that_leads_to_a_table_begins_with_it(pool: PgPool) {
+    let e = Evening::new(pool).await;
+    let (pressed, other) = (e.alice_asks().await, e.alice_asks().await);
+    let table = e.sits(&e.alice, pressed.id).await;
+    assert_eq!(e.sits(&e.alice, other.id).await, table);
+    assert_eq!(e.sits(&e.bob, pressed.id).await, table);
+    for m in e.c.history(&e.bob, e.general).await {
+        let card = m.play.unwrap();
+        assert_eq!((card.table, card.began), (Some(table), true));
+    }
+}
+
+/// The card is written down and no connection is free for the look after: nobody may sit there
+/// without it.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_cant_be_looked_at_again_doesnt_sit(pool: PgPool) {
+    const CONNECTIONS: u32 = 5;
+    let servers = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let e = Evening::on(Ctx::on_pool(servers.clone(), Config::default()).await).await;
+    let m = e.alice_asks().await;
+    // She sits, and waits to write it down.
+    let mut held = pool.begin().await.unwrap();
+    let row = sqlx::query("SELECT 1 FROM play_cards WHERE message_id = $1 FOR UPDATE");
+    let row = row.bind(m.id.as_uuid());
+    row.execute(&mut *held).await.unwrap();
+    let all_taken = async {
+        e.c.someone_waits().await;
+        let mut taken = Vec::new();
+        for _ in 1..CONNECTIONS {
+            taken.push(servers.acquire().await.unwrap());
+        }
+        // The one she has goes to whoever waits for it first.
+        let last = tokio::spawn({
+            let servers = servers.clone();
+            async move { servers.acquire().await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        held.commit().await.unwrap();
+        taken.push(last.await.unwrap().unwrap());
+        taken
+    };
+    let (r, taken) = tokio::join!(e.c.press(&e.alice, e.general, m.id), async {
+        let taken = all_taken.await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        taken
+    });
+    drop(taken);
+    assert!(r.status().is_server_error(), "{}", r.status());
+    let led: bool = sqlx::query_scalar("SELECT table_id IS NOT NULL FROM play_cards")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(led, "it was written down before that");
+    assert_eq!(e.c.srv.state().hub.players_in(e.general), []);
+    servers.close().await;
 }
 
 #[sqlx::test(migrations = "./migrations")]

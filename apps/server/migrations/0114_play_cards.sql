@@ -9,11 +9,11 @@ CREATE TABLE play_cards (
     -- The table Play leads to. It lives in memory, and may be gone.
     table_id   uuid,
     until      timestamptz NOT NULL,
-    -- When a second person sat down at that table.
-    began_at   timestamptz
+    -- A second person sat down at that table. Not when: nothing asks for it.
+    began      boolean NOT NULL DEFAULT false
 );
 -- Whoever sits down at a table may be the second one there.
-CREATE INDEX play_cards_waiting ON play_cards (table_id) WHERE began_at IS NULL;
+CREATE INDEX play_cards_waiting ON play_cards (table_id) WHERE NOT began;
 
 -- How many can play at one table, if the game's note says.
 ALTER TABLE games ADD COLUMN places smallint CHECK (places BETWEEN 1 AND 16);

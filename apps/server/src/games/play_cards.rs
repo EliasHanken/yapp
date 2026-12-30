@@ -49,7 +49,7 @@ macro_rules! card_column {
     () => {
         "(SELECT json_build_object('game', p.game_id, 'name', p.game_name, 'places', p.places, \
              'table', p.table_id, 'until_ms', (extract(epoch FROM p.until) * 1000)::bigint, \
-             'began', p.began_at IS NOT NULL) \
+             'began', p.began) \
          FROM play_cards p WHERE p.message_id = m.id) AS play"
     };
 }
@@ -153,6 +153,11 @@ pub async fn send(
         seats::ensure_may_sit(&mut conn, me, channel).await?;
         ensure_community(&mut conn, channel).await?;
         let game = seats::game(&mut conn, req.game_id, channel, features.games_program).await?;
+        if game.places == Some(1) {
+            return Err(AppError::InvalidRequest(
+                "one person plays this game: nobody could join".into(),
+            ));
+        }
         let words = req.words.as_deref().unwrap_or_default();
         let body = MessageBody::parse(&wire::body(&game.name, words))
             .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
@@ -229,8 +234,9 @@ async fn press(
     let next_rev = messaging::next_rev(&mut tx, channel).await?;
     let mut held = read(&mut tx, channel, message).await?;
     if !held.too_old() && block_between(&mut tx, who.user, held.by).await? {
-        // As if its game were over, for them alone: that a block is why isn't said.
-        held.card.table = None;
+        // As if its game were over, for them alone: that a block is why isn't said. A game that's
+        // over had a table, so this one gets a number too, which leads nowhere.
+        held.card.table = Some(GameTableId::new());
         held.card.began = true;
     }
     let id = held.card.game.id;
@@ -265,9 +271,9 @@ async fn press(
     )
     .await;
     // As in `seats::sit`: what they may do can have changed since it was read, and nobody may
-    // sit at a table that no card leads to.
+    // sit at a table that no card leads to. If it can't be read, they may not.
     let may = match &done {
-        Ok(_) => seats::ensure_may_sit(&mut *state.pool.acquire().await?, who.user, channel).await,
+        Ok(_) => still_may(state, who.user, channel).await,
         Err(_) => Ok(()),
     };
     if let (Some(seat), true) = (&seat, done.is_err() || may.is_err()) {
@@ -280,7 +286,14 @@ async fn press(
     }
     let (card, rev) = done?;
     may?;
+    // Another message can lead to that table, and somebody can have come since it was counted.
+    sat_down(state, channel, seat.as_ref().and_then(|seat| seat.table)).await;
     Ok(PlayResponse { card, rev, seat })
+}
+
+async fn still_may(state: &AppState, user: UserId, channel: ChannelId) -> Result<(), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    seats::ensure_may_sit(&mut conn, user, channel).await
 }
 
 /// Whether one of the two blocked the other.
@@ -364,15 +377,12 @@ async fn settle(
     if (card.table, card.began) == was {
         return Ok((card, held.rev.max(0) as u64));
     }
-    sqlx::query(
-        "UPDATE play_cards SET table_id = $2, \
-         began_at = CASE WHEN $3 THEN coalesce(began_at, now()) END WHERE message_id = $1",
-    )
-    .bind(message.as_uuid())
-    .bind(card.table.map(|table| table.as_uuid()))
-    .bind(card.began)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("UPDATE play_cards SET table_id = $2, began = $3 WHERE message_id = $1")
+        .bind(message.as_uuid())
+        .bind(card.table.map(|table| table.as_uuid()))
+        .bind(card.began)
+        .execute(&mut *tx)
+        .await?;
     messaging::take_rev(&mut tx, channel, message, next_rev).await?;
     tx.commit().await?;
     let rev = next_rev.max(0) as u64;
@@ -391,8 +401,8 @@ fn tell(state: &AppState, channel: ChannelId, message: MessageId, rev: u64, card
     state.hub.publish(channel, &frame);
 }
 
-/// Somebody sat down at `table` in `channel` without a card: if one leads there and they're the
-/// second, its game began. A failure is logged, as they sit: the card then goes on asking.
+/// Somebody sat down at `table` in `channel`: if they aren't alone, the game of every card that
+/// leads there began. A failure is logged, as they sit: the card then goes on asking.
 pub(super) async fn sat_down(state: &AppState, channel: ChannelId, table: Option<GameTableId>) {
     let Some(table) = table.filter(|table| state.hub.sit_at(*table) > 1) else {
         return;
@@ -403,8 +413,7 @@ pub(super) async fn sat_down(state: &AppState, channel: ChannelId, table: Option
 }
 
 async fn began(state: &AppState, channel: ChannelId, table: GameTableId) -> Result<(), AppError> {
-    const WAITING: &str =
-        "SELECT message_id FROM play_cards WHERE table_id = $1 AND began_at IS NULL";
+    const WAITING: &str = "SELECT message_id FROM play_cards WHERE table_id = $1 AND NOT began";
     let waits = async |conn: &mut PgConnection| -> sqlx::Result<Vec<Uuid>> {
         let waiting = sqlx::query_scalar(WAITING).bind(table.as_uuid());
         waiting.fetch_all(conn).await
@@ -417,7 +426,7 @@ async fn began(state: &AppState, channel: ChannelId, table: GameTableId) -> Resu
     let mut rev = messaging::next_rev(&mut tx, channel).await?;
     let mut told = Vec::new();
     for message in waits(&mut tx).await?.into_iter().map(MessageId::from_uuid) {
-        sqlx::query("UPDATE play_cards SET began_at = now() WHERE message_id = $1")
+        sqlx::query("UPDATE play_cards SET began = true WHERE message_id = $1")
             .bind(message.as_uuid())
             .execute(&mut *tx)
             .await?;
