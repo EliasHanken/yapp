@@ -305,7 +305,7 @@ impl Effects {
         };
         let masks = self
             .masks
-            .get_or_insert_with(|| MaskThread::start(self.finders.ours.clone()));
+            .get_or_insert_with(|| MaskThread::start(self.finders.ours.clone(), self.took));
         let idle = masks.idle();
         // Taken before the next one is asked for, so none is lost or mixed up.
         if let Some(mask) = masks.take()
@@ -331,7 +331,7 @@ impl Effects {
         };
         let masks = self.masks.get_or_insert_with(|| {
             self.finder.began(now);
-            MaskThread::start(make.clone())
+            MaskThread::start(make.clone(), self.took)
         });
         let idle = masks.idle();
         let mut newest = masks.take();
@@ -399,7 +399,7 @@ impl Effects {
         if self.trial.as_ref().is_none_or(MaskThread::idle) && self.finder.trial_due(now) {
             let framing = self.framing;
             self.trial
-                .get_or_insert_with(|| MaskThread::start(make.clone()))
+                .get_or_insert_with(|| MaskThread::start(make.clone(), self.took))
                 .offer(Of { at: now, framing }, &self.frame);
         }
     }
