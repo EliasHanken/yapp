@@ -34,6 +34,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
 use yapp_domain::{
@@ -449,6 +450,19 @@ fn create_private_file(path: &Path) -> Result<()> {
         }
         o.open(path)?;
     }
+    Ok(())
+}
+
+/// An error if a newer YAPP wrote this cache, which is left as it is to the byte. So this comes
+/// before any setting that is kept in the file, and closing doesn't move the log into it either.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let leave_the_log = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    conn.set_db_config(leave_the_log, true)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(ClientError::IncompatibleCache { version });
+    }
+    conn.set_db_config(leave_the_log, false)?;
     Ok(())
 }
 
@@ -990,7 +1004,12 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
-        other => Err(ClientError::IncompatibleCache { version: other }),
+        // What's newer was refused before anything was written (`refuse_newer`), unless another
+        // YAPP brought it further just now.
+        newer if newer > SCHEMA_VERSION => Err(ClientError::IncompatibleCache { version: newer }),
+        no_version => Err(ClientError::Corrupt(format!(
+            "the cache says it has version {no_version}"
+        ))),
     }
 }
 
@@ -1098,11 +1117,13 @@ fn deleting_messages_of<T>(
 }
 
 impl Cache {
-    /// Open (creating if needed, with user-only permissions) the cache at `path`.
+    /// Open (creating if needed, with user-only permissions) the cache at `path`. A newer
+    /// YAPP's is refused ([`ClientError::IncompatibleCache`]) and left as it is.
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(OPENING_PATIENCE)?;
+        refuse_newer(&conn)?;
         // Ask to write from the start: a transaction that reads first and then writes is
         // refused at once, without waiting, if another program is writing by then.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);

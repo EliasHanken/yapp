@@ -441,6 +441,13 @@ impl Updates {
         self.waiting.as_ref()
     }
 
+    /// What it says while it gets a version, and once that's in place. Nothing of a version it
+    /// can't take by itself, or a check that failed.
+    pub fn gets_one(&self) -> Option<String> {
+        use UpdateStatus::{Downloading, ReadyToRestart};
+        matches!(self.status, Downloading(_) | ReadyToRestart(_)).then(|| self.line().text)
+    }
+
     /// The version to tell of over your bar: the one that waits, unless you put it away.
     pub fn notice(&self) -> Option<&Waiting> {
         let put_away = self.put_away.as_ref();
