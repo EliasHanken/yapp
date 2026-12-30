@@ -6,6 +6,8 @@ use gpui::{
     point, px, relative, size,
 };
 
+use yapp_client_core::format;
+
 use super::TextEditor;
 use super::flags::{self, Flag};
 use super::moves::follow_drag;
@@ -13,7 +15,8 @@ use super::named::NameAt;
 use super::shape::{Look, Seen, Shaped};
 use super::text::{Count, Part, Place};
 use crate::mention_pills::{self, PillColors, pill_bounds};
-use crate::text_layout::{TextMetrics, runs_for};
+use crate::rich_text::code_ranges;
+use crate::text_layout::{TextMetrics, code_quad, runs_for};
 use crate::ui::in_view::has_keys_at;
 
 /// How wide a caret is.
@@ -26,6 +29,8 @@ pub(super) struct Text(pub Entity<TextEditor>);
 pub(super) struct Frame {
     /// Under all of it: behind blocks of code.
     code: Vec<Bounds<Pixels>>,
+    /// Behind code among words, a row's letters each.
+    code_words: Vec<Bounds<Pixels>>,
     /// Behind the words: what others have selected, and over that what you have.
     boxes: Vec<(Bounds<Pixels>, Hsla)>,
     /// Behind the names of people.
@@ -140,13 +145,12 @@ impl Element for Text {
         let input = ElementInputHandler::new(bounds, self.0.clone());
         window.handle_input(&focus, input, cx);
         let left = TextAlign::Left;
-        let behind_code = self.0.read(cx).colors().1.code_fill;
+        let rich = self.0.read(cx).colors().1;
         for bounds in frame.code.drain(..) {
-            window.paint_quad(fill(bounds, behind_code));
+            window.paint_quad(fill(bounds, rich.block_fill));
         }
-        // Code among words has a colour behind it too, which must not hide what's selected.
-        for (at, shaped) in &frame.lines {
-            let _ = (shaped.line).paint_background(*at, shaped.row, left, None, window, cx);
+        for row in frame.code_words.drain(..) {
+            window.paint_quad(code_quad(row, rich.code_fill));
         }
         for (bounds, color) in frame.pills.drain(..) {
             window.paint_quad(fill(bounds, color).corner_radii(px(mention_pills::RADIUS)));
@@ -320,6 +324,11 @@ impl TextEditor {
                 frame.code.push(all);
             }
             let paragraph = &self.text.paragraphs()[*ix];
+            if paragraph.part == Part::Words {
+                let code = code_ranges(&format::page_segments(&paragraph.text)).into_iter();
+                let rows = code.flat_map(|range| shaped.letters(range));
+                frame.code_words.extend(rows.map(|row| row + at));
+            }
             for named in self.named_in(paragraph) {
                 let name = SharedString::from(paragraph.text[named.range.clone()].to_owned());
                 let fill = PillColors::of(named.named, &self.theme).fill;
