@@ -2,6 +2,8 @@
 //! can fetch it, and what they get is what was approved.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -162,12 +164,12 @@ async fn a_removed_game_is_gone(pool: PgPool) {
     here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
     let snake = here.games(&bob).await.remove(0);
     let remove = async |name| {
-        operator::remove(&here.c.pool, &here.store, name)
+        operator::remove(&here.c.pool, &here.store, &[], name)
             .await
             .unwrap()
     };
     assert_eq!(remove("Snail").await, None);
-    assert_eq!(remove("snake").await, Some(snake.id));
+    assert_eq!(remove("snake").await.map(|gone| gone.id), Some(snake.id));
     assert_eq!(here.games(&bob).await, []);
     assert_eq!(
         here.fetch(&bob, &snake).await.status(),
@@ -230,4 +232,37 @@ async fn a_server_offers_so_many(pool: PgPool) {
     assert_eq!(here.kept(), MAX_GAMES, "nothing of the one refused");
     let newer = here.add(game("Game 7", "2", "y").path()).await.unwrap();
     assert_eq!(newer.instead_of.as_deref(), Some("1"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_games_note_names_the_app_whose_program_serves_it(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let folder = game("Blocks", "1", "<p>one");
+    let note = folder.path().join(operator::NOTE);
+    let plain = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, format!("{plain}app = \"com.example.blocks\"\n")).unwrap();
+    let e = here.add(folder.path()).await.unwrap_err().to_string();
+    assert!(
+        e.contains("com.example.blocks"),
+        "nobody registered it: {e}"
+    );
+
+    let alice = here.c.login("alice").await;
+    let app = here.c.bot_app(&alice, "com.example.blocks", &["games"], "");
+    let app = app.await.installation.app_id;
+    let added = here.add(folder.path()).await.unwrap();
+    let said = operator::describe_added(&added);
+    assert!(
+        said.contains("com.example.blocks, registered by alice"),
+        "{said}"
+    );
+    let of = async || -> Option<uuid::Uuid> {
+        let of = sqlx::query_scalar("SELECT app_id FROM games");
+        of.fetch_one(&here.c.pool).await.unwrap()
+    };
+    assert_eq!(of().await, Some(app.as_uuid()));
+    // A new version that names none has none.
+    std::fs::write(&note, plain).unwrap();
+    here.add(folder.path()).await.unwrap();
+    assert_eq!(of().await, None);
 }

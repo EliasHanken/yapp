@@ -20,6 +20,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::watchers::{Doing, Watchers, name_of};
 
 const TITLE: &str = "Share only sound";
@@ -31,6 +32,9 @@ const NOT_HERE: &str = "Not here? Start playing in it, then look again.";
 const NEVER: &str = "Safari's sound can't be shared here.";
 /// Of macOS too: turning the computer down changes nothing for the others.
 const HOW_LOUD: &str = "How loud others hear it is set in the player, not with your Mac's volume.";
+/// Of Windows, which gives a program's sound only with that of all it started, such as a call
+/// opened from a link in a browser.
+const AND_WHAT_IT_STARTS: &str = " Programs it starts are heard too.";
 /// Said while the server hasn't told who is there, or some may not be back after a restart.
 const NOT_KNOWN: &str =
     "It isn't known yet who is in the call. Someone's old app may play it unasked.";
@@ -368,9 +372,13 @@ impl Render for SoundPickerDialog {
                 true => " The others choose whether to listen.",
                 false => "",
             };
+            let and_what_it_starts = match cfg!(target_os = "windows") {
+                true => AND_WHAT_IT_STARTS,
+                false => "",
+            };
             format!(
                 "Everything the program plays goes to {}, from all its windows and tabs.\
-                 {they_choose}",
+                 {and_what_it_starts}{they_choose}",
                 self.room.1
             )
         });
@@ -386,12 +394,11 @@ impl Render for SoundPickerDialog {
                 )
                 .role(Role::RadioGroup)
                 .max_h(px(240.0))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
                 .children(self.render_programs(window, cx))
+                .scrolls_with(&self.scroll, &t)
         });
         let look_again = here.then(|| {
             let again = form::link("sound-picker-again", "Look again", c.accent_text, &t)
@@ -463,7 +470,7 @@ impl Render for SoundPickerDialog {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
+            .child(form::drawn_dialog_header(
                 TITLE,
                 about.map(Into::into),
                 icon_button("sound-picker-close", Icon::Close, "Close (Esc)", &t)

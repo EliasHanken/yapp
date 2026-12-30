@@ -37,6 +37,7 @@ Two documents can disagree. This is the one to trust, and the one to change:
 | [self-hosting.md](self-hosting.md) | The same by hand: every step, and every setting |
 | [guides/first-bot.md](guides/first-bot.md) | Your first bot in 10 minutes |
 | [guides/ai-tools.md](guides/ai-tools.md) | Letting your own AI tool read YAPP |
+| [guides/your-agent.md](guides/your-agent.md) | Your own Claude Code as an agent, with walls (first part) |
 
 ## Background
 

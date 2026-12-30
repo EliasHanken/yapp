@@ -98,9 +98,11 @@ pub async fn set_tools(
     if req.enabled {
         super::switched_on(&state)?;
     }
-    Ok(Json(
-        super::set_enabled(&state.pool, session.user.id, workspace, req.enabled).await?,
-    ))
+    let now = super::set_enabled(&state.pool, session.user.id, workspace, req.enabled).await?;
+    if !req.enabled {
+        (state.bot_gateways).agents_look_again(|_, place| place == workspace);
+    }
+    Ok(Json(now))
 }
 
 /// `DELETE /v1/workspaces/{id}/ai-tools/tokens/{token}`.

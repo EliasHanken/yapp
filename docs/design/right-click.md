@@ -94,6 +94,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 |---|---|---|---|
 | Open | Message ✅ | everyone | |
 | | View profile ✅ | everyone | |
+| | Ring Mira again ✅ | everyone in a conversation's call, on the tile of someone who isn't in it | Rings only them. Not while the call's first ring goes on; dimmed while it rings them, and for a while after they didn't answer or declined. The tile has it as a button too, where there's room |
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |
@@ -118,6 +119,8 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 
 A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
+
+**A game inside YAPP** ✅ (on macOS 27, #804) has this menu on its bar, under More there, on its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Let it know me… or Forget me here (a game with a program) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own, and so is a right-click while the game has your keys; the bar still has the menu then.
 
 **The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen, the terminal and a sound alone together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
@@ -147,6 +150,8 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 | Add a note (private, only you see it) | to build | to build |
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
+
+✅ In Docs it's the same menu, without Mention and Keep out of… (no channel is open): on the picture of someone who has the page open, on their name at their cursor, on a name in the text, and on who wrote a comment or a version. A click there shows their card (in the list of versions it chooses the version, and the names over that have the card); on the picture of someone who writes, it also goes to where they are. On a name in the text it also has Text…, which opens the text's own menu there. With words selected, a right-click on a name has the text's menu at once, with View profile in it. By keyboard: the Menu key or ⇧F10 on a picture or on who wrote a comment, and on a version for the first who wrote it.
 
 A double-click on someone under People in Details opens your messages with them, as Message does ✅. The first click shows their card. All double-clicks are listed in [the design guide](README.md#interaction-rules).
 
@@ -186,12 +191,12 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 
 ## Direct message or group conversation
 
-Today a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has none: these are the conversation's own rows.
+In the sidebar, a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has one of its own ✅. A tick below is a row in the group's; a 1-to-1 has only Block, in the person's.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
-| Open | Mark as read | everyone | Opening it does |
-| Everyday | Mute · for 1 hour, 8 hours, a day, until I turn it back on | everyone | The bell in its header mutes and unmutes, without a time |
+| Open | Mark as read ✅ | everyone | Only when it has unread messages |
+| Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | As for a channel. The bell in its header, which a 1-to-1 has too, mutes and unmutes without a time |
 | | Pin to top | everyone | |
 | | Add people (group only; a 1-to-1 becomes a new group) | members | |
 | Copy | Copy link | everyone | |
@@ -321,7 +326,7 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More is a `ContextMenu` too, so it takes the keys and gives them back as the others do.
-3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
+3. ✅ The workspace menu. ✅ A group's menu, with Mark as read and Mute. A 1-to-1 still has only the person's.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
 5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
 6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.

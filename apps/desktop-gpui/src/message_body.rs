@@ -1,24 +1,30 @@
 //! A message's text as it shows (#252): its words, and each code block in a box of its
 //! own, monospace and as written, its language as a small label and a Copy button on
 //! hover. The parts are pieces of one text (`client_core::format::Rendered`): a
-//! selection runs through them as through one, in that text's byte offsets.
+//! selection runs through them as through one, in that text's byte offsets. The channel's own
+//! emoji are pictures among the words, and large where there's nothing else
+//! (`custom_emoji/in_text.rs`).
 
 use std::ops::Range;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::format::{PartKind, Rendered};
+use yapp_domain::Tone;
 
+use crate::custom_emoji::in_text::{self, Words};
 use crate::icons::Icon;
 use crate::mention_pills;
+use crate::number_link::Numbers;
 use crate::rich_text::RichColors;
 use crate::selectable_text::{SelectEvent, SelectableText};
 use crate::shell::{Shell, input_colors};
 use crate::text_layout::BLOCK_RADIUS;
 use crate::theme::Theme;
+use crate::tone;
 use crate::ui::icon_button::IconButton;
 
 /// The group a code block's box is, so its Copy button shows while it's hovered.
@@ -48,46 +54,61 @@ pub(crate) fn part_highlight(
 
 /// `event`, from a part starting at `base`, in the whole text's offsets.
 pub(crate) fn from_part(event: SelectEvent, base: usize) -> SelectEvent {
-    match event {
-        SelectEvent::Start(at) => SelectEvent::Start(base + at),
-        SelectEvent::Select(range) => SelectEvent::Select(base + range.start..base + range.end),
-        SelectEvent::Extend(at) => SelectEvent::Extend(base + at),
-        SelectEvent::Finish => SelectEvent::Finish,
-    }
+    event.moved(|at| base + at)
 }
 
 impl Shell {
     /// `shown` drawn in `color`, a code block in a box; `key` tells this message's
-    /// Copy buttons from others'. With `selecting`, it can be selected.
+    /// Copy buttons from others'. Its `numbers`, if they mean something here, are links.
+    /// With `selecting`, it can be selected.
     pub(crate) fn render_message_text(
         &self,
-        shown: Rendered,
+        mut shown: Rendered,
         color: Hsla,
         key: usize,
+        numbers: Option<Numbers>,
         selecting: Option<Selecting>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let rich = RichColors::of(&t, color);
+        if let Some(numbers) = &numbers {
+            shown.link_numbers(&numbers.repository);
+        }
         let parts = shown.parts();
+        let is_one = parts.len() == 1;
+        let own = self.emoji_here();
+        let tone = self.tone_here();
         let mut out = Vec::with_capacity(parts.len());
         for (i, part) in parts.into_iter().enumerate() {
-            let words = shown.text[part.range.clone()].to_owned();
-            let segments = shown.segments_in(part.range.clone());
             let code = match &part.kind {
                 PartKind::Prose => None,
                 PartKind::Code { language } => Some(language.clone()),
             };
+            let laid_out = Words::new(
+                &shown.text[part.range.clone()],
+                shown.segments_in(part.range.clone()),
+                |name| own.and_then(|set| set.image(name)),
+            );
+            let only_emoji = is_one && laid_out.is_only_emoji();
+            let highlight = selecting
+                .as_ref()
+                .and_then(|s| part_highlight(s.highlight.as_ref(), &part.range))
+                .map(|range| laid_out.laid_out(range));
+            let Words {
+                text: words,
+                segments,
+                emoji,
+            } = laid_out;
             let mut text = match &selecting {
                 Some(s) => {
                     let (on, base) = (s.on_select.clone(), part.range.start);
+                    let emoji = emoji.clone();
                     SelectableText::new(words.clone(), color, move |e, w, cx| {
+                        let e = e.moved(|at| in_text::reads(&emoji, at));
                         on(from_part(e, base), w, cx)
                     })
-                    .highlight(
-                        part_highlight(s.highlight.as_ref(), &part.range),
-                        input_colors(&t).selection,
-                    )
+                    .highlight(highlight, input_colors(&t).selection)
                     .drag_active(s.drag_active)
                 }
                 None => SelectableText::read_only(words.clone(), color),
@@ -99,7 +120,20 @@ impl Shell {
                     .mentions(pills, &t)
                     .on_mention(self.mention_opens_card(cx))
                     .on_link(self.link_opener(cx));
-                out.push(text.into_any_element());
+                if let Some(numbers) = &numbers {
+                    text =
+                        text.number_hints(format!("number-{key}-{i}"), self.number_hint(numbers));
+                }
+                // While you focus nothing moves.
+                text = text.emoji(emoji, format!("emoji-{key}-{i}"), tone != Tone::Focus);
+                out.push(match only_emoji {
+                    true => div()
+                        .text_size(px(tone::lone_emoji(tone) / in_text::SIZE))
+                        .line_height(relative(1.45))
+                        .child(text)
+                        .into_any_element(),
+                    false => text.into_any_element(),
+                });
                 continue;
             };
             out.push(code_box(text, words, language, (key, i), &t));
@@ -118,7 +152,7 @@ impl Shell {
 
 /// A code block's box: `text` (its code, `code` as words) on a quiet fill, its
 /// `language` above it, and a Copy button for its code while the box is hovered.
-fn code_box(
+pub(crate) fn code_box(
     text: SelectableText,
     code: String,
     language: Option<String>,

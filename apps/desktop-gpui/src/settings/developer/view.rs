@@ -23,11 +23,12 @@ use crate::segmented::{segment, segmented};
 use crate::settings::{helper_text, section};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
+use crate::ui::switch::switch_row;
 
 /// Wide enough for "All" and "Errors only" side by side, unclipped.
 const LOG_FILTER_WIDTH: f32 = 200.0;
@@ -45,6 +46,7 @@ impl Render for DeveloperPage {
                 .children(self.render_notice(Said::Top))
                 .child(self.render_list(cx))
                 .children(crate::play::offered(cx).then(|| self.render_try_a_game(cx)))
+                .children(crate::games::can_be_inside(cx).then(|| self.render_games_inside(cx)))
                 .into_any_element(),
         };
         div()
@@ -86,6 +88,30 @@ impl DeveloperPage {
             .into_any_element()
     }
 
+    /// Games inside YAPP's window: off in case of trouble. Only where they can be there.
+    fn render_games_inside(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.client.games_inside();
+        switch_row(
+            "developer-games-inside",
+            icon(Icon::Game, 16.0, t.colors.muted),
+            "Play games inside YAPP",
+            Some(
+                "With the chat beside them. Turn it off if one stays empty: from the next game on \
+                 they have their own window."
+                    .into(),
+            ),
+            on,
+            true,
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.client.let_games_inside(!on);
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
     // ---- the list -------------------------------------------------------------------
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -112,7 +138,7 @@ impl DeveloperPage {
                     .role(Role::Group)
                     .aria_label(SharedString::from(format!("No apps yet. {hint}")))
                     .flex()
-                    .child(empty_state(
+                    .child(drawn_empty_state(
                         Icon::Code,
                         "No apps yet",
                         Some(hint.into()),

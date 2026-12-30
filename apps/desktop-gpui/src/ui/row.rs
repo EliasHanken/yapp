@@ -11,6 +11,16 @@ use gpui::{
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 
+/// What a screen reader says for an entry called `name`. That it's the `open` one is in the
+/// words, since Windows tells nobody that a button is selected.
+pub fn named(name: impl Into<String>, open: bool) -> String {
+    let name = name.into();
+    match open {
+        true => format!("{name}, open"),
+        false => name,
+    }
+}
+
 /// A row, set up by its methods and made by [`Row::build`].
 pub struct Row {
     id: ElementId,

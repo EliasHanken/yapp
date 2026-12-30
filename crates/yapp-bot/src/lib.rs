@@ -15,6 +15,7 @@
 //!   channel's chat ([`panel`]). [`LiveLines`]: a log on it that people follow as it's written.
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
+//! - [`games`]: a game's own program, at the tables where people play it.
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.
@@ -35,6 +36,7 @@ pub mod bot;
 pub mod card;
 pub mod dedup;
 pub mod error;
+pub mod games;
 pub mod gateway;
 pub mod interaction;
 mod later;
@@ -58,9 +60,10 @@ pub use webhook::{WebhookRequest, WebhookVerifier};
 /// The wire types a bot handles, from `yapp-protocol` (not copies, so they can't drift).
 pub mod types {
     pub use yapp_domain::{
-        AppId, ChannelId, ClientMessageId, DeliveryId, InstallationId, InteractionId, MessageId,
-        UserId, WorkspaceId,
+        AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, InstallationId,
+        InteractionId, MessageId, UserId, WorkspaceId,
     };
+    pub use yapp_protocol::agents::{AgentDocDto, AgentDocResponse, ChangeDocRequest};
     pub use yapp_protocol::apps::BotSelfDto;
     pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
     pub use yapp_protocol::events::{
@@ -76,5 +79,6 @@ pub mod types {
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
+    pub use yapp_protocol::version::BOT_FORWARDED;
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

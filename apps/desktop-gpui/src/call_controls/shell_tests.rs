@@ -17,7 +17,7 @@ use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
 use crate::shell::ModalKind;
-use crate::shell_fixture::{Opened, not_for_you, open, workspace};
+use crate::shell_fixture::{Opened, TIGHT, not_for_you, open, workspace};
 use crate::ui::focus::RING_AROUND;
 
 /// You alone in the open lounge's call, your camera being `camera`.
@@ -38,6 +38,7 @@ pub(crate) fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_>
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_call(lounge, vec![seat], camera);
@@ -381,7 +382,7 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
 fn a_terminal_that_starts_moves_nothing_and_stopping_it_lands_in_the_bar(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
     with_devices(&mut o);
-    for width in [1400.0, 900.0, 700.0, crate::NARROWEST_WINDOW] {
+    for width in [1400.0, 900.0, 700.0, crate::NARROWEST_WINDOW, TIGHT] {
         o.cx.simulate_resize(size(px(width), px(800.0)));
         terminal_is(&mut o, YourTerminal::Off);
         let before = o.cx.debug_bounds("call-dock").expect("the dock");
@@ -422,7 +423,7 @@ fn unmuting_while_you_join_still_counts(cx: &mut TestAppContext) {
 fn the_bar_ends_in_its_row_at_every_width(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
     terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
-    for width in (560..1000).step_by(8) {
+    for width in (TIGHT as u32..1000).step_by(8) {
         o.cx.simulate_resize(size(px(width as f32), px(800.0)));
         o.cx.run_until_parked();
         let bar = o.cx.debug_bounds("call-controls").expect("the bar");
@@ -437,9 +438,9 @@ fn the_bar_ends_in_its_row_at_every_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn everything_at_once_fits_the_narrowest_window_and_folding_waits_in_more(cx: &mut TestAppContext) {
+fn everything_at_once_fits_the_least_room_and_folding_waits_in_more(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
-    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(600.0)));
+    o.cx.simulate_resize(size(px(TIGHT), px(600.0)));
     seated(&mut o, false, false);
     terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
     let tree_now = tree(o.cx);

@@ -35,6 +35,24 @@ fn a_server_would_take_it() {
     }
 }
 
+/// What comes with the server is this folder, whole: a file that nobody named there would be
+/// missing from the page.
+#[test]
+fn the_server_carries_all_of_it() {
+    let rules = &yapp_web_game::page::RULES;
+    let carried = yapp_official_bots::CHESS.page.unwrap();
+    let held = yapp_game_package::pack_held(carried.files, rules).unwrap();
+    let folder = yapp_game_package::pack(&page(), rules).unwrap();
+    assert_eq!(folder.left_out, ["yapp-game.toml"]);
+    assert_eq!((held.files, held.left_out.len()), (folder.files, 0));
+    assert!(
+        held.bytes == folder.bytes,
+        "crates/official-bots/src/chess/page.rs"
+    );
+    let note = std::fs::read_to_string(page().join("yapp-game.toml")).unwrap();
+    assert_eq!(carried.note, note);
+}
+
 /// The game's window has no internet: a page that wants something from it would be broken.
 #[test]
 fn it_needs_nothing_from_elsewhere() {

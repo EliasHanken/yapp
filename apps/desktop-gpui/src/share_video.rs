@@ -10,6 +10,7 @@
 //! each of nine cameras, and draws that video, not the app around it.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use gpui::{
@@ -136,61 +137,66 @@ impl Render for Video {
     }
 }
 
-/// The video of each share or camera drawn, by whose it is.
-#[derive(Default)]
-pub(crate) struct Videos(HashMap<UserId, Entity<Video>>);
+/// The video of each share or camera drawn, by which share it is, or whose camera.
+pub(crate) struct Videos<K = UserId>(HashMap<K, Entity<Video>>);
 
-impl Videos {
-    /// Show `frame` as `user`'s newest picture, in place of the last one. Returns
-    /// whether it's their first: until then nothing is drawn that would show it, so
+impl<K> Default for Videos<K> {
+    fn default() -> Self {
+        Videos(HashMap::new())
+    }
+}
+
+impl<K: Copy + Eq + Hash> Videos<K> {
+    /// Show `frame` as the newest picture of `of`, in place of the last one. Returns
+    /// whether it's its first: until then nothing is drawn that would show it, so
     /// whoever draws it must be told.
-    pub(crate) fn put(&mut self, user: UserId, frame: ShareFrame, cx: &mut App) -> bool {
-        if let Some(video) = self.0.get(&user) {
+    pub(crate) fn put(&mut self, of: K, frame: ShareFrame, cx: &mut App) -> bool {
+        if let Some(video) = self.0.get(&of) {
             Video::show(video, frame, cx);
             return false;
         }
         let video = Video::showing(frame, cx);
         let is_first = video.is_some();
-        self.0.extend(video.map(|video| (user, video)));
+        self.0.extend(video.map(|video| (of, video)));
         is_first
     }
 
-    /// `user`'s video, filling its place as `fit` says, if a picture came.
-    pub(crate) fn draw(&self, user: UserId, fit: Fit, cx: &mut App) -> Option<Entity<Video>> {
-        let video = self.0.get(&user)?.clone();
+    /// The video of `of`, filling its place as `fit` says, if a picture came.
+    pub(crate) fn draw(&self, of: K, fit: Fit, cx: &mut App) -> Option<Entity<Video>> {
+        let video = self.0.get(&of)?.clone();
         // Drawn right after, by the caller: no need to say so.
         video.update(cx, |video, _| video.fit = fit);
         Some(video)
     }
 
-    /// How `user`'s video was last asked to fill its place.
+    /// How the video of `of` was last asked to fill its place.
     #[cfg(test)]
-    pub(crate) fn fit(&self, user: UserId, cx: &App) -> Option<Fit> {
-        Some(self.0.get(&user)?.read(cx).fit)
+    pub(crate) fn fit(&self, of: K, cx: &App) -> Option<Fit> {
+        Some(self.0.get(&of)?.read(cx).fit)
     }
 
-    /// The size of `user`'s newest picture, in pixels.
-    pub(crate) fn size(&self, user: UserId, cx: &App) -> Option<(u32, u32)> {
-        let shown = &self.0.get(&user)?.read(cx).shown;
+    /// The size of the newest picture of `of`, in pixels.
+    pub(crate) fn size(&self, of: K, cx: &App) -> Option<(u32, u32)> {
+        let shown = &self.0.get(&of)?.read(cx).shown;
         Some((shown.width, shown.height))
     }
 
-    /// Forget `user`'s video, so one opened again starts afresh instead of showing the
+    /// Forget the video of `of`, so one opened again starts afresh instead of showing the
     /// last one's picture.
-    pub(crate) fn forget(&mut self, user: UserId, cx: &mut App) {
-        if let Some(video) = self.0.remove(&user) {
+    pub(crate) fn forget(&mut self, of: K, cx: &mut App) {
+        if let Some(video) = self.0.remove(&of) {
             Video::end(&video, cx);
         }
     }
 
-    /// Forget the videos of everyone not in `drawn`.
-    pub(crate) fn keep_only(&mut self, drawn: &HashSet<UserId>, cx: &mut App) {
-        let gone: Vec<UserId> = (self.0.keys())
-            .filter(|user| !drawn.contains(user))
+    /// Forget all videos but those in `drawn`.
+    pub(crate) fn keep_only(&mut self, drawn: &HashSet<K>, cx: &mut App) {
+        let gone: Vec<K> = (self.0.keys())
+            .filter(|of| !drawn.contains(of))
             .copied()
             .collect();
-        for user in gone {
-            self.forget(user, cx);
+        for of in gone {
+            self.forget(of, cx);
         }
     }
 }

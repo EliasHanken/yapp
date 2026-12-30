@@ -8,6 +8,16 @@ Closes #
 
 <!-- Tests added or changed (did they fail before the change?), and what you tried by hand. -->
 
+## Works on
+
+<!-- Only when something behaves differently on a system, or has code of its own there. For
+each: "tried by hand", "tests only", "not yet: #issue" or "doesn't apply". Delete this section
+otherwise. -->
+
+- macOS:
+- Windows:
+- Linux:
+
 ## Screenshots
 
 <!-- For anything you can see: the app window only, sandbox data only. Before and after

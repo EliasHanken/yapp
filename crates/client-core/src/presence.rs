@@ -44,8 +44,7 @@ impl ClientHandle {
     /// here and told to the server now if connected, and again after each reconnect.
     pub async fn set_idle(&self, idle: bool) -> Result<(), ClientError> {
         if self.shared.presence.set_idle(idle) {
-            // Whoever is away isn't seen playing.
-            self.shared.game_seats.look_again();
+            self.shared.game_seats.idle_is(idle);
             let _ = self.shared.events.send(ClientEvent::PresenceChanged);
         }
         if self.connection() != ConnectionState::Online {
@@ -66,6 +65,7 @@ impl ClientHandle {
             .await?;
         self.shared.presence.set_mine(presence);
         let _ = self.shared.events.send(ClientEvent::PresenceChanged);
+        crate::doing::presence_chosen(&self.shared);
         Ok(())
     }
 }

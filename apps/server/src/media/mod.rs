@@ -18,6 +18,7 @@
 //! Adapters: [`livekit`] (ADR-0009). Our own SFU on str0m would be another
 //! (docs/research/own-sfu.md); nothing outside an adapter names a media server.
 
+pub(crate) mod heard;
 pub mod livekit;
 mod older_passes;
 
@@ -26,7 +27,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use older_passes::OlderPasses;
+pub(crate) use older_passes::{LOOK_EVERY, OlderPasses};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -93,7 +94,21 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// Disconnect `who` from their room, and void the passes they hold there. Someone not
     /// there is already out: not an error, and their passes are voided all the same.
     fn evict<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, anyhow::Result<()>>;
+
+    /// Who just came into a room, by a message (`body`) the media server sent us of its own
+    /// accord, with `signed` as its `Authorization`. `None` if it says something else. Whoever
+    /// isn't the media server can send one too, so it's believed only if that shows it is its
+    /// word, about this very body and from just now. One that never sends any has none to
+    /// believe.
+    fn who_came(&self, _signed: &str, _body: &[u8]) -> Result<Option<Occupant>, NotItsWord> {
+        Err(NotItsWord)
+    }
 }
+
+/// A message isn't the media server's, or not from just now ([`MediaBackend::who_came`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not a message of the media server's from just now")]
+pub struct NotItsWord;
 
 /// What someone connected to a room may send there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -199,11 +214,12 @@ pub struct Present {
 type Needs = fn(MediaRights) -> bool;
 
 /// Which right each source needs, in the order a pass lists them.
-const SOURCES: [(MediaSource, Needs); 4] = [
+const SOURCES: [(MediaSource, Needs); 5] = [
     (MediaSource::Microphone, |r| r.speak),
     (MediaSource::ScreenShare, |r| r.share_screen),
     (MediaSource::ScreenShareAudio, |r| r.share_screen && r.speak),
     (MediaSource::Camera, |r| r.camera),
+    (MediaSource::SecondScreen, |r| r.share_screen),
 ];
 
 /// Every source there is: what someone may publish where nobody says otherwise.
@@ -330,8 +346,10 @@ pub(crate) async fn tell(
 /// A way in which a check ([`reconcile`]) can find someone past their seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Past {
-    /// They publish a camera their seat says is off.
+    /// They publish a camera their seat says is off, or more than one.
     Camera,
+    /// They publish more shared screens than their seat says are on.
+    Shares,
     /// They publish more microphones than their seat accounts for.
     Microphones,
     /// They may still send data while they share no terminal.
@@ -402,9 +420,12 @@ impl Suspects {
 ///   past the room's cap by never saying it's on. An honest app says it's on before
 ///   publishing, but the seat forgets its camera when the app's connection to us drops
 ///   and comes back, and the app says it again within moments; the next check that finds
-///   it in order forgets this one. Taking someone out, not
-///   muting the track: a mute is the publisher's to undo, while coming back in takes a
-///   fresh pass from us.
+///   it in order forgets this one. The same goes for more than one camera. Taking someone
+///   out, not muting the track: a mute is the publisher's to undo, while coming back in
+///   takes a fresh pass from us.
+/// - They publish a share, the first or the second, that their seat says is off, or two in
+///   the place of one: a changed app could fill the call with pictures nobody is told of. As
+///   with a camera, an honest app may be behind for a moment.
 /// - They publish a second microphone track and their seat says that they talk aside to
 ///   nobody, or a third (`voice.aside.v1`): others could be talked to behind the call's
 ///   back. As with a camera, an honest app may be behind for a moment.
@@ -425,17 +446,18 @@ pub async fn reconcile(
             take_out(media, &who).await;
             continue;
         };
-        let camera = person.sends.contains(&MediaSource::Camera);
-        let microphones = person.sends.iter();
-        let microphones = microphones
-            .filter(|s| **s == MediaSource::Microphone)
-            .count();
+        let sent = |source| person.sends.iter().filter(|s| **s == source).count();
         let accounted_for = 1 + usize::from(hub.talks_aside(user, channel));
         let mut ways = Vec::new();
-        if camera && !hub.camera_on(user, channel) {
+        if sent(MediaSource::Camera) > usize::from(hub.camera_on(user, channel)) {
             ways.push(Past::Camera);
         }
-        if microphones > accounted_for {
+        let screens = [MediaSource::ScreenShare, MediaSource::SecondScreen].map(sent);
+        let mut screens = screens.into_iter().zip(hub.shares_on(user, channel));
+        if screens.any(|(sent, on)| sent > usize::from(on)) {
+            ways.push(Past::Shares);
+        }
+        if sent(MediaSource::Microphone) > accounted_for {
             ways.push(Past::Microphones);
         }
         // Not read yet: they're sitting down just now.
@@ -590,7 +612,7 @@ pub fn spawn_follower(
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         check_rooms(&checker.shutdown, check, check_media.as_ref(), &checker.hub).await;
     });
-    let older = Arc::new(OlderPasses::default());
+    let older = state.older_passes.clone();
     older_passes::spawn_looker(state.clone(), media.clone(), older.clone());
     let follower = Follower {
         media,
@@ -703,12 +725,18 @@ mod tests {
             camera,
             ..MediaRights::default()
         };
-        let all = vec![Microphone, ScreenShare, ScreenShareAudio, Camera];
+        let all = vec![
+            Microphone,
+            ScreenShare,
+            ScreenShareAudio,
+            Camera,
+            SecondScreen,
+        ];
         assert_eq!(sources(rights(true, true, true)), all);
         assert_eq!(sources(rights(true, false, false)), vec![Microphone]);
         assert_eq!(
             sources(rights(false, true, false)),
-            vec![ScreenShare],
+            vec![ScreenShare, SecondScreen],
             "someone who may not speak isn't heard through a share either"
         );
         assert_eq!(sources(rights(false, false, true)), vec![Camera]);
@@ -728,7 +756,7 @@ mod tests {
         found.iter().map(check).collect()
     }
 
-    const GAPS: [Past; 3] = [Past::Camera, Past::Microphones, Past::Data];
+    const GAPS: [Past; 4] = [Past::Camera, Past::Shares, Past::Microphones, Past::Data];
 
     #[test]
     fn going_past_a_seat_twice_takes_someone_out_unless_a_gap_was_closed_in_between() {

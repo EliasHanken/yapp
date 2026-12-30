@@ -69,6 +69,7 @@ mod tests {
 
     fn app(commands: &[&str]) -> WorkspaceAppDto {
         WorkspaceAppDto {
+            app_id: None,
             bot: user("Dice", true),
             name: "Dice".into(),
             description: None,

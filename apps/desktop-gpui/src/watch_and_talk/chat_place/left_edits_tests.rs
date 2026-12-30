@@ -16,9 +16,10 @@ use super::shell_tests::put;
 use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
 use crate::edit_gif::tests::gif;
+use crate::edit_lost::NOT_SENT;
 use crate::emoji_picker::EmojiTarget;
 use crate::shell::Shell;
-use crate::shell_fixture::{Opened, message, person, seq};
+use crate::shell_fixture::{Opened, composing, message, person, seq};
 use crate::watch_and_talk::tests::{press, watching};
 
 /// You wrote these in the call's channel, after Ann.
@@ -890,7 +891,7 @@ fn what_waits_outlives_the_app_while_you_compose(cx: &mut TestAppContext) {
     let [lounge, _] = rooms(&mut o);
     o.cx.simulate_input("A draft");
     deleted(&mut o, &said);
-    composing(&mut o);
+    composing(&o.shell, o.cx);
     let client = o.shell(|s, _, _| s.client.clone());
     TestAppContext::update(o.cx, |cx| cx.shutdown());
     let kept = || client.draft(Timeline::Channel(lounge)).expect("read");
@@ -912,7 +913,7 @@ fn a_restart_that_isnt_keeps_the_notice_while_you_compose(cx: &mut TestAppContex
     let [lounge, _] = rooms(&mut o);
     o.cx.simulate_input("A draft");
     deleted(&mut o, &said);
-    composing(&mut o);
+    composing(&o.shell, o.cx);
     let both = "Firstly\nA draftni";
     for _ in 0..2 {
         o.shell(|s, _, cx| s.keep_drafts_now(cx));
@@ -930,13 +931,25 @@ fn a_restart_that_isnt_keeps_the_notice_while_you_compose(cx: &mut TestAppContex
     assert_eq!(written(&mut o, ComposeTarget::Channel), both);
 }
 
-/// An input method is in the middle of a word, after what's in the message box.
-fn composing(o: &mut Opened<'_>) {
-    let input = o.shell(|s, _, _| s.composer.input.clone());
-    (o.cx).update(|window, cx| {
-        input.update(cx, |i, cx| {
-            i.replace_and_mark_text_in_range(None, "ni", None, window, cx)
-        })
-    });
-    o.cx.run_until_parked();
+/// What wasn't sent joins what an edit had: the notice says what happened to each, once, and
+/// both are in the draft next time.
+#[gpui::test]
+fn what_wasnt_sent_waits_with_what_an_edit_had(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = an_edit_beside_the_box(&mut o);
+    let [lounge, _] = rooms(&mut o);
+    let place = Timeline::Channel(lounge);
+    composing(&o.shell, o.cx);
+    deleted(&mut o, &said);
+    for text in ["lunch?", "at noon"] {
+        let back = o.shell(|s, _, cx| s.put_back_unsent(place, text, NOT_SENT, cx));
+        assert!(!back);
+    }
+    let why =
+        "The message you were editing was deleted. Not sent, and not back in the message box.";
+    let wrote = "You had written: “Firstly lunch? at noon”";
+    assert_eq!(note(&mut o), Some(format!("{why} {wrote}")));
+    o.shell(|s, _, cx| s.keep_drafts_now(cx));
+    let draft = o.shell(|s, _, _| s.drafts.get(&s.client, place));
+    assert_eq!(draft, "Firstly\nlunch?\nat noon\nni");
 }

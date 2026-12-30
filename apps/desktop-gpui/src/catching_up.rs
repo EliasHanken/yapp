@@ -170,6 +170,29 @@ impl Shell {
         }
     }
 
+    /// The open forum is drawn. It shows its posts and not the messages, so seeing those reads
+    /// it all; but only once it's known what else this draw has: what it was opened for may be
+    /// one thread, in the posts' place.
+    pub(crate) fn watch_forum(&self, cx: &mut Context<Self>) {
+        let shell = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |this, cx| this.read_forum(cx));
+        });
+    }
+
+    fn read_forum(&mut self, cx: &mut Context<Self>) {
+        let forum = self.current_channel().map(|ch| (ch.id, ch.latest_seq));
+        let Some((channel, newest)) = forum.filter(|&(ch, _)| self.is_forum(ch)) else {
+            return;
+        };
+        if !self.window_active || self.channel_covered() || self.kept_unread == Some(channel) {
+            return;
+        }
+        if self.unread_of(channel) > 0 && self.catching_up.reads_forum(newest) {
+            self.mark_seen(channel, None, cx);
+        }
+    }
+
     /// Tell your other devices you just read `channel`, up to `seq` or all of it.
     pub(crate) fn mark_seen(&self, channel: ChannelId, seq: Option<Seq>, cx: &mut Context<Self>) {
         let client = self.client.clone();

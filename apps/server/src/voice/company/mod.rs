@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ProgramName, SessionId, UserId};
 use yapp_protocol::company::{ListenRequest, OnlySoundGoingOn, OnlySoundRequest, WatchRequest};
 use yapp_protocol::http::RateLimitKind;
+use yapp_protocol::share::ShareSlot;
 
 use super::rights;
 use super::turn::OVERTAKEN;
@@ -38,9 +39,10 @@ pub(super) fn watch(
     req: WatchRequest,
 ) -> Result<(), AppError> {
     state.limit_change(user)?;
+    let whose = (req.user_id, ShareSlot::of(req.second));
     Ok(state
         .hub
-        .watch_share(user, session, req.channel_id, turn, req.user_id)?)
+        .watch_share(user, session, req.channel_id, turn, whose)?)
 }
 
 /// `session`'s device shares the sound of a program in the call `req` names. Not found

@@ -206,13 +206,20 @@ async fn a_pass_with_sharing_also_publishes_a_screen_and_its_sound() {
         MediaSource::Microphone,
         MediaSource::ScreenShare,
         MediaSource::ScreenShareAudio,
+        MediaSource::SecondScreen,
     ]);
     let claims = verified_claims(&lk.admit(&pass).token);
     let video = &claims["video"];
     assert_eq!(video["canPublish"], true);
     assert_eq!(
         video["canPublishSources"],
-        json!(["microphone", "screen_share", "screen_share_audio"])
+        json!([
+            "microphone",
+            "screen_share",
+            "screen_share_audio",
+            "unknown"
+        ]),
+        "a second screen names no source"
     );
 }
 
@@ -291,7 +298,7 @@ async fn occupants_are_everyone_in_every_room_with_their_cameras() {
 
 #[tokio::test]
 async fn a_track_that_isnt_what_its_source_says_is_none_of_ours() {
-    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio, Unknown};
+    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio, SecondScreen, Unknown};
     let (api, fake) = fake_livekit().await;
     let there = ("r1".to_owned(), vec!["a".to_owned()]);
     fake.rooms.lock().unwrap().extend([there]);
@@ -312,6 +319,7 @@ async fn a_track_that_isnt_what_its_source_says_is_none_of_ours() {
         ),
         (json!({ "source": "SOMETHING_NEW" }), Unknown),
         (json!({}), Unknown),
+        (json!({ "type": "VIDEO" }), SecondScreen),
     ];
     for (track, expected) in cases {
         let its = ("a".to_owned(), vec![track.clone()]);
@@ -323,7 +331,7 @@ async fn a_track_that_isnt_what_its_source_says_is_none_of_ours() {
 
 #[tokio::test]
 async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
-    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio};
+    use MediaSource::{Camera, Microphone, ScreenShare, ScreenShareAudio, SecondScreen};
     let (api, fake) = fake_livekit().await;
     let cases = [
         // A list says which; no list means everything, and a field left out is false.
@@ -334,7 +342,13 @@ async fn what_someone_may_publish_is_read_as_livekit_writes_it() {
         ),
         (
             json!({ "can_subscribe": true, "can_publish": true, "can_publish_sources": [] }),
-            Some(vec![Microphone, ScreenShare, ScreenShareAudio, Camera]),
+            Some(vec![
+                Microphone,
+                ScreenShare,
+                ScreenShareAudio,
+                Camera,
+                SecondScreen,
+            ]),
         ),
         (json!({ "can_subscribe": true }), Some(vec![])),
         // Not as we know it: no guess, or everyone would be put right for nothing.

@@ -1,0 +1,49 @@
+LiveKit 1.14.0 in the box (2 processors), lk 3.0.2 (changed: 32 kbit/s of sound, a 1080p30 test picture at 3 Mbit/s) on the other two.
+Each call: 10 send, 10 others hear the 6 loudest or first; each share: 1 sends, the watchers get it. CPU over 6 s.
+
+s: rooms 1, each audio 10 video 0 watchers 10: livekit 10% of a core, tool 13%
+│ Total  │ 60/100 │ 1.9mbps (188.8kbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 60/100 │ 1.9mbps (188.5kbps avg) │ 0 (0%)          │ 0     │
+a: rooms 4, each audio 10 video 0 watchers 10: livekit 36% of a core, tool 56%
+│ Total  │ 60/100 │ 1.9mbps (187.6kbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 60/100 │ 1.9mbps (187.6kbps avg) │ 0 (0%)          │ 0     │
+b: rooms 8, each audio 10 video 0 watchers 10: livekit 58% of a core, tool 96%
+│ Total  │ 60/100 │ 1.9mbps (186.0kbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 60/100 │ 1.9mbps (185.7kbps avg) │ 0 (0%)          │ 0     │
+c: rooms 1, each audio 0 video 1 watchers 10: livekit 6% of a core, tool 7%
+
+│ Total  │ 10/10  │ 30.5mbps (3.1mbps avg) │ 0 (0%)          │ 0     │
+e: rooms 1, each audio 0 video 1 watchers 60: livekit 23% of a core, tool 30%
+
+│ Total  │ 60/60  │ 163.5mbps (2.7mbps avg) │ 0 (0%)          │ 0     │
+g: rooms 4, each audio 0 video 1 watchers 40: livekit 55% of a core, tool 82%
+│ Total  │ 40/40  │ 113.8mbps (2.8mbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 40/40  │ 113.7mbps (2.8mbps avg) │ 0 (0%)          │ 0     │
+
+## 200 people chatting, 4 calls and a share with 20 watchers, through everyone losing the internet; the machine gets 2 processors
+[crowd 11:52:37] 200 people: {"per_s":6.3,"to_everyone_p95":52.253,"ack_p95":51.956,"open_p95":93.102,"cpu":{"caddy":10,"livekit-server":41,"postgres":18,"yapp-load":9,"yapp-server":13},"machine_memory":"1014MiB / 4GiB","all_back_ms":4930,"missing":0,"wrong":{},"back_wrong":{}}
+sndA: rooms 4, each audio 10 video 0 watchers 10: livekit 42% of a core, tool 71%
+│ Total  │ 60/100 │ 1.9mbps (189.5kbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 60/100 │ 1.9mbps (189.6kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 20/20  │ 60.3mbps (3.0mbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.7kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.6kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.5kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.6kbps avg) │ 0 (0%)          │ 0     │
+
+## 200 people chatting, 4 calls and a share with 20 watchers, through everyone losing the internet; the machine gets 1.1 processors
+[crowd 11:53:43] 200 people: {"per_s":6.4,"to_everyone_p95":129.359,"ack_p95":122.978,"open_p95":227.277,"cpu":{"caddy":11,"livekit-server":41,"postgres":21,"yapp-load":10,"yapp-server":14},"machine_memory":"1.025GiB / 4GiB","all_back_ms":10541,"missing":0,"wrong":{},"back_wrong":{}}
+sndB: rooms 4, each audio 10 video 0 watchers 10: livekit 44% of a core, tool 73%
+│ Total  │ 60/100 │ 1.9mbps (189.1kbps avg) │ 0 (0%)          │ 0     │
+
+│ Total  │ 60/100 │ 1.9mbps (189.3kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 20/20  │ 60.5mbps (3.0mbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.2kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.8kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.1kbps avg) │ 0 (0%)          │ 0     │
+│ Total  │ 60/100 │ 1.9mbps (189.3kbps avg) │ 0 (0%)          │ 0     │

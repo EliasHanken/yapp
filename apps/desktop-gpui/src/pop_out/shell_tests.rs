@@ -112,6 +112,7 @@ fn seat(user: UserId, room: ChannelId) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -400,20 +401,23 @@ fn a_share_goes_back_when_you_stop_watching_or_it_ends(cx: &mut TestAppContext) 
     let room = call.room;
 
     // Not watched, there is nothing to pop out.
-    call.pop_out(Target::Share(a));
+    call.pop_out(Target::Share(a.into()));
     assert!(call.out().is_empty());
 
     call.watch_share_of(a);
     call.watch_share_of(b);
-    call.pop_out(Target::Share(a));
-    call.pop_out(Target::Share(b));
-    assert_eq!(call.out(), [Target::Share(a), Target::Share(b)]);
+    call.pop_out(Target::Share(a.into()));
+    call.pop_out(Target::Share(b.into()));
+    assert_eq!(
+        call.out(),
+        [Target::Share(a.into()), Target::Share(b.into())]
+    );
     assert!(call.says_popped_out());
 
     // Its own Stop watching.
-    call.does(Target::Share(a), TileEvent::StopWatching);
-    assert_eq!(call.out(), [Target::Share(b)]);
-    assert!(!call.shell(|s, _| s.client.watched_shares().contains(&a)));
+    call.does(Target::Share(a.into()), TileEvent::StopWatching);
+    assert_eq!(call.out(), [Target::Share(b.into())]);
+    assert!(!call.shell(|s, _| s.client.watched_shares().contains(&a.into())));
 
     // They stop sharing.
     call.shell(|s, _| s.client.pretend_voice_joined(seat(b, room)));
@@ -934,13 +938,13 @@ fn h_on_the_place_of_a_popped_out_share_stops_watching_it(cx: &mut TestAppContex
     let mut call = in_call(cx, 1);
     let user = call.others[0];
     call.watch_share_of(user);
-    call.pop_out(Target::Share(user));
-    assert_eq!(call.out(), [Target::Share(user)]);
+    call.pop_out(Target::Share(user.into()));
+    assert_eq!(call.out(), [Target::Share(user.into())]);
     let watched = |call: &mut Call<'_>| {
         call.news();
-        call.shell(|s, _| s.client.watched_shares().contains(&user))
+        call.shell(|s, _| s.client.watched_shares().contains(&user.into()))
     };
-    call.keys_to_tile(TileId::Share(user));
+    call.keys_to_tile(TileId::Share(user.into()));
     call.cx.simulate_keystrokes("h");
     assert!(!watched(&mut call));
     assert!(call.out().is_empty());
@@ -954,7 +958,7 @@ fn h_on_the_place_of_a_popped_out_share_stops_watching_it(cx: &mut TestAppContex
 fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
     cx.update(crate::keys::bind_keys);
     let mut call = in_call(cx, 1);
-    let share = Target::Share(call.others[0]);
+    let share = Target::Share(call.others[0].into());
     call.watch_share_of(share.user());
     call.pop_out(share);
     let window = call.tile_window(share);
@@ -984,14 +988,14 @@ fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
     assert_eq!(active, Some(window), "the keyboard is in its window");
     assert_eq!(call.out(), [share], "and it stays out");
 
-    call.keys_to_tile(TileId::Share(share.user()));
+    call.keys_to_tile(TileId::Share(share.user().into()));
     call.tab_to("Put back");
     call.cx.dispatch_action(crate::ui::menu::ShowMenu);
     assert_eq!(items(&mut call).len(), 4, "by the Menu key");
     // Its place is a tile as the others: bigger, and moved, from here too.
     call.cx.simulate_keystrokes("home down down enter");
     call.cx.run_until_parked();
-    let id = TileId::Share(share.user());
+    let id = TileId::Share(share.user().into());
     assert!(call.shell(|s, _| s.arranges(id).contains(&TileAction::Bigger(false))));
     call.cx.dispatch_action(crate::ui::menu::ShowMenu);
     call.cx.run_until_parked();
@@ -1037,7 +1041,7 @@ fn signing_out_takes_every_tile_away_before_the_server_answers(cx: &mut TestAppC
     let mut call = in_call(cx, 3);
     let (a, b, c) = (call.others[0], call.others[1], call.others[2]);
     call.watch_share_of(a);
-    call.pop_out(Target::Share(a));
+    call.pop_out(Target::Share(a.into()));
     call.pop_out(Target::Person(b));
     let left = call.shell(|s, cx| {
         s.end_session(None, cx);
@@ -1056,14 +1060,14 @@ fn what_you_stopped_yourself_goes_also_while_the_server_is_away(cx: &mut TestApp
     let mut call = in_call(cx, 3);
     let (a, b, c) = (call.others[0], call.others[1], call.others[2]);
     call.watch_share_of(a);
-    call.pop_out(Target::Share(a));
+    call.pop_out(Target::Share(a.into()));
     call.pop_out(Target::Person(b));
     call.pop_out(Target::Person(c));
     call.shell(|s, _| s.client.pretend_voice_unknown());
     call.news();
     assert_eq!(call.out().len(), 3, "the call goes on");
 
-    call.does(Target::Share(a), TileEvent::StopWatching);
+    call.does(Target::Share(a.into()), TileEvent::StopWatching);
     assert_eq!(call.out(), [Target::Person(b), Target::Person(c)]);
     assert_eq!(call.tile_windows().len(), 2);
 

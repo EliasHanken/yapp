@@ -19,7 +19,14 @@ on:
       - apps/game-window/src/locks/windows/**
       - crates/web-game/src/held.rs
       - apps/game-window/src/locks/settings.rs
+      - apps/game-window/src/page.rs
+      - apps/game-window/src/talk.rs
+      - apps/game-window/src/window.rs
+      - apps/game-window/src/yapp.js
+      - apps/game-window/pages/**
+      - apps/game-window/trial/run.py
       - apps/game-window/trial/web_view.ps1
+      - crates/web-game/src/link/talk.rs
   schedule:
     # Twice: twenty clean ones of each over two days are what a web view needs.
     - cron: "30 3,15 * * *"

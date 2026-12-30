@@ -24,6 +24,7 @@ use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
 use crate::ui::problem::problem;
 use crate::ui::row::Row;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 
 /// The card's window.
@@ -457,11 +458,11 @@ impl Card {
                     .aria_label(heading)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .children(rows)
                     .when(self.shown.is_empty(), |d| {
                         d.child(self.note("capture-no-places", empty.into()))
-                    }),
+                    })
+                    .scrolls(&t),
             )
             .children(chosen.map(|chosen| {
                 div()

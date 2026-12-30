@@ -187,6 +187,7 @@ impl ClientHandle {
     /// Pretend these are the reminders the server told of, until it tells again.
     #[cfg(feature = "testing")]
     pub fn pretend_reminders(&self, list: Vec<ReminderDto>) {
+        self.shared.server_reminders.store(true, Ordering::Relaxed);
         self.shared.reminders.lock().list = list;
     }
 

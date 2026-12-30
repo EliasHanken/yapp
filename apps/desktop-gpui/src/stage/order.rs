@@ -158,12 +158,28 @@ mod tests {
         let start = [TileId::Person(ada), TileId::Person(bo)];
         assert_eq!(order.follow(call, &start), start, "as the call lists them");
         // Bo shares: the call lists shares first, but nobody moves for it.
-        let sharing = [TileId::Share(bo), TileId::Person(ada), TileId::Person(bo)];
-        let stood = [TileId::Person(ada), TileId::Person(bo), TileId::Share(bo)];
+        let sharing = [
+            TileId::Share(bo.into()),
+            TileId::Person(ada),
+            TileId::Person(bo),
+        ];
+        let stood = [
+            TileId::Person(ada),
+            TileId::Person(bo),
+            TileId::Share(bo.into()),
+        ];
         assert_eq!(order.follow(call, &sharing), stood);
         // Mira comes, and Ada goes.
-        let with_mira = [TileId::Share(bo), TileId::Person(bo), TileId::Person(mira)];
-        let closed = [TileId::Person(bo), TileId::Share(bo), TileId::Person(mira)];
+        let with_mira = [
+            TileId::Share(bo.into()),
+            TileId::Person(bo),
+            TileId::Person(mira),
+        ];
+        let closed = [
+            TileId::Person(bo),
+            TileId::Share(bo.into()),
+            TileId::Person(mira),
+        ];
         assert_eq!(order.follow(call, &with_mira), closed);
         // Someone who comes back is new.
         let back = [

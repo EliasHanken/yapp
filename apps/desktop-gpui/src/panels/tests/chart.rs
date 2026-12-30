@@ -162,7 +162,7 @@ fn a_limits_words_are_never_over_whats_drawn(cx: &mut TestAppContext) {
     };
     let charts = vec![low.clone(), high.clone(), long(low), long(high)];
     let o = on(cx, charts);
-    for (wide, tall) in [WIDE, NARROW] {
+    for (wide, tall) in [WIDE, (crate::shell_fixture::TIGHT, 400.0)] {
         o.cx.simulate_resize(size(px(wide), px(tall)));
         o.cx.run_until_parked();
         let bounds = |cx: &mut gpui::VisualTestContext, n: usize, part: &str| {

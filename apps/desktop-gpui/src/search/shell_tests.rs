@@ -93,6 +93,7 @@ fn in_a_call_leaving_it_is_at_hand_but_never_the_first_row(cx: &mut TestAppConte
             muted_by_staff: false,
             terminal: None,
             aside: None,
+            second_share: None,
         };
         s.client.pretend_in_voice(plans, vec![you]);
     });

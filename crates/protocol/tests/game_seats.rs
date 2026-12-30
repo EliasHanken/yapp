@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameId, GameLabel, GameTableId, UserId};
+use yapp_domain::{ChannelId, GameDigest, GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TableWish, TakeGameSeatRequest,
 };
@@ -141,10 +141,18 @@ fn golden_game_table() {
         protocol: 1,
         token: "secret-token".into(),
         table: table(),
+        page: None,
     };
     check("table_hello", &hello);
     assert!(!format!("{hello:?}").contains("secret-token"));
-    assert_eq!(TableHello::read(&hello.to_line()), Some(hello));
+    let with_page = TableHello {
+        page: Some(GameDigest::parse(&"0f".repeat(32)).unwrap()),
+        ..hello.clone()
+    };
+    check("table_hello_page", &with_page);
+    for hello in [hello, with_page] {
+        assert_eq!(TableHello::read(&hello.to_line()), Some(hello));
+    }
     let person = |seat, n, name: &str| TablePersonDto {
         seat,
         user_id: UserId::from_uuid(uid(n)),
@@ -154,6 +162,7 @@ fn golden_game_table() {
         me: 2,
         lead: 1,
         people: vec![person(1, 1, "Ada"), person(2, 6, "Bo \u{85}\n")],
+        program: true,
     };
     let line = here.to_line();
     assert!(!line.contains(char::is_control), "one line: {line:?}");
@@ -162,6 +171,10 @@ fn golden_game_table() {
     let mut newer = golden("table_here");
     newer["here"]["people"][0]["away"] = json!(true);
     assert!(TableHere::read(&newer.to_string()).is_some());
+    // From a server that knows no programs.
+    let mut older = golden("table_here");
+    older["here"].as_object_mut().unwrap().remove("program");
+    assert!(!TableHere::read(&older.to_string()).unwrap().program);
     assert!(TableHere::read(r#"{"say":{"from":{"seat":1},"m":1}}"#).is_none());
 }
 

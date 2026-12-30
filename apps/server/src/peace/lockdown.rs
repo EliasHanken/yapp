@@ -129,6 +129,8 @@ pub(super) async fn announce(
     }
     if lifted {
         crate::voice::give_back(state, &members).await;
+        let whose = crate::docs::live::Whose::Workspace(workspace);
+        crate::docs::live::recheck(state, whose).await;
     } else {
         state.recheck_seats(&members).await;
     }

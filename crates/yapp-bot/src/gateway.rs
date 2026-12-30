@@ -43,6 +43,7 @@ use yapp_domain::DeliveryId;
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, close};
 use yapp_protocol::events::EventEnvelope;
 
+use crate::api::Client;
 use crate::bot::Bot;
 use crate::error::{Error, Result};
 
@@ -120,7 +121,7 @@ async fn stay_connected(bot: &Arc<Bot>, options: &Options) -> Result<()> {
 
 /// One connection, from connecting until it ends.
 async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
-    let request = match opening_request(bot) {
+    let request = match opening_request(bot.client(), bot.client().gateway_url()) {
         Ok(r) => r,
         Err(e) => return End::Fatal(e),
     };
@@ -205,17 +206,16 @@ fn took(
     None
 }
 
-/// The request that opens the gateway, the token in its `Authorization` header.
-fn opening_request(
-    bot: &Bot,
+/// The request that opens a WebSocket at `url`, the token in its `Authorization` header.
+pub(crate) fn opening_request(
+    client: &Client,
+    url: url::Url,
 ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
-    let mut request = bot
-        .client()
-        .gateway_url()
+    let mut request = url
         .as_str()
         .into_client_request()
-        .map_err(|e| Error::Config(format!("the gateway address can't be used: {e}")))?;
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", bot.client().token().expose()))
+        .map_err(|e| Error::Config(format!("the server's address can't be used: {e}")))?;
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {}", client.token().expose()))
         .map_err(|_| Error::Config("the token can't go in a header".into()))?;
     bearer.set_sensitive(true);
     request.headers_mut().insert(AUTHORIZATION, bearer);
@@ -294,14 +294,14 @@ fn to_json(frame: &BotClientFrame) -> String {
 
 /// Waits that double from `min` to `max`, each somewhere in its upper half.
 #[derive(Debug)]
-struct Backoff {
+pub(crate) struct Backoff {
     min: Duration,
     max: Duration,
     next: Duration,
 }
 
 impl Backoff {
-    fn new(min: Duration, max: Duration) -> Backoff {
+    pub(crate) fn new(min: Duration, max: Duration) -> Backoff {
         Backoff {
             min,
             max: max.max(min),
@@ -309,13 +309,13 @@ impl Backoff {
         }
     }
 
-    fn next_wait(&mut self) -> Duration {
+    pub(crate) fn next_wait(&mut self) -> Duration {
         let wait = self.next;
         self.next = (self.next * 2).min(self.max);
         wait.mul_f64(0.5 + fastrand::f64() / 2.0)
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.next = self.min;
     }
 }

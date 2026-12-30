@@ -4,11 +4,13 @@
 //! sync engine. UIs consume typed state and commands from here and never touch the
 //! wire protocol or storage directly.
 
+mod agents;
 pub mod ai_tokens;
 mod alone;
 mod api;
 mod appearance;
 mod apps;
+mod at_once;
 mod backlog;
 pub mod cache;
 pub mod call;
@@ -17,6 +19,7 @@ pub mod cards;
 mod channel_access;
 mod channel_bans;
 pub mod channel_events;
+mod channel_repository;
 pub mod chart;
 mod client;
 pub mod commands;
@@ -27,6 +30,10 @@ mod declines;
 mod developer;
 mod directory;
 mod dm_requests;
+mod doc_pictures;
+mod doc_reads;
+mod docs;
+mod doing;
 mod downloaded;
 pub mod emoji;
 mod engine;
@@ -52,6 +59,7 @@ pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;
+pub mod live_docs;
 pub mod live_lines;
 mod logging;
 mod look;
@@ -64,6 +72,7 @@ pub mod passkeys;
 pub mod paths;
 mod peace;
 mod pictures;
+mod pinned_conversations;
 pub mod play_box;
 pub mod polls;
 mod pop_out_prefs;
@@ -75,9 +84,11 @@ mod profiles;
 mod reads;
 mod recent_picks;
 mod recovery_codes;
+mod remembered;
 pub mod reminders;
 mod renewal;
 mod reports;
+mod ring_again;
 mod rings;
 pub mod role_rules;
 mod roles;
@@ -109,6 +120,7 @@ mod voice_messages;
 pub mod waves;
 pub mod webhooks;
 mod welcome;
+mod whereabouts;
 mod word_filter;
 
 pub use alone::{AloneBecause, AloneTimes, LeftAlone};
@@ -120,10 +132,15 @@ pub use client::{
     LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
+pub use doc_pictures::DocPictureFile;
+pub use doc_reads::DocReads;
+pub use docs::DocSaved;
+pub use doing::Doing;
 pub use error::{ClientError, UploadKind, size_text};
+pub use games::known::ProgramThere;
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
-    GameList, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS, held as games_held,
+    GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,
 };
 pub use hidden_notes::{StuckFile, name_of, names_of};
@@ -152,5 +169,6 @@ pub use undo_send::{TakeBack, UndoSend};
 pub use voice::{MOVED_PAUSE, MovedYou, VoiceChoice, VoiceHeard, VoiceInput};
 pub use voice_host::{HeldBack, VoicePowers};
 pub use voice_messages::VoiceSpeed;
+pub use whereabouts::Elsewhere;
 pub use yapp_protocol::gateway::RingEnd;
 pub use yapp_server_address as server_address;

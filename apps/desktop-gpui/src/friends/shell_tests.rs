@@ -58,7 +58,7 @@ fn open_page(o: &mut Opened<'_>) {
 }
 
 #[gpui::test]
-fn a_friends_status_says_when_it_ends_in_the_sidebar_and_on_the_page(cx: &mut TestAppContext) {
+fn a_friends_status_says_when_it_ends(cx: &mut TestAppContext) {
     let mut o = open(cx);
     let now = time::OffsetDateTime::now_utc();
     let lunch = StatusTextDto {
@@ -79,73 +79,8 @@ fn a_friends_status_says_when_it_ends_in_the_sidebar_and_on_the_page(cx: &mut Te
         })
     });
     o.cx.run_until_parked();
-    a11y_tree::tree(o.cx).labelled(&format!("Mira, Online, {line}"));
     open_page(&mut o);
     a11y_tree::tree(o.cx).labelled(&format!("Mira (@mira), {line}"));
-}
-
-/// Who's `name` among the friends is seen as `status`.
-fn seen_as(o: &mut Opened<'_>, name: &str, status: yapp_domain::Status) {
-    let shell = o.shell.clone();
-    o.cx.update(|_, cx| {
-        shell.update(cx, |s, cx| {
-            let friends = &s.friend_lists.friends;
-            let friend = friends.iter().find(|f| f.user.username == name);
-            s.client
-                .pretend_shown(friend.expect("a friend").user.id, status, None);
-            cx.notify();
-        })
-    });
-    o.cx.run_until_parked();
-}
-
-/// The name of the open menu, and whether it can write to them.
-fn open_menu(o: &mut Opened<'_>) -> Option<(String, bool)> {
-    let tree = a11y_tree::tree(o.cx);
-    let name = tree.with_role("Menu").first()?.label.clone()?;
-    let items = tree.with_role("MenuItem");
-    let writes = items.iter().any(|i| i.label.as_deref() == Some("Message"));
-    Some((name, writes))
-}
-
-#[gpui::test]
-fn a_friend_in_the_sidebar_has_their_menu(cx: &mut TestAppContext) {
-    let mut o = open(cx);
-    seen_as(&mut o, "mira", yapp_domain::Status::Online);
-    let row = o.cx.debug_bounds("sidebar-friend-0").expect("Mira's row");
-    let none = gpui::Modifiers::none();
-    o.cx.simulate_mouse_down(row.center(), gpui::MouseButton::Right, none);
-    o.cx.simulate_mouse_up(row.center(), gpui::MouseButton::Right, none);
-    o.cx.run_until_parked();
-    assert_eq!(open_menu(&mut o), Some(("Mira".to_owned(), true)));
-    // It goes with the row it hangs from, for good.
-    seen_as(&mut o, "mira", yapp_domain::Status::Offline);
-    assert_eq!(open_menu(&mut o), None);
-    seen_as(&mut o, "mira", yapp_domain::Status::Online);
-    assert_eq!(open_menu(&mut o), None);
-}
-
-#[gpui::test]
-fn a_friend_in_the_sidebar_has_their_menu_by_keyboard(cx: &mut TestAppContext) {
-    let mut o = open(cx);
-    seen_as(&mut o, "mira", yapp_domain::Status::Online);
-    // The window has the keys, as after a click on nothing.
-    let shell = o.shell.clone();
-    o.cx.update(|window, cx| shell.update(cx, |s, cx| window.focus(&s.focus, cx)));
-    for _ in 0..40 {
-        if focused_label(o.cx).is_some_and(|l| l.starts_with("Mira, Online")) {
-            break;
-        }
-        o.cx.simulate_keystrokes("tab");
-    }
-    assert_eq!(focused_label(o.cx).as_deref(), Some("Mira, Online"));
-    o.cx.simulate_keystrokes("shift-f10");
-    o.cx.run_until_parked();
-    assert_eq!(open_menu(&mut o), Some(("Mira".to_owned(), true)));
-    o.cx.simulate_keystrokes("escape");
-    o.cx.run_until_parked();
-    assert_eq!(open_menu(&mut o), None);
-    assert_eq!(focused_label(o.cx).as_deref(), Some("Mira, Online"));
 }
 
 #[gpui::test]
@@ -192,7 +127,7 @@ fn the_page_covers_the_channel_so_nothing_there_counts_as_seen(cx: &mut TestAppC
     });
     assert!(covered);
     assert_eq!(open, None, "the channel under the page isn't on screen");
-    o.cx.update(|_, cx| o.shell.update(cx, |s, _| s.close_pages()));
+    o.cx.update(|_, cx| o.shell.update(cx, |s, cx| s.close_pages(cx)));
     let open =
         o.cx.update(|_, cx| o.shell.read(cx).notice_situation().open);
     assert_eq!(open, Some(channel), "back on screen once the page goes");
@@ -212,7 +147,8 @@ fn after_add_friend_closes_the_keys_go_back_to_the_page(cx: &mut TestAppContext)
     o.cx.simulate_keystrokes("tab");
     assert_eq!(focused_label(o.cx).as_deref(), Some("Add friend"));
     o.cx.simulate_keystrokes("tab");
-    assert_eq!(focused_label(o.cx).as_deref(), Some("Message Mira"));
+    let field = Some("Find a friend by name");
+    assert_eq!(focused_label(o.cx).as_deref(), field);
 }
 
 #[gpui::test]
@@ -408,7 +344,7 @@ fn add_friend_from_a_menu_says_how_it_went_offline_too(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn friend_requests_count_on_the_requests_row_not_all_friends(cx: &mut TestAppContext) {
+fn a_friend_request_waits_on_the_requests_page(cx: &mut TestAppContext) {
     let mira = person("Mira");
     let mut kept = lists(&[&mira]);
     kept.incoming.push(incoming(&person("Ola")));
@@ -417,10 +353,6 @@ fn friend_requests_count_on_the_requests_row_not_all_friends(cx: &mut TestAppCon
         o.cx.update(|_, cx| o.shell.read(cx).friend_requests_waiting()),
         1
     );
-    let tree = a11y_tree::tree(o.cx);
-    let row = tree.labelled("Friend requests, 1 waiting");
-    assert!(row.accepts("Click"));
-    tree.labelled("All friends, 1");
     // It opens the Requests page, with Ola's request on it.
     let shell = o.shell.clone();
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
@@ -475,7 +407,7 @@ fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestApp
     });
     assert!(on_page, "the page has the keys");
     let mut seen = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..5 {
         o.cx.simulate_keystrokes("tab");
         seen.push(focused_label(o.cx));
     }
@@ -483,6 +415,8 @@ fn on_the_requests_page_tab_walks_each_friend_request_s_answers(cx: &mut TestApp
     assert_eq!(
         seen,
         [
+            Some("Add friend"),
+            Some("Friends"),
             Some("Accept Ola's friend request"),
             Some("Decline Ola's friend request"),
             Some("More for Ola's request"),
@@ -604,6 +538,11 @@ fn a_right_clicked_friends_menu_has_the_keys_until_it_closes(cx: &mut TestAppCon
 fn more_for_a_friend_and_on_their_card_closes_what_it_opened(cx: &mut TestAppContext) {
     let mut o = open(cx);
     open_page(&mut o);
+    // It shows with the pointer on the row.
+    let row = o.cx.debug_bounds("page-friend-0").expect("Mira's row");
+    let none = gpui::Modifiers::none();
+    o.cx.simulate_mouse_move(row.center(), None, none);
+    o.cx.run_until_parked();
     crate::menu_button_tests::toggles(o.cx, "friend-more-0");
     let (mira, shell) = (mira(&mut o), o.shell.clone());
     o.cx.update(|window, cx| {
@@ -625,4 +564,44 @@ fn more_for_a_friend_request_closes_what_it_opened(cx: &mut TestAppContext) {
     o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
     o.cx.run_until_parked();
     crate::menu_button_tests::toggles(o.cx, "friend-request-more-0");
+}
+
+/// The three tabs are two pages, which goes unseen: the keys stay on them.
+#[gpui::test]
+fn the_requests_are_a_tab_of_the_friends_page(cx: &mut TestAppContext) {
+    let mut kept = lists(&[&person("Mira")]);
+    kept.incoming.push(incoming(&person("Ola")));
+    kept.outgoing.push(super::tests::outgoing("zed", None));
+    let mut o = open_kept(cx, kept);
+    open_page(&mut o);
+    let is_open = |o: &mut Opened<'_>| {
+        o.cx.update(|_, cx| {
+            let s = o.shell.read(cx);
+            (s.friends_open(), s.requests_open())
+        })
+    };
+    let lists = |o: &mut Opened<'_>| -> Vec<String> {
+        let tree = a11y_tree::tree(o.cx);
+        let lists = tree.with_role("List");
+        lists.iter().filter_map(|n| n.label.clone()).collect()
+    };
+    for _ in 0..3 {
+        o.cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Friends"));
+    o.cx.simulate_keystrokes("end");
+    o.cx.run_until_parked();
+    assert_eq!(is_open(&mut o), (false, true));
+    let shown = lists(&mut o);
+    assert!(
+        shown.contains(&"Friend requests · 1".to_owned()),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"Sent · 1".to_owned()), "{shown:?}");
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Friends"));
+    o.cx.simulate_keystrokes("left");
+    o.cx.run_until_parked();
+    assert_eq!(is_open(&mut o), (true, false));
+    assert!(lists(&mut o).contains(&"All · 1".to_owned()));
+    assert_eq!(focused_label(o.cx).as_deref(), Some("Friends"));
 }

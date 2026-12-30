@@ -8,7 +8,7 @@ mod quick;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
@@ -17,6 +17,7 @@ use yapp_protocol::http::ReactionDto;
 
 use crate::composer::ComposeTarget;
 use crate::flags;
+use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
@@ -88,10 +89,10 @@ impl Shell {
                 }))
                 .child(
                     match r.emoji.custom_name().and_then(|n| custom_image(n.as_str())) {
-                        Some(path) => img(path)
-                            .id("reaction-img")
-                            .size(px(16.0))
-                            .into_any_element(),
+                        Some(path) => {
+                            moving_picture("reaction-img", path, |picture| picture.size(px(16.0)))
+                                .into_any_element()
+                        }
                         None => flags::word(&r.emoji.to_string()).into_any_element(),
                     },
                 )
@@ -145,6 +146,8 @@ impl Shell {
         }
     }
 
+    /// Add (`on`) or take back your reaction: shown at once, and back as it was if the
+    /// server refuses, with why under the composer.
     pub(crate) fn react(
         &mut self,
         channel: ChannelId,
@@ -156,10 +159,7 @@ impl Shell {
         if on {
             self.last_reaction = Some(emoji.clone());
         }
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.react(channel, message, &emoji, on).await });
+        let job = (self.rt).spawn(self.client.react(channel, message, &emoji, on));
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {

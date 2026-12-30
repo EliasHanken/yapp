@@ -1,6 +1,6 @@
 //! What's new over the shell: where you are once it's closed.
 
-use gpui::{EntityId, Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{EntityId, Modifiers, MouseButton, TestAppContext, point, px, size};
 use yapp_domain::Role;
 
 use crate::a11y_tree;
@@ -99,11 +99,37 @@ fn opened_from_elsewhere_it_leaves_you_in_the_app(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("escape");
     assert!(!o.shell(|s, _, _| s.has_modal()));
 
-    // ⌘K over it takes its place, and Settings' with it.
+    // ⌘K over it takes its place, over Settings.
     on_about(&mut o);
     o.tab_to("What's new");
     o.press("enter");
     o.shell(|s, window, cx| s.toggle_search(window, cx));
     o.shell(|s, window, cx| s.close_modal(window, cx));
-    assert!(!o.shell(|s, _, _| s.has_modal()));
+    assert!(!o.shell(|s, _, _| s.has_dialog()));
+    assert!(o.shell(|s, _, _| s.settings_page().is_some()));
+}
+
+#[gpui::test]
+fn in_a_low_window_the_notes_scroll_and_the_button_stays(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.shell(|s, window, cx| s.open_whats_new(window, cx));
+    for (wide, high) in [
+        (1200.0, 800.0),
+        (760.0, 560.0),
+        (crate::NARROWEST_WINDOW, 400.0),
+    ] {
+        o.cx.simulate_resize(size(px(wide), px(high)));
+        o.cx.run_until_parked();
+        let at = |o: &mut Opened<'_>, name| o.cx.debug_bounds(name).expect(name);
+        let (button, notes) = (
+            at(&mut o, "whats-new-got-it"),
+            at(&mut o, "whats-new-notes"),
+        );
+        assert!(button.bottom() < px(high), "{wide}x{high}: {button:?}");
+        assert!(notes.bottom() <= button.top(), "{wide}x{high}: {notes:?}");
+        assert!(notes.size.height > px(80.0), "{wide}x{high}: {notes:?}");
+    }
+    let button = o.cx.debug_bounds("whats-new-got-it").unwrap().center();
+    o.cx.simulate_click(button, Modifiers::default());
+    assert!(!sheet_is_open(&mut o));
 }

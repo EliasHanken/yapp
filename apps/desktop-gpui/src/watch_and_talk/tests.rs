@@ -28,6 +28,7 @@ pub(crate) fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -46,7 +47,7 @@ pub(crate) fn watching(cx: &mut TestAppContext, width: f32) -> Opened<'_> {
         s.client.pretend_in_voice(lounge, seats);
         s.client.watch_share(ada);
         s.select_channel(lounge, cx);
-        s.enlarged_share = Some(ada);
+        s.enlarged_share = Some(ada.into());
         s.focus_composer(window, cx);
         cx.notify();
     });
@@ -429,7 +430,7 @@ fn the_picture_alone_comes_back_after_a_restart(cx: &mut TestAppContext) {
     for back in [vec![], vec![ada]] {
         o.shell(|s, _, cx| {
             let you = seat(lounge, s.client.user_id(), false);
-            let others = back.iter().map(|who| seat(lounge, *who, true));
+            let others = back.iter().map(|who| seat(lounge, who.user, true));
             s.client
                 .pretend_server_restarted(others.chain([you]).collect());
             cx.notify();
@@ -487,7 +488,7 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             }
             s.client.pretend_rings(vec![IncomingCall {
                 channel: ChannelId::new(),
-                from: ada.expect("whose it is"),
+                from: ada.expect("whose it is").user,
                 since: time::OffsetDateTime::now_utc(),
             }]);
             let wide = "Something happened that takes a good many words to tell all about";

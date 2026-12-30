@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use url::Url;
 use uuid::Uuid;
-use yapp_client_core::{ClientHandle, TokenStore, server_address};
+use yapp_client_core::{ClientError, ClientHandle, TokenStore, server_address};
 use yapp_domain::UserId;
 use yapp_media_livekit::LiveKitEngine;
 
@@ -30,6 +30,8 @@ pub enum Opened {
     Ready(ClientHandle),
     /// No server yet, or no saved session for it in this data dir.
     SignedOut,
+    /// A newer YAPP was used here, and this one can't read what it saved.
+    TooOld,
 }
 
 pub fn source_from_env() -> Result<Source, String> {
@@ -153,10 +155,12 @@ pub async fn open(source: Source) -> Result<Opened, String> {
             let Some(server) = servers.usual() else {
                 return Ok(Opened::SignedOut);
             };
+            let host = crate::root::host_of(&server);
             match ClientHandle::restore(servers.config(server)).await {
                 Ok(Some(c)) => Ok(Opened::Ready(c)),
                 Ok(None) => Ok(Opened::SignedOut),
-                Err(e) => Err(e.to_string()),
+                Err(ClientError::IncompatibleCache { .. }) => Ok(Opened::TooOld),
+                Err(e) => Err(crate::errors::user_message(&e, &host)),
             }
         }
     }
@@ -185,6 +189,53 @@ mod tests {
         Servers::new(Some(Url::parse(server).unwrap()), "/data/yapp".into())
     }
 
+    /// What an older copy finds after a newer one is no failure to put in a sentence: there's a
+    /// screen for it. What's damaged, or can't be read, keeps its own words.
+    #[test]
+    fn only_what_a_newer_yapp_saved_makes_this_one_too_old() {
+        use yapp_client_core::cache::Cache;
+        use yapp_client_core::paths::{cache_path, instance_dir};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = Url::parse("http://127.0.0.1:1").unwrap();
+        let ada = UserId::new();
+        let session = serde_json::json!({
+            "token": "not a real one",
+            "user": { "id": ada, "username": "ada", "display_name": "Ada" },
+            "expires_at": "2099-01-01T00:00:00Z",
+        });
+        let session = session.to_string();
+        // Opens it with `session` saved, and a cache that says it has `version`.
+        let opens = |session: &str, version: i32| {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = instance_dir(dir.path(), &server);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = cache_path(dir.path(), &server, ada);
+            rt.block_on(Cache::open(&file).unwrap().close());
+            // SQLite keeps `user_version` in these four bytes of the file.
+            let mut saved = std::fs::read(&file).unwrap();
+            saved[60..64].copy_from_slice(&version.to_be_bytes());
+            std::fs::write(&file, saved).unwrap();
+            std::fs::write(folder.join("session.token"), session).unwrap();
+            let servers = Servers::new(Some(server.clone()), dir.path().into());
+            rt.block_on(open(Source::Live { servers }))
+        };
+        assert!(matches!(opens(&session, 99), Ok(Opened::TooOld)));
+        let damaged = opens(&session, -3).err();
+        assert_eq!(
+            damaged.as_deref(),
+            Some("Corrupt local data: the cache says it has version -3.")
+        );
+        let unreadable = opens("{", 99).err();
+        assert_eq!(
+            unreadable.as_deref(),
+            Some("Corrupt local data: unreadable saved session.")
+        );
+    }
+
     /// Making an engine opens nothing: what it would open is read off what it says it is.
     #[test]
     fn only_a_debug_build_takes_the_test_screen_and_camera() {
@@ -197,6 +248,19 @@ mod tests {
         };
         let real = made(&[]);
         assert!(!real.contains("Test"), "{real}");
+        // Somebody at the machine tries its own screens: still nothing says or hears anything.
+        let own_screens = call_engine(|name| match name {
+            "YAPP_TEST_SCREEN" => Some("real".to_owned()),
+            "YAPP_SOUNDS" => Some("off".to_owned()),
+            _ => None,
+        });
+        let own_screens = format!("{:?}", own_screens.unwrap());
+        assert!(!own_screens.contains("TestScreens"), "{own_screens}");
+        assert_eq!(
+            own_screens.contains("headless"),
+            cfg!(debug_assertions),
+            "{own_screens}"
+        );
         let screen = made(&["YAPP_TEST_SCREEN"]);
         let both = made(&["YAPP_TEST_SCREEN", "YAPP_TEST_CAMERA"]);
         let no_sounds = made(&["YAPP_SOUNDS"]);

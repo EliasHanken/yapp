@@ -86,6 +86,15 @@ impl DraftStore {
         let _ = self.saves.send(Save::Flush(done));
         landed
     }
+
+    /// The disk hangs: nothing is saved from here on, and nothing says so.
+    #[cfg(test)]
+    pub(crate) fn pretend_stuck(&mut self) {
+        let (saves, never_read) = mpsc::unbounded_channel();
+        // Dropped, it would say that nobody is there.
+        std::mem::forget(never_read);
+        self.saves = saves;
+    }
 }
 
 /// A message taken back (Undo Send) and what has been typed since, as one draft: the
@@ -112,7 +121,9 @@ pub(crate) fn left_of<'a>(now: &'a str, sent: &str) -> &'a str {
 impl Shell {
     /// Put the text of a message taken back into `timeline`'s draft: in its composer if
     /// one shows it, else in the draft kept for it. Whether it's there now: an input method in
-    /// the middle of a word keeps the composer's text as it is.
+    /// the middle of a word keeps the composer's text as it is, and `taken` is nowhere then
+    /// ([`Self::put_back_unsent`] gives it to you to copy).
+    #[must_use]
     pub(crate) fn put_back_draft(
         &mut self,
         timeline: Timeline,
@@ -327,6 +338,7 @@ mod tests {
                         slow_mode_s: 0,
                         room: None,
                         access: Default::default(),
+                        repository: None,
                     }],
                     lockdown: None,
                     timed_out_until: None,

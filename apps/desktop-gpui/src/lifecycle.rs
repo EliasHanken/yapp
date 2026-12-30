@@ -4,10 +4,17 @@
 //! was. Windows has an icon by the clock for that (`staying.rs`). Where there's nothing to
 //! come back from, closing the window quits.
 //!
-//! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
-//! (for development: a spare screen to test on); the displays are logged at start.
+//! The window opens whole and centered on the main display, or on the one `YAPP_DISPLAY`
+//! names (for development: a spare screen to test on); the displays are logged at start.
 
-use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window};
+mod fitting;
+#[cfg(windows)]
+mod windows;
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Point, Size, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, px, size,
+};
 
 /// Set each time the app goes where nobody sees it, and says why: observe it for what
 /// must not go on unseen (your camera, your share, your terminal).
@@ -91,8 +98,8 @@ pub(crate) fn ask_for_attention(cx: &mut App) {
     });
 }
 
-/// Where the window opens: centered on the display `YAPP_DISPLAY` names, else the main
-/// one.
+/// Where a window with `size` inside opens: centered on the display `YAPP_DISPLAY` names,
+/// else the main one, and smaller where it wouldn't fit there with its title bar.
 pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
     let displays = cx.displays();
     for (i, d) in displays.iter().enumerate() {
@@ -100,7 +107,45 @@ pub fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Bounds<Pix
     }
     let wanted = std::env::var("YAPP_DISPLAY").ok();
     let id = chosen_display(wanted.as_deref(), displays.len()).map(|i| displays[i].id());
-    (id, Bounds::centered(id, size, cx))
+    let display = id
+        .and_then(|id| cx.find_display(id))
+        .or_else(|| cx.primary_display());
+    let bounds = match display {
+        Some(on) => fitting::asked(on.visible_bounds(), size, fitting::Frame::HERE),
+        None => Bounds::new(Point::default(), size),
+    };
+    (id, bounds)
+}
+
+/// Have `window`, just opened with [`placement`] for `size`, be as large as that and whole on
+/// its display. On Windows, one that opens on a display of another scale than the main one
+/// gets that scale twice: GPUI counts it in, and again when Windows tells the window about it
+/// on its way there. At 150 % beside 100 %, minimize and close were off the screen.
+#[cfg_attr(not(windows), allow(unused_variables))] // Elsewhere it opens as it was asked to.
+pub fn settle(window: &Window, size: Size<Pixels>, cx: &App) {
+    #[cfg(windows)]
+    if let Some(window) = crate::staying::handle(window) {
+        // GPUI hears of it at once, so not while it's in the middle of opening it.
+        cx.spawn(async move |_| windows::settle(window, size))
+            .detach();
+    }
+}
+
+/// How the app's main window opens, on `display` at `bounds`. Its title never says which
+/// channel is open: that would show a private one's name in a screen share.
+pub(crate) fn window_options(display: Option<DisplayId>, bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(crate::NARROWEST_WINDOW), px(400.0))),
+        display_id: display,
+        // Linux and macOS would show it in their title bars too: not tried there yet.
+        titlebar: Some(TitlebarOptions {
+            title: cfg!(windows).then(|| "YAPP".into()),
+            ..Default::default()
+        }),
+        focus: true,
+        ..Default::default()
+    }
 }
 
 /// Whether there is a display to open a window on. Linux without one starts headless,
@@ -131,6 +176,9 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    #[cfg(windows)]
+    use gpui::AppContext as _;
+
     use super::*;
 
     #[test]
@@ -142,6 +190,21 @@ mod tests {
         assert_eq!(chosen_display(Some("0"), 3), None);
         assert_eq!(chosen_display(Some("left"), 3), None);
         assert_eq!(chosen_display(None, 3), None);
+    }
+
+    /// #867: the taskbar, Alt+Tab and a screen reader had no name for it.
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn the_window_is_called_yapp(cx: &mut gpui::TestAppContext) {
+        let opening = cx.update(|cx| {
+            let (display, bounds) = placement(size(px(1200.0), px(800.0)), cx);
+            let options = window_options(display, bounds);
+            cx.open_window(options, |_, cx| cx.new(|_| gpui::Empty))
+        });
+        let window = opening.await.expect("a window");
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let tree = crate::a11y_tree::tree(&mut cx);
+        assert_eq!(tree.one("Window").label.as_deref(), Some("YAPP"));
     }
 
     #[gpui::test]

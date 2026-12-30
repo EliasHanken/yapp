@@ -25,6 +25,7 @@ fn seat(user: UserId, channel: ChannelId) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -283,6 +284,47 @@ fn what_held_you_back_outlasts_a_connection_that_said_nothing() {
     night.snapshot(true, true);
     assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
     assert_eq!(night.voices.held_back(), None);
+}
+
+/// The mute ends while the server restarts, and the answer that gives the seat back is lost with
+/// its connection. The next one has the seat and says of nothing that holds you back: nothing
+/// does. It unmutes nothing by itself.
+#[test]
+fn what_held_you_back_is_over_once_your_seat_comes_without_it() {
+    let why = HeldBack {
+        by: yapp_protocol::voice_host::HeldBackBy::Mute,
+        until: None,
+    };
+    let asking = || {
+        let night = Night::before();
+        night.voices.set_held_back(night.room, Some(why));
+        night.back_to("two");
+        night.snapshot(false, false);
+        let lost = night.ask().unwrap();
+        assert_eq!(night.back_to("two"), AfterReady::AskBack(night.room));
+        night.voices.join_ended(night.room, &lost);
+        assert_eq!(night.voices.held_back(), Some(why), "the seats aren't here");
+        night
+    };
+    let night = asking();
+    let mut mine = seat(night.me, night.room);
+    mine.self_mute = true;
+    night.voices.replace(night.me, vec![mine]);
+    night.voices.set_here(Some(night.room));
+    assert_eq!(night.voices.held_back(), None);
+    assert!(night.voices.choice().self_mute, "it takes a press");
+
+    // Said on this connection, before the seats, it still holds.
+    let night = asking();
+    night.voices.set_held_back(night.room, Some(why));
+    night.snapshot(true, true);
+    assert_eq!(night.voices.held_back(), Some(why));
+
+    // The seat comes only after the seats did: the server says next what holds you back.
+    let night = asking();
+    night.snapshot(false, false);
+    night.said(Some(night.room));
+    assert_eq!(night.voices.held_back(), Some(why));
 }
 
 /// The others are waited for in the call they were in, and nowhere else.

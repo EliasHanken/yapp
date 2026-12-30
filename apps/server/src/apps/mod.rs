@@ -6,6 +6,7 @@
 //! rule: they are checked in addition to it, never instead of it. A bot never signs in;
 //! it uses its own token on the bot API ([`bot`]).
 
+pub mod agents;
 pub mod api;
 pub mod app_log;
 pub mod bot;
@@ -20,6 +21,7 @@ pub mod guard;
 pub mod http;
 pub mod installs;
 pub mod interactions;
+pub mod kept_answers;
 pub mod limits;
 pub mod live;
 pub mod making;
@@ -35,3 +37,27 @@ pub mod storage;
 pub mod widgets;
 
 pub use installs::is_bot;
+
+use crate::app::AppState;
+use crate::games::{programs, seats};
+
+/// What `whose` apps may do, or where, has changed: people at their games and the games'
+/// programs are held to it before
+/// this returns ([`programs`]), and those who see their panels are told.
+pub async fn changed(state: &AppState, whose: panels::Whose) {
+    if !matches!(whose, panels::Whose::Keeper(..)) {
+        seats::leave_gone(state).await;
+    }
+    // Only those it's about: looking at one can take a while, and nobody waits for the others'.
+    let kept = match whose {
+        panels::Whose::Keeper(person, _) => programs::kept_by(state, person).await,
+        panels::Whose::App(_) | panels::Whose::Installation(_) => Vec::new(),
+    };
+    programs::recheck(state, |program| match whose {
+        panels::Whose::App(app) => program.served.app == app,
+        panels::Whose::Installation(id) => program.installation == id,
+        panels::Whose::Keeper(..) => kept.contains(&program.bot),
+    })
+    .await;
+    panels::tell_of(state, whose).await;
+}

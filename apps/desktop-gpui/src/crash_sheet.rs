@@ -16,6 +16,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::icon_button::icon_button;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// What the person chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,14 +132,14 @@ impl Render for CrashSheet {
                         .role(Role::Document)
                         .aria_label("What's sent")
                         .max_h(px(260.0))
-                        .overflow_y_scroll()
                         .p(Theme::space(3))
                         .rounded(px(t.radius.sm))
                         .bg(c.hover)
                         .font_family("monospace")
                         .text_size(px(t.size.caption))
                         .whitespace_normal()
-                        .child(sent_text(&self.reports)),
+                        .child(sent_text(&self.reports))
+                        .scrolls(&t),
                 )
             })
             .child(

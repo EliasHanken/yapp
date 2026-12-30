@@ -13,9 +13,10 @@
 //! the person starts it.
 //!
 //! On Windows this app's own windows are left out of a screen shared, by Windows itself
-//! ([`super::leave_out`]). On Linux a screen includes them: X11 copies what is on it, and
-//! the portal has no option to leave a window out. So the app doesn't draw a screen shared
-//! there, nor what the portal picked (it may be one), for you ([`shows_this_app`]).
+//! ([`super::leave_out`]), unless you'd rather have them in it. On Linux a screen includes
+//! them: X11 copies what is on it, and the portal has no option to leave a window out. So
+//! the app doesn't draw a screen shared with them, nor what the portal picked (it may be
+//! one), for you ([`shows_this_app`]).
 //!
 //! The sound of what's shared is no part of it: on Windows our own code captures that
 //! (`super::win_sound`), on Linux nothing does yet.
@@ -38,6 +39,11 @@ use yapp_client_core::call::{
     CaptureEnd, PICK_WAIT, SharePicking, ShareSource, ShareSupport, ShareTarget,
 };
 
+#[cfg(target_os = "windows")]
+use yapp_client_core::call::{OnlySoundSupport, ProgramSound};
+
+#[cfg(target_os = "windows")]
+use super::SoundSource;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
     StopOnDrop, answer_unless_called_off, fit_within,
@@ -47,8 +53,6 @@ use super::{
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between asks for the first frame (Windows Graphics Capture has none at once).
 const PROBE_EVERY: Duration = Duration::from_millis(20);
-/// Frames asked for a second.
-const FPS: u32 = 60;
 /// Between looks for windows of ours opened during a share, to leave them out too: one
 /// is in the share no longer than this.
 const LOOK_AGAIN_EVERY: Duration = Duration::from_millis(100);
@@ -162,17 +166,19 @@ impl ScreenSource for DesktopCapture {
     fn open(
         &self,
         target: ShareTarget,
+        hide_app: bool,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         // The capturer lives on its own thread from start to end: libwebrtc calls back
         // on the thread that asks for frames, and the capturer isn't `Send`.
+        let leave_out = hide_app && can_leave_app_out() && can_be_without_us(target);
         let (opened, open) = mpsc::channel();
         let (start, starting) = mpsc::channel();
         let called_off = Arc::new(AtomicBool::new(false));
         let gave_up = called_off.clone();
         std::thread::Builder::new()
             .name("yapp-desktop-capture".into())
-            .spawn(move || run(target, &opened, &starting, &gave_up))
+            .spawn(move || run(target, leave_out, &opened, &starting, &gave_up))
             .map_err(|e| CaptureError::Failed(format!("couldn't start capturing: {e}")))?;
         // The portal's picker waits for the person; anything else answers quickly.
         let timeout = match target {
@@ -196,8 +202,29 @@ impl ScreenSource for DesktopCapture {
             size: found.size,
             start,
             shows_this_app: found.shows_this_app,
+            leaves_app_out: leave_out,
             sound: can_share_sound().then(|| sound_of(target)).flatten(),
         }))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn programs_support(&self) -> OnlySoundSupport {
+        match can_share_sound() {
+            true => OnlySoundSupport::Here,
+            false => OnlySoundSupport::NotHere(
+                "Sharing only a program's sound needs Windows 10 version 2004 or later.".into(),
+            ),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        super::win_sound::programs()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        can_share_sound().then(|| super::win_sound::program_sound(id))
     }
 }
 
@@ -229,14 +256,36 @@ fn can_leave_app_out() -> bool {
 }
 
 /// Whether sharing `target` here captures this app's own windows too, `left_out` if they
-/// were taken out of the screen. A window of this app shared on its own isn't told apart
-/// from others' (its id is the system's), so it counts as not.
-fn shows_this_app(target: ShareTarget, left_out: bool) -> bool {
+/// were taken out of the screen. `is_ours` says whether a window, by its id, is this app's;
+/// one that can't be told counts as so.
+fn shows_this_app(
+    target: ShareTarget,
+    left_out: bool,
+    is_ours: impl Fn(u64) -> Option<bool>,
+) -> bool {
     match target {
         ShareTarget::Screen(_) => !left_out,
         ShareTarget::SystemPicker => true,
-        ShareTarget::Window(_) => false,
+        ShareTarget::Window(id) => is_ours(id).unwrap_or(true),
     }
+}
+
+/// Whether the window `id` is this app's; `None` if Windows doesn't say. On Linux nothing
+/// here asks whose a window is: it counts as another's.
+fn is_ours(id: u64) -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    return super::leave_out::windows::is_ours(id);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = id;
+        Some(false)
+    }
+}
+
+/// Whether this app's own windows can be taken out of `target`: only out of a screen picked
+/// by its id. The portal has no way to, and a window is just that window.
+fn can_be_without_us(target: ShareTarget) -> bool {
+    matches!(target, ShareTarget::Screen(_))
 }
 
 /// Whether a window this app opens while `target` is shared may be captured: on a screen,
@@ -255,15 +304,15 @@ struct WithoutUs {
 }
 
 impl WithoutUs {
-    fn sharing(target: ShareTarget) -> Self {
+    /// `leave_out`: a screen is shared, and you want them out of it.
+    fn sharing(leave_out: bool) -> Self {
         #[cfg(not(target_os = "windows"))]
-        let _ = target;
+        let _ = leave_out;
         WithoutUs {
             #[cfg(target_os = "windows")]
-            left_out: match target {
-                ShareTarget::Screen(_) => super::leave_out::windows::leave_out(),
-                ShareTarget::Window(_) | ShareTarget::SystemPicker => None,
-            },
+            left_out: leave_out
+                .then(super::leave_out::windows::leave_out)
+                .flatten(),
         }
     }
 
@@ -288,6 +337,7 @@ struct Opened {
     size: FrameSize,
     start: mpsc::Sender<(FrameOut, Arc<AtomicBool>)>,
     shows_this_app: bool,
+    leaves_app_out: bool,
     sound: Option<ShareSound>,
 }
 
@@ -298,6 +348,10 @@ impl OpenSource for Opened {
 
     fn shows_this_app(&self) -> bool {
         self.shows_this_app
+    }
+
+    fn leaves_app_out(&self) -> bool {
+        self.leaves_app_out
     }
 
     fn may_show_new_windows(&self) -> bool {
@@ -329,9 +383,10 @@ struct Shared {
 }
 
 /// The capturer's thread: find `target`, say what it is on `opened`, then capture once
-/// told to on `start`, until stopped.
+/// told to on `start`, until stopped. `leave_out`: without this app's own windows.
 fn run(
     target: ShareTarget,
+    leave_out: bool,
     opened: &mpsc::Sender<Result<Found, CaptureError>>,
     start: &mpsc::Receiver<(FrameOut, Arc<AtomicBool>)>,
     called_off: &AtomicBool,
@@ -380,7 +435,7 @@ fn run(
         Wanted::Picker => None,
     };
     // Before the first frame, and until this thread ends, however it does.
-    let without_us = WithoutUs::sharing(target);
+    let without_us = WithoutUs::sharing(leave_out);
     without_us.look_again();
     let shared = Arc::new(Mutex::new(Shared::default()));
     let on_frame = shared.clone();
@@ -419,7 +474,7 @@ fn run(
     };
     let found = size.map(|size| Found {
         size,
-        shows_this_app: shows_this_app(target, without_us.look_again()),
+        shows_this_app: shows_this_app(target, without_us.look_again(), is_ours),
     });
     let failed = found.is_err();
     if opened.send(found).is_err() || failed {
@@ -430,12 +485,12 @@ fn run(
     };
     // Also when a look fails later: the app then stops drawing the share for you.
     let look_again = |out: &FrameOut| {
-        out.shows_this_app(shows_this_app(target, without_us.look_again()));
+        out.shows_this_app(shows_this_app(target, without_us.look_again(), is_ours));
     };
     look_again(&out);
+    let every = Duration::from_secs(1) / out.fps();
     lock().out = Some(out);
 
-    let every = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
     let mut looked = next;
     while !stop.load(Ordering::SeqCst) {
@@ -521,14 +576,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_screen_shows_this_app_unless_its_windows_were_left_out_and_a_window_doesnt() {
-        assert!(shows_this_app(ShareTarget::Screen(0), false));
-        assert!(!shows_this_app(ShareTarget::Screen(0), true));
+    fn a_screen_shows_this_app_unless_its_windows_were_left_out() {
+        let shows = |target, left_out| shows_this_app(target, left_out, |_| Some(false));
+        assert!(shows(ShareTarget::Screen(0), false));
+        assert!(!shows(ShareTarget::Screen(0), true));
         assert!(
-            shows_this_app(ShareTarget::SystemPicker, false),
+            shows(ShareTarget::SystemPicker, false),
             "the portal may pick a screen"
         );
-        assert!(!shows_this_app(ShareTarget::Window(11), false));
+    }
+
+    #[test]
+    fn a_window_shows_this_app_if_its_ours_or_nobody_can_tell() {
+        let whose = |id| match id {
+            11 => Some(true),
+            12 => Some(false),
+            _ => None,
+        };
+        let shows = |id| shows_this_app(ShareTarget::Window(id), false, whose);
+        assert!(shows(11), "ours");
+        assert!(!shows(12), "another program's");
+        assert!(shows(13), "can't be told");
+    }
+
+    #[test]
+    fn only_a_screen_picked_by_its_id_can_be_without_this_app() {
+        assert!(can_be_without_us(ShareTarget::Screen(0)));
+        assert!(
+            !can_be_without_us(ShareTarget::SystemPicker),
+            "the portal's"
+        );
+        assert!(!can_be_without_us(ShareTarget::Window(11)));
     }
 
     #[test]

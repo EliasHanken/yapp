@@ -1,7 +1,7 @@
-//! Your call, wherever you are (idea 3). While you look at something else, a small card
-//! stands over the voice bar: the faces, lit as people speak, the screen you were
-//! watching as a little picture, and Share. A press on it goes back to the call, from
-//! another workspace too. Mute, camera and Leave stay in the bar right under it.
+//! Your call, wherever you are (idea 3). While you look at something else, its box at the
+//! foot of the sidebar (`call_box.rs`) also has the faces, lit as people speak, and the
+//! screen you were watching as a little picture. A press on them or on the call's name goes
+//! back to it, from another workspace too.
 //!
 //! The picture costs little: it takes a new one twice a second at most (every few
 //! seconds with less motion asked for), and none while the card is folded, which a short
@@ -10,21 +10,19 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::ShareFrame;
+use yapp_client_core::call::{ShareFrame, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
-use crate::call_button;
 use crate::lit_faces::Face;
-use crate::share::share_action;
 use crate::share_video::Fit;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
 use crate::voice::{describe, speaking_ring};
 
 #[cfg(test)]
@@ -89,40 +87,67 @@ impl Shell {
         (!looking).then_some(call)
     }
 
-    /// Whose share the card shows: the one you had large, else the first you watch.
-    pub(crate) fn share_on_card(&self) -> Option<UserId> {
+    /// Which share the card shows: the one you had large, else the first you watch. None while
+    /// the sidebar, which has the card, is away or has the settings' list in its place.
+    pub(crate) fn share_on_card(&self) -> Option<ShareId> {
+        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
+            return None;
+        }
         let people = self.client.voice_in(self.call_elsewhere()?);
         let watched = self.client.watched_shares();
         let mut shares = people
             .iter()
-            .filter(|p| p.sharing.is_some() && watched.contains(&p.user_id))
+            .flat_map(|p| {
+                let both = ShareId::both(p.user_id).into_iter();
+                both.filter(|share| p.share(share.slot).is_some())
+            })
+            .filter(|share| watched.contains(share))
             // One that is popped out is drawn there.
-            .filter(|p| !self.popped_out(crate::pop_out::Target::Share(p.user_id)))
-            .map(|p| p.user_id);
-        let large = (self.enlarged_share).filter(|user| shares.clone().any(|s| s == *user));
+            .filter(|share| !self.popped_out(crate::pop_out::Target::Share(*share)));
+        let large = (self.enlarged_share).filter(|share| shares.clone().any(|s| s == *share));
         large.or_else(|| shares.next())
     }
 
-    /// The waiting picture of `user`'s share, if it goes on the card and is due.
-    pub(crate) fn picture_for_card(&mut self, user: UserId, cx: &App) -> Option<ShareFrame> {
+    /// The waiting picture of `share`, if it goes on the card and is due.
+    pub(crate) fn picture_for_card(&mut self, share: ShareId, cx: &App) -> Option<ShareFrame> {
         let now = Instant::now();
         let takes = !self.call_card_folded
-            && self.share_on_card() == Some(user)
+            && self.share_on_card() == Some(share)
             && picture_due(self.call_card_pictured, now, cx.reduce_motion());
-        let frame = takes.then(|| self.client.share_frame(user)).flatten()?;
+        let frame = takes.then(|| self.client.share_frame(share)).flatten()?;
         self.call_card_pictured = Some(now);
         Some(frame)
     }
 
     /// Back to your call, whatever is open.
-    fn back_to_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn back_to_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(call) = self.client.voice_here() {
             self.select_channel(call, cx);
             self.focus_composer(window, cx);
         }
     }
 
-    /// The card, over the voice bar, while your call isn't on screen.
+    /// The press on the call's name in its box, while your call isn't on screen: what it says
+    /// and that it leads back.
+    pub(crate) fn way_back_to_call(&self) -> Option<SharedString> {
+        let call = self.call_elsewhere()?;
+        if self.settings_page().is_some() {
+            return None;
+        }
+        let name = self.call_name(call);
+        // How many is said once everyone is known: not while the server is away.
+        let back = match self.client.voice_complete() {
+            true => {
+                let people = self.client.voice_in(call).len();
+                format!("Back to the call in {name}, {people} in it")
+            }
+            false => format!("Back to the call in {name}"),
+        };
+        Some(back.into())
+    }
+
+    /// What the box has of the call besides while it isn't on screen, or nothing: the screen
+    /// you were watching, and who's in it, unless this sidebar lists them at the room itself.
     pub(crate) fn render_live_call(
         &mut self,
         window: &Window,
@@ -132,71 +157,34 @@ impl Shell {
         let people = self.client.voice_in(call);
         let card = card(f32::from(window.viewport_size().height));
         self.call_card_folded = card == Card::Folded;
-        let t = self.theme;
-        let c = t.colors;
-        let name = self.call_name(call);
-        // How many is said once everyone is known: not while the server is away.
-        let back = match self.client.voice_complete() {
-            true => format!("Back to the call in {name}, {} in it", people.len()),
-            false => format!("Back to the call in {name}"),
-        };
         let picture = match card {
             Card::Open => self.render_card_picture(cx),
             Card::Folded => None,
         };
-        let faces = match people.is_empty() {
-            true => self.render_nobody_shown(call),
-            false => self.render_card_faces(&people, card, cx),
+        let here = self.workspaces.get(self.ws_ix);
+        let listed = !self.in_your_place()
+            && here.is_some_and(|ws| ws.channels.iter().any(|c| c.id == call));
+        let faces = match (people.is_empty(), listed) {
+            (true, _) => Some(self.render_nobody_shown(call)),
+            (false, true) => None,
+            (false, false) => Some(self.render_card_faces(&people, card, cx)),
         };
-        let share = self.render_card_share(cx);
+        if picture.is_none() && faces.is_none() {
+            return None;
+        }
         Some(
             div()
                 .id("live-call")
-                .role(Role::Region)
-                .aria_label("Your call")
                 .debug_selector(|| "live-call".to_owned())
-                .flex_none()
-                .mx(Theme::space(2))
-                .mb(Theme::space(2))
-                .p(Theme::space(2))
+                .px(px(5.0))
+                .py(Theme::space(1))
                 .flex()
                 .flex_col()
-                .gap(Theme::space(2))
-                .rounded(px(t.radius.md))
-                .border_1()
-                .border_color(c.line)
-                .bg(c.panel)
+                .gap(Theme::space(1))
                 .cursor_pointer()
-                .hover(|s| s.border_color(c.accent))
                 .on_click(cx.listener(|this, _, window, cx| this.back_to_call(window, cx)))
-                .child(
-                    // The keyboard's way to what a press anywhere on the card does.
-                    div()
-                        .id("live-call-back")
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(back))
-                        .map(reachable)
-                        .px(Theme::space(1))
-                        .rounded(px(t.radius.xs))
-                        .truncate()
-                        .text_size(px(t.size.small))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .focus_visible(|s| s.bg(c.hover))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.back_to_call(window, cx)
-                        }))
-                        .child(name),
-                )
                 .children(picture)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(faces)
-                        .child(div().flex_1())
-                        .children(share),
-                )
+                .children(faces)
                 .into_any_element(),
         )
     }
@@ -291,17 +279,5 @@ impl Shell {
             lit.debug_selector(|| "lit-on-card".to_owned())
                 .into_any_element(),
         )
-    }
-
-    /// Share your screen, or stop: the call's own button, here too.
-    fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let action = share_action(&self.client)?;
-        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
-            .build("live-call-share", None, &self.theme)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.press_share(action, window, cx)
-            }));
-        Some(button.into_any_element())
     }
 }

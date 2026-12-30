@@ -25,6 +25,7 @@ use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::company::VoiceCompanyDto;
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::share::ShareSlot;
 use yapp_server::app::Config;
 use yapp_server::hub::CompanyRefused;
 
@@ -858,9 +859,10 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     let (kim, session) = (call.kim.id, session_of(&call, &call.kim).await);
     let (alice, bob) = (call.alice.id, call.bob.id);
 
+    let first_of_hers = (alice, ShareSlot::First);
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.unwatch_share(kim, session, call.room, later, alice);
-    let late = hub.watch_share(kim, session, call.room, first, alice);
+    hub.unwatch_share(kim, session, call.room, later, first_of_hers);
+    let late = hub.watch_share(kim, session, call.room, first, first_of_hers);
     assert_eq!(late, Err(CompanyRefused::Overtaken));
     hub.stop_listening(kim, session, call.room, later);
     let late = hub.listen(kim, session, call.room, first, bob);
@@ -869,9 +871,9 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     assert_eq!(listeners(&call.now(), bob), Some(vec![]));
 
     let (first, later) = (hub.request_turn(), hub.request_turn());
-    hub.watch_share(kim, session, call.room, later, alice)
+    hub.watch_share(kim, session, call.room, later, first_of_hers)
         .unwrap();
-    hub.unwatch_share(kim, session, call.room, first, alice);
+    hub.unwatch_share(kim, session, call.room, first, first_of_hers);
     hub.listen(kim, session, call.room, later, bob).unwrap();
     hub.stop_listening(kim, session, call.room, first);
     assert_eq!(call.now().shares[0].watchers, [kim]);
@@ -901,7 +903,7 @@ async fn a_share_asked_for_before_a_break_doesnt_begin_after_it(pool: PgPool) {
     call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
     let starts = |turn| {
         let now = time::OffsetDateTime::now_utc();
-        hub.start_sharing(alice, session, room, turn, None, now)
+        hub.start_sharing(alice, session, room, turn, (ShareSlot::First, None), now)
     };
     assert_eq!(starts(before), Err(CompanyRefused::Overtaken));
     let seats = hub.voice_states(&[room]);

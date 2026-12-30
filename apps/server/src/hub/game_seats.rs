@@ -105,10 +105,15 @@ pub(super) struct GameSeats {
 }
 
 impl GameSeats {
-    /// The place at a table `user`'s device `session` holds.
-    pub(super) fn place_of(&self, user: UserId, session: SessionId) -> Option<&Place> {
+    /// The place at a table `user`'s device `session` holds, and the table's channel and game.
+    pub(super) fn place_of(
+        &self,
+        user: UserId,
+        session: SessionId,
+    ) -> Option<(&Place, (ChannelId, GameId))> {
         let seat = self.by_user.get(&user)?;
-        seat.place.as_ref().filter(|_| seat.session == session)
+        let place = seat.place.as_ref().filter(|_| seat.session == session)?;
+        Some((place, (seat.channel, seat.game.id)))
     }
 
     fn players_in(&self, channel: ChannelId) -> impl Iterator<Item = UserId> {
@@ -355,6 +360,13 @@ impl Hub {
         }
         let turns: HashMap<UserId, u64> = seats.iter().map(|s| (s.user, s.turn)).collect();
         self.end_game_seats(|who, seat| turns.get(&who) == Some(&seat.turn));
+    }
+
+    /// `user` gets up if they sit at `game` in `channel`, whichever request got them that seat.
+    pub fn get_up_from(&self, user: UserId, channel: ChannelId, game: GameId) {
+        self.end_game_seats(|who, seat| {
+            who == user && (seat.channel, seat.game.id) == (channel, game)
+        });
     }
 
     /// `users` can't read `channels` any more.

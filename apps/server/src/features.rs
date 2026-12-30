@@ -8,11 +8,11 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
-    FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_TABLE, GAMES_TOGETHER, INBOX, LINES_LIVE,
-    MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL,
-    THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING,
-    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
+    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
+    EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TABLE, GAMES_TOGETHER,
+    INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS,
+    SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY,
+    VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub struct ClientFeatures {
     pub voice_pings: bool,
     /// `friends.v1`: it shows friends and friend requests.
     pub friends: bool,
+    /// `doing.v1`: it says what its person is doing, for their friends.
+    pub doing: bool,
     /// `calls.direct.v1`: it can take a one-to-one call off the relay, so it may be
     /// offered that and may send the other device signals.
     pub direct_calls: bool,
@@ -68,6 +70,8 @@ pub struct ClientFeatures {
     pub games_together: bool,
     /// `games.table.v1`: it sits at a table, and is told of the others'.
     pub games_table: bool,
+    /// `games.program.v1`: it asks whether a game's program may know somebody.
+    pub games_program: bool,
     /// `lines.live.v1`: it follows the live lines of panels.
     pub live_lines: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
@@ -78,6 +82,8 @@ pub struct ClientFeatures {
     pub company: bool,
     /// `voice.listen.v1`: it may share only sound in a call, and listen to it.
     pub listening: bool,
+    /// `share.second.v1`: it may share a second screen in a call, and watch one.
+    pub second_share: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
     pub passkeys: bool,
     /// `roles.v1`: it knows custom roles, and goes by where someone stands.
@@ -92,6 +98,8 @@ pub struct ClientFeatures {
     pub welcome_to_do: bool,
     /// `voice.reclaim.v1`: it takes its seat in a call back after a restart.
     pub voice_reclaim: bool,
+    /// `docs.tree.v1`: it shows docs in a tree, so it is sent folders.
+    pub docs_tree: bool,
 }
 
 impl ClientFeatures {
@@ -115,6 +123,7 @@ impl ClientFeatures {
             dm_requests: named(DM_REQUESTS),
             voice_pings: named(VOICE_PING),
             friends: named(FRIENDS),
+            doing: named(DOING),
             direct_calls: named(CALLS_DIRECT),
             camera: named(CAMERA),
             inbox: named(INBOX),
@@ -125,11 +134,14 @@ impl ClientFeatures {
             games: named(GAMES),
             games_together: named(GAMES_TOGETHER),
             games_table: named(GAMES_TABLE),
+            games_program: named(GAMES_PROGRAM),
+            docs_tree: named(DOCS_TREE),
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
             company: named(VOICE_COMPANY),
             listening: named(VOICE_LISTEN),
+            second_share: named(SHARE_SECOND),
             passkeys: named(PASSKEYS),
             roles: named(ROLES),
             events: named(EVENTS),

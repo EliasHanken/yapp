@@ -233,7 +233,8 @@ Read from libwebrtc's source at the commit our prebuilt is built from
 - **Linux (PulseAudio)** lists a stand-in first too (`default: <name>`), and numbers the
   rest by position (`index:N`), which shifts as devices come and go.
 - **Windows** lists no stand-in; ids are the endpoints' own and stable. Until a device is
-  picked, libwebrtc uses the default communications device; once one is picked, the SDK
+  picked, libwebrtc uses the default communications device (since #881 our patch names it
+  from the list, or Windows turns every other program down); once one is picked, the SDK
   has no call that goes back to "the default" (libwebrtc's `kDefaultCommunicationDevice`
   isn't exposed), so "System default" after a pick only takes effect at the next start of
   the app. The adapter says so instead of pretending: the switch fails with

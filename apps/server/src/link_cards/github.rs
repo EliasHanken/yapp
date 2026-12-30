@@ -5,19 +5,23 @@
 //! that refuses private addresses; no redirect is followed but GitHub's own "this
 //! repository has another name now", rebuilt from its number, once; an answer is cut off
 //! at a size and a time. Everything in it is a stranger's: one bounded line, nothing
-//! hidden, no mentions.
+//! hidden, no mentions. A file's lines are a few such lines, their indentation kept.
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{ACCEPT, HeaderMap, LOCATION, RETRY_AFTER, USER_AGENT};
 use reqwest::{Response, StatusCode};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
-use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState};
+use yapp_protocol::link_cards::{
+    FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState, MAX_FILE_LINES,
+};
 
 use super::budget::Count;
-use super::links::{Item, ItemKind};
+use super::links::{FileLines, Item, ItemKind};
 use crate::apps::guard::GuardedResolver;
 use crate::webhooks::github::line;
 
@@ -27,9 +31,13 @@ pub const API_URL: &str = "https://api.github.com";
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most of an answer that's read.
 const MAX_ANSWER: usize = 1024 * 1024;
+/// And of one with a file in it: GitHub sends those up to 1 MB, a third longer as base64.
+const MAX_FILE_ANSWER: usize = 1536 * 1024;
 const MAX_TITLE: usize = 200;
 const MAX_NAME: usize = 100;
 const MAX_ASSIGNEES: usize = 10;
+/// The most characters of a line of a file.
+const MAX_LINE: usize = 160;
 
 /// What GitHub said about an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,11 +86,10 @@ impl GitHub {
         now: OffsetDateTime,
         once_more: impl FnOnce() -> bool,
     ) -> Answer {
-        let (kind, number) = (item.kind.in_api(), item.number);
-        let path = format!("repos/{}/{}/{kind}/{number}", item.owner, item.repo);
+        let path = format!("repos/{}/{}/{}", item.owner, item.repo, item.in_api());
         let mut response = self.get(&path).await;
         if let Ok(first) = &response
-            && let Some(path) = self.moved_to(first, item.kind)
+            && let Some(path) = self.moved_to(first, item)
         {
             if !once_more() {
                 return Answer {
@@ -121,19 +128,24 @@ impl GitHub {
             .await
     }
 
-    /// The path GitHub says an item's repository moved to, rebuilt from the two numbers in
-    /// it. Any other redirect is none.
-    fn moved_to(&self, response: &Response, kind: ItemKind) -> Option<String> {
+    /// The path GitHub says `item`'s repository moved to, rebuilt from the repository's
+    /// number and the item's: its number there, or the name we asked for. Any other redirect
+    /// is none.
+    fn moved_to(&self, response: &Response, item: &Item) -> Option<String> {
         if !matches!(response.status().as_u16(), 301 | 302 | 307 | 308) {
             return None;
         }
         let to = response.headers().get(LOCATION)?.to_str().ok()?;
         let to = to.strip_prefix(&self.api)?.strip_prefix("/repositories/")?;
         let (repository, rest) = to.split_once('/')?;
-        let number = rest.strip_prefix(kind.in_api())?.strip_prefix('/')?;
         let repository: u64 = plain_number(repository)?;
+        if !item.name.is_empty() {
+            let asked = item.in_api();
+            return (rest == asked).then(|| format!("repositories/{repository}/{asked}"));
+        }
+        let kind = item.kind.in_api();
+        let number = rest.strip_prefix(kind)?.strip_prefix('/')?;
         let number: u64 = plain_number(number)?;
-        let kind = kind.in_api();
         Some(format!("repositories/{repository}/{kind}/{number}"))
     }
 }
@@ -187,7 +199,11 @@ async fn said(response: Response, item: &Item, now: OffsetDateTime) -> Said {
             return Said::NoAnswer;
         }
     }
-    let Some(body) = read_bounded(response).await else {
+    let most = match item.kind {
+        ItemKind::File => MAX_FILE_ANSWER,
+        _ => MAX_ANSWER,
+    };
+    let Some(body) = read_bounded(response, most).await else {
         return Said::NoAnswer;
     };
     match card(item, &body, now) {
@@ -203,17 +219,17 @@ async fn said(response: Response, item: &Item, now: OffsetDateTime) -> Said {
 /// Whether a refusal is for asking too much: GitHub's second limit may say so only in
 /// words.
 async fn names_a_limit(response: Response) -> bool {
-    let body = read_bounded(response).await.unwrap_or_default();
+    let body = read_bounded(response, MAX_ANSWER).await.unwrap_or_default();
     String::from_utf8_lossy(&body)
         .to_ascii_lowercase()
         .contains("rate limit")
 }
 
-/// An answer's body, if it's whole within [`MAX_ANSWER`].
-async fn read_bounded(mut response: Response) -> Option<Vec<u8>> {
+/// An answer's body, if it's whole within `most` bytes.
+async fn read_bounded(mut response: Response, most: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_ANSWER {
+        if body.len() + chunk.len() > most {
             tracing::debug!("GitHub's answer is too long");
             return None;
         }
@@ -230,6 +246,8 @@ struct Repository {
 
 #[derive(Deserialize)]
 struct Account {
+    /// GitHub knows some commits' authors only as `{}`.
+    #[serde(default)]
     login: String,
 }
 
@@ -291,6 +309,52 @@ struct Run {
     repository: Repository,
 }
 
+#[derive(Deserialize)]
+struct Commit {
+    sha: String,
+    html_url: String,
+    commit: Written,
+    /// The account it's from, if GitHub knows one.
+    #[serde(default)]
+    author: Option<Account>,
+}
+
+/// A commit as its author wrote it. Their address isn't read.
+#[derive(Deserialize)]
+struct Written {
+    message: String,
+    #[serde(default)]
+    author: Option<Signed>,
+}
+
+#[derive(Deserialize)]
+struct Signed {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    author: Option<Account>,
+}
+
+#[derive(Deserialize)]
+struct File {
+    html_url: String,
+    /// In base64, in lines; empty for one that's too big.
+    #[serde(default)]
+    content: String,
+}
+
 /// The card an answer about `item` makes; none for one not everyone may see.
 fn card(
     item: &Item,
@@ -350,7 +414,92 @@ fn card(
                 ..blank(item, &r.html_url, now)
             })
         }
+        ItemKind::Commit => {
+            let c: Commit = read(body)?;
+            let account = c.author.map(|a| a.login).filter(|login| !login.is_empty());
+            let signed = c.commit.author.map(|a| a.name);
+            Some(LinkCardDto {
+                kind: LinkCardKind::Commit,
+                title: title(&c.commit.message),
+                state: LinkCardState::Plain,
+                name: some_name(short(&c.sha)),
+                author: account.or(signed).and_then(|a| some_name(&a)),
+                ..blank(item, &c.html_url, now)
+            })
+        }
+        ItemKind::Release => {
+            let r: Release = read(body)?;
+            let called = r.name.filter(|n| !name(n).is_empty());
+            (!r.draft).then(|| LinkCardDto {
+                kind: LinkCardKind::Release,
+                title: title(called.as_deref().unwrap_or(&r.tag_name)),
+                state: match r.prerelease {
+                    true => LinkCardState::PreRelease,
+                    false => LinkCardState::Released,
+                },
+                name: some_name(&r.tag_name),
+                author: r.author.and_then(|a| some_name(&a.login)),
+                ..blank(item, &r.html_url, now)
+            })
+        }
+        ItemKind::File => {
+            let f: File = read(body)?;
+            item.file().and_then(|file| {
+                let lines = file_lines(&f.content, &file)?;
+                // GitHub's address for a file says nothing of lines.
+                let anchor = item.name.rsplit_once('#').map_or("", |(_, lines)| lines);
+                Some(LinkCardDto {
+                    kind: LinkCardKind::File,
+                    title: title(file.path),
+                    state: LinkCardState::Plain,
+                    name: some_name(short(file.at)),
+                    lines: Some(lines),
+                    ..blank(item, &format!("{}#{anchor}", f.html_url), now)
+                })
+            })
+        }
     })
+}
+
+/// A commit's id as people write it; any other name as it is.
+fn short(id: &str) -> &str {
+    let whole = id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    if whole { &id[..7] } else { id }
+}
+
+fn some_name(text: &str) -> Option<String> {
+    Some(name(text)).filter(|n| !n.is_empty())
+}
+
+/// The lines `file` names of what's in `content`; none if they aren't there or it isn't text.
+fn file_lines(content: &str, file: &FileLines<'_>) -> Option<FileLinesDto> {
+    let content: String = content.split_ascii_whitespace().collect();
+    let text = String::from_utf8(STANDARD.decode(content).ok()?).ok()?;
+    let before = usize::try_from(file.first).ok()?.checked_sub(1)?;
+    let wanted = usize::try_from(file.last).ok()?.checked_sub(before)?;
+    let there = text.lines().skip(before).take(wanted).count();
+    let last = u32::try_from(before + there).ok()?;
+    (there > 0).then(|| FileLinesDto {
+        first: file.first,
+        last,
+        text: (text.lines().skip(before))
+            .take(there.min(MAX_FILE_LINES))
+            .map(code_line)
+            .collect(),
+    })
+}
+
+/// A line of a file: as it is, but bounded and with nothing hidden in it. A card is drawn as
+/// plain text, so an `@` in it mentions nobody.
+fn code_line(line: &str) -> String {
+    let spaced = line.replace('\t', "    ");
+    let hidden = |c: char| c.is_control() || yapp_domain::has_hidden_characters(&c.to_string());
+    let mut shown = spaced.chars().filter(|c| !hidden(*c));
+    let mut out: String = shown.by_ref().take(MAX_LINE).collect();
+    if shown.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, serde_json::Error> {
@@ -371,6 +520,9 @@ fn blank(item: &Item, page: &str, now: OffsetDateTime) -> LinkCardDto {
         assignees: Vec::new(),
         workflow: None,
         branch: None,
+        name: None,
+        author: None,
+        lines: None,
         as_of: now,
     }
 }
@@ -432,7 +584,14 @@ mod tests {
             owner: "acme".into(),
             repo: "app".into(),
             number: 7,
+            name: String::new(),
         }
+    }
+
+    /// The card for what `link` leads to in `acme/app`.
+    fn named(link: &str, answer: &Value) -> Option<LinkCardDto> {
+        let item = Item::at(&format!("https://github.com/acme/app/{link}")).unwrap();
+        card(&item, answer.to_string().as_bytes(), NOW).unwrap()
     }
 
     fn shown(kind: ItemKind, answer: &Value) -> Option<LinkCardDto> {
@@ -534,6 +693,93 @@ mod tests {
             state("in_progress", "success".into()),
             LinkCardState::Running
         );
+    }
+
+    #[test]
+    fn a_commit_shows_its_first_line_and_who_wrote_it() {
+        let answer = json!({
+            "sha": "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d",
+            "html_url": "https://github.com/Acme/App/commit/1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d",
+            "commit": {
+                "message": "Make the login faster\n\nIt was slow.",
+                "author": {"name": "Ada L", "email": "ada@example.com"},
+            },
+            "author": {"login": "ada"},
+        });
+        let card = named("commit/1a2b3c4", &answer).unwrap();
+        assert_eq!(card.title, "Make the login faster");
+        assert_eq!(card.name.as_deref(), Some("1a2b3c4"));
+        assert_eq!(card.author.as_deref(), Some("ada"));
+        assert_eq!((card.repo.as_str(), card.number), ("Acme/App", 0));
+        assert!(card.state.is_settled(), "a commit never changes");
+        for nobody in [Value::Null, json!({})] {
+            let answer = with(answer.clone(), json!({ "author": nobody }));
+            let card = named("commit/1a2b3c4", &answer).unwrap();
+            assert_eq!(card.author.as_deref(), Some("Ada L"), "no account");
+        }
+    }
+
+    #[test]
+    fn a_release_shows_its_name_and_whether_its_ready() {
+        let answer = json!({
+            "tag_name": "v1.2.0", "name": "Faster login", "draft": false, "prerelease": false,
+            "html_url": "https://github.com/acme/app/releases/tag/v1.2.0",
+            "author": {"login": "ada"},
+        });
+        let shown = |changes| named("releases/tag/v1.2.0", &with(answer.clone(), changes));
+        let card = shown(json!({})).unwrap();
+        assert_eq!(card.title, "Faster login");
+        assert_eq!(card.name.as_deref(), Some("v1.2.0"));
+        assert_eq!(card.state, LinkCardState::Released);
+        let card = shown(json!({"name": "", "prerelease": true})).unwrap();
+        assert_eq!(
+            (card.title.as_str(), card.state),
+            ("v1.2.0", LinkCardState::PreRelease)
+        );
+        assert_eq!(shown(json!({"draft": true})), None);
+    }
+
+    fn file(text: &str) -> Value {
+        // In lines, as GitHub sends it.
+        let mut content = STANDARD.encode(text);
+        content.insert(4, '\n');
+        json!({
+            "html_url": "https://github.com/Acme/App/blob/main/src/a.rs", "content": content,
+            "encoding": "base64", "type": "file",
+        })
+    }
+
+    #[test]
+    fn a_file_shows_the_lines_linked_to() {
+        let text = "one\r\n\ttwo\nth\u{202e}ree @all\nfour";
+        let card = named("blob/main/src/a.rs#L2-L3", &file(text)).unwrap();
+        assert_eq!(
+            card.url,
+            "https://github.com/Acme/App/blob/main/src/a.rs#L2-L3"
+        );
+        assert_eq!(card.title, "src/a.rs");
+        assert_eq!(card.name.as_deref(), Some("main"));
+        let lines = card.lines.unwrap();
+        assert_eq!((lines.first, lines.last), (2, 3));
+        assert_eq!(lines.text, ["    two", "three @all"]);
+        let past = named("blob/main/src/a.rs#L4-L99", &file(text)).unwrap();
+        assert_eq!(past.lines.unwrap().last, 4, "the file ends there");
+        assert_eq!(named("blob/main/src/a.rs#L5", &file(text)), None);
+        let long = file(&format!("{}\n", "x".repeat(500)).repeat(50));
+        let lines = named("blob/main/src/a.rs#L1-L40", &long).unwrap().lines;
+        let lines = lines.unwrap();
+        assert_eq!((lines.last, lines.text.len()), (40, MAX_FILE_LINES));
+        assert_eq!(lines.text[0].chars().count(), MAX_LINE + 1);
+    }
+
+    #[test]
+    fn what_isnt_text_or_too_big_shows_nothing() {
+        let picture = json!({"content": STANDARD.encode([0xff, 0xd8, 0xff, 0xe0])});
+        let too_big = json!({"content": "", "encoding": "none"});
+        for changes in [picture, too_big] {
+            let answer = with(file("text"), changes);
+            assert_eq!(named("blob/main/src/a.rs#L1", &answer), None);
+        }
     }
 
     #[test]

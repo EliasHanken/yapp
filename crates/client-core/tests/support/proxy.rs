@@ -35,6 +35,8 @@ struct State {
 #[derive(Clone, Default)]
 struct Conn {
     cut: CancellationToken,
+    /// The first the client sent on it.
+    opened: Arc<std::sync::Mutex<Vec<u8>>>,
     /// What the client sent since the last answer it got.
     unanswered: Arc<std::sync::Mutex<Vec<u8>>>,
     /// The server has answered, and that waits here.
@@ -136,6 +138,18 @@ impl FaultProxy {
         !asking.is_empty()
     }
 
+    /// Drop the connections that were opened with `text`, such as a line's path. The others go
+    /// on. False if there are none.
+    pub async fn cut_opened(&self, text: &str) -> bool {
+        let conns = self.state.conns.lock().await;
+        let open = conns.iter().filter(|c| !c.cut.is_cancelled());
+        let open: Vec<_> = open
+            .filter(|c| has(&c.opened.lock().unwrap(), text))
+            .collect();
+        open.iter().for_each(|conn| conn.cut.cancel());
+        !open.is_empty()
+    }
+
     /// Whether the server has answered a request with `text`, and that's held back here.
     pub async fn holds_answer(&self, text: &str) -> bool {
         let conns = self.state.conns.lock().await;
@@ -197,6 +211,12 @@ async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) 
                 Ok(n) => n,
             };
             st.asked.lock().unwrap().extend(&buf[..n]);
+            {
+                let mut opened = conn.opened.lock().unwrap();
+                if opened.is_empty() {
+                    opened.extend(&buf[..n]);
+                }
+            }
             conn.unanswered.lock().unwrap().extend(&buf[..n]);
             let waits =
                 (st.holding_answers.borrow().as_deref()).is_some_and(|text| has(&buf[..n], text));

@@ -3,6 +3,9 @@
 //! ends somebody's place there. Real connections, several players at once.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod app_support;
+mod programs;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -21,13 +24,14 @@ use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Instrument;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameId, GameTableId, UserId};
+use yapp_domain::{ChannelId, GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, GameSeatResponse};
 use yapp_protocol::game_tables::{MOST_AT_A_TABLE, TableHello, TableHere, close as table_close};
 use yapp_protocol::gateway::close;
 use yapp_protocol::http::OpenDirectResponse;
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
+use yapp_server::games::tables::{Comes, Over, TableOf};
 use yapp_server::testing::{add_channel_member, add_member, insert_channel, insert_user};
 use yapp_web_game::link::talk::{LONGEST_NOW, LONGEST_SAY, MESSAGES_A_SECOND};
 
@@ -37,6 +41,7 @@ const APP: &[&str] = &[
     "directory.v1",
     "games.together.v1",
     "games.table.v1",
+    "games.program.v1",
 ];
 /// Long enough for something that was sent to have come.
 const QUIET: Duration = Duration::from_millis(300);
@@ -166,6 +171,7 @@ fn hello(token: &str, table: GameTableId) -> Message {
         protocol: 1,
         token: token.to_owned(),
         table,
+        page: None,
     };
     Message::Text(hello.to_line().into())
 }
@@ -983,20 +989,29 @@ async fn a_full_table_sends_so_much_and_everybody_has_their_turn(pool: PgPool) {
         ..Config::default()
     };
     let e = Evening::with(pool, config).await;
-    // Signing in takes a while, and nobody at the table answers until it's over.
+    // Signing in takes a while, so it's over before anybody sits.
     let mut players = Vec::new();
     for n in 0..MOST_AT_A_TABLE {
         players.push(e.newcomer(&format!("p{n}")).await);
     }
-    let mut tables = Vec::new();
+    let last = players.pop().unwrap();
+    let mut come = Vec::new();
     for next in players {
-        let (table, seat) = e.plays(&next).await;
-        tables.push((next, table, seat));
+        let (mut table, seat) = e.plays(&next).await;
+        // Each answers as the others come.
+        come.push(tokio::spawn(async move {
+            let everyone: Vec<u8> = (1..=16).collect();
+            table.sees(&everyone, "all came").await;
+            (next, table, seat)
+        }));
     }
-    let everyone: Vec<u8> = (1..=16).collect();
-    let mut last = tables.pop().unwrap();
+    let (table, seat) = e.plays(&last).await;
+    let mut last = (last, table, seat);
+    let mut tables = Vec::new();
+    for came in come {
+        tables.push(came.await.unwrap());
+    }
     let mut sees = tables.remove(0);
-    sees.1.sees(&everyone, "all came").await;
 
     // Fourteen say four large ones each, all at once: 13 MB, of 2 MB a second.
     let large = long(LONGEST_SAY);
@@ -1056,24 +1071,27 @@ async fn a_full_table_sends_so_much_and_everybody_has_their_turn(pool: PgPool) {
 async fn waiting_for_the_server_is_not_being_gone(pool: PgPool) {
     let config = Config {
         game_table_ping: Duration::from_millis(50),
+        // Less than one wait. The app's own connection keeps its long clock: nothing reads that
+        // one here, so nothing answers on it, and whoever isn't connected can't sit down.
         game_table_silent: Duration::from_millis(250),
-        ping_interval: Duration::from_millis(50),
-        idle_timeout: Duration::from_millis(250),
         ..Config::default()
     };
     let e = Evening::with(pool, config).await;
     let (alice, bob) = (e.player("alice").await, e.player("bob").await);
     let (alices, a) = e.plays(&alice).await;
-    let (mut bobs, _) = e.plays(&bob).await;
-    // Alice's own app answers all the while.
+    // Alice's own app answers all the while, from before anybody else is there to ask for it.
     let (mut to, mut from) = alices.ws.split();
     let reads = tokio::spawn(async move { while let Some(Ok(_)) = from.next().await {} });
+    let (mut bobs, _) = e.plays(&bob).await;
     let large = long(LONGEST_SAY);
-    for _ in 0..8 {
-        to.send(Message::Text(say(ALL, &large).into()))
-            .await
-            .unwrap();
-    }
+    let line = say(ALL, &large);
+    // Beside what Bob hears, so that his answers go out, too.
+    let says = tokio::spawn(async move {
+        for _ in 0..8 {
+            to.send(Message::Text(line.clone().into())).await.unwrap();
+        }
+        to
+    });
     // Four go at once, and half a second passes before each of the others.
     for n in 0..8 {
         let line = bobs.next(T).await.unwrap().unwrap();
@@ -1083,6 +1101,7 @@ async fn waiting_for_the_server_is_not_being_gone(pool: PgPool) {
         }
     }
     assert!(!reads.is_finished(), "she's still there");
+    drop(says.await.unwrap());
 }
 
 /// A computer that fell asleep: its line stands, and nothing answers.
@@ -1148,11 +1167,23 @@ async fn a_session_revoked_on_the_way_in_doesnt_get_there(pool: PgPool) {
     assert!(out.status().is_success());
     assert!(seat().is_none(), "looked at after it");
     // Looked at a moment earlier, it's worth nothing either.
-    let at = state
-        .tables
-        .come(table, looked_before, bob.user, "Bob".into());
-    let at = at.unwrap();
-    assert_eq!(at.over().await, yapp_server::games::tables::Over::GotUp);
+    let of = TableOf {
+        channel: e.general,
+        game: e.game,
+        name: GameLabel::parse("Pong").unwrap(),
+        app: None,
+        workspace: Some(e.c.s.ws_a),
+    };
+    let who = Comes {
+        seat: looked_before,
+        user: bob.user,
+        name: "Bob".into(),
+        player: None,
+        is_ours: false,
+        has_our_page: false,
+    };
+    let at = state.tables.come(table, of, who).unwrap();
+    assert_eq!(at.over().await, Over::GotUp);
     alices.sends(say(ALL, "1")).await;
     // It gets as far as the server; of him she may still hear who's here.
     while alices.next(QUIET).await.is_some() {}
@@ -1210,22 +1241,26 @@ async fn a_slow_line_that_takes_what_comes_is_not_being_gone(pool: PgPool) {
         lines: Vec::new(),
     };
     bobs.here().await;
-    let mut others = Vec::new();
-    for n in 0..6 {
-        let next = e.newcomer(&format!("p{n}")).await;
-        let (table, _) = e.plays(&next).await;
-        others.push((next, table));
-    }
-    bobs.sees(&[1, 2, 3, 4, 5, 6, 7], "all came").await;
-    // 384 KB for him at once: nearly four seconds.
-    for (_, table) in &mut others {
-        for _ in 0..4 {
-            table.sends(say(r#"{"seat":1}"#, &long(LONGEST_SAY))).await;
+    // Everybody at the table answers all the while, also as the others come.
+    let come = async {
+        let mut others = Vec::new();
+        for n in 0..6 {
+            let next = e.newcomer(&format!("p{n}")).await;
+            let (table, _) = e.plays(&next).await;
+            let (to, mut from) = table.ws.split();
+            tokio::spawn(async move { while let Some(Ok(_)) = from.next().await {} });
+            others.push((next, to));
         }
-    }
-    // Theirs answer all the while.
-    for (_, mut table) in others.drain(..) {
-        tokio::spawn(async move { while let Some(Ok(_)) = table.ws.next().await {} });
+        others
+    };
+    let all = [1, 2, 3, 4, 5, 6, 7];
+    let (mut others, ()) = tokio::join!(come, bobs.sees(&all, "all came"));
+    // 384 KB for him at once: nearly four seconds.
+    let line = say(r#"{"seat":1}"#, &long(LONGEST_SAY));
+    for (_, to) in &mut others {
+        for _ in 0..4 {
+            to.send(Message::Text(line.clone().into())).await.unwrap();
+        }
     }
     let start = Instant::now();
     for n in 0..24 {

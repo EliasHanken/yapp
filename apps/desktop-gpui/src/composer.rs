@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
 use crate::drafts::left_of;
+use crate::edit_lost::NOT_SENT;
 use crate::icons::{Icon, icon};
 use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
@@ -462,7 +463,7 @@ impl Shell {
                     Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
-                s.put_back_draft(timeline, &draft, cx);
+                s.put_back_unsent(timeline, &draft, NOT_SENT, cx);
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
                 if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))
@@ -755,6 +756,9 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .line_height(px(MESSAGE_ROW))
+                        // One line, however narrow the box.
+                        .max_h(px(MESSAGE_ROW))
+                        .overflow_hidden()
                         .child(composer.input.clone()),
                 )
                 // Your scheduled messages stay one click away while the box rests.

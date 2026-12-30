@@ -15,9 +15,11 @@ use crate::shell_fixture::{Opened, open, workspace};
 mod half_made;
 mod inside;
 mod keys_in_lists;
+mod lists;
 mod look;
 mod secrets;
 mod sound_form;
+mod time_out;
 mod walk;
 
 /// Someone with only `switches`.
@@ -108,6 +110,17 @@ impl Page<'_> {
     }
 }
 
+/// What a page is for is there for a screen reader, and no sentence is there twice.
+#[gpui::test]
+fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
+    for tab in RunPage::GROUPS.concat() {
+        let p = page(cx, Standing::built_in(Role::Owner), tab);
+        let tree = a11y_tree::tree(p.cx);
+        assert!(tree.has("Note", tab.description()), "{tab:?}");
+        assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+    }
+}
+
 #[test]
 fn each_switch_opens_its_pages_and_no_others() {
     use RunPage::*;
@@ -128,7 +141,7 @@ fn each_switch_opens_its_pages_and_no_others() {
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
-            Switch::ManageApps => &[People, Apps, Webhooks],
+            Switch::ManageApps => &[People, Apps, Webhooks, GitHub],
             Switch::ChangeLook => &[People, Look],
             Switch::ManageWorkspace => &[
                 Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
@@ -466,7 +479,7 @@ fn a_report_is_one_card_with_everything_within_reach(cx: &mut TestAppContext) {
         order.extend(p.focused().and_then(|n| n.label));
     }
     let actions = [
-        "Dismiss",
+        "Dismiss the report about Carol",
         "Delete Carol's message",
         "Remove Carol",
         "Ban Carol",

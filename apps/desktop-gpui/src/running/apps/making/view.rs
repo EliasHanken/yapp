@@ -340,11 +340,14 @@ impl Making {
             Helper::There(_) => return None,
             Helper::Coming { .. } => ("Getting YAPP's helper ready…".to_owned(), None),
             Helper::Missing => {
-                let line = "Your panel is there. What starts it is a small helper that didn't come \
-                            with this YAPP. Download YAPP again to get it.";
+                let line = format!(
+                    "Your panel is there. What starts it is a small helper that didn't come with \
+                     this YAPP. {}",
+                    updates::HOW_TO_GET_IT
+                );
                 let open =
                     |_: &mut Self, cx: &mut Context<Self>| cx.open_url(updates::DOWNLOAD_PAGE);
-                (line.to_owned(), Some(("Go to the download", open as Does)))
+                (line, Some((updates::GO_TO_DOWNLOAD, open as Does)))
             }
             Helper::Failed(why) => {
                 let line = format!(
@@ -467,7 +470,7 @@ fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Label)
-        .aria_label(line.clone())
+        .aria_value(line.clone())
         .w_full()
         .px(Theme::space(3))
         .py(Theme::space(2))

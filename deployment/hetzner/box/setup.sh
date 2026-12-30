@@ -138,6 +138,13 @@ if [ ! -f /etc/livekit/keys.env ]; then
     secret=$(openssl rand -hex 32)
     ( umask 077; printf 'LIVEKIT_KEYS="%s: %s"\n' "$key" "$secret" > /etc/livekit/keys.env )
 fi
+# Which key signs what LiveKit tells the YAPP server (livekit.yaml's webhook). Also added to
+# a file from before: LiveKit doesn't start with a webhook and no key for it.
+if ! grep -q '^LIVEKIT_WEBHOOK_API_KEY=' /etc/livekit/keys.env; then
+    # shellcheck source=/dev/null
+    ( . /etc/livekit/keys.env
+      printf 'LIVEKIT_WEBHOOK_API_KEY=%s\n' "${LIVEKIT_KEYS%%: *}" >> /etc/livekit/keys.env )
+fi
 
 step "the YAPP server's settings"
 if [ ! -f /etc/yapp/yapp.env ]; then

@@ -7,6 +7,7 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use yapp_protocol::company::{ListenRequest, OnlySoundRequest, StopRequest, WatchRequest};
+use yapp_protocol::share::ShareSlot;
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
@@ -50,7 +51,7 @@ pub async fn unwatch(
         session.session_id,
         req.channel_id,
         turn,
-        req.user_id,
+        (req.user_id, ShareSlot::of(req.second)),
     );
     Ok(StatusCode::NO_CONTENT)
 }

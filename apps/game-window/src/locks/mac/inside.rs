@@ -9,29 +9,28 @@
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
 use std::mem::transmute;
+use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use block2::RcBlock;
 use objc2::ffi::{class_addMethod, method_getTypeEncoding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType as _, MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSWindow,
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSScreen, NSWindow,
     NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
 };
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
 use objc2_web_kit::WKWebView;
 use winit::window::Window;
 use yapp_web_game::link::inside::{
-    Act, At, Button, Held, Key, Mouse, PictureId, Place, Press, Scroll,
+    Act, At, Button, Held, Key, Mouse, PictureId, Place, Press, Scroll, seen_on,
 };
 
 use super::{Locks, alone};
 use crate::hands::Give;
 use crate::window::{Fault, Limits};
-
-/// The macOS versions on which somebody saw a game inside the app. Add one after looking.
-const SEEN_ON: &[isize] = &[27];
 
 /// Off every display, wherever they stand.
 const AWAY: NSPoint = NSPoint::new(20_000.0, -20_000.0);
@@ -50,7 +49,7 @@ pub fn fits_inside(limits: Limits) -> Result<(), String> {
         Some(Fault::System) => 0,
         _ => system.majorVersion,
     };
-    if !SEEN_ON.contains(&system) && !limits.any_system {
+    if !seen_on(system) && !limits.any_system {
         return Err(format!("nobody has looked at it on macOS {system}"));
     }
     let there = |class: &std::ffi::CStr, needed: &[Sel]| {
@@ -82,6 +81,27 @@ pub struct Inside {
     /// Where the window was before, if it was anywhere.
     before: Option<NSRect>,
     limits: Limits,
+    /// Keeps the keyboard and the pointer from the page, for as long as it's here.
+    deaf: Option<Retained<AnyObject>>,
+}
+
+/// What macOS itself hands this program goes to nobody. The page hears only what the app says,
+/// which goes to its view and not through here. A window that had the keys may have them for a
+/// moment longer, and what was struck before waits in line: somebody types in the app by then.
+fn hear_nothing_real() -> Option<Retained<AnyObject>> {
+    let nothing = RcBlock::new(|_: NonNull<NSEvent>| -> *mut NSEvent { null_mut() });
+    let real = NSEventMask::KeyDown
+        | NSEventMask::KeyUp
+        | NSEventMask::FlagsChanged
+        | NSEventMask::LeftMouseDown
+        | NSEventMask::LeftMouseUp
+        | NSEventMask::RightMouseDown
+        | NSEventMask::RightMouseUp
+        | NSEventMask::OtherMouseDown
+        | NSEventMask::OtherMouseUp
+        | NSEventMask::ScrollWheel;
+    // Safety: on the main thread, with a block AppKit copies.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(real, &nothing) }
 }
 
 impl Inside {
@@ -95,7 +115,12 @@ impl Inside {
     ) -> Result<Inside, String> {
         let window = locks.view.window().ok_or("the page has no window")?;
         say_who_has_the_keys(&window)?;
+        let deaf = match limits.walls {
+            true => Some(hear_nothing_real().ok_or("the keyboard can't be kept from it")?),
+            false => None,
+        };
         let this = Inside {
+            deaf,
             before: seen.then(|| window.frame()),
             window,
             view: locks.view.clone(),
@@ -133,7 +158,11 @@ impl Inside {
 
     /// Gives the window its frame and its place on the screen back. Its page stays as it is.
     /// It isn't in front of what somebody works in, and has no keys.
-    pub fn leave(self, frame: &Window) {
+    pub fn leave(mut self, frame: &Window) {
+        if let Some(deaf) = self.deaf.take() {
+            // Safety: the one it was given for, once.
+            unsafe { NSEvent::removeMonitor(&deaf) };
+        }
         alone::end(&self.window);
         KEYS.store(AS_USUAL, Ordering::Relaxed);
         // The trial's window is behind all others, and its page goes on.

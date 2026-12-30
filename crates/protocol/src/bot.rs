@@ -44,6 +44,14 @@ pub struct BotMessageDto {
     pub edited_at: Option<OffsetDateTime>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// A copy that its author passed on from elsewhere: the words are somebody else's, so don't
+    /// take them for the author's own (`bot.forwarded.v1`). Nothing says whose, or from where.
+    ///
+    /// An older server leaves it out of every message. So whoever does something because of who
+    /// wrote a message looks for [`BOT_FORWARDED`](crate::version::BOT_FORWARDED) in `features` of
+    /// `GET /v1/bot/me` first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwarded: bool,
     /// Its buttons and select, if a bot's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentDto>,

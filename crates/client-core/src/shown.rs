@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use yapp_picture_size::{MAX_PIXELS, NotShown, Picture, shown};
-use yapp_protocol::http::AttachmentDto;
+use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
@@ -17,16 +17,22 @@ use crate::error::{ClientError, Result};
 /// picture from a server, since the library's own are often larger.
 const MAX_GIF_PIXELS: u64 = 100_000_000;
 
-/// The kept files looked at before, and whether they can be shown. A file never changes
+/// The kept files looked at before, and how large each is if it can be shown. A file never changes
 /// under its name ([`crate::kept_files`]).
 #[derive(Debug, Default)]
-pub(crate) struct Looked(Mutex<HashMap<PathBuf, bool>>);
+pub(crate) struct Looked(Mutex<HashMap<PathBuf, Option<ImageInfo>>>);
 
 impl Looked {
     /// The kept file at `path`, if it's a picture that can be shown.
     pub(crate) async fn picture_at(&self, path: PathBuf) -> Result<PathBuf> {
-        let before = self.lock().get(&path).copied();
-        let can_be_shown = match before {
+        self.size_of(&path).await?;
+        Ok(path)
+    }
+
+    /// How large the kept file at `path` is, if it's a picture that can be shown.
+    pub(crate) async fn size_of(&self, path: &PathBuf) -> Result<ImageInfo> {
+        let before = self.lock().get(path).copied();
+        let size = match before {
             Some(known) => known,
             None => {
                 let file = path.clone();
@@ -39,23 +45,20 @@ impl Looked {
                 found
             }
         };
-        match can_be_shown {
-            true => Ok(path),
-            false => Err(ClientError::NotShown),
-        }
+        size.ok_or(ClientError::NotShown)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, bool>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Option<ImageInfo>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Whether a picture can be shown. One that couldn't be read, or not in time, may be next
+/// How large a picture is, if it can be shown. One that couldn't be read, or not in time, may be next
 /// time.
-fn can_be_shown(looked: std::result::Result<Picture, NotShown>) -> Result<bool> {
+fn can_be_shown(looked: std::result::Result<Picture, NotShown>) -> Result<Option<ImageInfo>> {
     match looked {
-        Ok(_) => Ok(true),
-        Err(NotShown::OtherKind | NotShown::Damaged | NotShown::TooLarge) => Ok(false),
+        Ok(Picture { width, height, .. }) => Ok(Some(ImageInfo { width, height })),
+        Err(NotShown::OtherKind | NotShown::Damaged | NotShown::TooLarge) => Ok(None),
         Err(NotShown::OutOfTime) => Err(io::Error::from(io::ErrorKind::TimedOut).into()),
         Err(NotShown::Unreadable(kind)) => Err(io::Error::from(kind).into()),
     }
@@ -65,8 +68,8 @@ fn can_be_shown(looked: std::result::Result<Picture, NotShown>) -> Result<bool> 
 pub(crate) async fn library_gif(bytes: Vec<u8>) -> Result<Vec<u8>> {
     let looking = tokio::task::spawn_blocking(move || {
         match can_be_shown(shown(Cursor::new(&bytes), MAX_GIF_PIXELS))? {
-            true => Ok(bytes),
-            false => Err(ClientError::NotShown),
+            Some(_) => Ok(bytes),
+            None => Err(ClientError::NotShown),
         }
     });
     looking.await.map_err(io::Error::other)?
@@ -101,8 +104,8 @@ mod tests {
 
     #[test]
     fn a_file_not_read_says_nothing_of_the_picture() {
-        assert!(!can_be_shown(Err(NotShown::Damaged)).unwrap());
-        assert!(!can_be_shown(Err(NotShown::TooLarge)).unwrap());
+        assert_eq!(can_be_shown(Err(NotShown::Damaged)).unwrap(), None);
+        assert_eq!(can_be_shown(Err(NotShown::TooLarge)).unwrap(), None);
         // An error, so it isn't kept, and can be tried again.
         for why in [
             NotShown::OutOfTime,

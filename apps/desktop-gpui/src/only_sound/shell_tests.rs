@@ -572,7 +572,10 @@ fn what_keeps_it_from_being_heard_is_on_the_sign_with_the_way_out(cx: &mut TestA
     assert!(s.tree().has("Status", "The others may hear nothing of it."));
     s.o.tab_to("About what you share");
     s.o.press("enter");
-    assert!(s.says("YAPP may not be allowed to record sound"));
+    assert!(s.says(match cfg!(target_os = "windows") {
+        true => "try another output in Windows' sound settings",
+        false => "YAPP may not be allowed to record sound",
+    }));
     let mut rows = vec!["Stop sharing the sound of Player"];
     if cfg!(target_os = "macos") {
         rows.insert(0, "Open System Settings…");
@@ -597,7 +600,7 @@ fn your_screen_and_a_sound_have_one_line_and_a_stop_each(cx: &mut TestAppContext
             ..ShareStarted::default()
         };
         (s.client).pretend_sharing(ShareTarget::Window(7), started);
-        s.your_share.title = Some("Notes".into());
+        (s.your_share).picked(ShareTarget::Window(7), Some("Notes".into()));
     });
     sound_is(&mut s.o, player_on());
     let line = "Sharing “Notes” and the sound of Player in lounge";

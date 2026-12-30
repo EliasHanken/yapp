@@ -52,7 +52,7 @@ CALLS = ("rtc", "rtc-frame", "rtc-answer")
 OUTWARD = {"proxy": (), "policy": (), "names": CALLS,
            "elsewhere": (*CALLS, "web-socket", "worker-socket", "preconnect", "frame", "object", "embed", "form")}
 # How the web view has to say its settings are.
-SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
+SETTINGS = {"scripts": True, "messages": True, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
             "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
@@ -620,13 +620,25 @@ class Trial:
             self.check("it closes when asked", window.tell("leave") or (window.wait("ended", 5) or (0, ""))[1] == "closed", window.lines)
         self.put_away(place)
         self.never_loads(place)
+        self.draws_late(place)
         self.out_before_its_there(place)
         self.busy_inside(place)
         self.popups()
+        # Without that wall it would hear them: so the trial's key is one that reaches a page.
+        with self.window("inside", inside=place, TRIAL_WALLS="false") as window:
+            window.wait("opened")
+            window.page(keys=True)
+            struck = self.struck_here(window)
+            self.check("without walls a real key reaches the hidden page", {"keydown", "keyup"} <= struck, struck)
         for fault in ("system", "calls", "number", "drawn"):
-            with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
+            with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_TO_DRAW=2000, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
                 opened = window.wait("opened", 10)
                 state = window.value("now()")
+                # Its page hears of its window's size a moment after the window has it.
+                until = time.monotonic() + 1
+                while state["width"] != 900 and time.monotonic() < until:
+                    time.sleep(0.05)
+                    state = window.value("now()")
                 right = opened and window.all("own-window") == [] and window.wait("own-window", 0) and not window.pictures and state["width"] == 900 and not state["hidden"]
                 self.check(f"without {fault}: a window of its own after {opened and round(opened[0])} ms", right, (window.lines, state))
                 self.its_own(window, f"without {fault}", asked=False)
@@ -731,6 +743,12 @@ class Trial:
         self.check("in again: the same page, and its number", len(window.pictures) == pictures + 1 and inside["started"] == before["started"] and inside["width"] == 480 and not inside["focus"], inside)
         self.check("in again: nobody can see its window", self.in_sight(window) == [], self.in_sight(window))
         held = {"shift": False, "control": False, "option": False, "caps_lock": False}
+        # Its window had the keys, and macOS may be a moment late to take them.
+        for has in (False, True):
+            window.page(keys=has)
+            found = self.struck_here(window)
+            self.check(f"in again, {'with' if has else 'without'} the keys: nothing real reaches the hidden page", found == set(), found)
+        window.page(keys=False)
         window.value("take()")
         window.page(key={"press": "down", "code": 13, "text": "w", "plain": "w", "held": held})
         for act in ({"down": ["left", 1]}, {"up": ["left", 1]}):
@@ -744,6 +762,14 @@ class Trial:
         time.sleep(0.3)
         heard = [h[0] for h in window.value("take()") if h[0].startswith("key")]
         self.check("in again: then it hears them", heard == ["keydown", "keyup"], heard)
+
+    @staticmethod
+    def struck_here(window):
+        """What the page hears of a key and a press that macOS hands its program."""
+        window.value("take()")
+        window.tell("strike")
+        time.sleep(0.4)
+        return {h[0] for h in window.value("take()") if h[0] in ("keydown", "keyup", "mousedown", "mouseup")}
 
     @staticmethod
     def in_sight(window):
@@ -771,7 +797,7 @@ class Trial:
     def put_away(self, place):
         """Put away before it's there: nothing happens until it's shown again."""
         for fault in (None, "number", "drawn"):
-            with self.window("inside", inside=place, **({"TRIAL_FAULT": fault} if fault else {})) as window:
+            with self.window("inside", inside=place, TRIAL_TO_DRAW=2000, **({"TRIAL_FAULT": fault} if fault else {})) as window:
                 window.page(shown=False)
                 time.sleep(4)
                 quiet = not window.wait("own-window", 0) and not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent")
@@ -814,6 +840,16 @@ class Trial:
                 ended = window.wait("ended", 15)
                 self.check(f"while it loads: {end}", isinstance(there, dict) and ended and ended[1] == end and not window.wait("opened", 0), (there, window.lines))
 
+    def draws_late(self, place):
+        """A page that is drawn long after it has loaded, as on a computer that's busy or short of memory."""
+        for shown, limits, inside in (("inside", {}, True), ("a window of its own once its time is over", {"TRIAL_TO_DRAW": 2000}, False)):
+            with self.window("inside", inside=place, TRIAL_FAULT="late", **limits) as window:
+                opened = window.wait("opened", 30)
+                own = window.wait("own-window", 0)
+                in_time = opened and (opened[0] >= 5000 or not inside)
+                right = in_time and bool(own) != inside and bool(window.pictures) == inside
+                self.check(f"a page that draws late: {shown}, after {opened and round(opened[0])} ms", right, window.lines)
+
     def out_before_its_there(self, place):
         """Asked out and in again before its page may load: it was on the screen, and leaves it as a window that was."""
         with self.window("inside", inside=place, TRIAL_LOCKS_AFTER=4000) as window:
@@ -851,9 +887,6 @@ class Trial:
 
     def talk(self):
         """What a page says and hears through `yapp`: as it was said, to one that listens late too, and nothing a page may not say."""
-        if sys.platform != "darwin":
-            return print("      no page talks here yet")
-
         def hear(window, kind, who, m):
             window.tell("hear " + json.dumps({kind: {"from": who, "m": m}}, separators=(",", ":")))
 
@@ -872,7 +905,7 @@ class Trial:
             time.sleep(1)
             early, counts = window.value("state()"), window.ask("talked")
             self.check("what it says at once arrives, as it said it", window.all("talk") == ['{"say":{"to":"program","m":{"hello":"first"}}}'], window.lines)
-            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
+            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "lead", "me", "now", "people", "program", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
             self.check("before it listens it hears nothing, and all of it waits", waits, (early, counts))
             time.sleep(max(0, 6 - early["since"] / 1000) if isinstance(early, dict) else 6)
             late, counts = window.value("state()"), window.ask("talked")
@@ -888,12 +921,12 @@ class Trial:
             now = window.value("state()")
             self.check("then it hears at once, and says to whom it likes", said(window)[1:] == right and isinstance(now, dict) and now["heard"][-1][:2] == [None, 9], (window.all("talk"), now))
             two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": berries}]
-            window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two}}, separators=(",", ":"), ensure_ascii=False))
+            window.tell("hear " + json.dumps({"here": {"me": 2, "lead": 1, "people": two, "program": True}}, separators=(",", ":"), ensure_ascii=False))
             time.sleep(0.5)
-            here = window.value("JSON.stringify([yapp.me, yapp.lead, yapp.people])")
+            here = window.value("JSON.stringify([yapp.me, yapp.lead, yapp.people, yapp.program])")
             now = window.value("state()")
-            self.check("it knows who is there, by seat and name", here == [two[1], 1, two] and isinstance(now, dict) and now["heard"][-1][:2] == [{"here": {"me": two[1], "lead": 1, "people": two}}, "yapp"], (here, now))
-            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"here":{"me":1,"lead":1,"people":[{"seat":1,"name":"Ada","id":7}]}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
+            self.check("it knows who is there, by seat and name, and that the program is", here == [two[1], 1, two, True] and isinstance(now, dict) and now["heard"][-1][:2] == [{"here": {"me": two[1], "lead": 1, "people": two, "program": True}}, "yapp"], (here, now))
+            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"here":{"me":1,"lead":1,"people":[{"seat":1,"name":"Ada","id":7}],"program":false}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
                         'hear "afresh"', "hear", 'hear {"shout":{"from":"program","m":1}}'):
                 window.tell(odd)
             time.sleep(0.5)
@@ -925,8 +958,10 @@ class Trial:
             # Each is counted: as none of ours, or past the 30 a second that are looked at.
             refused = isinstance(posted, int) and posted > 40 and counts["unknown"] >= 30 and counts["unknown"] + counts["too_many"] == posted and not counts["passed"]
             self.check(f"other words, {posted} of them: none gets through", refused and window.all("talk") == [], (posted, counts, window.all("talk")))
+            posted, counts = step("rude.framed()")
             frame = window.value("JSON.stringify(rude.frame)")
-            self.check("a frame has no yapp", not isinstance(frame, dict) or frame["has"] == "undefined", frame)
+            alone = isinstance(frame, dict) and frame["has"] == "undefined" and not counts["passed"] and window.all("talk") == []
+            self.check("a frame has no yapp, and a right word it posts is nobody's", alone, (frame, counts, window.all("talk")))
             posted, counts = step("rude.long()")
             self.check("too long: none gets through", posted in (3, 4) and counts["too_long"] == posted and not counts["passed"] and window.all("talk") == [], (posted, counts))
             posted, counts = step("rude.longest()")
@@ -960,6 +995,8 @@ class Trial:
             counts, size = window.ask("talked"), window.size()
             calm = got <= 30 * took + 35 and counts and counts["too_many"] > 10000 and window.run("'here'") == "here" and not window.wait("ended", 0)
             self.check(f"a flood without end: {got} in {took:.1f} s get through, and the window goes on", calm, (got, counts, size, window.lines[-3:]))
+        if sys.platform == "win32":
+            self.from_nowhere()
         log = b"".join(window.errors).decode("utf-8", "replace")
         own = [line for line in window.all("talk") if mark in line]
         self.check("nothing a page said is in the log, and nothing of what was refused is passed on", mark not in log and not own, (log[-400:], [line[:60] for line in own[:2]]))
@@ -1196,6 +1233,36 @@ class Trial:
             out = window.ask("windows")
             self.check("a refused one doesn't come later", wanted and [len(before), len(again), len(out)] == [1, 1, 1], (wanted, before, again, out))
 
+    def from_nowhere(self):
+        """A page may go to about:blank, where it still has a way to post. Nothing from there is a game's."""
+        word = json.dumps({"say": {"to": "all", "m": "a right word"}}, separators=(",", ":"))
+        post = f"chrome.webview.postMessage({json.dumps(word)}); 'posted'"
+        with self.window("rude") as window:
+            window.wait("opened")
+            window.run(post)
+            here = self.soon(lambda: window.all("talk") == [word])
+            window.run("setTimeout(() => location = 'about:blank'); 'goes'")
+            gone = self.soon(lambda: window.run("location.href") == "about:blank")
+            time.sleep(1)
+            before = window.ask("talked")
+            window.run(post)
+            time.sleep(1)
+            after = window.ask("talked")
+            refused = after["unknown"] - before["unknown"] == 1 and after["passed"] == before["passed"] and window.all("talk") == [word]
+            self.check("the same word gets through from the game's page and not from about:blank", here and gone and refused, (here, gone, before, after, window.all("talk")))
+
+    def chess(self):
+        """YAPP's own chess, as people get it. Without `yapp` its page stops before it has drawn anything, and the window is empty."""
+        page = pack(HERE.parent.parent / "games" / "chess", self.scratch)
+        with self.window(page) as window:
+            window.wait("opened")
+            drawn = self.soon(lambda: window.value("JSON.stringify(document.querySelectorAll('.board .light, .board .dark').length)") == 64)
+            self.check("chess draws its board", drawn, window.lines)
+            two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": "Bo"}]
+            window.tell("hear " + json.dumps({"here": {"me": 1, "lead": 1, "people": two, "program": True}}, separators=(",", ":")))
+            asked = self.soon(lambda: any(json.loads(line).get("say", {}).get("to") == "program" for line in window.all("talk") if line.startswith("{")))
+            self.check("and talks to its bot once it sits at a table", asked, window.lines)
+
     def game_opens(self):
         """The game given with --game."""
         if not self.game:
@@ -1222,7 +1289,7 @@ def too_old():
 
 
 def main():
-    parts = "web_view ways leaving alone asks ends keep full selection inside talk busy screen struck game_opens".split()
+    parts = "web_view ways leaving alone asks ends keep full selection inside talk chess busy screen struck game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")

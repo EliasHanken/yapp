@@ -19,11 +19,17 @@
 //!   instead, a change of [`CODEC`] alone.
 //! - **Bitrate cap.** 6 Mbit/s at 1080p, the cap the spike ran 1080p60 with: its moving
 //!   test pattern used about 2 Mbit/s of it, and the encoder never reported bandwidth as
-//!   its limit. Smaller sources get a share of that by their pixels, with a floor for
-//!   small windows full of text. It is a ceiling, not a target: still content costs far
-//!   less.
+//!   its limit. It is a ceiling, not a target: still content costs far less. A small window
+//!   has the same, as the share may be switched to a whole screen: LiveKit sets the cap once,
+//!   as the track is published, and with a small window's a whole screen came blurred
+//!   (tests/switch_share.rs).
+//! - **A second screen gets half.** It has 3 Mbit/s and 30 frames a second at most, and comes
+//!   on top of the first (docs/plans/2026-12-27-two-screens.md): what moves belongs in the
+//!   first.
 
 use livekit::options::VideoCodec;
+
+use yapp_protocol::share::ShareSlot;
 
 use crate::capture::{FrameSize, fit_within};
 
@@ -35,9 +41,11 @@ pub(crate) const LONG_SIDE: u32 = 1920;
 pub(crate) const SHORT_SIDE: u32 = 1080;
 /// The most frames a second sent.
 pub(crate) const MAX_FPS: f64 = 60.0;
-/// The bitrate cap at the full 1080p, in bits a second, and the least a share gets.
+/// The bitrate cap, in bits a second.
 const FULL_BITRATE: u64 = 6_000_000;
-const MIN_BITRATE: u64 = 1_500_000;
+/// The same two for a second screen.
+const SECOND_MAX_FPS: f64 = 30.0;
+const SECOND_FULL_BITRATE: u64 = 3_000_000;
 
 /// How one share is sent.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,8 +58,8 @@ pub(crate) struct ScreenEncoding {
     pub max_bitrate: u64,
 }
 
-/// How to send a source whose frames are `width` × `height` pixels.
-pub(crate) fn screen_encoding(width: u32, height: u32) -> ScreenEncoding {
+/// How to send a source whose frames are `width` × `height` pixels as your share in `slot`.
+pub(crate) fn screen_encoding(slot: ShareSlot, width: u32, height: u32) -> ScreenEncoding {
     let within = if width >= height {
         FrameSize {
             width: LONG_SIDE,
@@ -64,13 +72,15 @@ pub(crate) fn screen_encoding(width: u32, height: u32) -> ScreenEncoding {
         }
     };
     let FrameSize { width, height } = fit_within(FrameSize { width, height }, within);
-    let pixels = u64::from(width) * u64::from(height);
-    let full = u64::from(LONG_SIDE) * u64::from(SHORT_SIDE);
+    let (max_fps, max_bitrate) = match slot {
+        ShareSlot::First => (MAX_FPS, FULL_BITRATE),
+        ShareSlot::Second => (SECOND_MAX_FPS, SECOND_FULL_BITRATE),
+    };
     ScreenEncoding {
         width,
         height,
-        max_fps: MAX_FPS,
-        max_bitrate: (FULL_BITRATE * pixels / full).clamp(MIN_BITRATE, FULL_BITRATE),
+        max_fps,
+        max_bitrate,
     }
 }
 
@@ -80,6 +90,19 @@ mod tests {
 
     fn size(e: ScreenEncoding) -> (u32, u32) {
         (e.width, e.height)
+    }
+
+    /// Of a first share.
+    fn screen_encoding(width: u32, height: u32) -> ScreenEncoding {
+        super::screen_encoding(ShareSlot::First, width, height)
+    }
+
+    #[test]
+    fn a_second_screen_is_as_sharp_with_half_the_bitrate_and_frames() {
+        let second = |width, height| super::screen_encoding(ShareSlot::Second, width, height);
+        let e = second(3840, 2160);
+        assert_eq!(size(e), (1920, 1080));
+        assert_eq!((e.max_fps, e.max_bitrate), (30.0, 3_000_000));
     }
 
     /// AV1 and VP9 are left out of the app on Windows and Linux for its size
@@ -138,10 +161,10 @@ mod tests {
     }
 
     #[test]
-    fn smaller_shares_get_less_bitrate_down_to_a_floor() {
-        let half = screen_encoding(1920, 540).max_bitrate;
-        assert_eq!(half, FULL_BITRATE / 2);
-        assert_eq!(screen_encoding(640, 360).max_bitrate, MIN_BITRATE);
-        assert_eq!(screen_encoding(3840, 2160).max_bitrate, FULL_BITRATE);
+    fn a_small_window_has_the_cap_of_a_whole_screen_it_may_be_switched_to() {
+        for slot in ShareSlot::BOTH {
+            let cap = |width, height| super::screen_encoding(slot, width, height).max_bitrate;
+            assert_eq!(cap(640, 360), cap(3840, 2160));
+        }
     }
 }

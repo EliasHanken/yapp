@@ -1,15 +1,20 @@
 //! Activity and the server: its list is read when something changed, at most once a
 //! second, and what you finished or put back goes there as soon as there's a connection.
-//! One task does both, so the list read after connecting always comes first.
+//! Both take turns, so the list read after connecting always comes first. Mentions in docs
+//! are a list of their own, kept the same way beside it: if one can't be read, the other is.
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use tokio::sync::{Mutex, MutexGuard, Notify};
 use tokio::time::Instant;
 use yapp_protocol::inbox::{InboxKind, InboxResponse, SetInboxDoneRequest};
 
+use super::InboxState;
 use super::board::Look;
+use super::rows::InboxKey;
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ConnectionState};
 use crate::engine::Shared;
@@ -25,7 +30,7 @@ const MAX_PAGES: usize = 10;
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_CAP: Duration = Duration::from_secs(30);
 
-enum Failed {
+pub(super) enum Failed {
     Api(ApiError),
     Store(ClientError),
 }
@@ -51,6 +56,82 @@ impl From<Failed> for ClientError {
     }
 }
 
+/// Whether the server refused for good, and trying again changes nothing.
+pub(super) fn is_final(e: &ApiError) -> bool {
+    let may_pass = matches!(
+        e,
+        ApiError::Status {
+            status: 401 | 408 | 429,
+            ..
+        }
+    );
+    e.is_refusal() && !may_pass
+}
+
+/// How a list of the server's is kept up.
+#[derive(Default)]
+pub(super) struct Syncing {
+    read_wanted: AtomicBool,
+    /// Something to read or send.
+    wake: Notify,
+    /// One read of the list at a time.
+    reading: Mutex<()>,
+}
+
+impl Syncing {
+    pub(super) fn want_read(&self) {
+        self.read_wanted.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    pub(super) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(super) async fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.reading.lock().await
+    }
+}
+
+/// Which list of the server's.
+#[derive(Debug, Clone, Copy)]
+enum List {
+    Messages,
+    DocMentions,
+}
+
+impl List {
+    fn syncing(self, inbox: &InboxState) -> &Syncing {
+        match self {
+            List::Messages => &inbox.sync,
+            List::DocMentions => &inbox.doc_sync,
+        }
+    }
+
+    fn is_on(self, sh: &Shared) -> bool {
+        let has = match self {
+            List::Messages => true,
+            List::DocMentions => sh.server_doc_comments.load(Ordering::Relaxed),
+        };
+        has && sh.inbox.is_on()
+    }
+
+    async fn read(self, sh: &Shared) -> Result<(), Failed> {
+        match self {
+            List::Messages => sh.read_inbox_once().await,
+            List::DocMentions => Ok(sh.read_doc_mentions().await?),
+        }
+    }
+
+    /// Returns whether there was anything to send.
+    async fn send(self, sh: &Shared) -> Result<bool, Failed> {
+        match self {
+            List::Messages => sh.send_inbox_changes().await,
+            List::DocMentions => sh.send_doc_mention().await,
+        }
+    }
+}
+
 /// What the task did, or waits for.
 enum Turn {
     /// Something: see what's next.
@@ -61,9 +142,9 @@ enum Turn {
     Idle,
 }
 
-/// Where the task stands on this connection.
-#[derive(Default)]
+/// Where a list stands on this connection.
 struct Progress {
+    list: List,
     connection: u64,
     /// When the list was last read; `None` until it was on this connection.
     read_at: Option<Instant>,
@@ -74,13 +155,20 @@ struct Progress {
 }
 
 pub(crate) async fn run(sh: Arc<Shared>) {
+    tokio::join!(
+        keep_up(&sh, List::Messages),
+        keep_up(&sh, List::DocMentions)
+    );
+}
+
+async fn keep_up(sh: &Shared, list: List) {
     let mut state = sh.state.subscribe();
-    let mut progress = Progress::default();
+    let mut progress = Progress::of(list, 0);
     loop {
         let online = *state.borrow_and_update() == ConnectionState::Online;
-        let turn = match online && sh.inbox.is_on() {
+        let turn = match online && list.is_on(sh) {
             true => tokio::select! {
-                turn = progress.turn(&sh) => turn,
+                turn = progress.turn(sh) => turn,
                 () = sh.cancel.cancelled() => return,
             },
             false => Turn::Idle,
@@ -94,7 +182,7 @@ pub(crate) async fn run(sh: Arc<Shared>) {
         };
         tokio::select! {
             () = waited => {}
-            () = sh.inbox.wake.notified() => {}
+            () = list.syncing(&sh.inbox).wake.notified() => {}
             changed = state.changed() => if changed.is_err() { return },
             () = sh.cancel.cancelled() => return,
         }
@@ -102,31 +190,41 @@ pub(crate) async fn run(sh: Arc<Shared>) {
 }
 
 impl Progress {
+    fn of(list: List, connection: u64) -> Self {
+        Progress {
+            list,
+            connection,
+            read_at: None,
+            sent_at: None,
+            failures: 0,
+            not_before: None,
+        }
+    }
+
     async fn turn(&mut self, sh: &Shared) -> Turn {
         let connection = sh.inbox.connection();
         if self.connection != connection {
-            *self = Progress {
-                connection,
-                ..Progress::default()
-            };
+            *self = Progress::of(self.list, connection);
         }
+        let syncing = self.list.syncing(&sh.inbox);
         let now = Instant::now();
         if let Some(until) = self.not_before.filter(|until| *until > now) {
             return Turn::Wait(until - now);
         }
         let read_due = self.read_at.map_or(now, |at| at + READ_EVERY);
         let send_due = self.sent_at.map_or(now, |at| at + SEND_EVERY);
-        let read_wanted = sh.inbox.read_wanted();
+        let read_wanted = syncing.read_wanted.load(Ordering::Acquire);
         let done = if read_wanted && read_due <= now {
-            sh.inbox.read_begins();
-            let read = sh.read_inbox_once().await;
+            // A change told of from now on asks for another.
+            syncing.read_wanted.store(false, Ordering::Release);
+            let read = self.list.read(sh).await;
             match read {
                 Ok(()) => self.read_at = Some(now),
-                Err(_) => sh.inbox.want_read(),
+                Err(_) => syncing.want_read(),
             }
             read.map(|()| Turn::Did)
         } else if send_due <= now {
-            let sent = sh.send_inbox_changes().await;
+            let sent = self.list.send(sh).await;
             if let Ok(true) = sent {
                 self.sent_at = Some(now);
             }
@@ -181,7 +279,7 @@ impl Shared {
     }
 
     async fn read_inbox_once(&self) -> Result<(), Failed> {
-        let _one = self.inbox.reading.lock().await;
+        let _one = self.inbox.sync.one_at_a_time().await;
         let began = self.cache.inbox_stamp()?;
         let (mut items, mut done) = (Vec::new(), HashSet::new());
         let mut before: Option<String> = None;
@@ -225,14 +323,8 @@ impl Shared {
         let taken = match self.api.send_json(put, "/v1/inbox/done", &request).await {
             Ok(_) => true,
             // Refused for good: the server's list says how things are.
-            Err(ApiError::Status {
-                status, message, ..
-            }) if (400..500).contains(&status) && ![401, 408, 429].contains(&status) => {
-                tracing::warn!(
-                    status,
-                    message,
-                    "the server refused a change to what needs you"
-                );
+            Err(e) if is_final(&e) => {
+                tracing::warn!(error = %e, "the server refused a change to what needs you");
                 false
             }
             Err(e) => return Err(e.into()),
@@ -241,7 +333,8 @@ impl Shared {
         self.cache.settle_inbox_changes(changes, taken).await?;
         self.look_at_inbox(Look::items());
         if !taken {
-            let refused = ClientEvent::InboxChangeRefused { messages, done };
+            let rows = messages.into_iter().map(InboxKey::Message).collect();
+            let refused = ClientEvent::InboxChangeRefused { rows, done };
             let _ = self.events.send(refused);
         }
         self.inbox.want_read();

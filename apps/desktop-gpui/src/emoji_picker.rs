@@ -31,6 +31,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::keeps_focus;
 use crate::ui::grid::Grid;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
 
 pub(crate) use keyboard::{ClosePicker, IntoGrid, PICKER_CONTEXT, PickKind};
@@ -633,8 +634,6 @@ impl Render for EmojiPicker {
                     .id("picker-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .when(emoji, |d| {
@@ -649,7 +648,8 @@ impl Render for EmojiPicker {
                     })
                     .children(
                         stickers.map(|s| div().px(Theme::space(3)).py(Theme::space(2)).child(s)),
-                    ),
+                    )
+                    .scrolls_with(&self.scroll, &t),
             )
             .children(tones)
             .into_any_element()

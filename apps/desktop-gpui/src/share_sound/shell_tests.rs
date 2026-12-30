@@ -180,3 +180,26 @@ fn the_row_says_when_the_sound_isnt_going_out(cx: &mut TestAppContext) {
     let waiting = says(&mut o, ShareSoundState::NotAllowed);
     assert_eq!(waiting, "Sound of Films: waiting");
 }
+
+/// The new one is there, and the switch you press is still the old one's.
+#[gpui::test]
+fn the_sound_switch_of_the_one_before_turns_nothing_on(cx: &mut TestAppContext) {
+    let (mut o, mut asked) = sharing(cx);
+    let with = |of| ShareStarted {
+        sound: Some(of),
+        ..ShareStarted::default()
+    };
+    let films = with(SoundOf::App(Some("Films".into())));
+    o.shell(|s, _, _| s.client.pretend_sharing(ShareTarget::Window(7), films));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        let whole = with(SoundOf::Computer);
+        s.client.pretend_sharing(ShareTarget::Screen(1), whole);
+        s.turn_share_sound(true, cx);
+        assert_eq!(s.your_share.told_of_sound, None);
+    });
+    assert_eq!(asked.next_ask(), None);
+    o.run_jobs();
+    o.shell(|s, _, cx| s.turn_share_sound(true, cx));
+    assert_eq!(asked.next_ask(), Some(true));
+}

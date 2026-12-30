@@ -40,7 +40,11 @@ const HOST_APP: &[&str] = &[
 ];
 const NEVER: Duration = Duration::from_secs(3600);
 /// What someone may show who may not be heard: no microphone, and no sound of a share.
-const SHOWN: [MediaSource; 2] = [MediaSource::ScreenShare, MediaSource::Camera];
+const SHOWN: [MediaSource; 3] = [
+    MediaSource::ScreenShare,
+    MediaSource::Camera,
+    MediaSource::SecondScreen,
+];
 
 impl Ctx {
     /// Ask to move `people` from one room to another, and the raw answer.

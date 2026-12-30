@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, InstallationId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status,
-    UserId, WorkspaceId,
+    ChannelId, DocId, InstallationId, InteractionId, MessageId, Presence, ReactionEmoji, Seq,
+    Status, UserId, WorkspaceId,
 };
 
 use crate::channel_events::EventChange;
+use crate::docs_live::{DocCursors, DocEdited, DocPeopleChanged, DocsOpen};
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
@@ -300,6 +301,10 @@ pub enum ServerFrame {
     /// hears of it.
     #[serde(rename = "friend.waved")]
     FriendWaved { from: UserId },
+    /// What a friend of yours is doing changed (`doing.v1`, [`crate::doing`]). Sent to
+    /// nobody but that person's friends.
+    #[serde(rename = "friend.doing")]
+    FriendDoing(crate::doing::FriendDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -385,6 +390,17 @@ pub enum ServerFrame {
     CallDeclined {
         channel_id: ChannelId,
         user_id: UserId,
+    },
+    /// Someone in the call rang this one person again ([`crate::calls`]): show them as rung
+    /// from now. Sent to the people in that call, on every `calls.v1` device of theirs, as it
+    /// happens; not repeated on reconnecting. Says nothing about whether it reached them.
+    #[serde(rename = "call.rung")]
+    CallRung {
+        channel_id: ChannelId,
+        user_id: UserId,
+        /// How long they're left in peace once this ring is over, in seconds, if nobody
+        /// answers it.
+        rest_s: u64,
     },
     /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
     /// [`crate::direct_calls`]): the other person just took their seat, and the server's
@@ -493,6 +509,42 @@ pub enum ServerFrame {
         /// an app keeps the one with the highest number, and drops the others.
         watching_rev: u64,
     },
+    /// New edits in a doc this device has open (`docs.live.v1`, [`crate::docs_live`]).
+    #[serde(rename = "doc.edited")]
+    DocEdited(DocEdited),
+    /// Where others are in a doc this device has open.
+    #[serde(rename = "doc.cursors")]
+    DocCursors(DocCursors),
+    /// Who has a doc open that this device has open.
+    #[serde(rename = "doc.people")]
+    DocPeople(DocPeopleChanged),
+    /// This device doesn't have the doc open any more: what you may do changed, or the doc is
+    /// gone. Open it again; the answer says whether you still may.
+    #[serde(rename = "doc.over")]
+    DocOver { doc_id: DocId },
+    /// Which docs somebody has open, for a device that shows a workspace's list.
+    #[serde(rename = "docs.open")]
+    DocsOpen(DocsOpen),
+    /// What a doc says changed, for a device that shows the list: once a pause in writing. One
+    /// that has the doc open hears of a new title.
+    #[serde(rename = "doc.changed")]
+    DocChanged {
+        workspace_id: WorkspaceId,
+        doc_id: DocId,
+        /// If it has another one now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Which docs there are changed, or what you may do with them, for a device that shows the
+    /// list: it isn't told more until it says again that it does. Ask for the list again.
+    #[serde(rename = "doc.comments")]
+    DocComments { doc_id: DocId },
+    /// Where this person was mentioned in docs isn't what it was
+    /// ([`crate::docs_comments::DocMentionsResponse`]).
+    #[serde(rename = "doc.mentions")]
+    DocMentions,
+    #[serde(rename = "docs.changed")]
+    DocsChanged { workspace_id: WorkspaceId },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -573,7 +625,7 @@ pub enum RingEnd {
     Declined,
     /// Nobody answered in time (30 s).
     TimedOut,
-    /// Whoever started it left the call.
+    /// Whoever rang you left the call.
     CallerLeft,
     /// The call ended, or you can't be in it any more.
     Ended,
@@ -630,6 +682,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "friend.waved",
+    "friend.doing",
     "inbox.changed",
     "passkeys.changed",
     "account.export",
@@ -645,6 +698,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "call.ringing",
     "call.ring_ended",
     "call.declined",
+    "call.rung",
     "call.direct",
     "call.signal",
     "thread.reply",
@@ -659,6 +713,15 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "panel.changed",
     "panel.lines",
     "panel.watching",
+    "doc.edited",
+    "doc.cursors",
+    "doc.people",
+    "doc.over",
+    "docs.open",
+    "doc.changed",
+    "docs.changed",
+    "doc.comments",
+    "doc.mentions",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

@@ -94,6 +94,11 @@ impl<K: Ord> Waits<K> {
         taken
     }
 
+    /// Whether no more than `most` bytes would wait, with `bytes` of text more.
+    pub fn has_room(&self, bytes: usize, most: usize) -> bool {
+        self.bytes + bytes + EACH <= most
+    }
+
     pub fn is_empty(&self) -> bool {
         self.says.is_empty() && self.nows.is_empty()
     }
@@ -187,6 +192,17 @@ mod tests {
         assert!(waits.is_empty());
         assert_eq!(waits.say("".into()), Err(TooMuch));
         assert_eq!(waits.now(1, "".into()), Err(TooMuch));
+    }
+
+    #[test]
+    fn it_says_how_much_more_fits() {
+        let mut waits = Waits::<u8>::new(10_000);
+        waits.say("x".repeat(100).into()).unwrap();
+        let most = 100 + EACH + 50 + EACH;
+        assert!(waits.has_room(50, most));
+        assert!(!waits.has_room(51, most), "just above");
+        waits.take(1);
+        assert!(waits.has_room(51, most));
     }
 
     #[test]

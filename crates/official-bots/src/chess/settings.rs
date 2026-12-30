@@ -135,6 +135,9 @@ pub struct People {
     /// `None`: what's there isn't even that, so it isn't written over.
     parts: Vec<Option<Part>>,
     changed: BTreeSet<usize>,
+    /// What guests chose, while they sit there. It's never written: nobody could come back
+    /// to it.
+    guests: BTreeMap<PlayerId, One>,
 }
 
 fn day(now: OffsetDateTime) -> i64 {
@@ -155,6 +158,7 @@ impl People {
         People {
             parts: stored.into_iter().enumerate().map(part).collect(),
             changed: BTreeSet::new(),
+            guests: BTreeMap::new(),
         }
     }
 
@@ -180,6 +184,9 @@ impl People {
 
     /// `None`: nothing is kept of them, or there was no room. Whoever comes was seen today.
     pub fn of(&mut self, player: &PlayerId, now: OffsetDateTime) -> Option<Names> {
+        if player.is_guest() {
+            return self.guests.get(player).map(One::names);
+        }
         let mut one = self.one(player)?;
         if day(now).saturating_sub(one.day) >= ABOUT
             && let Some(n) = self.place(player)
@@ -193,6 +200,15 @@ impl People {
     /// They chose these, and no others. What a later program wrote of them, in a way of its
     /// own, stays: the page keeps what it has.
     pub fn choose(&mut self, player: &PlayerId, chosen: &Names, now: OffsetDateTime) {
+        if player.is_guest() {
+            if self.guests.len() < TO_A_KEY || self.guests.contains_key(player) {
+                self.guests
+                    .entry(player.clone())
+                    .or_default()
+                    .choose(chosen);
+            }
+            return;
+        }
         let before = self.one(player);
         if before.is_none() && self.place(player).is_some() {
             return;
@@ -239,6 +255,15 @@ impl People {
         self.parts[n].as_mut()?.remove(&id);
         self.changed.insert(n);
         Some(n)
+    }
+
+    /// Those who don't sit anywhere any more, after a restart of the server.
+    pub fn guests_are(&mut self, there: impl Fn(&PlayerId) -> bool) {
+        self.guests.retain(|guest, _| there(guest));
+    }
+
+    pub fn guest_left(&mut self, player: &PlayerId) {
+        self.guests.remove(player);
     }
 
     pub fn remove(&mut self, player: &PlayerId) {

@@ -45,8 +45,10 @@ use livekit::webrtc::stats::RtcStats;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
+use yapp_protocol::share::ShareSlot;
 
 use super::repairs::Repairs;
+use super::slot_of;
 use super::stall::{self, Stall, Totals};
 use crate::asides::is_aside;
 use crate::camera::LAYERS;
@@ -79,16 +81,15 @@ type Key = (String, Slot);
 /// no `Hash`, so it is mapped to this to be a key).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
-    Share,
+    Share(ShareSlot),
     Camera,
 }
 
 impl Slot {
     fn of(source: TrackSource) -> Option<Slot> {
         match source {
-            TrackSource::Screenshare => Some(Slot::Share),
             TrackSource::Camera => Some(Slot::Camera),
-            _ => None,
+            source => slot_of(source).map(Slot::Share),
         }
     }
 }
@@ -286,12 +287,14 @@ impl Watchers {
 }
 
 /// Whether a track of `kind` is what its `source` says: sound from a microphone or of a
-/// share, a picture from a camera or of a share. Both are up to whoever sends it.
+/// share, a picture from a camera or of a share. A picture without a source is a second share
+/// ([`source_of`](super::source_of)). Both are up to whoever sends it.
 pub(super) fn as_it_says(kind: TrackKind, source: TrackSource) -> bool {
     match source {
         TrackSource::Microphone | TrackSource::ScreenshareAudio => kind == TrackKind::Audio,
-        TrackSource::Camera | TrackSource::Screenshare => kind == TrackKind::Video,
-        TrackSource::Unknown => false,
+        TrackSource::Camera | TrackSource::Screenshare | TrackSource::Unknown => {
+            kind == TrackKind::Video
+        }
     }
 }
 
@@ -761,7 +764,8 @@ mod tests {
             all.map(|source| as_it_says(kind, source))
         };
         assert_eq!(of(TrackKind::Audio), [true, true, false, false, false]);
-        assert_eq!(of(TrackKind::Video), [false, false, true, true, false]);
+        // A picture that doesn't say is a second share.
+        assert_eq!(of(TrackKind::Video), [false, false, true, true, true]);
     }
 
     #[test]

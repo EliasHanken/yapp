@@ -53,6 +53,7 @@ pub fn limits() -> Limits {
         patience: set("TRIAL_PATIENCE", ours.patience),
         gives_up: set("TRIAL_GIVES_UP", ours.gives_up),
         to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
+        to_draw: Duration::from_millis(set("TRIAL_TO_DRAW", ours.to_draw.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: set("TRIAL_QUIET", true),
@@ -63,6 +64,7 @@ pub fn limits() -> Limits {
                 ("calls", Fault::Calls),
                 ("number", Fault::Number),
                 ("drawn", Fault::Drawn),
+                ("late", Fault::Late),
             ];
             let found = known.into_iter().find(|(name, _)| *name == fault);
             found.expect("a fault there is").1
@@ -168,7 +170,8 @@ pub fn secure() -> Option<String> {
     secure.then(|| "--unsafely-treat-insecure-origin-as-secure=http://game.play".to_owned())
 }
 
-/// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
+/// `run <number> <script>`, `early-lookups`, `right-click`, `strike` (a key and a press as macOS
+/// hands them to the program in front), `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
 /// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody
 /// had just pressed something), `fill` (what F11 does), `settings` (as the web view has them),
@@ -189,6 +192,8 @@ pub fn asked(text: &str, locks: &Locks) {
         }
         "right-click" => locks.right_click(),
         "button" => locks.press_close(),
+        #[cfg(target_os = "macos")]
+        "strike" => locks.strike(),
         #[cfg(target_os = "macos")]
         "quit" => locks::quit(),
         #[cfg(target_os = "macos")]

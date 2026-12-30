@@ -15,10 +15,11 @@ use super::tile_menu::{MenuOf, named};
 use super::{Detail, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::pop_out::Target;
+use crate::share::PICKING;
 use crate::shell::Shell;
 use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button};
+use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
@@ -27,6 +28,9 @@ use crate::watchers::{SHOWS_SHORT, Watchers, render_beside, render_while_it_has_
 
 /// What your own share's tile says while you've hidden it.
 pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
+
+/// Said there where [`PICKING`] has no room.
+const PICKING_SHORT: &str = "Picking…";
 
 /// What a grey tile has room for: narrow ones lose the second button first, then the
 /// sentence, the icon and the name. Under the smallest size with a button, a press on
@@ -60,31 +64,58 @@ impl GreyTile {
     }
 }
 
+/// What the place of a share you still pick has room for: Cancel goes last, and the words get
+/// short before they'd push it out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PickingTile {
+    icon: bool,
+    words: Option<&'static str>,
+    cancel: bool,
+}
+
+impl PickingTile {
+    /// `whole`: the words where there's room, [`PICKING`].
+    fn in_tile(size: TileSize, whole: &'static str) -> PickingTile {
+        let cancel = size.detail() != Detail::Sign;
+        // A letter and a line of the words, Cancel, and what's around and between them.
+        const LETTER: f32 = 6.6;
+        const LINE: f32 = 20.0;
+        const CANCEL: f32 = 28.0;
+        const ICON: f32 = 26.0;
+        let across = ((size.width - 14.0) / LETTER).max(1.0);
+        let lines = |words: &str| (words.chars().count() as f32 / across * 1.15).ceil();
+        let left = size.height - 14.0 - CANCEL;
+        let words = [whole, PICKING_SHORT].into_iter();
+        let words = words.filter(|words| cancel && lines(words) * LINE + 4.0 <= left);
+        let words = words.max_by_key(|words| words.len());
+        let taken = words.map_or(0.0, |words| lines(words) * LINE + 4.0);
+        PickingTile {
+            icon: !cancel || (words.is_some() && taken + ICON <= left),
+            words,
+            cancel,
+        }
+    }
+}
+
 impl Shell {
     /// What the tile `id` brings now; `None` if it isn't on the stage of your call.
     pub(crate) fn brings(&self, id: TileId) -> Option<Brings> {
-        let people = self.client.voice_in(self.client.voice_here()?);
         let me = self.client.user_id();
         let user = id.whose();
         // A person's menu is their own (`person_menu`), and it's what asks for a face.
         let menu_open = matches!(id, TileId::Person(_))
             || self.tile_menu.target().is_some_and(|open| open.is_of(id));
         let bare = Brings {
-            id,
-            kind: Kind::Face,
-            name: String::new(),
-            shown: Shown::Small,
-            yours: user == me,
-            watched_by: None,
-            name_shows: false,
-            pops_out: false,
-            alone: self.picture_alone(),
-            sound: None,
-            volume: None,
             quieter: self.client.quieter_shares(),
             bigger: self.stage_look.size_to_change(id),
             moves: self.stage_look.moves(id, menu_open),
+            ..Brings::bare(id, user == me, self.picture_alone())
         };
+        // It needs no call.
+        if let TileId::Game(_) = id {
+            return self.game_brings(bare);
+        }
+        let people = self.client.voice_in(self.client.voice_here()?);
         let shown = |large: bool, open: bool| match (open, large) {
             (true, true) => Shown::Large,
             (true, false) => Shown::Small,
@@ -92,26 +123,31 @@ impl Shell {
             (false, _) => Shown::Closed,
         };
         Some(match id {
-            TileId::Share(_) => {
+            TileId::Share(id) => {
                 let shares = self.share_tiles_in(&people).into_iter();
-                let share = shares.into_iter().find(|share| share.user == user)?;
-                let large = self.enlarged_share_here().is_some_and(|l| l.user == user);
-                let out = Target::Share(user);
-                let sound = share.yours.then(|| self.your_sound_switch());
-                let heard = share.watching && !share.yours;
+                let share = shares.into_iter().find(|share| share.id == id)?;
+                let large = self.enlarged_share_here().is_some_and(|l| l.id == id);
+                let out = Target::Share(id);
+                // The second of two has no sound.
+                let sounds = !id.slot.is_second();
+                let sound = (share.yours && sounds).then(|| self.your_sound_switch());
+                let heard = share.watching && !share.yours && sounds;
                 Brings {
                     kind: Kind::Share,
                     name: self.share_title(share),
                     shown: match (self.popped_out(out), share.blocked) {
+                        _ if share.picking => Shown::Picking,
                         (true, _) => Shown::Out,
                         (_, true) => Shown::Blocked,
                         _ => shown(large, share.watching),
                     },
                     pops_out: self.can_pop_out(out),
+                    another: (share.yours).then(|| self.another_share()).flatten(),
+                    switches: share.yours && self.may_switch(id.slot),
                     sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.
-                    watched_by: (self.share_watched_by(user)).filter(|_| !share.blocked),
+                    watched_by: (self.share_watched_by(id)).filter(|_| !share.blocked),
                     name_shows: self.client.says_who_watches(),
                     ..bare
                 }
@@ -139,6 +175,8 @@ impl Shell {
                     ..bare
                 }
             }
+            // Said above.
+            TileId::Game(_) => return None,
             TileId::Person(_) => {
                 // Someone being called has one too.
                 let there = people.iter().any(|seat| seat.user_id == user);
@@ -164,10 +202,12 @@ impl Shell {
 
     /// What fills the main area of your call, if something does.
     pub(crate) fn large_tile(&self) -> Option<TileId> {
-        let share = self.enlarged_share_here().map(|t| TileId::Share(t.user));
+        let game = self.large_game_here();
+        let game = game.map(|_| TileId::Game(self.client.user_id()));
+        let share = || self.enlarged_share_here().map(|t| TileId::Share(t.id));
         let camera = || self.enlarged_camera_here().map(TileId::Person);
         let terminal = || self.opened_terminal_here().map(TileId::Terminal);
-        share.or_else(camera).or_else(terminal)
+        game.or_else(share).or_else(camera).or_else(terminal)
     }
 
     /// The tile `id`, something shared.
@@ -183,6 +223,7 @@ impl Shell {
         let drawn = match tile.shown {
             Shown::Out => return self.render_place_of(&tile, size, cx),
             Shown::Hidden => self.render_grey(&tile, size, cx),
+            Shown::Picking => self.render_picking(&tile, size, cx),
             _ => self.render_shown(&tile, size, cx),
         };
         self.with_tile_menu(drawn, &tile, cx).into_any_element()
@@ -190,7 +231,10 @@ impl Shell {
 
     /// Where a share was that is in a window of its own now.
     fn render_place_of(&self, tile: &Brings, size: TileSize, cx: &mut Context<Self>) -> AnyElement {
-        let out = Target::Share(tile.id.whose());
+        let TileId::Share(share) = tile.id else {
+            return div().into_any_element();
+        };
+        let out = Target::Share(share);
         let name = div().min_w_0().truncate().child(tile.name.clone());
         let labelled = size.detail() != Detail::Sign;
         let label = labelled.then(|| tile_label(size, &self.theme).child(name));
@@ -203,9 +247,11 @@ impl Shell {
         div()
             .id(id.part("tile"))
             .debug_selector(move || match id {
+                TileId::Share(share) if share.slot.is_second() => "second-share-tile".to_owned(),
                 TileId::Share(_) => "share-tile".to_owned(),
                 TileId::Terminal(user) => format!("terminal-{user}"),
                 TileId::Person(user) => format!("tile-{user}"),
+                TileId::Game(_) => "game-tile".to_owned(),
             })
             .relative()
             .w(px(size.width))
@@ -298,12 +344,12 @@ impl Shell {
 
     /// What's shared, as its kind draws it.
     fn render_shared_picture(&mut self, tile: &Brings, cx: &mut Context<Self>) -> AnyElement {
-        let user = tile.id.whose();
         match tile.id {
-            TileId::Terminal(_) => self.render_small_terminal(user, cx),
-            TileId::Share(_) | TileId::Person(_) => {
-                self.render_share_video(user, tile.yours, &tile.name, cx)
-            }
+            TileId::Terminal(user) => self.render_small_terminal(user, cx),
+            TileId::Game(_) => self.render_small_game(cx),
+            TileId::Share(share) => self.render_share_video(share, tile.yours, &tile.name, cx),
+            // Drawn with the people (`camera_view.rs`).
+            TileId::Person(_) => div().into_any_element(),
         }
     }
 
@@ -428,6 +474,77 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The place of yours while you pick what it is: where to do that, and Cancel.
+    fn render_picking(
+        &self,
+        tile: &Brings,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = tile.id;
+        let has = PickingTile::in_tile(size, PICKING);
+        let words = has.words.map(|words| {
+            div()
+                .max_w_full()
+                .text_size(px(t.size.caption))
+                .text_color(c.text)
+                .child(words)
+        });
+        let cancel = has.cancel.then(|| {
+            secondary_button(id.part("cancel"), "Cancel", &t)
+                .debug_selector(|| "cancel-picking".into())
+                .tab_stop(self.stage_look.is_stop(id))
+                .flex_none()
+                .px(px(11.0))
+                .py(px(3.0))
+                .text_size(px(t.size.caption))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tile_does(id, TileAction::CallOff, window, cx)
+                }))
+        });
+        let says = format!("{}. {PICKING}", tile.name);
+        let frame = self
+            .stage_look
+            .with_keys(self.frame(id, size), id)
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .when(has.words != Some(PICKING), |d| {
+                d.tooltip(Tooltip::builder(PICKING, t))
+            });
+        let frame = match has.cancel {
+            true => keeps_focus(frame)
+                .role(Role::Group)
+                .aria_label(SharedString::from(says)),
+            // Too small for a button: a press opens its menu, which has it.
+            false => {
+                let of = MenuOf::tile(tile);
+                reachable(frame)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{says}, open its menu")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        this.tile_menu_pressed(of.clone(), click, window, cx)
+                    }))
+            }
+        };
+        frame
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(1))
+            .p(px(6.0))
+            .bg(c.hover)
+            .border_dashed()
+            .text_center()
+            .children(has.icon.then(|| icon(Icon::Share, 22.0, c.muted)))
+            .children(words)
+            .children(cancel)
+    }
+
     /// Yours while you've hidden it from yourself: grey, in its place, saying that others
     /// still see it, with Show and Stop sharing. Show only draws it for you again.
     fn render_grey(&self, tile: &Brings, size: TileSize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -507,6 +624,37 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::share::PICKING_ON_EACH;
+
+    #[test]
+    fn the_place_of_one_being_picked_keeps_cancel_longest() {
+        for whole in PICKING_ON_EACH {
+            let tile = |width, height| PickingTile::in_tile(TileSize { width, height }, whole);
+            let all = PickingTile {
+                icon: true,
+                words: Some(whole),
+                cancel: true,
+            };
+            assert_eq!(tile(260.0, 146.0), all, "{whole}");
+            // Lower: the icon goes first.
+            assert_eq!(tile(220.0, 110.0), PickingTile { icon: false, ..all });
+            for (width, height) in [(120.0, 68.0), (150.0, 84.0)] {
+                let small = tile(width, height);
+                assert_eq!((small.words, small.cancel), (Some(PICKING_SHORT), true));
+                assert!(!small.icon);
+            }
+            for (width, height) in [(96.0, 54.0), (110.0, 62.0)] {
+                let alone = tile(width, height);
+                assert_eq!((alone.words, alone.icon, alone.cancel), (None, false, true));
+            }
+            let sign = PickingTile {
+                icon: true,
+                words: None,
+                cancel: false,
+            };
+            assert_eq!(tile(72.0, 40.0), sign);
+        }
+    }
 
     #[test]
     fn a_grey_tile_keeps_its_buttons_longest() {

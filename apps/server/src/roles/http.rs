@@ -179,6 +179,8 @@ pub(crate) async fn take_hold(
     changed: Changed,
     as_of: Instant,
 ) {
+    // A role may open a doc: whoever has one open asks again whether they still see it.
+    state.hub.docs_ask_again(&changed.people);
     // Both look again at the calls they're in: what they may do in a lockdown or before
     // agreeing to the rules follows their roles.
     if changed.lowered {

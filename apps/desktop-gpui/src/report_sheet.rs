@@ -257,7 +257,7 @@ impl Render for ReportSheet {
         let title: SharedString = self.subject.title().into();
         let too_long = note_problem(self.note.read(cx).text());
         let button: SharedString = if self.busy { "Sending…" } else { "Report" }.into();
-        let can_send = !self.busy && self.reason.is_some() && too_long.is_none();
+        let ready = self.reason.is_some() && too_long.is_none();
         let reasons = REASONS.iter().enumerate().map(|(i, &(reason, label))| {
             segment(("report-reason", i), label, self.reason == Some(reason), &t)
                 .min_w(px(88.0))
@@ -313,7 +313,7 @@ impl Render for ReportSheet {
                         ),
                     )
                     .child(
-                        button::primary_button("report-send", button, can_send, &t)
+                        button::answering_button("report-send", button, ready, self.busy, &t)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
@@ -322,7 +322,30 @@ impl Render for ReportSheet {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+
+    /// The sheet for a friend request, with nothing picked.
+    fn open(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ReportSheet>,
+        &mut VisualTestContext,
+        (tokio::runtime::Runtime, tempfile::TempDir),
+    ) {
+        cx.update(crate::keys::bind_keys);
+        let (rt, client, dir) = form::testing::offline_client();
+        let subject = ReportSubject::FriendRequest {
+            user: UserId::new(),
+            name: "Markus".into(),
+        };
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            ReportSheet::new(handle, client, Theme::load(false), subject, window, cx)
+        });
+        (sheet, cx, (rt, dir))
+    }
 
     #[test]
     fn every_known_reason_is_offered_once() {
@@ -344,17 +367,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_goes_on_from_the_note(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::keys::bind_keys);
-        let (rt, client, _dir) = form::testing::offline_client();
-        let subject = ReportSubject::FriendRequest {
-            user: UserId::new(),
-            name: "Markus".into(),
-        };
-        let handle = crate::job::Jobs::on(rt.handle());
-        let (sheet, cx) = cx.add_window_view(|window, cx| {
-            ReportSheet::new(handle, client, Theme::load(false), subject, window, cx)
-        });
+    fn report_pressed_too_early_isnt_disabled_and_says_whats_missing(cx: &mut TestAppContext) {
+        let (_sheet, cx, _kept) = open(cx);
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(!tree.labelled("Report").disabled);
+        form::testing::press(cx, "report-send");
+        assert!(crate::a11y_tree::tree(cx).has("Alert", "Pick what's wrong first."));
+    }
+
+    #[gpui::test]
+    fn tab_goes_on_from_the_note(cx: &mut TestAppContext) {
+        let (sheet, cx, _kept) = open(cx);
         let note = sheet.read_with(cx, |s, cx| s.note.focus_handle(cx));
         for key in ["tab", "shift-tab"] {
             cx.update(|window, cx| window.focus(&note, cx));

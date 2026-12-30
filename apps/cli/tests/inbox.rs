@@ -80,7 +80,7 @@ async fn activity_is_listed_finished_and_put_back(pool: PgPool) {
     cli.ok("bob", &["send", general, "@alice pick\na cover?"])
         .await;
     let shown = cli.ok("alice", &["inbox"]).await;
-    assert!(shown.starts_with("Activity: 1\n\nNEW\n* "), "{shown}");
+    assert!(shown.starts_with("For you: 1\n\nNEW\n* "), "{shown}");
     assert!(
         shown.contains("mentioned you · Workspace A/general"),
         "{shown}"

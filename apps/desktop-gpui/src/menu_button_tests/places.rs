@@ -81,6 +81,8 @@ fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
         s.focus_composer(window, cx);
     });
     o.cx.simulate_input("half a thought");
+    // What's read late moves the messages by a few pixels, and a press meets nothing then.
+    o.run_jobs();
     (o, section)
 }
 
@@ -100,7 +102,6 @@ fn in_a_channel(cx: &mut TestAppContext) {
     for button in [
         "workspace-name".to_owned(),
         format!("section-menu-{section}"),
-        "user-bar".into(),
         "composer-actions-button".into(),
         "composer-add".into(),
         "composer-format".into(),
@@ -136,7 +137,7 @@ fn one_press_on_another_button_closes_the_first_and_opens_the_second(cx: &mut Te
         ("composer-scheduled", "send-options"),
         ("send-options", "composer-scheduled"),
         (poll.as_str(), event.as_str()),
-        ("workspace-name", "user-bar"),
+        ("workspace-name", "send-options"),
     ] {
         let (a, b) = (middle_of(o.cx, first), middle_of(o.cx, second));
         click(o.cx, b);
@@ -208,12 +209,7 @@ fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
 fn a_right_press_on_the_button_does_not_cost_the_next_left_one(cx: &mut TestAppContext) {
     let (o, _) = general(cx);
     let mut wrong = Vec::new();
-    for button in [
-        "composer-actions-button",
-        "composer-add",
-        "send-options",
-        "user-bar",
-    ] {
+    for button in ["composer-actions-button", "composer-add", "send-options"] {
         let at = middle_of(o.cx, button);
         click(o.cx, at);
         let wanted = open_now(o.cx);

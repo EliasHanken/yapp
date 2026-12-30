@@ -464,12 +464,12 @@ async fn it_ends_with_its_program_and_one_person_has_one_sound(pool: PgPool) {
     // The sound of your screen and one without a picture take each other's place.
     *alice.engine.sound_of.lock().unwrap() = Some(SoundOf::Computer);
     alice.app.share_screen(WINDOW).await.unwrap();
-    alice.app.send_share_sound(true);
+    alice.app.send_share_sound(true, 0);
     assert!(eventually(T, || async { alice.engine.sounds() == [true] }).await);
     room.alice_shares().await;
     assert_eq!(alice.engine.sounds(), [true, false]);
     assert_eq!(alice.app.screen_share(), ScreenShare::On(WINDOW));
-    alice.app.send_share_sound(true);
+    alice.app.send_share_sound(true, 0);
     assert!(bob.sees(alice.id, None).await);
     assert_eq!(alice.app.only_sound(), OnlySound::Stopped(ShareStop::You));
     assert_eq!(alice.engine.sounds(), [true, false, true]);

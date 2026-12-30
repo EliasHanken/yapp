@@ -43,6 +43,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
 
+use crate::share::ShareSlot;
+
 /// All there is to say about one call (`voice.company`). It replaces what you held for that
 /// call. To the devices in the call only, as they come in or connect again and at each change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,9 @@ pub struct VoiceCompanyDto {
     /// The screen shares somebody watches, by whose they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<WatchedShareDto>,
+    /// The same of second screens (`share.second.v1`): an older app would take them for the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub second_shares: Vec<WatchedShareDto>,
     /// Those who share only sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<OnlySoundDto>,
@@ -61,11 +66,20 @@ pub struct VoiceCompanyDto {
 }
 
 impl VoiceCompanyDto {
+    /// The shares in `slot` that somebody watches.
+    pub fn shares_in(&self, slot: ShareSlot) -> &[WatchedShareDto] {
+        match slot {
+            ShareSlot::First => &self.shares,
+            ShareSlot::Second => &self.second_shares,
+        }
+    }
+
     /// Nothing to say about `channel_id`.
     pub fn none(channel_id: ChannelId) -> Self {
         VoiceCompanyDto {
             channel_id,
             shares: Vec::new(),
+            second_shares: Vec::new(),
             sounds: Vec::new(),
             silent: Vec::new(),
         }
@@ -120,6 +134,9 @@ pub struct WatchRequest {
     /// The call you both are in.
     pub channel_id: ChannelId,
     pub user_id: UserId,
+    /// Their second screen (`share.second.v1`), not their first.
+    #[serde(default, skip_serializing_if = "crate::http::is_false")]
+    pub second: bool,
 }
 
 /// `PUT /v1/voice/listening`: whose sound you listen to.
