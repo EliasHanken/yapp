@@ -10,7 +10,7 @@ This file is the truth for **what comes and why**. Who is on what is in the
 it's ready.
 
 **What YAPP should feel like** (founder 2026-12-17): *a productivity app's calm, with
-Discord's fun.* Calm surfaces, keyboard first, one Activity list instead of badges
+Discord's fun.* Calm surfaces, keyboard first, one For you list instead of badges
 everywhere, side panels instead of dialogs that take over. The fun is community life: voice
 rooms you drop into, GIFs, stickers, games, bots with personality. Never a copy of either
 one's look.
@@ -19,7 +19,7 @@ one's look.
 
 | | What is on `main` |
 |---|---|
-| **Chat** | Channels, direct messages, threads, forums, polls, reactions, stickers, GIFs, files, voice messages, search, scheduled messages, reminders, one Activity list, videos that play in their message, a right-click menu on pictures, videos and files |
+| **Chat** | Channels, direct messages, threads, forums, polls, reactions, stickers, GIFs, files, voice messages, search, scheduled messages, reminders, one For you list, videos that play in their message, a right-click menu on pictures, videos and files |
 | **Voice** | Rooms and calls, noise suppression, everyone equally loud, a volume for each person, temporary rooms, screen sharing with its sound (Mac and Windows), camera with blur, terminal sharing, tiles that fill the window, a friend's tile over your game (Mac), [talking aside](plans/2026-12-22-side-talk.md) to a few people, a soundboard, tiles you put where you want them, the sound of a single program (from a Mac), what's shared getting quieter while people talk, a bell on a voice room, calls that go on while the server restarts |
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
@@ -410,7 +410,7 @@ in if it needs your mic, screen, keyboard or permissions. Official bots run on o
 and are added with one click.
 
 Built since: everyone equally loud, quick capture (macOS), terminal sharing, temporary rooms,
-roles, "Who's in?", Activity, voice messages, GitHub cards and passkeys. The others are in
+roles, "Who's in?", For you, voice messages, GitHub cards and passkeys. The others are in
 the lists above. These wait:
 
 | Feature | Why it waits |

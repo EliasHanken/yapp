@@ -15,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
+use crate::activity::FOR_YOU;
 use crate::confirm::Confirmation;
 use crate::paged::Paged as _;
 use crate::palette::Command;
@@ -57,13 +58,16 @@ impl Shell {
         if let Some(settings) = self.settings_page() {
             let (to, call) = (self.under_the_settings(), self.sections.call.clone());
             settings.update(cx, |settings, cx| settings.leads_back(to, call.into(), cx));
+            if let Some(open) = &self.friends {
+                open.page.update(cx, |page, _| page.rooms_out_of_sight());
+            }
         }
     }
 
     /// What the settings are over, by name.
     fn under_the_settings(&self) -> SharedString {
         let page = [
-            (self.activity_open(), "Activity"),
+            (self.in_for_you(), FOR_YOU),
             (self.events_open(), "Events"),
             (self.docs_open(), "Docs"),
             (self.requests_open(), "Message requests"),
@@ -151,7 +155,8 @@ pub(crate) fn leaves_settings(picked: &SearchEvent) -> bool {
         SearchEvent::Open { .. } | SearchEvent::OpenPanel(_) | SearchEvent::OpenPerson(_) => true,
         SearchEvent::Run(command) => matches!(
             command,
-            Command::Activity
+            Command::YourPlace
+                | Command::Activity
                 | Command::Events
                 | Command::Docs
                 | Command::CatchUp

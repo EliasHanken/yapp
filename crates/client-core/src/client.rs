@@ -1076,6 +1076,7 @@ impl ClientHandle {
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
             server_terminal: Default::default(),
+            server_terminal_watching: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
@@ -2046,6 +2047,12 @@ impl ClientHandle {
     /// Your direct-message conversations, newest first.
     pub fn directs(&self) -> Result<Vec<DirectView>> {
         self.shared.cache.directs(self.shared.user.id)
+    }
+
+    /// Your conversations, who talked last first, as far as this device holds their messages:
+    /// [`directs`](Self::directs) has them by when they were begun.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.shared.cache.directs_lately()
     }
 
     /// The conversation with exactly these people, created if needed; it is in

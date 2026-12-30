@@ -522,7 +522,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_WRITE),
+        Some(&yapp_protocol::version::TERMINAL_WATCHING),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -2024,6 +2024,17 @@ fn terminal_types() {
         app_features().contains(&TERMINAL),
         "apps show and share one"
     );
+}
+
+#[test]
+fn watching_a_terminal_names_its_person_in_the_body() {
+    use yapp_protocol::terminal::{RemoveWatcherRequest, WatchTerminalRequest};
+    use yapp_protocol::version::{TERMINAL_WATCHING, app_features};
+    let user_id = UserId::from_uuid(uid(1));
+    check("watch_terminal_request", &WatchTerminalRequest { user_id });
+    check("remove_watcher_request", &RemoveWatcherRequest { user_id });
+    assert_eq!(TERMINAL_WATCHING, "terminal.watching.v1");
+    assert!(app_features().contains(&TERMINAL_WATCHING));
 }
 
 #[test]
@@ -4290,6 +4301,7 @@ fn golden_docs() {
             docs: vec![DocInBinDto {
                 doc: folder.clone(),
                 inside: 2,
+                place_gone: true,
                 deleted_at: datetime!(2026-12-27 11:00:00 UTC),
                 deleted_by: Some(user()),
             }],

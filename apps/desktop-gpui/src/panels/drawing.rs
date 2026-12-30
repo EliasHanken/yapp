@@ -243,7 +243,7 @@ impl Shell {
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self) -> f32 {
         let room = match f32::from(self.panels.room.get()) {
-            0.0 => self.room_beside_the_sidebar(),
+            0.0 => self.room_of_the_channel(),
             room => room,
         };
         room.min(self.page_width()) - 2.0 * f32::from(Theme::space(4))

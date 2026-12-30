@@ -36,6 +36,11 @@ impl Tabs {
         self.focus.is_focused(window)
     }
 
+    /// Give it the keys.
+    pub fn enter(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
     /// `el` as the row, on choice `at` of `count`. `go` is told which to choose.
     pub fn row(
         &self,

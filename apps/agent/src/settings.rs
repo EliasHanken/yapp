@@ -62,7 +62,7 @@ const NO_LEAVING: &str = "Cd";
 /// What's never written, at any depth: it steers tools later, outside the sandbox. Of `.git`
 /// nothing at all: whoever writes any of it can have the person's next `git status` start a
 /// program. So the agent doesn't commit.
-const NO_FOLDERS: [&str; 12] = [
+pub const NO_FOLDERS: [&str; 12] = [
     ".git",
     ".github",
     ".claude",
@@ -76,7 +76,7 @@ const NO_FOLDERS: [&str; 12] = [
     ".windsurf",
     ".husky",
 ];
-const NO_FILES: [&str; 8] = [
+pub const NO_FILES: [&str; 8] = [
     ".gitmodules",
     ".mcp.json",
     "CLAUDE.md",
@@ -341,7 +341,12 @@ pub fn ours(tool: &str) -> String {
 
 /// `mcp.json`: Claude Code starts `program`, which is us, for the agent in `own`.
 pub fn servers(program: &Path, own: &Path) -> Result<Value> {
-    let args = ["mcp", "--agent", text(own)?];
+    servers_with(program, "mcp", own)
+}
+
+/// The same, with another `part` of us.
+pub fn servers_with(program: &Path, part: &str, own: &Path) -> Result<Value> {
+    let args = [part, "--agent", text(own)?];
     Ok(json!({ "mcpServers": { SERVER: {
         "command": text(program)?,
         "args": args,

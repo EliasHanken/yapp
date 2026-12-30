@@ -40,7 +40,7 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
-/// Whether a workspace's tile counts the mentions of you in it on a server with Activity,
+/// Whether a workspace's tile counts the mentions of you in it on a server with For you,
 /// whose row has the number already: without, the tile has its plain dot.
 const MENTIONS_ON_TILES: bool = false;
 
@@ -294,7 +294,7 @@ impl Shell {
     }
 
     /// Read what you're looking at in the active window: the open channel's messages on
-    /// the screen, and the open thread if any.
+    /// the screen (a forum's posts), and the open thread if any.
     pub(crate) fn mark_seen_if_watching(&mut self, cx: &mut Context<Self>) {
         // Under a page, a dialog or the image viewer nothing is on screen to read.
         if self.page_open() || self.window_covered() {
@@ -311,13 +311,8 @@ impl Shell {
         if !self.window_active || self.unread_of(channel) == 0 {
             return;
         }
-        // A forum shows its posts, not the messages: opening it reads them.
-        if self.is_forum(channel) {
-            self.mark_seen(channel, None, cx);
-        } else {
-            // Messages are read as they're drawn (`catching_up.rs`).
-            cx.notify();
-        }
+        // They're read as they're drawn (`catching_up.rs`).
+        cx.notify();
     }
 }
 
@@ -432,7 +427,7 @@ mod tests {
             Attention::Mentions("@3".into()),
             "mentions count everywhere"
         );
-        // Where Activity has the number, the tile has the dot, for a muted channel too.
+        // Where For you has the number, the tile has the dot, for a muted channel too.
         assert_eq!(
             workspace_attention(&[channel(9, 2, true)], false),
             Attention::Unread

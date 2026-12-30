@@ -625,6 +625,10 @@ impl Channel {
         self.stop.is_some()
     }
 
+    pub fn runs_a_command(&self) -> bool {
+        self.steps.runs_a_command()
+    }
+
     /// The message with the Stop that holds.
     pub fn stopped_by(&self) -> Option<MessageId> {
         self.stop.as_ref()?.by
@@ -730,6 +734,11 @@ impl Channel {
     /// Our guard refuses every step by now. `why` is for the channel, and it hears it once.
     pub fn shut(&mut self, why: &'static str, now: Instant) -> Vec<Do> {
         self.works(now);
+        self.is_shut(why, now)
+    }
+
+    /// The same, seen once a step or the turn is over.
+    pub fn is_shut(&mut self, why: &'static str, now: Instant) -> Vec<Do> {
         let mut then = Vec::new();
         if let Some(open) = &mut self.open
             && open.shut != Some(why)

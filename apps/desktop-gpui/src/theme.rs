@@ -80,6 +80,8 @@ tokens! {
     line => Line,
     /// Under the pointer.
     hover => Hover,
+    /// Behind code among words. See-through: `hover` can't be seen on a row the pointer is on.
+    code => Code,
     /// The chosen row: the open channel, the current tab.
     selected => Selected,
     /// Body text and headings.
@@ -237,6 +239,7 @@ mod tests {
     #[test]
     fn only_tints_and_overlays_are_see_through() {
         let see_through = [
+            Token::Code,
             Token::Edge,
             Token::EdgeFocus,
             Token::Lift,

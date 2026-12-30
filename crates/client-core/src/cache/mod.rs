@@ -1835,6 +1835,23 @@ impl Cache {
         })
     }
 
+    /// The direct-message conversations by their newest message, the last one first; then
+    /// those no message is held of.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.inner.reads.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id FROM channels c WHERE kind = 'direct' ORDER BY
+                 (SELECT created_at_ms FROM messages m WHERE m.channel_id = c.id
+                  AND m.seq IS NOT NULL AND NOT m.deleted ORDER BY m.seq DESC LIMIT 1) DESC,
+                 position",
+            )?;
+            let ids = stmt.query_map([], |r| uuid_at(r, 0))?;
+            Ok(ids
+                .map(|id| id.map(ChannelId::from_uuid))
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// Direct-message conversations, newest first, each with its other members.
     pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
         self.inner.reads.with(|conn| {
