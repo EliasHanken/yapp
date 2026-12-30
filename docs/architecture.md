@@ -168,6 +168,10 @@ Full detail is in [ADR-0004](adr/0004-sync-and-ordering.md).
   message, and commits. It replies only after the commit. A retry with the same
   `(author, client_message_id)` returns the original message, so it never creates a
   duplicate.
+- **Small changes that can be taken back** (a reaction, a mute, a vote) show on the click
+  too, but aren't queued: `client-core/src/at_once.rs` keeps them in memory over what the
+  cache holds until the server answers, and forgets them if it refuses. Use it for the next
+  one, and never for deleting, permissions or removing people.
 - **Ordering:** each channel has a gap-free sequence number. Seq order is commit order,
   because seq is assigned while the transaction holds the channel row lock.
 - **Live path:** after commit, the server publishes to an in-process hub. Each gateway

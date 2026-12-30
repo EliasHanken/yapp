@@ -8,9 +8,9 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
-    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, EVENTS,
-    FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TABLE, GAMES_TOGETHER, INBOX,
-    LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS,
+    ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, DOCS_TREE, DOING,
+    EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TABLE, GAMES_TOGETHER,
+    INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS,
     SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE, VOICE_COMPANY,
     VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO,
     header_names,
@@ -46,6 +46,8 @@ pub struct ClientFeatures {
     pub voice_pings: bool,
     /// `friends.v1`: it shows friends and friend requests.
     pub friends: bool,
+    /// `doing.v1`: it says what its person is doing, for their friends.
+    pub doing: bool,
     /// `calls.direct.v1`: it can take a one-to-one call off the relay, so it may be
     /// offered that and may send the other device signals.
     pub direct_calls: bool,
@@ -124,6 +126,7 @@ impl ClientFeatures {
             dm_requests: named(DM_REQUESTS),
             voice_pings: named(VOICE_PING),
             friends: named(FRIENDS),
+            doing: named(DOING),
             direct_calls: named(CALLS_DIRECT),
             camera: named(CAMERA),
             inbox: named(INBOX),

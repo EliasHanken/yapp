@@ -12,7 +12,7 @@ use livekit::webrtc::prelude::I420Buffer;
 
 use yapp_client_core::call::{BlurStrength, CameraHold};
 
-use super::masks::Segmenter;
+use super::masks::{Outline, Segmenter};
 use super::model::{MASK_H, MASK_W};
 use super::*;
 
@@ -23,14 +23,14 @@ const FRAME: Duration = Duration::from_micros(33_333);
 const MASK_TIME: Duration = Duration::from_millis(30);
 
 /// A mask with a person in the middle third: some pixels kept, most replaced.
-fn person_mask() -> Vec<u8> {
+fn person_mask() -> Outline {
     let mut mask = vec![0u8; MASK_W * MASK_H];
     for y in MASK_H / 3..2 * MASK_H / 3 {
         for x in MASK_W / 3..2 * MASK_W / 3 {
             mask[y * MASK_W + x] = 255;
         }
     }
-    mask
+    Outline::new(MASK_W, MASK_H, mask)
 }
 
 /// What a test segmenter does.
@@ -53,7 +53,7 @@ enum Fake {
 struct FakeSegmenter(Fake);
 
 impl Segmenter for FakeSegmenter {
-    fn segment(&mut self, _: &[f32], mask: &mut [u8]) -> Result<(), String> {
+    fn segment(&mut self, _: &I420, _: Of) -> Result<Outline, String> {
         match self.0 {
             Fake::Slow(long) => thread::sleep(long),
             Fake::Stuck => park_forever(),
@@ -61,8 +61,7 @@ impl Segmenter for FakeSegmenter {
             Fake::Errs => return Err("a model error".into()),
             Fake::NoLoad | Fake::Silent => unreachable!("never made"),
         }
-        mask.copy_from_slice(&person_mask());
-        Ok(())
+        Ok(person_mask())
     }
 }
 
@@ -72,7 +71,14 @@ fn park_forever() -> ! {
     unreachable!("the sender is never dropped while this waits")
 }
 
-fn make(fake: Fake) -> MakeSegmenter {
+fn make(fake: Fake) -> Finders {
+    Finders {
+        ours: maker(fake),
+        system: None,
+    }
+}
+
+fn maker(fake: Fake) -> MakeSegmenter {
     Arc::new(move || match fake {
         Fake::NoLoad => Err("no model".into()),
         Fake::Silent => park_forever(),
@@ -89,13 +95,25 @@ fn effects(
     Looks,
     Arc<Mutex<Vec<Option<CameraEffectFallback>>>>,
 ) {
+    effects_by(look, make(fake))
+}
+
+/// The same, with these to find the person.
+fn effects_by(
+    look: CameraLook,
+    finders: Finders,
+) -> (
+    Effects,
+    Looks,
+    Arc<Mutex<Vec<Option<CameraEffectFallback>>>>,
+) {
     let looks = Looks::default();
     looks.set(look);
     let told = Arc::new(Mutex::new(Vec::new()));
     let tell = told.clone();
     let mut effects = Effects::new(
         looks.clone(),
-        make(fake),
+        finders,
         Arc::new(move |f| tell.lock().unwrap().push(f)),
     );
     // Not this build's own speed, which is a debug one's.
@@ -492,6 +510,337 @@ fn no_effect_is_sent_as_captured_only_when_chosen() {
     assert_eq!(out, fully(&frame, &Background::Blur { radius: STRONG }));
 }
 
+/// The system finds the person, and ours when that one doesn't.
+mod by_the_system {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::super::finder::{By, OWN};
+    use super::super::ladder::BUDGET;
+    use super::*;
+
+    /// How long the system takes over an outline, in milliseconds, or what it does instead.
+    #[derive(Clone)]
+    struct System {
+        takes: Arc<AtomicU64>,
+        /// The person jumps to and fro, from one outline to the next.
+        jumps: bool,
+        made: usize,
+    }
+
+    const STUCK: u64 = u64::MAX;
+    const PANICS: u64 = u64::MAX - 1;
+    const ERRS: u64 = u64::MAX - 2;
+    /// At one until told otherwise.
+    const HELD: u64 = u64::MAX - 3;
+
+    /// The system's own: a taller person than ours, at a size of its own.
+    fn systems_mask() -> Outline {
+        systems_mask_at(170)
+    }
+
+    fn systems_mask_at(left: usize) -> Outline {
+        let inside = |i: usize| (left..left + 170).contains(&(i % 512)) && i / 512 > 100;
+        let pixel = |i| if inside(i) { 255 } else { 0 };
+        Outline::new(512, 384, (0..512 * 384).map(pixel).collect())
+    }
+
+    impl Segmenter for System {
+        fn segment(&mut self, _: &I420, _: Of) -> Result<Outline, String> {
+            while self.takes.load(Ordering::SeqCst) == HELD {
+                thread::sleep(Duration::from_millis(1));
+            }
+            match self.takes.load(Ordering::SeqCst) {
+                STUCK => park_forever(),
+                PANICS => panic!("the system's bug"),
+                ERRS => return Err("the system's error".into()),
+                long => thread::sleep(Duration::from_millis(long)),
+            }
+            self.made += 1;
+            let jumped = self.jumps && self.made.is_multiple_of(2);
+            Ok(systems_mask_at(if jumped { 230 } else { 170 }))
+        }
+    }
+
+    impl System {
+        fn new(takes: u64) -> System {
+            System {
+                takes: Arc::new(AtomicU64::new(takes)),
+                jumps: false,
+                made: 0,
+            }
+        }
+
+        fn takes(&self, long: u64) {
+            self.takes.store(long, Ordering::SeqCst);
+        }
+
+        fn and_ours(&self, ours: Fake) -> Finders {
+            let system = self.clone();
+            Finders {
+                ours: maker(ours),
+                system: Some(Arc::new(move || Ok(Box::new(system.clone())))),
+            }
+        }
+    }
+
+    const BLURRED: Background = Background::Blur { radius: STRONG };
+
+    fn with_its_own(frame: &I420, outline: &Outline) -> I420 {
+        let mut out = I420::new(frame.width, frame.height);
+        Compositor::new(frame.width, frame.height)
+            .composite_own(frame, outline, &BLURRED, &mut out);
+        out
+    }
+
+    /// Past the first outline, which no picture waits for. And when picture `n` is captured:
+    /// a clock of its own, so that no outline gets too old on a busy computer.
+    fn started(system: &System, ours: Fake) -> (Effects, Looks, impl Fn(u32) -> Instant) {
+        let start = Instant::now();
+        let at = move |n| start + FRAME * n;
+        let (mut effects, looks, _) = effects_by(strong(), system.and_ours(ours));
+        let (frame, out) = sent(&mut effects, 0, at(0));
+        assert_eq!(out, fully(&frame, &BLURRED), "none yet: all blurred");
+        wait_for_a_mask(&effects);
+        sent(&mut effects, 1, at(1));
+        (effects, looks, at)
+    }
+
+    #[test]
+    fn every_picture_goes_out_with_its_own_outline() {
+        // Quick, but not so quick that a picture that doesn't wait would have it.
+        let mut system = System::new(2);
+        system.jumps = true;
+        let (mut effects, _, at) = started(&system, Fake::NoLoad);
+        let mut own = 0;
+        for n in 2..32 {
+            let now = at(n);
+            let (frame, out) = sent(&mut effects, n, now);
+            let mask = effects.mask.as_ref().unwrap();
+            if mask.of.at == now {
+                own += 1;
+                // As it is: nothing of where the person was before.
+                assert!(out == with_its_own(&frame, &mask.outline), "frame {n}");
+            }
+        }
+        // A busy computer may let one or the other miss it.
+        assert!(own > 20, "{own} of 30");
+        assert_eq!(effects.finder.by(), By::Own);
+    }
+
+    #[test]
+    fn a_picture_never_waits_longer_than_a_moment() {
+        let system = System::new(2);
+        let (mut effects, _, at) = started(&system, Fake::NoLoad);
+        wait_for_a_mask_asked_for(&effects);
+        system.takes(HELD);
+        let now = at(2);
+        let (frame, out) = sent(&mut effects, 2, now);
+        assert!(effects.waited >= OWN, "{:?}", effects.waited);
+        let used = effects.mask.as_ref().unwrap().of.at;
+        assert!(used < now, "the outline before");
+        assert_ne!(out, fully(&frame, &BLURRED));
+        // The outline still in the making is no reason to wait again.
+        for n in 3..6 {
+            sent(&mut effects, n, at(n));
+            assert_eq!(effects.waited, Duration::ZERO);
+        }
+        system.takes(0);
+    }
+
+    /// Else the picture would get smaller, which makes no outline quicker.
+    #[test]
+    fn waiting_for_an_outline_is_not_counted_as_work() {
+        let system = System::new(2);
+        let (mut effects, _, at) = started(&system, Fake::NoLoad);
+        wait_for_a_mask_asked_for(&effects);
+        system.takes(10);
+        // Slow with the wait, not without.
+        effects.took = |_| BUDGET + Duration::from_millis(5);
+        sent(&mut effects, 2, at(2));
+        assert!(effects.waited >= Duration::from_millis(10));
+        assert_eq!(effects.ladder.slow(), 0);
+        // One that didn't wait is slow.
+        system.takes(HELD);
+        wait_for_a_mask_asked_for(&effects);
+        sent(&mut effects, 3, at(3));
+        let before = effects.ladder.slow();
+        sent(&mut effects, 4, at(4));
+        assert_eq!(effects.ladder.slow(), before + 1);
+        system.takes(0);
+    }
+
+    /// An outline still being made when the picture's size changes, or the Mac sleeps, is of
+    /// where the person was: it would let the room through where they aren't now.
+    #[test]
+    fn an_outline_begun_before_a_new_size_or_a_sleep_is_never_used() {
+        for sleeps in [true, false] {
+            let system = System::new(2);
+            let (mut effects, _, at) = started(&system, Fake::NoLoad);
+            wait_for_a_mask_asked_for(&effects);
+            system.takes(HELD);
+            sent(&mut effects, 2, at(2));
+            assert!(!effects.masks.as_ref().unwrap().idle(), "being made");
+            let framing = effects.framing;
+
+            let size = match sleeps {
+                true => {
+                    effects.asleep = || Duration::from_secs(1_000_000_000);
+                    (W, H)
+                }
+                false => (H, W),
+            };
+            let (frame, out) = sent_of(&mut effects, 3, size, at(3));
+            assert_eq!(effects.framing, framing + 1);
+            assert_eq!(out, fully(&frame, &BLURRED), "not the one in hand");
+            // It's done now, and the next one not before this picture goes out.
+            system.takes(0);
+            wait_for_a_mask(&effects);
+            system.takes(HELD);
+            let (frame, out) = sent_of(&mut effects, 4, size, at(4));
+            assert_eq!(out, fully(&frame, &BLURRED), "nor the one just made");
+            // One of its own framing is.
+            system.takes(0);
+            wait_for_a_mask(&effects);
+            let (frame, out) = sent_of(&mut effects, 5, size, at(5));
+            assert_ne!(out, fully(&frame, &BLURRED));
+            assert_eq!(effects.mask.as_ref().unwrap().of.framing, framing + 1);
+        }
+    }
+
+    /// Stuck, broken or failing: ours finds the person from then on, and in between the
+    /// last outline goes on while it's fresh. `sent` checks that no picture is the room.
+    #[test]
+    fn when_the_systems_fails_ours_takes_over_and_nothing_shows_in_between() {
+        for ends in [STUCK, PANICS, ERRS] {
+            let system = System::new(2);
+            let (mut effects, _, at) = started(&system, Fake::Slow(Duration::ZERO));
+            system.takes(ends);
+            let from = Instant::now();
+            let mut n = 2;
+            while effects.finder.by() != By::Ours {
+                sent(&mut effects, n, at(n));
+                assert!(from.elapsed() < Duration::from_secs(20), "still {ends}");
+                n += 1;
+            }
+            wait_for_a_mask(&effects);
+            let (frame, out) = sent(&mut effects, n, at(n));
+            assert_ne!(out, fully(&frame, &BLURRED), "ours is there: {ends}");
+            assert_eq!(effects.mask.as_ref().unwrap().outline, person_mask());
+            assert_eq!(effects.told, None, "and nobody is told of it");
+        }
+    }
+
+    /// Neither of them: all blurred, and never the room.
+    #[test]
+    fn when_ours_fails_too_all_is_blurred() {
+        let (mut effects, _, told) = effects_by(strong(), System::new(ERRS).and_ours(Fake::NoLoad));
+        let start = Instant::now();
+        for n in 0..60 {
+            let (frame, out) = sent(&mut effects, n, start + FRAME * n);
+            assert_eq!(out, fully(&frame, &BLURRED), "frame {n}");
+            if effects.finder.by() == By::Own {
+                wait_until(&effects, |masks| masks.broken().is_some());
+            } else if effects.masks.is_some() {
+                wait_until(&effects, |masks| masks.broken().is_some());
+            }
+        }
+        assert_eq!(
+            *told.lock().unwrap(),
+            [Some(CameraEffectFallback::Unavailable)]
+        );
+    }
+
+    #[test]
+    fn it_goes_back_to_the_system_by_itself() {
+        let system = System::new(ERRS);
+        let (mut effects, _, _) = effects_by(strong(), system.and_ours(Fake::Slow(Duration::ZERO)));
+        let start = Instant::now();
+        let mut at = start;
+        while effects.finder.by() != By::Ours {
+            sent(&mut effects, 0, at);
+            assert!(start.elapsed() < Duration::from_secs(20));
+        }
+        // Still failing at the first try, and well again by the second.
+        let mut n = 0;
+        while effects.finder.by() == By::Ours {
+            at += Duration::from_millis(100);
+            n += 1;
+            // Hardly a change from frame to frame, as these outlines never change either.
+            sent(&mut effects, n % 4, at);
+            wait_for_a_mask_asked_for(&effects);
+            while let Some(trial) = &effects.trial
+                && !trial.idle()
+                && trial.broken().is_none()
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if at > start + ladder::COOL_DOWN * 2 {
+                system.takes(0);
+            }
+            assert!(at < start + ladder::COOL_DOWN * 5, "it never went back");
+        }
+        assert!(at >= start + ladder::COOL_DOWN * 3);
+        assert!(effects.trial.is_none());
+        sent(&mut effects, 0, at + FRAME);
+        assert_eq!(effects.mask.as_ref().unwrap().outline, systems_mask());
+    }
+
+    /// `Instant` stands still while a Mac sleeps: the outline would pass for a fresh one.
+    #[test]
+    fn no_outline_from_before_the_computer_slept_is_used() {
+        for system in [true, false] {
+            let finders = match system {
+                true => System::new(2).and_ours(Fake::NoLoad),
+                false => make(Fake::Slow(Duration::ZERO)),
+            };
+            let (mut effects, _, _) = effects_by(strong(), finders);
+            effects.asleep = || Duration::from_secs(5);
+            effects.slept = Duration::from_secs(5);
+            let start = Instant::now();
+            sent(&mut effects, 0, start);
+            wait_for_a_mask(&effects);
+            let (frame, out) = sent(&mut effects, 1, start + FRAME);
+            assert_ne!(out, fully(&frame, &BLURRED));
+            let framing = effects.framing;
+
+            effects.asleep = || Duration::from_secs(3600);
+            sent(&mut effects, 2, start + FRAME * 2);
+            assert_eq!(effects.framing, framing + 1);
+            let from_before = |mask: &Mask| mask.of.framing == framing;
+            assert!(!effects.mask.as_ref().is_some_and(from_before));
+        }
+    }
+
+    #[test]
+    fn without_an_effect_nobody_looks_for_you() {
+        let (mut effects, looks, _) = started(&System::new(2), Fake::NoLoad);
+        assert!(effects.masks.is_some());
+        looks.set(CameraLook::None);
+        let (_, buffer) = camera_frame(9);
+        assert!(matches!(
+            effects.apply(&buffer, Instant::now()),
+            Applied::AsCaptured
+        ));
+        assert!(effects.masks.is_none() && effects.trial.is_none() && effects.mask.is_none());
+
+        // Nor on the side, where the system is being tried again.
+        let system = System::new(ERRS);
+        let (mut effects, looks, _) =
+            effects_by(strong(), system.and_ours(Fake::Slow(Duration::ZERO)));
+        let start = Instant::now();
+        while effects.finder.by() != By::Ours {
+            sent(&mut effects, 0, start);
+            assert!(start.elapsed() < Duration::from_secs(20));
+        }
+        system.takes(0);
+        sent(&mut effects, 1, start + ladder::COOL_DOWN);
+        assert!(effects.trial.is_some(), "being tried");
+        looks.set(CameraLook::None);
+        effects.apply(&buffer, start + ladder::COOL_DOWN + FRAME);
+        assert!(effects.masks.is_none() && effects.trial.is_none() && effects.mask.is_none());
+    }
+}
+
 mod through_the_stage {
     use yapp_client_core::call::{Picture, PreviewSize, SelfView, ShareFrame, ShareFrames};
 
@@ -623,27 +972,24 @@ mod through_the_stage {
     async fn bench_camera_effects() {
         // 1. The model alone, one thread.
         let mut model = Selfie::load().unwrap();
-        let mut input = vec![0.0; MASK_W * MASK_H * 3];
-        let mut mask = vec![0u8; MASK_W * MASK_H];
         let mut times = Vec::new();
         for n in 0..320u32 {
             let mut frame = I420::new(1280, 720);
             frame.fill_pattern(n % 8 + 1);
-            model_input(&frame, &mut input);
             let t = Instant::now();
-            model.segment(&input, &mut mask).unwrap();
+            model.find(&frame).unwrap();
             if n >= 20 {
                 times.push(t.elapsed().as_secs_f64() * 1e3);
             }
         }
-        println!("mask (Selfie::segment, one thread): {}", percentiles(times));
+        println!("mask (Selfie::find, one thread): {}", percentiles(times));
 
         // 2. Each look through the real stage: the time a frame spends in it (what the
         // effect adds to the picture's delay), frames paced at 30 a second.
         for (name, look) in looks() {
             let effects_looks = Looks::default();
             effects_looks.set(look);
-            let effects = Effects::new(effects_looks, selfie(), Arc::new(|_| {}));
+            let effects = Effects::new(effects_looks, finders(), Arc::new(|_| {}));
             let (stage, _track) = Stage::new(HD, Preview::default(), effects);
             let into = stage.input(30, |_| {});
             let frames: Vec<I420Buffer> = (0..8u32)
@@ -673,7 +1019,7 @@ mod through_the_stage {
         for (name, look) in looks() {
             let effects_looks = Looks::default();
             effects_looks.set(look);
-            let effects = Effects::new(effects_looks, selfie(), Arc::new(|_| {}));
+            let effects = Effects::new(effects_looks, finders(), Arc::new(|_| {}));
             let (stage, _track) = Stage::new(HD, Preview::default(), effects);
             let camera = TestCamera::default();
             let capture = camera

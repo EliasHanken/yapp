@@ -27,6 +27,7 @@ mod directory;
 mod dm_requests;
 mod doc_pictures;
 mod docs;
+mod doing;
 mod e2e;
 mod editing;
 mod files_and_links;

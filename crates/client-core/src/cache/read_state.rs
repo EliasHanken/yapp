@@ -180,6 +180,7 @@ impl Cache {
         after: Seq,
         limit: usize,
     ) -> Result<Vec<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.channel_id = ?1 AND m.seq > ?2 AND m.author_id <> ?3 \
@@ -193,7 +194,7 @@ impl Cache {
                     blob(me.as_uuid()),
                     i64::try_from(limit).unwrap_or(i64::MAX)
                 ],
-                view::map_row,
+                |r| view::map_row(r, &over),
             )?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

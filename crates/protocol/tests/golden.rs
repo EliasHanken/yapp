@@ -548,6 +548,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
     assert_eq!(yapp_protocol::version::CALLS_AGAIN, "calls.again.v1");
+    assert_eq!(yapp_protocol::version::DOING, "doing.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
@@ -1214,6 +1215,42 @@ fn presence_types() {
             status_text: None,
         },
     );
+}
+
+#[test]
+fn doing_types() {
+    use yapp_protocol::doing::{DoingDto, DoingKind, FriendDoing, SetDoingRequest};
+    let playing = DoingDto {
+        kind: DoingKind::Playing,
+        name: "Counter-Strike 2".into(),
+    };
+    check(
+        "set_doing_request",
+        &SetDoingRequest {
+            doing: Some(playing.clone()),
+        },
+    );
+    check(
+        "set_doing_request_nothing",
+        &SetDoingRequest { doing: None },
+    );
+    let frame = ServerFrame::FriendDoing(FriendDoing {
+        user_id: UserId::from_uuid(uid(2)),
+        doing: Some(playing),
+    });
+    check("frame_friend_doing", &frame);
+    check(
+        "frame_friend_doing_nothing",
+        &ServerFrame::FriendDoing(FriendDoing {
+            user_id: UserId::from_uuid(uid(2)),
+            doing: None,
+        }),
+    );
+    // An older app passes over it, and nobody's log gets the name.
+    let text = serde_json::to_string(&frame).unwrap();
+    let older = ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap();
+    assert_eq!(older, None);
+    assert!(!format!("{frame:?}").contains("Counter-Strike"));
 }
 
 fn on_a_train() -> StatusTextDto {

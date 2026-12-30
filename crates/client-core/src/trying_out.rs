@@ -92,6 +92,8 @@ pub(crate) fn refusal() -> ClientError {
 pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
     let by_itself = [
         (Method::PUT, "/v1/account/activity"),
+        // Friends see what you play as before; and that it's over must always get there.
+        (Method::PUT, "/v1/account/doing"),
         (Method::PUT, "/v1/voice/ping"),
         // Playing where others see it was asked for before (`games::seats`).
         (Method::PUT, "/v1/games/seat"),

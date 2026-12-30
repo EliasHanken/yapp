@@ -50,6 +50,7 @@ mod docs_crowd;
 mod docs_everyone;
 mod docs_live;
 mod docs_tree;
+mod doing;
 mod editing;
 mod events;
 mod files_and_links;

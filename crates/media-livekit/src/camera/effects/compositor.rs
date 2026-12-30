@@ -1,9 +1,9 @@
 //! The compositor (camera plan, "Effects"; docs/research/camera-effects.md).
 //!
-//! Per frame, with the newest person mask (`MASK_W`×`MASK_H`, 0 = background, 255 = person):
+//! Per frame, with the newest person mask ([`Outline`]):
 //! 1. the frame is made four times smaller ([`Small`]), where steps 2 to 4 happen;
 //! 2. the mask is moved to where the person is by now, and mixed with the last one so it
-//!    doesn't flicker ([`Carrier`]);
+//!    doesn't flicker ([`Carrier`]); one made of this very frame is taken as it is;
 //! 3. it is fitted to the picture's own edges, which gives how much of every pixel of the
 //!    frame is person ([`Matte`]);
 //! 4. the background is either the room, blurred without the person in it
@@ -18,6 +18,7 @@ use yapp_client_core::call::BlurStrength;
 use super::blur::BlurredRoom;
 use super::carry::Carrier;
 use super::frame::I420;
+use super::masks::Outline;
 use super::matte::Matte;
 use super::model::{MASK_H, MASK_W};
 use super::scale::{RowCache, Small, Upscale};
@@ -98,20 +99,38 @@ impl Compositor {
         self.carrier.asked(&self.small.y);
     }
 
-    /// Composites `frame` into `out` with `mask` (the newest, `MASK_W`×`MASK_H`).
+    /// Composites `frame` into `out` with `mask`, the newest, of a frame before this one.
     pub(crate) fn composite(
         &mut self,
         frame: &I420,
-        mask: &[u8],
+        mask: &Outline,
         background: &Background,
         out: &mut I420,
     ) {
-        assert_eq!((frame.width, frame.height), (self.w, self.h));
-        assert_eq!((out.width, out.height), (self.w, self.h));
-        assert_eq!(mask.len(), MASK_W * MASK_H);
         self.small.copy_from(frame);
         let (mask, blocks) = self.carrier.carry(&self.small.y, mask);
         self.matte.fit(&self.small, mask, blocks);
+        self.put_together(frame, background, out);
+    }
+
+    /// The same with `frame`'s own mask.
+    pub(crate) fn composite_own(
+        &mut self,
+        frame: &I420,
+        mask: &Outline,
+        background: &Background,
+        out: &mut I420,
+    ) {
+        self.small.copy_from(frame);
+        let (mask, blocks) = self.carrier.own(&self.small.y, mask);
+        self.matte.fit(&self.small, mask, blocks);
+        self.put_together(frame, background, out);
+    }
+
+    /// The person as the matte has them, before the background.
+    fn put_together(&mut self, frame: &I420, background: &Background, out: &mut I420) {
+        assert_eq!((frame.width, frame.height), (self.w, self.h));
+        assert_eq!((out.width, out.height), (self.w, self.h));
         if let Background::Blur { radius } = *background {
             let person = self.matte.at_small_size(&self.small);
             self.room
@@ -239,6 +258,10 @@ mod tests {
         f
     }
 
+    fn all(of: u8) -> Outline {
+        Outline::new(MASK_W, MASK_H, vec![of; MASK_W * MASK_H])
+    }
+
     #[test]
     fn all_person_is_the_frame() {
         let frame = noisy(320, 176, 1);
@@ -246,7 +269,7 @@ mod tests {
         let mut c = Compositor::new(320, 176);
         c.composite(
             &frame,
-            &[255; MASK_W * MASK_H],
+            &all(255),
             &Background::Blur { radius: STRONG },
             &mut out,
         );
@@ -259,12 +282,7 @@ mod tests {
         let image = noisy(320, 176, 9);
         let mut out = I420::new(320, 176);
         let mut c = Compositor::new(320, 176);
-        c.composite(
-            &frame,
-            &[0; MASK_W * MASK_H],
-            &Background::Image(&image),
-            &mut out,
-        );
+        c.composite(&frame, &all(0), &Background::Image(&image), &mut out);
         assert_eq!(out, image);
     }
 
@@ -275,7 +293,7 @@ mod tests {
         let mut c = Compositor::new(320, 176);
         c.composite(
             &frame,
-            &[0; MASK_W * MASK_H],
+            &all(0),
             &Background::Blur { radius: STRONG },
             &mut out,
         );
@@ -331,27 +349,12 @@ mod tests {
         let image = I420::new(320, 176);
         let mut out = I420::new(320, 176);
         let mut c = Compositor::new(320, 176);
-        c.composite(
-            &frame,
-            &[0; MASK_W * MASK_H],
-            &Background::Image(&image),
-            &mut out,
-        );
+        c.composite(&frame, &all(0), &Background::Image(&image), &mut out);
         // A person appears: not all at once, but within a handful of frames.
-        c.composite(
-            &frame,
-            &[255; MASK_W * MASK_H],
-            &Background::Image(&image),
-            &mut out,
-        );
+        c.composite(&frame, &all(255), &Background::Image(&image), &mut out);
         assert_ne!(out, frame);
         for _ in 0..8 {
-            c.composite(
-                &frame,
-                &[255; MASK_W * MASK_H],
-                &Background::Image(&image),
-                &mut out,
-            );
+            c.composite(&frame, &all(255), &Background::Image(&image), &mut out);
         }
         assert_eq!(out, frame);
     }
@@ -366,9 +369,9 @@ mod tests {
     }
 
     /// A mask of the left half of 320 pixels, up to `edge` with teeth two mask pixels deep.
-    fn toothed(edge: usize) -> Vec<u8> {
+    fn toothed(edge: usize) -> Outline {
         let edge = edge * MASK_W / 320;
-        (0..MASK_W * MASK_H)
+        let pixels = (0..MASK_W * MASK_H)
             .map(|i| {
                 let tooth = if (i / MASK_W / 3).is_multiple_of(2) {
                     2
@@ -377,11 +380,12 @@ mod tests {
                 };
                 if i % MASK_W < edge + tooth { 255 } else { 0 }
             })
-            .collect()
+            .collect();
+        Outline::new(MASK_W, MASK_H, pixels)
     }
 
     /// Composited over black: how far each row's person reaches.
-    fn reaches(frame: &I420, mask: &[u8]) -> Vec<usize> {
+    fn reaches(frame: &I420, mask: &Outline) -> Vec<usize> {
         let (w, h) = (frame.width, frame.height);
         let (image, mut out) = (I420::new(w, h), I420::new(w, h));
         Compositor::new(w, h).composite(frame, mask, &Background::Image(&image), &mut out);

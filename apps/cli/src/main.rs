@@ -415,6 +415,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::LockdownSuggested { .. }
                         | ClientEvent::HeldChanged { .. }
                         | ClientEvent::ReadChanged { .. }
+                        | ClientEvent::MutesChanged
                         | ClientEvent::UserChanged { .. }
                         | ClientEvent::PresenceChanged
                         | ClientEvent::BlocksChanged
@@ -458,6 +459,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
+                        | ClientEvent::DoingChanged
                         | ClientEvent::PasskeysChanged
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }

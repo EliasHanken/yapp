@@ -211,6 +211,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
     let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
+    let wants_doing = features.iter().any(|f| f == version::DOING);
     let speaks_docs = features.iter().any(|f| f == version::DOCS_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
@@ -311,6 +312,19 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+            }
+            if wants_doing {
+                // Like presence: what changes from here on is queued behind it. One frame for
+                // each friend who does something, since a long one ends an app's connection.
+                for now in hub.doings_for(conn, user) {
+                    send_frame(
+                        socket,
+                        &ServerFrame::FriendDoing(now),
+                        state.config.send_timeout,
+                    )
+                    .await
+                    .map_err(|_| close::BAD_FRAME)?;
+                }
             }
             if wants_moderation {
                 // Like presence: counted after registering, so changes since are queued
