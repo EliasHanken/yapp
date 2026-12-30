@@ -84,7 +84,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
 | Sharing only the sound of a program | Built, tried with one player but not in a real call yet; needs macOS 14.4, and not from Safari | Built, tried only with a made-up player and not in a real call yet; needs Windows 10 version 2004 or later | Not yet; listening is built, not tried in a real call yet |
 | Arranging a call's tiles, and shares that get quieter while people talk | Built, not tried in a real call yet | Built, not tried in a real call yet | Built, not tried in a real call yet |
-| Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
+| Sending your camera | Tried with a real camera on one Mac | Built, not tried with a real camera yet | Not yet; you can watch others |
 | A tile of your call over other apps | Yes; not tried yet while you share the whole screen | Not yet | Not yet |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Talking aside in a call | Tried with made-up sound, not with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
