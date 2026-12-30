@@ -664,12 +664,14 @@ too: what people delete stays in them. This line, beside the other, deletes thos
 30 3 * * * /path/to/yapp/scripts/clean-backups.sh /var/backups/yapp
 ```
 
-It deletes nothing, and says so, if there's no finished backup from the last 3 days: were the
-nightly one to stop unnoticed, your last good backup would go too. On the other machine, run
-the same script over the copies.
+It deletes nothing, and says so, if there's no whole backup from the last 3 days with the right
+checksums: were the nightly one to break unnoticed, your last good backup would go too. It
+leaves a folder alone that has anything else in it. On the other machine, run the same script
+over the copies.
 
-Two things aren't in the backups, so keep them somewhere safe yourself: your settings (`/etc/yapp/yapp.env`, which holds passwords), and which
-version of the server you ran, since an older one refuses a newer one's database.
+Two things aren't in the backups, so keep them somewhere safe yourself: your settings
+(`/etc/yapp/yapp.env`, which holds passwords), and which version of the server you ran, since
+an older one refuses a newer one's database.
 
 **The two-step sign-in key isn't in these backups, on purpose.** `two-factor.key` opens
 the two-step secrets in the database, so a stolen backup with both would hand them over.

@@ -17,7 +17,11 @@ echo "scp|$*|" >> "$REPO.scp"
 [ -z "${SCP_FAILS:-}" ] && cp "$REPO.transactions" "${@: -1}"
 SCP
 chmod +x "$scratch/bin/scp"
-echo "transaction 101, UTC time 2027-01-01T03:15:00.000000" > "$REPO.transactions"
+# last DAY TIME [NUMBER]: its last line, from so many days ago.
+last() { python3 -c 'import datetime, sys
+day = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(sys.argv[1]))
+print(f"transaction {sys.argv[3]}, UTC time {day:%Y-%m-%d}T{sys.argv[2]}:00.123456")' "$1" "$2" "${3:-101}" >> "$REPO.transactions"; }
+export -f last
 # A Borg that has archives ($REPO, in UTC), lists and deletes them, and with $MEANWHILE=N runs
 # $scratch/meanwhile before its Nth list.
 cat > "$scratch/says" <<'SAYS'
@@ -32,7 +36,7 @@ for a in r["archives"]:
     t = datetime.datetime.fromisoformat(a["time"]).replace(tzinfo=datetime.timezone.utc)
     a["time"] = t.astimezone().replace(tzinfo=None).isoformat()
 print(json.dumps(r))' ;;
-    check) [ -z "${WRITES:-}" ] || echo "transaction 102" >> "$REPO.transactions"
+    check) [ -z "${WRITES:-}" ] || last 0 00:06 102
         printf '%b' "${CHECK_SAYS:-}"; [ -z "${CHECK_FAILS:-}" ] || exit 1 ;;
     delete) shift; python3 -c 'import json, os, sys
 r = json.load(open(os.environ["REPO"])); gone = {n.removeprefix("::") if n[:2] == "::" else n for n in sys.argv[1:]}
@@ -61,6 +65,7 @@ EDIT
 change() { echo "$1" > "$scratch/code"; python3 "$scratch/edit.py" "$scratch/code"; }
 # A server whose backups began 107 days ago, cleared a week ago, seven nights since.
 settled() {
+    : > "$REPO.transactions"; last 0 00:02
     if [ -d "$scratch/settled" ]; then        # made once: it takes a while
         cp "$scratch/settled/repo.json" "$REPO"
         cp "$scratch/settled/left.json" "$YAPP_PRUNE_LEFT"
@@ -110,15 +115,28 @@ prune >/dev/null
 expect "and running it again goes on" "list list check list compact" "$(ran)"
 settled; : > "$REPO.scp"
 if SCP_FAILS=yes prune >"$scratch/said"; then expect "not knowing stops it" stopped "went on"; fi
-expect_lacks "before anything is final" "compact" "$(ran)"
-expect_has "it says the way out" "take the server's key off" "$(cat "$scratch/said")"
-again
-SCP_FAILS=yes YAPP_PRUNE_YES=yes ./prune-backups.sh "$scratch/admin" --server-key-off >/dev/null 2>&1 < /dev/null || true
-expect "with the server's key off it goes on without that file" "list list check list compact" "$(ran)"
-if ./prune-backups.sh "$scratch/admin" --server-key-of >/dev/null 2>&1 < /dev/null; then expect "a misspelt option is refused" failed passed; fi
+expect "before anything is deleted" "list list" "$(ran)"
+expect_has "and it says so" "couldn't read" "$(cat "$scratch/said")"
 expect "it reads the repository's own file, with the admin key" \
     "scp|-q -P 23 -i $scratch/admin -o IdentitiesOnly=yes u1-sub1@u1.your-storagebox.de:./yapp-borg/transactions" \
     "$(sed 's/ [^ ]*|$//' "$REPO.scp")"
+
+# A record that doesn't grow any more says nothing: the newest archive, from 00:01, is in it.
+settled; : > "$REPO.transactions"; last 1 23:05
+expect_has "an hour apart is fine" "compact" "$(prune >/dev/null; ran)"
+silent() { # what: with this record, it stops before it deletes
+    again
+    if prune >"$scratch/said"; then expect "$1 stops it" stopped "went on"; fi
+    expect "$1: nothing is deleted" "list list" "$(ran)"
+    expect_has "$1: it says so" "transactions file" "$(cat "$scratch/said")"
+}
+settled; : > "$REPO.transactions"; last 1 22:55; silent "a record older than the newest archive"
+settled; last -2 00:02; silent "a record from the future"
+settled; echo "transaction 102, UTC time soon" >> "$REPO.transactions"; silent "a time it can't read"
+settled; : > "$REPO.transactions"; silent "an empty record"
+again
+./prune-backups.sh "$scratch/admin" --anything >/dev/null 2>&1 < /dev/null || true
+expect "an option it doesn't know is refused" "" "$(ran)"
 
 odd() { # what, the word it says, a change: it takes more than the usual yes
     settled
@@ -150,42 +168,14 @@ FAKE_EXIT_borg=0 CHECK_FAILS=yes prune >/dev/null || true
 cp "$scratch/settled/repo.json" "$REPO"; again
 expect_lacks "a clearing that stopped can be run again" "ODD" "$(prune)"
 
-# An odd one is taken away by itself, and only an odd one.
-remove() { ./prune-backups.sh "$scratch/admin" --remove "$1" 2>&1; }
-id_of() { python3 -c 'import json, os, sys
-print([a["id"][:8] for a in json.load(open(os.environ["REPO"]))["archives"]][int(sys.argv[1])])' "$1"; }
+# One with a name of your own stays, and isn't missed once you took it away.
 settled
-change 'add(3, "--force x\x1b[2K")'
-echo "prune anyway" | ./prune-backups.sh "$scratch/admin" >/dev/null 2>&1
-odd_id=$(id_of -1) good_id=$(id_of 0)
-again
-echo no | remove "$odd_id" >/dev/null || true
-echo yes | remove "$good_id" >/dev/null || true
-echo yes | remove "" >/dev/null || true
-expect "nothing goes without a yes, nor a good one, nor without an id" "list list list" "$(ran)"
-before=$(count)
-# A name that goes on after a NUL byte would reach Borg as the name before it.
-good=$(python3 -c 'import json, os; print(json.load(open(os.environ["REPO"]))["archives"][0]["name"])')
-change "add(2, '$good' + chr(0) + 'x'); add(4, 'l' * 70 + ' the end')"
-nul_id=$(id_of -2) long_id=$(id_of -1)
-said=$(echo yes | remove "$nul_id" || true)
-expect_has "a name with a NUL byte is refused, with what to do" "borg delete --glob-archives" "$said"
-expect "and nothing goes" $((before + 2)) "$(count)"
-real_python=$(command -v python3)
-cat > "$scratch/bin/python3" <<PYTHON
-#!/usr/bin/env bash
-case "\$*" in *"prune-look.py pick"*) printf '%s\0x\0' "$good" ;; *) exec "$real_python" "\$@" ;; esac
-PYTHON
-chmod +x "$scratch/bin/python3"
-said=$(echo yes | remove "$nul_id" || true)
-rm "$scratch/bin/python3"
-expect "nor if only the shell notices" $((before + 2)) "$(count)"
-expect_has "a long name is shown to its end" "the end'" "$(echo no | remove "$long_id" || true)"
-change "del r['archives'][-2:]"
-said=$(echo yes | remove "$odd_id")
-expect_has "it shows which" "'--force x\x1b[2K'" "$said"
-expect "one goes" $((before - 1)) "$(count)"
-expect_lacks "and the next clearing has nothing odd" "ODD" "$(prune)"
+change 'add(3, "before-the-move")'
+said=$(echo "prune anyway" | ./prune-backups.sh "$scratch/admin" 2>&1)
+expect_has "it says where to read on" "README" "$(grep "name of your own" <<<"$said")"
+expect "it stayed" 23 "$(count)"
+change 'r["archives"].pop()'
+expect_lacks "without it nothing is odd" "ODD" "$(prune)"
 settled
 rm "$YAPP_PRUNE_LEFT"
 said=$(prune) || true
@@ -216,6 +206,7 @@ expect_lacks "a computer that has moved since" "ODD" "$(TZ=Pacific/Kiritimati pr
 # What changes after the look: before the yes counts (list 2), and before compact (list 3).
 meanwhile() { # what, before which list, a change, what ran
     settled
+    [ -z "${RECORD:-}" ] || cp "$RECORD" "$REPO.transactions"
     echo "$3" > "$scratch/code"
     echo "import subprocess; subprocess.run(['python3', '$scratch/edit.py', '$scratch/code'], check=True)" > "$REPO.meanwhile"
     MEANWHILE=$2 prune >/dev/null || true
@@ -229,6 +220,11 @@ meanwhile "a time that changed after the look: nothing is deleted" 2 \
 meanwhile "an odd one that came after the look: nothing is deleted" 2 'add(-3)' "list list"
 meanwhile "one gone before compact: nothing is final" 3 "$stays" "list list delete check list"
 meanwhile "tonight's may come before it reads" 2 'add(0, minutes=5)' "list list delete check list compact"
+# Nor may the record have stopped growing meanwhile.
+settled; : > "$REPO.transactions"; last 1 23:05
+cp "$REPO.transactions" "$scratch/old-record"
+RECORD="$scratch/old-record" meanwhile "one that came without a line in the record: nothing is final" 3 \
+    'add(0, minutes=30)' "list list delete check list"
 
 settled
 : > "$calls"

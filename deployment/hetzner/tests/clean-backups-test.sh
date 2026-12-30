@@ -6,56 +6,71 @@ cd "$(dirname "$0")/.." || exit 1
 . tests/lib.sh
 clean=$(cd ../.. && pwd)/scripts/clean-backups.sh
 dir="$scratch/backups"
-backup() { # name, days old, "unfinished" if so
+sums() { (cd "$dir/$1" && shasum -a 256 db.dump files.tar.gz > SHA256SUMS); }    # as backup.sh does
+backup() { # name, days old
     mkdir -p "$dir/$1"
-    echo x > "$dir/$1/db.dump"
-    : > "$dir/$1/SHA256SUMS"          # as backup.sh has it while it still counts
-    [ "${3:-}" = unfinished ] || echo sums > "$dir/$1/SHA256SUMS"
-    python3 -c 'import os, sys, time
-t = time.time() - float(sys.argv[1]) * 86400
-for p in sys.argv[2:]: os.utime(p, (t, t))' "$2" "$dir/$1/db.dump" "$dir/$1/SHA256SUMS" "$dir/$1"
+    echo "dump $1" > "$dir/$1/db.dump"; echo "files $1" > "$dir/$1/files.tar.gz"
+    sums "$1"; aged "$1" "$2"
 }
+aged() { python3 -c 'import os, sys, time
+t = time.time() - float(sys.argv[2]) * 86400
+for f in os.listdir(sys.argv[1]): os.utime(os.path.join(sys.argv[1], f), (t, t))' "$dir/$1" "$2"; }
+export LC_ALL=C      # one order everywhere
 left() { (cd "$dir" && printf '%s ' *); }
-backup old 70.1; backup stopped-half-way 80 unfinished; backup kept 69.9
-mkdir "$dir/mine"; echo x > "$dir/mine/notes"
-backup last 3.1; backup tonight 0.1 unfinished
-if "$clean" "$dir" >/dev/null 2>&1; then expect "the nightly backup stopped: it says so" failed passed; fi
-expect "and nothing goes, the last good one least of all" "kept last mine old stopped-half-way tonight " "$(left)"
+refused() { # what: with these, nothing goes
+    if "$clean" "$dir" >"$scratch/said" 2>&1; then expect "$1: it says so" failed passed; fi
+    expect_has "$1: and why" "nothing deleted" "$(cat "$scratch/said")"
+    expect "$1: nothing goes" "kept last old tonight unfinished " "$(left)"
+}
+backup old 70.1; backup kept 69.9; backup last 3.1
+backup unfinished 80; rm "$dir/unfinished/files.tar.gz" "$dir/unfinished/SHA256SUMS"
+
+# What may lie there after a night that went wrong, none of it a backup to rely on.
+backup tonight 0.1; rm "$dir/tonight/SHA256SUMS"; refused "still being made"
+backup tonight 0.1; rm "$dir/tonight/db.dump" "$dir/tonight/files.tar.gz"; refused "only the checksums came yet"
+backup tonight 0.1; rm "$dir/tonight/files.tar.gz"; refused "no files yet"
+backup tonight 0.1; rm "$dir/tonight/files.tar.gz"
+(cd "$dir/tonight" && shasum -a 256 db.dump > SHA256SUMS); refused "checksums that leave out what's missing"
+backup tonight 0.1; echo half > "$dir/tonight/db.dump"; refused "a broken dump"
+backup tonight 0.1; echo half > "$dir/tonight/files.tar.gz"; refused "broken files"
+backup tonight 0.1; cp "$dir/last/SHA256SUMS" "$dir/tonight/"; refused "another one's checksums"
+backup tonight -1; refused "a date ahead"
+
 backup tonight 0.1
 "$clean" "$dir" >/dev/null
-expect "with a finished one from tonight, the old ones go" "kept last mine tonight " "$(left)"
+expect "with a whole one from tonight, the old ones go" "kept last tonight " "$(left)"
 "$clean" "$dir" 60 >/dev/null
-expect "or those older than you say" "last mine tonight " "$(left)"
-# From here `rm` only writes down what it's asked to delete, one argument in brackets each: a
-# script that gets this wrong must not delete anything here either.
-mkdir "$scratch/noted" "$scratch/precious"
+expect "or those older than you say" "last tonight " "$(left)"
+
+# Somebody's own folder stays as it is, and doesn't keep the next one.
+backup a-project 90; echo mine > "$dir/a-project/notes"
+backup broken-off 90
+mkdir "$scratch/elsewhere"; echo x > "$scratch/elsewhere/db.dump"
+ln -s "$scratch/elsewhere" "$dir/link"
+python3 -c 'import os, sys; os.utime(sys.argv[1], (0, 0))' "$scratch/elsewhere/db.dump"
+if "$clean" "$dir" >"$scratch/said" 2>&1; then expect "what stays too long is said" failed passed; fi
+expect "one with something else in it stays, the next goes" "a-project last link tonight " "$(left)"
+expect "all of it" "SHA256SUMS db.dump files.tar.gz notes " "$(cd "$dir/a-project" && printf '%s ' *)"
+expect_has "it says which" "a-project" "$(cat "$scratch/said")"
+expect "nothing goes through a link" "x" "$(cat "$scratch/elsewhere/db.dump")"
+rm -r "$dir/a-project" "$dir/link"
+
+# A name with a line break is one name. `rm` only writes down what it's asked to delete, one
+# argument in brackets each: a script that gets this wrong must not delete anything here.
+mkdir "$scratch/noted"
 cat > "$scratch/noted/rm" <<'RM'
 #!/usr/bin/env bash
 printf '[%s]' "$@" >> "$NOTES"
 RM
 chmod +x "$scratch/noted/rm"
 export NOTES="$scratch/notes"
-noted() { : > "$NOTES"; (cd "$scratch" && PATH="$scratch/noted:$PATH" "$clean" "$dir" 2>&1) || true; }
-# A name with a line break is one name, not two paths.
 backup $'broken\nname' 80
-noted >/dev/null
-expect "a name with a line break is one name" $'[-rf][--][./broken\nname]' "$(cat "$NOTES")"
-# Whatever find says, only a real folder right in this one goes.
-echo x > "$scratch/precious/db.dump"; ln -s "$scratch/precious" "$dir/link"
-real_find=$(command -v find)
-cat > "$scratch/noted/find" <<FIND
-#!/usr/bin/env bash
-case "\$*" in *db.dump*) printf '%s\0' "\$FOUND" ;; *) exec "$real_find" "\$@" ;; esac
-FIND
-chmod +x "$scratch/noted/find"
-for found in ./mine/../../precious ./.. ./link ./gone "$scratch/precious"; do
-    said=$(FOUND="$found/db.dump" noted)
-    expect_has "$found is refused" "stopped" "$said"
-    expect "$found: nothing goes" "" "$(cat "$NOTES")"
-done
+(cd "$scratch" && PATH="$scratch/noted:$PATH" "$clean" "$dir" >/dev/null 2>&1) || true
+b=$'./broken\nname'
+expect "a name with a line break is one name" "[-f][--][$b/db.dump][$b/files.tar.gz][$b/SHA256SUMS]" "$(cat "$NOTES")"
 
 if "$clean" "$dir" 0 >/dev/null 2>&1; then expect "0 days is refused" failed passed; fi
-expect "and does nothing" $'broken\nname last link mine tonight ' "$(left)"
+expect "and does nothing" $'broken\nname last tonight ' "$(left)"
 
 [ "$fail" = 0 ] && echo "scripts/clean-backups.sh: ok"
 exit "$fail"

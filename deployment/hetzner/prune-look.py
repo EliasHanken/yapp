@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """prune-backups.sh's eyes: reads `borg list --json` on standard input, says what is odd, and
 decides which archives go. Nothing the list says is trusted, as the server that made the
-archives chose their names and times, and may be somebody else's by now. All times are UTC, as in the
-names: prune-backups.sh sets TZ, or they'd move with the summer and with the computer.
+archives chose their names and times, and may be somebody else's by now. All times are UTC, as
+in the names: prune-backups.sh sets TZ, or they'd move with the summer and with the computer.
 
   look LEFT PLAN   Shows the archives and what would go, and writes that down in PLAN. LEFT
                    has what the last clearing left. Exits with 3 if something is odd.
@@ -10,7 +10,7 @@ names: prune-backups.sh sets TZ, or they'd move with the summer and with the com
   still PLAN left  Before compacting: every archive meant to stay is, and what was to go went.
   keep PLAN LEFT   Remembers what this clearing leaves, for the next one.
   names PLAN       The names of those that go, a line each.
-  pick ID          The name of the one odd archive whose id starts like that, and a zero byte.
+  written FILE     The repository's transactions file still grows: the newest archive is in it.
   plain            Passes on Borg's own words without anything a terminal would obey.
 
 Any other exit than 0 and 3 means: stop."""
@@ -139,8 +139,8 @@ def look(left_file, plan_file):
     for line in said:
         print(f"ODD: {line}")
     if any(odd_by_itself(a, now) for a in found):
-        print("Such a one stays, and is odd each time. To take it away: this command with "
-              "`--remove` and the 8 characters before its name at the end.")
+        print("Such a one stays, and is odd each time. If it has a name of your own, the "
+              "README, 7.7, says how to take it away. If not, don't delete it.")
     if said:
         print("If you can't explain it, don't go on: the server may have been broken into, and "
               "this would make final what somebody deleted there.")
@@ -166,21 +166,19 @@ def still(plan_file, which):
     return 1 if said else 0
 
 
-def pick(start):
+def written(path):
     now = datetime.datetime.now()
     _, found = archives(json.load(sys.stdin))
-    those = [a for a in found if a["id"].startswith(start) and odd_by_itself(a, now)]
-    if not re.fullmatch("[0-9a-f]{8,64}", start) or len(those) != 1 or not those[0]["name"]:
-        sys.exit("that isn't the start of one odd archive's id")
-    name = those[0]["name"]
-    if "\0" in name:
-        # Borg would get only what's before it, which can be a good archive's name.
-        sys.exit(f"its name has a NUL byte, which no command can be given: {ascii(name)}\n"
-                 "Use `borg delete --glob-archives` with `?` in its place, first with "
-                 "`--dry-run --list` to see that it's this one alone.")
-    print(f"{shown(those[0])}\nIts whole name: {ascii(name)}", file=sys.stderr)
-    sys.stdout.write(name + "\0")
-    return 0
+    with open(path, errors="replace") as f:
+        line = re.fullmatch(r"transaction [0-9]+, UTC time (\S+)", (f.read().splitlines() or [""])[-1])
+    try:
+        last = datetime.datetime.fromisoformat(line[1])
+        if max(a["time"] for a in nightly(found, now)) - HOUR <= last <= now + HOUR:
+            return 0
+        print(f"the last line of the transactions file is from {last}, not from the newest archive")
+    except (TypeError, ValueError):
+        print("the last line of the transactions file, or the newest archive, has no time")
+    return 1
 
 
 def plain():
@@ -205,8 +203,8 @@ def main(what, *args):
         for a in read(args[0])["go"]:
             print(a["name"])
         return 0
-    if what == "pick":
-        return pick(*args)
+    if what == "written":
+        return written(*args)
     if what == "plain":
         return plain()
     sys.exit(__doc__)

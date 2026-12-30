@@ -344,20 +344,27 @@ database. The team's data must go in **before** that, while the database is stil
    itself. **If one is gone and you didn't delete it, stop:** the server may be compromised, so
    follow Borg's append-only recovery notes. If it says `stopped:`, nothing is final yet either.
 
-   An archive with a strange name or a time in the future stays, and would be `ODD:` for good.
-   Once you know where it came from, take it away, with the 8 characters the list shows before
-   its name: the same command with `--remove 3891fa2a` at the end.
+   An archive that is odd by its name or time stays, and is `ODD:` each time. **Only if it has a
+   name you gave it yourself**, take it away with the plain command, and mind the name: without
+   one, Borg means the whole repository.
 
-   **What it can't see:** somebody with the server's key could overwrite data while it reads.
-   So it reads the repository's `transactions` file before and after, where Borg on the Storage
-   Box writes a line for each change made with a server's key, and stops if there's a new one.
-   The second or so between that look and Borg's own lock stays open.
+   ```sh
+   BORG_RSH="ssh -i ~/.ssh/yapp-borg-admin -o IdentitiesOnly=yes" borg delete \
+     --remote-path borg-1.2 ssh://u12345-sub1@u12345.your-storagebox.de:23/./yapp-borg::the-name
+   ```
 
-   If that file can't be read, it stops. The way out is to take the server's key off meanwhile:
-   upload an `authorized_keys` without it (as in step 4, with only the admin key's `.pub`, and
-   with `-i ~/.ssh/yapp-borg-admin`), run the same command with `--server-key-off` at the end,
-   and upload the whole one again before the night's backup. That keeps new connections out; one
-   that was open already may stay open.
+   Then run the clearing, and stop if it says that one is gone: a hacked server can make an
+   archive that takes a good one along. For the same reason, delete no other odd one, also not
+   one of ours with a time in the future. Follow the recovery notes.
+
+   **What no list shows:** somebody with the server's key could overwrite data while it reads. So
+   it reads the repository's `transactions` file before and after, where Borg on the Storage Box
+   writes a line for each change made with a server's key, and stops if there's a new one. It
+   also stops if the file can't be read, or if its last line is over an hour older than the
+   newest archive: then the Storage Box no longer holds the server's key to adding. Don't compact
+   by hand then; find out why. Two gaps stay: the second or so between the last look and Borg's
+   own lock, and a Storage Box that stopped doing so since the last night's backup, which the
+   next one shows.
 
    That every byte is there still doesn't prove that a server starts from it: only the rehearsal
    (section 8) does.
@@ -658,9 +665,8 @@ Each of these is an assumption in the files above, not a checked fact:
    after `systemctl mask`, that PostgreSQL's lines come in `journalctl -t postgres`, and that
    `yapp-clean-old.service` may delete in `/var/log` and `/var/lib/yapp-predeploy` from its
    sandbox (`sudo systemctl start yapp-clean-old && journalctl -u yapp-clean-old`).
-11. The Storage Box: that `scp -P 23` with the admin key reads `yapp-borg/transactions`
-   (`prune-backups.sh` stops if not), and that its Borg writes a line there for each night's
-   backup. **It can't notice if Borg doesn't**, so compare the file before and after one night.
+11. The Storage Box: that `scp -P 23` with the admin key reads `yapp-borg/transactions`, and that
+   its Borg writes a line there for each night's backup. `prune-backups.sh` stops if not.
 12. systemd: that units in `/etc/systemd/system` can't be masked (so `rollback.sh` stops
    the backup timer instead). Borg: `--exclude` on an absolute path matches the archived
    path without its leading `/`.
