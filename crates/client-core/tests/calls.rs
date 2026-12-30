@@ -2958,6 +2958,7 @@ async fn someones_bad_connection_is_known_and_that_they_are_gone(pool: PgPool) {
     let engine = Arc::new(FakeEngine::default());
     let alice = device(&env, "alice", "alice", &engine).await;
     let bob = env.client("bob").await;
+    support::back_online(&[&bob]).await;
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     bob.join_voice(lounge).await.unwrap();
@@ -3007,6 +3008,7 @@ async fn someones_bad_connection_is_still_known_once_our_server_is_back(pool: Pg
     let engine = Arc::new(FakeEngine::default());
     let alice = device_via(&env, origin, "alice", "alice", &engine).await;
     let bob = env.client("bob").await;
+    support::back_online(&[&bob]).await;
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     bob.join_voice(lounge).await.unwrap();
