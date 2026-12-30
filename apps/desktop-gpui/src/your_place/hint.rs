@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, div, px,
+    Pixels, Role, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use crate::shell::Shell;
@@ -98,9 +98,18 @@ impl Shell {
             || !self.client.incoming_calls().is_empty()
     }
 
+    fn has_hint(&self) -> bool {
+        self.yours.hint == Hint::Shown && !self.covers_hint()
+    }
+
+    /// Where it ends while it's shown, for what else comes beside the rail to go under it.
+    pub(crate) fn hint_ends(&self) -> Option<Pixels> {
+        self.has_hint().then(|| self.yours.hint_ends.get())
+    }
+
     /// Beside your picture, while it's shown.
     pub(crate) fn render_your_place_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.yours.hint != Hint::Shown || self.covers_hint() {
+        if !self.has_hint() {
             return None;
         }
         let t = self.theme;
@@ -145,8 +154,12 @@ impl Shell {
                     .child(show)
                     .child(close),
             );
+        let ends = self.yours.hint_ends.clone();
         Some(
             div()
+                .on_children_prepainted(move |at, _, _| {
+                    ends.set(at.first().map(|at| at.bottom()).unwrap_or_default());
+                })
                 .absolute()
                 .left(px(t.layout.rail_width) + Theme::space(1))
                 .top(Theme::space(2))

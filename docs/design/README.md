@@ -295,7 +295,8 @@ mockup's colour keeps its other jobs:
   what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
   the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
   is left out, never shown as none; only who is there is asked for, and its line has its place
-  until that comes. By keyboard the icon's name says what's unread and how many are in voice.
+  until that comes. While the hint beside your picture shows, it goes under that. By keyboard the
+  icon's name says what's unread and how many are in voice. Your picture has a plain tooltip.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most

@@ -1,6 +1,7 @@
 //! A community's sidebar has only what's the community's: where the rest went, that you're
 //! told so once, and what your picture says of it.
 
+use gpui::point;
 use yapp_client_core::IncomingCall;
 use yapp_domain::UserId;
 
@@ -394,4 +395,29 @@ fn whoever_runs_a_community_has_the_way_at_the_foot_of_its_sidebar(cx: &mut Test
     // In Work you're a member.
     o.press("cmd-2");
     assert!(!drawn(&mut o, "run-community"));
+}
+
+/// It's to be read and pressed, so what pointing at a community opens beside the rail goes
+/// under it.
+#[gpui::test]
+fn a_communitys_card_doesnt_lie_over_the_hint(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (mut o, _) = home(cx, &[]);
+    o.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(600.0)));
+    as_in_the_app(&mut o, &dir);
+    let card = |o: &mut Opened<'_>| {
+        o.cx.simulate_mouse_move(point(px(500.0), px(500.0)), None, Modifiers::none());
+        let icon = o.cx.debug_bounds("ws-0").expect("Home's icon");
+        (o.cx).simulate_mouse_move(icon.center(), None, Modifiers::none());
+        let rested = std::time::Duration::from_millis(510);
+        o.cx.executor().advance_clock(rested);
+        o.cx.run_until_parked();
+        (icon, o.cx.debug_bounds("pointed-card").expect("open"))
+    };
+    let (_, under) = card(&mut o);
+    let hint = o.cx.debug_bounds("your-place-hint").expect("told");
+    assert!(!under.intersects(&hint), "{under:?} over {hint:?}");
+    click(&mut o, "hint-close");
+    let (icon, beside) = card(&mut o);
+    assert!((beside.top() - icon.top()).abs() < px(4.0), "level with it");
 }

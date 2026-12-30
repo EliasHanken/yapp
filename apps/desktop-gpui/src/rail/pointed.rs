@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyView, App, AppContext as _, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
-    WeakEntity, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, anchored, div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::{ClientError, ConnectionState};
@@ -551,7 +551,11 @@ impl Render for Card {
         let (t, beside) = {
             let shell = shell.read(cx);
             let icon = shell.workspaces.iter().position(|w| w.id == self.workspace);
-            (shell.theme, icon.and_then(|i| shell.rail.beside(i)))
+            let beside = icon.and_then(|i| shell.rail.beside(i));
+            // Not over the hint beside your picture, which is to be read and pressed.
+            let under = shell.hint_ends().map(|ends| ends + Theme::space(1));
+            let level = |at: Point<Pixels>| point(at.x, under.map_or(at.y, |y| y.max(at.y)));
+            (shell.theme, beside.map(level))
         };
         let Some(beside) = beside else {
             return div().into_any_element();

@@ -636,3 +636,19 @@ fn signing_out_forgets_who_was_there(cx: &mut TestAppContext) {
         assert!(s.pointed.came.is_empty());
     });
 }
+
+/// Your own place, over the workspaces, is no workspace: it says its name and its keys.
+#[gpui::test]
+fn your_own_place_has_a_plain_tooltip(cx: &mut TestAppContext) {
+    let mut h = two(cx, &[]);
+    let yours = h.bounds("your-picture".into()).expect("yours").center();
+    h.move_to(yours);
+    h.after(510);
+    assert!(h.bounds("tooltip: Your place".into()).is_some());
+    assert!(h.card().is_none());
+    let first = h.icon(0).center();
+    h.move_to(first);
+    h.after(510);
+    assert!(h.bounds("tooltip: Your place".into()).is_none());
+    assert!(h.card().is_some(), "the first workspace has it");
+}
