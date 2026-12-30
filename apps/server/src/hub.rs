@@ -54,7 +54,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
-pub use calls::CallEnded;
+pub use calls::{CallEnded, RingRefused};
 pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
@@ -834,6 +834,21 @@ impl Hub {
                 return PublishStats::default();
             };
             deliver(conns.iter().filter(|(_, c)| audience.admits(c)), &text)
+        };
+        self.finish(stats, dead)
+    }
+
+    /// [`Hub::send_to_user`] with several frames, in order and to the same connections: none that
+    /// is made meanwhile gets only the later ones.
+    pub fn send_all_to_user(&self, user: UserId, frames: &[ServerFrame]) -> PublishStats {
+        let texts: Vec<EncodedFrame> = frames.iter().filter_map(encode).collect();
+        let (stats, dead) = {
+            let inner = self.read();
+            let Some(conns) = inner.by_user.get(&user) else {
+                return PublishStats::default();
+            };
+            let sent = texts.iter().map(|text| deliver(conns.iter(), text));
+            sent.reduce(merge).unwrap_or_default()
         };
         self.finish(stats, dead)
     }

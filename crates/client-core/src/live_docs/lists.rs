@@ -146,7 +146,8 @@ impl Lists {
 }
 
 /// Say that `workspace`'s list is shown, or with no `turn` that it isn't, `after` a while, until
-/// it's heard or isn't so any more.
+/// it's heard or isn't so any more. What changed before it was heard is told to nobody, so then
+/// the list is fetched once more.
 fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Duration) {
     if sh.offline || tokio::runtime::Handle::try_current().is_err() {
         return;
@@ -167,7 +168,12 @@ fn ask(sh: Arc<Shared>, workspace: WorkspaceId, turn: Option<u64>, after: Durati
                 }
                 let none = serde_json::json!({});
                 match sh.api.send_json(how.clone(), &path, &none).await {
-                    Ok(_) => true,
+                    Ok(_) => {
+                        if turn.is_some() {
+                            let _ = sh.events.send(ClientEvent::DocsChanged(workspace));
+                        }
+                        true
+                    }
                     Err(e) => e.is_refusal() || turn.is_none(),
                 }
             };

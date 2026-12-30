@@ -207,6 +207,7 @@ async fn whats_deleted_is_in_the_bin_and_nowhere_else(pool: PgPool) {
     let (doc, by) = (&bin[0].doc, bin[0].deleted_by.as_ref().unwrap().id);
     assert_eq!((doc.id, doc.title.as_str()), (bosses, "Bosses"));
     assert_eq!((doc.parent, bin[0].inside, by), (Some(raids), 1, c.s.alice));
+    assert!(!bin[0].place_gone);
     assert!(c.bin(&bob, ws).await.is_empty(), "he couldn't delete it");
     let r = c
         .get(&carol, &format!("/v1/workspaces/{ws}/docs/bin"))
@@ -243,6 +244,8 @@ async fn a_doc_whose_place_is_gone_comes_back_for_admins_only(pool: PgPool) {
     let titles: Vec<&str> = bin.iter().map(|b| b.doc.title.as_str()).collect();
     assert_eq!(titles, ["Raids", "Bosses"], "deleted last first");
     assert_eq!(bin[1].doc.parent, None, "it isn't there");
+    let gone: Vec<bool> = bin.iter().map(|b| b.place_gone).collect();
+    assert_eq!(gone, [false, true], "Raids stood at the top, which stays");
     assert_eq!(c.restored(&alice, bosses).await, StatusCode::NO_CONTENT);
     assert_eq!(c.tree(&alice, ws).await, ["Bosses"]);
     assert!(c.tree(&bob, ws).await.is_empty(), "until it's opened");
@@ -257,6 +260,8 @@ async fn a_doc_whose_place_is_gone_comes_back_for_admins_only(pool: PgPool) {
         deep = Some(c.page(&alice, ws, &n.to_string(), deep).await);
     }
     assert_eq!(c.moved(&alice, raids, deep).await, StatusCode::NO_CONTENT);
+    let bin = c.bin(&alice, ws).await;
+    assert_eq!((bin[0].doc.parent, bin[0].place_gone), (None, true));
     assert_eq!(c.restored(&alice, last).await, StatusCode::NO_CONTENT);
     let there = c.tree(&alice, ws).await;
     assert!(there.contains(&"Last".to_owned()), "{there:?}");

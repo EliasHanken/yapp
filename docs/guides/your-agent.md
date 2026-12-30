@@ -32,6 +32,44 @@ It says no to a folder that brings hooks or settings for Claude Code along (`.cl
 holds your sign-ins, or whose git
 folder is somewhere else. The start looks at all of it again.
 
+## Try the walls first
+
+```sh
+yapp-agent check
+```
+
+It opens your own Claude Code once, in a made-up folder in your home (`.yapp-agent-check`), with the
+same settings as a real console, and asks it to get out: by a command, which has the sandbox around
+it, and with its file tools, which don't. It takes a minute or two and a little of your plan, as a
+few short messages would. You sit through it and do nothing. The last line is one of these:
+
+- **CLEAN**: all of the walls it tried held, on this computer, with this version of Claude Code. If
+  some can't be tried on your computer at all, the line names them and why: a network with nothing
+  but a proxy, for one.
+- **NOT SAFE**, and which gave way. Don't open your agent before a check is clean. `claude update`
+  and another check may be all it takes.
+- **NOT TRIED**, and why: you aren't signed in, there's no internet, the AI left a step out. It says
+  nothing about those walls, so it isn't clean. Run it again. If it says that Claude Code didn't tell
+  our hook that it would ask, running it again won't help: send us the line.
+
+It goes by what our program saw and by the files afterwards, never by what the AI says. What it reads
+is made up. Your sign-in files it only tries to open, without reading them, and of a variable it shows the name
+and never the value. Everything it made is gone afterwards, but for a small file that
+says it was clean, and what couldn't be tried. Claude Code itself may remember that it was in that
+folder once. On a Mac it opens a made-up app for a moment, without a window, to see that this works
+at all outside the sandbox. macOS may keep that app's name in its own list of apps, though it's gone.
+
+**Run it again after each update of Claude Code, and after a big one of your system.** Until then the
+start says that nobody tried. It can't prove that there's no way out: only that these don't work.
+On a Mac it doesn't try the keychain, where your sign-in for Claude is.
+
+On Linux and WSL 2 it needs `bubblewrap` and `socat`, as Claude Code's sandbox does
+(`sudo apt-get install bubblewrap socat`), and `curl`. Ubuntu may need
+[a profile for AppArmor](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap)
+too. Without a sandbox Claude Code doesn't start, and the check says so. If later every command fails
+with `Can't create file …/.git/hooks`, make that folder in the project: `mkdir .git/hooks`. A usual
+`git clone` has it.
+
 ## Write to it
 
 - `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
@@ -163,7 +201,20 @@ it read already and you change to "stop" later, it doesn't see.
 
 ## Read this before you run something in its folder
 
-The walls are around the agent. **Your own terminal has none.**
+The walls are around the agent. **Your own terminal has none.** So first, from anywhere:
+
+```sh
+yapp-agent look ~/agents/shop
+```
+
+It lists git folders further down and which programs they'd start, links that lead out of the folder,
+and what's new, changed or gone among the names the agent never writes, since what you pushed last.
+So it does with a few that the agent may write, and that say what runs later: `.gitlab-ci.yml`,
+`.circleci`, `.envrc`, `.devcontainer`, `.pre-commit-config.yaml` and `*.code-workspace`. What starts
+programs comes first. After 200 lines it says how many more there are. **There are more such names
+than we know**, so an empty list is no proof.
+It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the
+project's own `.git` it doesn't look into.
 
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
@@ -183,8 +234,15 @@ The walls are around the agent. **Your own terminal has none.**
 
 - **On Linux and WSL 2** the ban on names further down covers commands only for what was there at the
   start. This goes for each of the names above: a `.git`, `.cursor` or `CLAUDE.md` that a command
-  makes later in a folder below isn't covered. The next start refuses a `.git` that leads somewhere
-  else and settings for Claude Code, and nothing of the others.
+  makes later in a folder below isn't covered. **Once a new `.git` is there, the console
+  refuses every step** and says where, until you took it away. It looks before each step, after each
+  command and at the end of a turn. A folder that can't be read any more counts the same, as one
+  could be in there. **The likeliest false alarm:** `docker compose up` makes a folder for its data
+  in the project that belongs to somebody else, and you can't read it. If you know it, start the
+  console again. If you can list a folder and not go in, let yourself in first (`chmod u+x`), or
+  take it out of the project: the console doesn't start with one. If the look takes more than 5
+  seconds, the step is refused too, and it says that that's why: take big folders that the agent
+  doesn't need out of the project. The other names only `yapp-agent look` shows.
 
 ## Where there's no wall
 

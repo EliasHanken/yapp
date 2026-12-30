@@ -5,9 +5,11 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
+#[cfg(unix)]
+use yapp_agent::check;
 use yapp_agent::folder::Around;
 use yapp_agent::own::Own;
-use yapp_agent::{mcp, setup, start};
+use yapp_agent::{look, mcp, setup, start};
 
 /// Joins your own Claude Code to YAPP, as your agent.
 #[derive(Parser)]
@@ -38,6 +40,33 @@ enum Todo {
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
     },
+    /// Try the walls around the AI on this computer, with your own Claude Code, once for each of
+    /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
+    /// gave way, or what couldn't be tried.
+    #[cfg(unix)]
+    Check,
+    /// Before you run, commit or push what an agent made: list what could start a program or steer
+    /// a tool for you. Git folders further down, links that lead out, and changes in files such as
+    /// .github, .vscode and CLAUDE.md. It changes nothing.
+    Look {
+        /// The agent's folder. The one you're in, if you name none.
+        folder: Option<PathBuf>,
+    },
+    /// For `check`: tries the walls from the inside.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Probe,
+    /// For `check`: Claude Code's hook in it.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    CheckHook {
+        #[arg(long)]
+        agent: PathBuf,
+    },
+    /// For `check`: a program with a made-up secret, for as long as somebody holds its input.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    StandIn,
     /// For the script `start`: look around, and write the settings anew.
     #[command(hide = true)]
     Prepare {
@@ -89,8 +118,26 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             if let Some(word) = mcp::word_at_the_start(&own).await {
                 eprintln!("{}", terminal_safe(&word));
             }
+            #[cfg(unix)]
+            if let Some(word) = check::word_at_the_start(own.all(), &claude).await {
+                eprintln!("{}", terminal_safe(&word));
+            }
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
+        #[cfg(unix)]
+        Todo::Check => return check::run(&Own::of_all()?, &mut stdout()).await,
+        Todo::Look { folder } => {
+            let folder = folder.unwrap_or_else(|| PathBuf::from("."));
+            return look::run(&folder, &mut stdout());
+        }
+        #[cfg(unix)]
+        Todo::Probe => println!("{}", check::probe::run()?),
+        #[cfg(unix)]
+        Todo::CheckHook { agent } => check::hook::run(&Own::at(agent)).await?,
+        #[cfg(unix)]
+        Todo::StandIn => {
+            std::io::copy(&mut stdin().lock(), &mut std::io::sink())?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

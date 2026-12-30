@@ -20,13 +20,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use media::{ALL, Asked, FakeMedia, eventually};
+use media::{ALL, Asked, FakeMedia, SIGNED, eventually};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code};
 use voice::{VOICE_APP, state_where};
 use yapp_domain::{ChannelId, Switch, UserId};
+use yapp_protocol::http::MediaGrantDto;
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::Occupant;
@@ -55,11 +56,23 @@ impl Call {
     /// With the rooms checked every `reconcile`, and everyone's rights read again every
     /// `recheck`.
     async fn with(pool: PgPool, reconcile: Duration, recheck: Duration) -> Call {
+        Call::set_up(pool, reconcile, |config| config.voice_recheck = recheck).await
+    }
+
+    /// With a server that looks at older passes only when the media server says something.
+    async fn told_by_the_media_server(pool: PgPool, change: impl FnOnce(&mut Config)) -> Call {
+        Call::set_up(pool, NEVER, |config| {
+            config.voice_recheck = NEVER;
+            config.older_passes_look = NEVER;
+            change(config);
+        })
+        .await
+    }
+
+    async fn set_up(pool: PgPool, reconcile: Duration, change: impl FnOnce(&mut Config)) -> Call {
         let media = FakeMedia::new();
-        let config = Config {
-            voice_recheck: recheck,
-            ..media.config(reconcile)
-        };
+        let mut config = media.config(reconcile);
+        change(&mut config);
         let c = Ctx::with_config(pool, config).await;
         let (alice, bob) = (c.login("alice").await, c.login("bob").await);
         let room = c.room(&alice, c.s.ws_a, "lounge", "public").await;
@@ -84,6 +97,27 @@ impl Call {
 
     fn bob_id(&self) -> UserId {
         self.c.s.bob
+    }
+
+    /// A message to where the media server sends its own, `signed` so.
+    async fn message(&self, signed: &str, body: String) -> StatusCode {
+        let to = self.c.http.post(self.c.url("/v1/media/events"));
+        let sent = to.header("authorization", signed).body(body).send();
+        sent.await.unwrap().status()
+    }
+
+    /// The media server says that bob came into the room.
+    async fn says_bob_came(&self) -> StatusCode {
+        let body = format!("{} {}", self.room, self.bob_id());
+        self.message(SIGNED, body).await
+    }
+
+    /// Bob is timed out, and has a pass from before it.
+    async fn bob_with_an_older_pass(&self) -> MediaGrantDto {
+        let kept = self.c.media_pass(&self.bob).await.json().await.unwrap();
+        self.time_bob_out().await;
+        assert!(self.bob_is_silenced().await);
+        kept
     }
 
     async fn time_bob_out(&self) {
@@ -584,4 +618,75 @@ async fn someone_who_stays_connected_is_never_taken_out(pool: PgPool) {
     let evicted = |a: &Asked| matches!(a, Asked::Evict(_));
     assert!(!asked.iter().any(evicted), "{asked:?}");
     assert_eq!(call.bob_may_send(), Some(Vec::new()), "he hears on");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_older_pass_ends_as_soon_as_the_media_server_says_who_came(pool: PgPool) {
+    let call = Call::told_by_the_media_server(pool, |_| {}).await;
+    let kept = call.bob_with_an_older_pass().await;
+    assert!(call.media.enter(&kept));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(call.bob_may_send().as_deref(), Some(&ALL[..]), "unseen yet");
+
+    assert_eq!(call.says_bob_came().await, StatusCode::NO_CONTENT);
+    assert!(eventually(|| call.bob_may_send().is_none()).await);
+    assert!(!call.media.enter(&kept));
+
+    // Late, or once more: a pass of today lets him listen, and he stays.
+    let fresh = call.c.media_pass(&call.bob).await.json().await.unwrap();
+    assert!(call.media.enter(&fresh));
+    for _ in 0..3 {
+        assert_eq!(call.says_bob_came().await, StatusCode::NO_CONTENT);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(call.bob_may_send(), Some(Vec::new()));
+}
+
+/// The message says to look, never what to do.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_message_about_someone_who_stayed_connected_takes_nobody_out(pool: PgPool) {
+    let call = Call::told_by_the_media_server(pool, |_| {}).await;
+    call.time_bob_out().await;
+    assert!(call.bob_is_silenced().await);
+    assert_eq!(call.says_bob_came().await, StatusCode::NO_CONTENT);
+    for body in ["", "a b", "nothing"] {
+        let heard = call.message(SIGNED, body.into()).await;
+        assert_eq!(heard, StatusCode::NO_CONTENT);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked = call.media.asked_about(call.bob_id(), call.room);
+    let evicted = |a: &Asked| matches!(a, Asked::Evict(_));
+    assert!(!asked.iter().any(evicted), "{asked:?}");
+    assert_eq!(call.bob_may_send(), Some(Vec::new()), "he hears on");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_media_server_is_heard_and_not_without_end(pool: PgPool) {
+    let call = Call::told_by_the_media_server(pool, |config| {
+        config.media_events_per_address = (5, Duration::from_secs(60));
+    })
+    .await;
+    let kept = call.bob_with_an_older_pass().await;
+    assert!(call.media.enter(&kept));
+    let about_bob = format!("{} {}", call.room, call.bob_id());
+    // Nor bob himself, signed in.
+    for signed in ["", "someone else", &format!("Bearer {}", call.bob)] {
+        let heard = call.message(signed, about_bob.clone()).await;
+        assert_eq!(heard, StatusCode::UNAUTHORIZED, "{signed}");
+    }
+    let long = "x".repeat(64 * 1024 + 1);
+    let heard = call.message(SIGNED, long).await;
+    assert_eq!(heard, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!call.media.looked_into(call.room), "nobody looked");
+
+    assert_eq!(call.says_bob_came().await, StatusCode::NO_CONTENT);
+    let one_more = call.says_bob_came().await;
+    assert_eq!(one_more, StatusCode::TOO_MANY_REQUESTS, "five in all");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_media_server_there_is_nowhere_to_send_a_message(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let sent = c.http.post(c.url("/v1/media/events")).body("a b").send();
+    assert_eq!(sent.await.unwrap().status(), StatusCode::NOT_FOUND);
 }

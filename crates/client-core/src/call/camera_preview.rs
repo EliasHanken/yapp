@@ -155,7 +155,7 @@ impl ClientHandle {
             closing.clone(),
             camera.clone(),
         );
-        let (told, over) = (news.clone(), closing.clone());
+        let (told, over) = (Told(news.clone()), closing.clone());
         // Detached: it ends with the preview, or as you sign out.
         drop(crate::spawning::spawn(async move {
             // Dropping `run` closes the camera, or calls off one still opening.
@@ -342,6 +342,24 @@ fn failed(e: CallError) -> PreviewEnd {
     }
 }
 
+/// Tells the end of a preview, also if what runs it is gone without a word: the app would
+/// show it as on.
+struct Told(Arc<News>);
+
+impl Told {
+    fn end(&self, why: Option<PreviewEnd>) {
+        self.0.end(why);
+    }
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        // Nothing, once it has been told.
+        let why = "the preview stopped unexpectedly".to_owned();
+        self.end(Some(PreviewEnd::Failed(why)));
+    }
+}
+
 /// News on its way to the app: the newest of each kind.
 #[derive(Default)]
 struct News {
@@ -412,5 +430,36 @@ impl News {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
         lock(&self.waiting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_preview_whose_task_is_gone_is_said_to_be_over() {
+        let news = Arc::<News>::default();
+        let told = Told(news.clone());
+        let task = tokio::spawn(async move {
+            let _told = told;
+            panic!("on purpose");
+        });
+        assert!(task.await.is_err());
+        let end = news.next().await;
+        assert!(matches!(
+            end,
+            Some(PreviewNews::Ended(PreviewEnd::Failed(_)))
+        ));
+        assert!(news.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_preview_the_app_closed_has_no_more_news() {
+        let news = Arc::<News>::default();
+        let told = Told(news.clone());
+        told.end(None);
+        drop(told);
+        assert!(news.next().await.is_none());
     }
 }

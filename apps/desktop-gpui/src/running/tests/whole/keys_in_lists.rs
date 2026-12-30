@@ -119,6 +119,22 @@ fn the_page_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
                 Some("Find a page") => break,
                 _ => on_page += 1,
             }
+            // A list of people is one stop, and the arrows go through it.
+            let mut in_a_list = false;
+            for key in ["end", "up", "home"] {
+                let hidden = |p: &RunPanel, window: &Window| p.lists.hidden(window);
+                let hidden = p.cx.update(|window, cx| hidden(view.read(cx), window));
+                let Some(hidden) = hidden else { break };
+                in_a_list = true;
+                if hidden {
+                    wrong.push(format!("{tab:?}: {:?}, before {key}", on.label));
+                }
+                p.cx.simulate_keystrokes(key);
+                p.cx.run_until_parked();
+            }
+            if in_a_list {
+                continue;
+            }
             let area = scroll.bounds();
             let at = p.cx.update(|window, cx| place_of_focused(window, cx));
             if !at.is_some_and(|at| at.top() >= area.top() && at.bottom() <= area.bottom()) {
@@ -187,6 +203,10 @@ fn the_next_in_a_list_doesnt_get_the_keys_of_the_one_that_went(cx: &mut TestAppC
             p.select_tab(tab, cx);
         });
         o.cx.update(|window, cx| window.focus(&run.focus_handle(cx), cx));
+        if label.starts_with("Add ") {
+            o.tab_to("Add from the workspace");
+            o.cx.simulate_keystrokes("home");
+        }
         o.tab_to(label);
         run.update(o.cx, |p, cx| {
             goes(p);
@@ -200,7 +220,8 @@ fn the_next_in_a_list_doesnt_get_the_keys_of_the_one_that_went(cx: &mut TestAppC
         let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
         let on = on.and_then(|n| n.label.as_deref());
         let (does, _) = label.split_once(' ').expect("whom it's about");
-        let next = on.is_some_and(|on| on.starts_with(does));
+        // The list they were in is a fine place for them.
+        let next = on.is_some_and(|on| on.starts_with(does) && on != "Add from the workspace");
         assert!(!next, "{label}: the keys are on {on:?}");
     }
 }

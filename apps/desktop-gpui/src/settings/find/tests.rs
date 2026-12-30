@@ -26,8 +26,11 @@ const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
 #[gpui::test]
 fn every_setting_can_be_found(cx: &mut TestAppContext) {
     let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-    // Whether to stay by the clock is only offered where YAPP can.
-    cx.update(|_, cx| crate::staying::tests::pretend(cx));
+    // Whether to stay by the clock and to start with Windows is only offered where YAPP can.
+    cx.update(|_, cx| {
+        crate::staying::tests::pretend(cx);
+        crate::startup::tests::pretend(cx);
+    });
     let mut wrong = Vec::new();
     for tab in ALL_TABS {
         cx.update(|_, cx| {
@@ -320,7 +323,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),
         ("blur", Video, "Effect"),
-        ("mirror", Video, "Mirror my view"),
+        ("mirror", Video, "Camera"),
         ("screenshot", Sharing, QUICK_CAPTURE),
         ("hide yapp", Sharing, HIDE_YAPP),
         ("confidential", Sharing, HIDE_YAPP),

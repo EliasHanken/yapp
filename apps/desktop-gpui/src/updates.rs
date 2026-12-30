@@ -1,6 +1,6 @@
 //! Updates in the desktop app (beta slice 3, step 6; ADR-0018): the updater runs for the
 //! whole app (not per account), Settings › About and updates shows its state with the
-//! channel and "Check now", and a version that waits for you says so over your bar
+//! channel and "Check now", and a version that waits for you says so at the foot of the sidebar
 //! (`update_notice.rs`) and as a quiet dot on the settings button.
 //! "Restart to update" never interrupts a call or a share, and keeps your drafts
 //! (`restarting.rs`).
@@ -28,6 +28,23 @@ use crate::theme::Theme;
 
 /// Where a person downloads YAPP by hand (*to decide: a site of our own*).
 pub(crate) const DOWNLOAD_PAGE: &str = "https://github.com/EliasHanken/yapp/releases";
+
+/// What a button to [`DOWNLOAD_PAGE`] is called beside [`HOW_TO_GET_IT`].
+pub(crate) const GO_TO_DOWNLOAD: &str = "Go to the download";
+
+/// How to get a program that belongs beside the app and isn't there, said with a button to
+/// [`DOWNLOAD_PAGE`].
+pub(crate) const HOW_TO_GET_IT: &str = if cfg!(windows) {
+    ON_WINDOWS
+} else {
+    "Download YAPP again to get it."
+};
+
+/// Names the file: the page has those for every system, and the server's. The installer puts
+/// YAPP in its own folder, so whoever ran it from another finds the whole one in the Start menu.
+const ON_WINDOWS: &str = "To get it, download the newest file that ends in \
+                          windows-x86_64-setup.exe, quit YAPP and run the file. Then open YAPP \
+                          from the Start menu.";
 
 /// The first check, a little after start so it doesn't compete with signing in.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -441,7 +458,14 @@ impl Updates {
         self.waiting.as_ref()
     }
 
-    /// The version to tell of over your bar: the one that waits, unless you put it away.
+    /// What it says while it gets a version, and once that's in place. Nothing of a version it
+    /// can't take by itself, or a check that failed.
+    pub fn gets_one(&self) -> Option<String> {
+        use UpdateStatus::{Downloading, ReadyToRestart};
+        matches!(self.status, Downloading(_) | ReadyToRestart(_)).then(|| self.line().text)
+    }
+
+    /// The version to tell of at the foot of the sidebar: the one that waits, unless you put it away.
     pub fn notice(&self) -> Option<&Waiting> {
         let put_away = self.put_away.as_ref();
         self.waiting().filter(|w| Some(*w) != put_away)
@@ -702,6 +726,11 @@ pub(crate) fn dot(cx: &App) -> bool {
     updates(cx).is_some_and(|u| u.read(cx).waiting().is_some())
 }
 
+/// Whether every sidebar says so too (`update_notice.rs`): you haven't put that away.
+pub(crate) fn says_so(cx: &App) -> bool {
+    updates(cx).is_some_and(|u| u.read(cx).notice().is_some())
+}
+
 /// Whether a version is in place and you haven't asked for the restart yet.
 pub(crate) fn restart_waits(cx: &App) -> bool {
     updates(cx).is_some_and(|u| {
@@ -756,6 +785,13 @@ mod tests {
 
     fn v(text: &str) -> Version {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_installer_people_are_told_to_download_is_the_one_we_make() {
+        let installer = include_str!("../../../packaging/windows/yapp.iss");
+        assert!(installer.contains("OutputBaseFilename=YAPP-{#AppVersion}-windows-x86_64-setup"));
+        assert!(ON_WINDOWS.contains(" windows-x86_64-setup.exe"));
     }
 
     #[test]

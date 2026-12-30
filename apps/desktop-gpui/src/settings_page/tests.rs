@@ -86,7 +86,7 @@ fn they_have_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
     let sidebar = at(&mut o, "channels");
     o.press(SETTINGS);
     assert!(are_open(&mut o));
-    for gone in ["channels", "channel-title", "modal-scrim", "user-bar"] {
+    for gone in ["channels", "channel-title", "modal-scrim"] {
         assert!(!drawn(&mut o, gone), "{gone}");
     }
     let settings = at(&mut o, "settings");
@@ -310,6 +310,9 @@ fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_the_rail(cx: &m
         "{bar:?}"
     );
     assert!(!drawn(&mut o, "rail-call"), "not twice");
+    let (list, call) = (at(&mut o, "settings-tabs"), at(&mut o, "call-under-list"));
+    let gap = crate::theme::Theme::space(2);
+    assert_eq!(call.top() - list.bottom(), gap, "between them");
     let tree = a11y_tree::tree(o.cx);
     let mute = tree
         .nodes
@@ -323,6 +326,47 @@ fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_the_rail(cx: &m
     assert!(list.size.width > px(100.0), "{list:?}");
     click(&mut o, "rail-call-room");
     assert!(!are_open(&mut o), "back at the call");
+}
+
+fn low(o: &mut Opened<'_>) {
+    o.cx.simulate_resize(size(px(1200.0), px(360.0)));
+    o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn in_a_low_window_your_call_is_in_the_rail_and_the_pages_have_the_room(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    o.press(SETTINGS);
+    low(&mut o);
+    assert!(drawn(&mut o, "rail-call"));
+    assert!(!drawn(&mut o, "voice-bar-buttons"), "not twice");
+    let pages = at(&mut o, "settings-tabs");
+    assert!(pages.size.height > px(180.0), "{pages:?}");
+    assert!(at(&mut o, "rail-call").bottom() < px(360.0), "all of it");
+    wide(&mut o, 1200.0);
+    assert!(drawn(&mut o, "voice-bar-buttons"), "room for it again");
+    assert!(!drawn(&mut o, "rail-call"), "not twice");
+}
+
+/// The sidebar is beside the page there, so it needn't come over it.
+#[gpui::test]
+fn from_a_low_window_the_rail_leads_to_the_call_in_the_sidebar(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    low(&mut o);
+    o.shell(|s, _, cx| {
+        s.client.pretend_mute_not_told();
+        cx.notify();
+    });
+    o.press(SETTINGS);
+    o.press("escape");
+    let keys = said_with_keys(&a11y_tree::tree(o.cx));
+    o.press(SETTINGS);
+    click(&mut o, "rail-call-room");
+    assert!(!are_open(&mut o));
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Button", "Try again"), "the call's box");
+    assert!(!drawn(&mut o, "sidebar-over"));
+    assert_eq!(said_with_keys(&tree), keys, "the keys");
 }
 
 #[gpui::test]

@@ -113,6 +113,12 @@ pub fn filter_line(pattern: &str, action: FilterAction) -> String {
 }
 
 impl PeaceState {
+    /// Who is timed out, where that's known.
+    pub(super) fn timed_out(&self) -> impl Iterator<Item = &UserDto> {
+        let timeouts = self.timeouts.as_ref().and_then(Remote::loaded);
+        timeouts.into_iter().flatten().map(|timeout| &timeout.user)
+    }
+
     /// With no section yet: which there are is for where you stand to say.
     pub(super) fn new(
         colors: crate::text_input::InputColors,

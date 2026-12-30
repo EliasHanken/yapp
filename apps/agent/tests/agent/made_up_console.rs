@@ -26,7 +26,15 @@ pub struct Home {
 
 impl Home {
     pub fn new() -> Home {
-        let dir = tempfile::tempdir().unwrap();
+        Home::by(tempfile::tempdir().unwrap())
+    }
+
+    /// With a path so short that a socket in it can have one.
+    pub fn short() -> Home {
+        Home::by(tempfile::tempdir_in("/tmp").unwrap())
+    }
+
+    fn by(dir: tempfile::TempDir) -> Home {
         // With a space and a quote, as real ones have.
         let path = dir.path().canonicalize().unwrap().join("Mira's home");
         fs::create_dir_all(path.join("agents/shop")).unwrap();

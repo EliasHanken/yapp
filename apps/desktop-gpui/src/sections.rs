@@ -76,7 +76,7 @@ impl Sections {
                 Part::Side,
                 |shell, window, cx| match shell.render_thread_panel(window, cx) {
                     Some(thread) => thread,
-                    None => shell.render_details(cx),
+                    None => shell.render_details(window, cx),
                 },
                 cx,
             ),
