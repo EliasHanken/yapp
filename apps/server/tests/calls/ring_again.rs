@@ -67,7 +67,7 @@ struct Four {
 fn no_rests() -> Config {
     Config {
         ring_rests: RingRests {
-            unanswered: Duration::ZERO,
+            unanswered: [Duration::ZERO; 3],
             declined: Duration::ZERO,
         },
         ..Config::default()
@@ -85,6 +85,7 @@ async fn next_rung(ws: &mut Ws, wait: Duration) -> Option<(ChannelId, UserId)> {
         if let Some(ServerFrame::CallRung {
             channel_id,
             user_id,
+            ..
         }) = frame
         {
             return Some((channel_id, user_id));
@@ -169,6 +170,63 @@ async fn a_ring_again_gives_up_by_itself_and_leaves_the_others_alone(pool: PgPoo
     assert_eq!(c.srv.state().hub.rings_of(c.s.bob).len(), 1);
     expect_ring_end(&mut bob_ws, g.group, RingEnd::TimedOut).await;
     expect_no_ring(&mut dave_ws, "nothing more for him").await;
+}
+
+/// The next `call.rung` within a moment: how long whoever is rung is left in peace after it.
+async fn next_rest(ws: &mut Ws) -> u64 {
+    loop {
+        let next = tokio::time::timeout(WAIT, ws.next()).await;
+        let Ok(Some(Ok(Message::Text(t)))) = next else {
+            panic!("nobody was rung: {next:?}");
+        };
+        if let Some(ServerFrame::CallRung { rest_s, .. }) = ServerFrame::decode(&t).unwrap() {
+            return rest_s;
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_ring_that_nobody_answers_leaves_them_in_peace_longer(pool: PgPool) {
+    let config = Config {
+        ring_timeout: Duration::from_millis(200),
+        ring_rests: RingRests {
+            unanswered: [
+                Duration::ZERO,
+                Duration::from_secs(1),
+                Duration::from_secs(300),
+            ],
+            declined: Duration::from_secs(300),
+        },
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let g = c.everyone().await;
+    let (mut alice_ws, _) = c.device(&g.alice).await;
+    let (_bob_ws, _) = c.device(&g.bob).await;
+    let (_carol_ws, _) = c.device(&g.carol).await;
+    assert_eq!(c.join(&g.alice, g.group).await.status(), StatusCode::OK);
+    assert_eq!(c.join(&g.carol, g.group).await.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert_eq!(c.ring(&g.alice, g.group, c.s.bob).await, DONE);
+    assert_eq!(next_rest(&mut alice_ws).await, 1, "the second in a row");
+    let too_soon = c.ring(&g.carol, g.group, c.s.bob).await;
+    assert!(matches!(too_soon, Answer::Rests(1..=2)), "{too_soon:?}");
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    // It's the call's: someone else asking makes it no shorter.
+    assert_eq!(c.ring(&g.carol, g.group, c.s.bob).await, DONE);
+    assert_eq!(next_rest(&mut alice_ws).await, 300, "and the third");
+    let after = c.ring(&g.alice, g.group, c.s.bob).await;
+    assert!(matches!(after, Answer::Rests(290..=301)), "{after:?}");
+    // dave was rung once, by the call.
+    assert_eq!(c.ring(&g.alice, g.group, g.dave_id).await, DONE);
+    assert_eq!(next_rest(&mut alice_ws).await, 1);
+
+    // Once bob was there, it starts anew.
+    assert_eq!(c.join(&g.bob, g.group).await.status(), StatusCode::OK);
+    c.leave(&g.bob).await;
+    assert_eq!(c.ring(&g.alice, g.group, c.s.bob).await, DONE);
+    assert_eq!(next_rest(&mut alice_ws).await, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -260,7 +318,7 @@ async fn whoever_may_not_ring_someone_cant_tell(pool: PgPool) {
     let config = Config {
         ring_timeout: Duration::from_millis(500),
         ring_rests: RingRests {
-            unanswered: Duration::from_millis(1500),
+            unanswered: [Duration::from_millis(1500); 3],
             declined: Duration::from_secs(300),
         },
         ..Config::default()

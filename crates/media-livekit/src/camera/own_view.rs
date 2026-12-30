@@ -10,7 +10,7 @@ use yapp_client_core::call::{
     ShareFrames,
 };
 
-use super::effects::{Effects, Looks, masks::MakeSegmenter};
+use super::effects::{Effects, Finders, Looks};
 use super::stage::Stage;
 use super::turn::{Cameras, Turn, Wanted};
 use super::{FPS, Sending};
@@ -60,7 +60,7 @@ impl OwnView {
 /// opens, or closes as soon as it has.
 pub(crate) async fn own_view(
     cameras: Cameras,
-    segmenter: MakeSegmenter,
+    finders: Finders,
     request: PreviewRequest,
 ) -> Result<Box<dyn OpenCamera>, CallError> {
     let PreviewRequest {
@@ -77,7 +77,7 @@ pub(crate) async fn own_view(
     looks.set(look);
     let tells = events.clone();
     let tell = Arc::new(move |fallback| tells.send(CallEvent::CameraEffect(fallback)));
-    let effects = Effects::new(looks.clone(), segmenter, tell);
+    let effects = Effects::new(looks.clone(), finders, tell);
     let size = Sending::of(setup.quality).size();
     let stage = Stage::unsent(size, preview.clone(), effects);
     let turn = Turn::holding(hold);

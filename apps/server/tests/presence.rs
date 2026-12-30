@@ -189,7 +189,7 @@ async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
 }
 
 /// A connection of `user`'s that asked for presence and nothing else, for the hub alone.
-fn registration(
+pub(crate) fn registration(
     conn: yapp_server::hub::ConnId,
     user: UserId,
     tx: tokio::sync::mpsc::Sender<yapp_server::hub::EncodedFrame>,

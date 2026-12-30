@@ -429,6 +429,11 @@ pub const DOCS_LIVE: &str = "docs.live.v1";
 /// docs/plans/2026-12-27-docs.md). The frames `doc.comments` and `doc.mentions` go to connections
 /// that name [`DOCS_LIVE`]; one that doesn't know them passes over them.
 pub const DOCS_COMMENTS: &str = "docs.comments.v1";
+/// What your friends are doing ([`crate::doing`], docs/plans/2026-12-30-playing.md): `PUT
+/// /v1/account/doing` and the frame `friend.doing`, which reaches only connections that name
+/// this. An app says nothing to a server without it; an app without it is answered as on an
+/// unknown route.
+pub const DOING: &str = "doing.v1";
 /// Everything of docs. Listed only by a server its operator started with `--docs`.
 pub const DOCS_FEATURES: &[&str] = &[
     DOCS,
@@ -533,6 +538,7 @@ pub const FEATURES: &[&str] = &[
     AGENTS,
     AGENTS_WRITE,
     TERMINAL_WATCHING,
+    DOING,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
