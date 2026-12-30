@@ -77,6 +77,10 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
   meanwhile: the room, the microphone and Leave (`sidebar.rs`).
+- Your picture is at the top of the rail, over a hairline, with your status and one red number:
+  what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
+  That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
+  and All messages unfolds the rest 50 at a time.
 - Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
   (168 in a window under 760), with the way back on top and your call at its foot; the page is
   a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a
@@ -259,7 +263,7 @@ mockup's colour keeps its other jobs:
   (`ui::fitting`): under the message box the key hint goes first, then the words on `⌘J`,
   then the word on Send, and last `@`, emoji and Aa move into the + menu. Send and its
   arrow are always whole.
-- The message you're brought to (a reply's quote, search, a pin, a mention, Activity) has a wash
+- The message you're brought to (a reply's quote, search, a pin, a mention, For you) has a wash
   in the accent and a mark at its left edge that gets wider twice, and both are gone after 2.4
   seconds (`small_moves/found.rs`). With less motion they stand still that long.
 - A thread stands beside the chat while both are at least 300 points wide; with less room
@@ -283,10 +287,12 @@ mockup's colour keeps its other jobs:
   read before you say Done, or answer. Its letters are keys on the strip only, once per
   press; after a reply the caret stays in the message box, and Escape goes to the strip.
   "All caught up" is never said while something new waits.
-- The Friends page sorts by what people are up for: in a room you can drop in on, around,
-  away. Drop in opens a microphone, so it goes by `ui::steady` and only ever to the room
-  its button showed. Rows move as people come and go; the keys stay with the person they
-  were on. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
+- The Friends page shows what people are up for: a card for each voice room friends are in,
+  then who's online, then the rest, folded. A card names friends only; others in the room
+  are a number. Join opens a microphone, so it goes by `ui::steady` and only ever to the
+  room its button showed. Rows move as people come and go; the keys stay with the person
+  they were on. A row's buttons show under the pointer or with the keys, but Wave back
+  always does. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
   Not Disturb. Calling and ending a friendship are in the ⋯ menu.
 - Where the caret goes: a click on a channel or conversation puts it in the message box
   there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going

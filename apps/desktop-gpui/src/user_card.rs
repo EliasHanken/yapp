@@ -106,6 +106,15 @@ impl Shell {
         (self.render_voice_bar(window, cx)).or_else(|| self.render_left_alone(cx))
     }
 
+    /// The bar without you in it, for your place: your call and what you play, while there's
+    /// either.
+    pub(crate) fn render_your_call(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let call = self.render_call_on_bar(window, cx);
+        let playing = self.render_playing(cx);
+        let any = call.is_some() || playing.is_some();
+        any.then(|| bar_frame(&self.theme).children(call).children(playing))
+    }
+
     /// The Settings gear, with a dot while an update waits.
     fn render_gear(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
@@ -227,12 +236,24 @@ fn caption(
                 color: c.soft,
             }
         }
-        ConnectionState::Connecting => only("Connecting…".to_owned(), c.muted),
-        ConnectionState::Offline { retry_in_ms } => only(
-            format!("Offline · retrying in {} s", retry_in_ms.div_ceil(1000)),
-            c.warning,
-        ),
-        ConnectionState::AuthExpired => only("Session expired".to_owned(), c.danger),
+        without => {
+            let (text, color) = connection_words(without, t).unwrap_or_default();
+            only(text, color)
+        }
+    }
+}
+
+/// What's said of a `connection` that isn't there, and in which colour.
+pub(crate) fn connection_words(connection: &ConnectionState, t: &Theme) -> Option<(String, Hsla)> {
+    let c = t.colors;
+    match connection {
+        ConnectionState::Online => None,
+        ConnectionState::Connecting => Some(("Connecting…".to_owned(), c.muted)),
+        ConnectionState::Offline { retry_in_ms } => {
+            let seconds = retry_in_ms.div_ceil(1000);
+            Some((format!("Offline · retrying in {seconds} s"), c.warning))
+        }
+        ConnectionState::AuthExpired => Some(("Session expired".to_owned(), c.danger)),
     }
 }
 

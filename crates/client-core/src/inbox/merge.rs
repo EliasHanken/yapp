@@ -45,6 +45,8 @@ pub(super) struct Sources {
     pub(super) reminders: Vec<Arc<ReminderDto>>,
     /// The events you were reminded of.
     pub(super) events: Vec<Arc<EventDto>>,
+    /// Those you said you're coming to, and weren't reminded of yet.
+    pub(super) coming: Vec<Arc<EventDto>>,
     pub(super) message_requests: Vec<DmRequestDto>,
     pub(super) friend_requests: Vec<IncomingFriendRequestDto>,
     /// Workspaces with reports waiting for you that you didn't hide.
@@ -78,10 +80,15 @@ impl Conversation {
     }
 }
 
-/// The groups of `s` as of `now`. Each message has one row at most: a due reminder on a
+/// The groups of `s` as of `now`, on a day that ends at `day_ends` on your clock. Each message has one row at most: a due reminder on a
 /// mention is one row, a mention isn't counted again by its thread's row, and one with a
-/// reminder still waiting is away until that comes due.
-pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) -> Inbox {
+/// reminder still waiting is away until that comes due, or among what's later today.
+pub(super) fn merge(
+    s: &Sources,
+    reading_finishes: bool,
+    now: OffsetDateTime,
+    day_ends: OffsetDateTime,
+) -> Inbox {
     let mut inbox = Inbox::default();
     let mut reminded: HashSet<MessageId> = s.reminders.iter().map(|r| r.message.id).collect();
     for row in s.event_rows(now) {
@@ -110,7 +117,20 @@ pub(super) fn merge(s: &Sources, reading_finishes: bool, now: OffsetDateTime) ->
         // What has no time comes last; what came at once has a fixed order.
         group.sort_unstable_by_key(|r| (std::cmp::Reverse(r.at), r.key()));
     }
+    inbox.later.extend(s.waiting_reminders(day_ends));
+    inbox.later.extend(s.coming_events(now, day_ends));
+    inbox.later.sort_unstable_by_key(|r| (r.at, r.key()));
     inbox
+}
+
+/// When `event` next starts on a date you said you're going on, if it's still to be.
+pub(super) fn next_going(event: &EventDto, now: OffsetDateTime) -> Option<OffsetDateTime> {
+    let mine = event.mine.as_ref().filter(|_| !event.cancelled)?;
+    let going = |day| mine.going.iter().any(|d| d.0 == day);
+    (event.dates.iter())
+        .filter(|date| date.starts_at > now && going(date.day))
+        .map(|date| date.starts_at)
+        .min()
 }
 
 impl Sources {
@@ -258,6 +278,43 @@ impl Sources {
                 place: self.places.get(&r.message.channel_id).cloned(),
                 at,
                 count: 1,
+            })
+        })
+    }
+
+    /// The reminders whose time is today and hasn't come. One whose time went by without the
+    /// server's word, as without a connection, waits still.
+    fn waiting_reminders(&self, day_ends: OffsetDateTime) -> impl Iterator<Item = InboxRow> {
+        let waits = move |r: &&Arc<ReminderDto>| {
+            r.due_since.is_none() && r.remind_at < day_ends && self.shown_message(&r.message)
+        };
+        self.reminders.iter().filter(waits).map(|r| InboxRow {
+            about: InboxAbout::Reminder {
+                reminder: r.clone(),
+                item: None,
+            },
+            place: self.places.get(&r.message.channel_id).cloned(),
+            at: Some(r.remind_at),
+            count: 0,
+        })
+    }
+
+    /// The events you're coming to that start later today.
+    fn coming_events(
+        &self,
+        now: OffsetDateTime,
+        day_ends: OffsetDateTime,
+    ) -> impl Iterator<Item = InboxRow> {
+        self.coming.iter().filter_map(move |event| {
+            let at = next_going(event, now).filter(|at| *at < day_ends)?;
+            Some(InboxRow {
+                about: InboxAbout::Event {
+                    event: event.clone(),
+                    item: None,
+                },
+                place: Some(self.places.get(&event.channel_id)?.clone()),
+                at: Some(at),
+                count: 0,
             })
         })
     }
@@ -514,7 +571,7 @@ mod tests {
         }
 
         fn merged(&self) -> Inbox {
-            merge(&self.s, false, at(100))
+            merge(&self.s, false, at(100), at(1000))
         }
     }
 
@@ -574,7 +631,7 @@ mod tests {
             (vec![new], vec![read])
         );
         assert_eq!(inbox.number(), 1);
-        let inbox = merge(&f.s, true, at(100));
+        let inbox = merge(&f.s, true, at(100), at(1000));
         assert_eq!((keys(&inbox.new), keys(&inbox.seen)), (vec![new], vec![]));
     }
 
@@ -755,7 +812,10 @@ mod tests {
         let inbox = f.merged();
         assert_eq!((keys(&inbox.new), keys(&inbox.seen)), (vec![], vec![told]));
         assert_eq!(inbox.number(), 0);
-        assert!(merge(&f.s, true, at(100)).is_empty(), "as reading does");
+        assert!(
+            merge(&f.s, true, at(100), at(1000)).is_empty(),
+            "as reading does"
+        );
     }
 
     #[test]
@@ -783,6 +843,55 @@ mod tests {
         f.s.blocked.insert(f.bob.id);
         f.s.blocked.insert(f.s.message_requests[0].latest.author_id);
         assert!(f.merged().is_empty());
+    }
+
+    #[test]
+    fn what_comes_later_today_waits_apart_and_counts_for_nothing() {
+        use crate::channel_events::testing::an_event;
+        use yapp_protocol::channel_events::{EventDay, MyEventDto};
+        let mut f = fixture();
+        let (evening, tomorrow) = (f.mention(1), f.mention(2));
+        f.remind(evening, None);
+        f.remind(tomorrow, None);
+        let set = |r: &mut Arc<ReminderDto>, to| Arc::make_mut(r).remind_at = to;
+        set(&mut f.s.reminders[0], at(900));
+        set(&mut f.s.reminders[1], at(1000));
+        let going = |f: &Fx, starts, going: bool| {
+            let mut event = an_event("Game night", 1);
+            (event.channel_id, event.dates[0].starts_at) = (f.channel, starts);
+            let days = vec![EventDay(event.dates[0].day)];
+            event.mine = Some(MyEventDto {
+                interested: true,
+                going: if going { days } else { Vec::new() },
+                ..MyEventDto::default()
+            });
+            Arc::new(event)
+        };
+        let games = going(&f, at(500), true);
+        let mut off = EventDto::clone(&going(&f, at(500), true));
+        off.cancelled = true;
+        f.s.coming = vec![
+            games.clone(),
+            Arc::new(off),
+            going(&f, at(500), false),
+            going(&f, at(100), true),
+            going(&f, at(1000), true),
+        ];
+        let inbox = f.merged();
+        assert_eq!(
+            keys(&inbox.later),
+            [InboxKey::Event(games.message_id), evening],
+            "the soonest first"
+        );
+        assert_eq!(inbox.later[1].at, Some(at(900)));
+        assert_eq!(inbox.number(), 0);
+        assert!(inbox.is_empty(), "none of it needs you yet");
+        assert!(inbox.row(evening).is_none(), "nor can it be finished");
+        // By someone you blocked, or in a channel you lost.
+        f.s.blocked.insert(f.bob.id);
+        assert_eq!(f.merged().later.len(), 1);
+        f.s.places.clear();
+        assert_eq!(f.merged().later, []);
     }
 
     #[test]
