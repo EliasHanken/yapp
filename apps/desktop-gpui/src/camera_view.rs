@@ -30,7 +30,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::menu::ShowMenu;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
-use crate::watching::{Drawn, your_preview};
+use crate::watching::{Drawn, your_camera_preview};
 
 #[cfg(test)]
 pub(crate) mod shell_tests;
@@ -138,20 +138,25 @@ impl Shell {
             view => view,
         };
         self.client.show_cameras(view);
-        let yours = match enlarged {
-            Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
-            Some(_) | None => tile
-                .filter(|_| self.your_camera_on())
-                .map(|usual| {
-                    self.stage_look
-                        .shown
-                        .of(TileId::Person(me))
-                        .unwrap_or(usual)
-                })
-                .map(|(width, height)| Drawn::Tile(width, height)),
-        };
-        self.client
-            .show_your_camera(your_preview(yours, false, scale));
+        let yours = your_camera_preview(self.your_camera_drawn(area), scale);
+        self.client.show_your_camera(yours);
+    }
+
+    /// How big your own camera is drawn in a window of `area`: not at all while your tile
+    /// is scrolled out of sight along what's large.
+    pub(crate) fn your_camera_drawn(&self, area: (f32, f32)) -> Option<Drawn> {
+        let me = self.client.user_id();
+        if self.enlarged_camera_here() == Some(me) {
+            return Some(Drawn::Enlarged(area.0, area.1));
+        }
+        let seen = self.stage_look.seen_along();
+        if !self.your_camera_on() || seen.is_some_and(|seen| !seen.contains(&me)) {
+            return None;
+        }
+        let shown = &self.stage_look.shown;
+        let usual = shown.told().filter(|_| self.call_tiles_in_view())?;
+        let (width, height) = shown.of(TileId::Person(me)).unwrap_or(usual);
+        Some(Drawn::Tile(width, height))
     }
 
     /// A new picture of `user`'s camera is waiting. Taken and drawn only while it is on
