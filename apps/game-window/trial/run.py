@@ -52,7 +52,7 @@ CALLS = ("rtc", "rtc-frame", "rtc-answer")
 OUTWARD = {"proxy": (), "policy": (), "names": CALLS,
            "elsewhere": (*CALLS, "web-socket", "worker-socket", "preconnect", "frame", "object", "embed", "form")}
 # How the web view has to say its settings are.
-SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
+SETTINGS = {"scripts": True, "messages": True, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
             "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",

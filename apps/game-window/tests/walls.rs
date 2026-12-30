@@ -75,8 +75,8 @@ fn library(lock: &str, name: &str) -> String {
 
 /// Their number and what they were then.
 const KNOWN: (u32, &str) = (
-    2,
-    "74eee05470e7b28fdda93c3f85212f03d72347f0306d74b75fda6809cddaee29",
+    3,
+    "f2db2360ddd8503c40e2a4efeccf34145a61e75f5b9a33cc5734a5cf03248bb0",
 );
 
 #[test]
