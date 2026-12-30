@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, YourCamera};
+use yapp_client_core::call::{CallState, SharePicking, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareSlot;
@@ -46,6 +46,8 @@ actions!(
         ToggleCamera,
         /// ⌘⇧S: share your screen in a call, or stop.
         ToggleShare,
+        /// ⌘⇧O: show another screen or window in the share that's on.
+        SwitchShare,
         /// ⌘.: stop your camera, screen, terminal and shared sound at once.
         StopEverything
     ]
@@ -158,6 +160,36 @@ impl Shell {
             return;
         }
         self.press_share(action, window, cx);
+    }
+
+    /// The key for showing something else in your share. With two on, the line asks which.
+    pub(crate) fn switch_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.shares_to_switch()[..] {
+            [] => {
+                let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+                if shares.iter().any(|share| share.target().is_some()) {
+                    let why = "Your share can't be switched right now. Try again in a moment.";
+                    self.show_toast(why, None, cx);
+                }
+            }
+            [slot] => {
+                let ours = !matches!(self.client.share_support().picking, SharePicking::System);
+                if ours && self.busy_with_another(ModalKind::SharePicker, cx) {
+                    return;
+                }
+                self.switch_share(slot, window, cx);
+            }
+            _ if self.has_modal() => {
+                self.show_toast("Close what's open first, then try again.", None, cx);
+            }
+            _ => {
+                if self.picture_alone() {
+                    // The line is there only with the rest.
+                    self.toggle_only_picture(cx);
+                }
+                self.ask_which_to_switch(window, cx);
+            }
+        }
     }
 
     /// Whether another dialog than `wanted` is open, which a key meant for the call must

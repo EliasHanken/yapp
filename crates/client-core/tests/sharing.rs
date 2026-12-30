@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod switching;
 mod two;
 
 use std::collections::HashMap;
@@ -116,6 +117,9 @@ struct Placed {
     /// Each share started, in order, and those started as a second one.
     shared: Vec<ShareTarget>,
     seconds: Vec<ShareTarget>,
+    /// Each time the share there was to show something else, without this app's own windows or
+    /// not.
+    switched: Vec<(ShareSlot, ShareTarget, bool)>,
     /// Whether each was to be without this app's own windows.
     hidden_from: Vec<bool>,
     /// Times sharing was stopped, and a second share.
@@ -342,6 +346,24 @@ impl Call for FakeCall {
         })
     }
 
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| c.switched.push((slot, target, hide_app)));
+        let refused = self.refuse_shares.load(Ordering::SeqCst);
+        let cancelled = self.cancel_shares.load(Ordering::SeqCst);
+        Box::pin(async move {
+            match (refused, cancelled) {
+                (true, _) => Err(CallError::Share("that window is gone".into())),
+                (_, true) => Err(CallError::ShareCancelled),
+                _ => Ok(()),
+            }
+        })
+    }
+
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
         self.with(|c| match slot {
             ShareSlot::First => c.stops += 1,
@@ -350,7 +372,7 @@ impl Call for FakeCall {
         Box::pin(said(&self.stopping))
     }
 
-    fn share_sound(&self, on: bool) {
+    fn share_sound(&self, on: bool, _: u64) {
         self.with(|c| c.sounds.push(on));
     }
 
@@ -816,7 +838,7 @@ async fn a_dropped_call_doesnt_bring_the_sound_of_your_share_back(pool: PgPool) 
     let lounge = voice_channel(&env, &alice).await;
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     let asked = || async { engine.sounds() == [true] };
     assert!(eventually(T, asked).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
@@ -1810,24 +1832,24 @@ async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_sh
         })
     };
     join(&alice, lounge).await;
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     alice.share_screen(WINDOW).await.unwrap();
     assert!(is(ShareSoundState::Off).await, "asked for before the share");
     assert!(engine.sounds().is_empty());
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await, "not said to be on yet");
     assert_eq!(engine.sounds(), [true]);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::NotAllowed));
     assert!(is(ShareSoundState::NotAllowed).await);
-    alice.send_share_sound(false);
+    alice.send_share_sound(false, 0);
     assert!(is(ShareSoundState::Off).await);
     assert_eq!(engine.sounds(), [true, false]);
     assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW), "only that");
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
@@ -1856,7 +1878,7 @@ async fn a_share_that_can_have_no_sound_is_never_asked_for_any(pool: PgPool) {
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
     assert_eq!(alice.your_share_sound(), None);
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(alice.your_share_sound(), None);
     assert!(engine.sounds().is_empty());

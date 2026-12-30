@@ -109,19 +109,29 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             let started = ShareStarted {
                 shows_this_app: !hides,
                 leaves_app_out: hides,
-                sound: call.sound.then(|| SoundOf::App(Some("Films".to_owned()))),
+                sound: Some(SoundOf::Computer),
                 ..ShareStarted::default()
             };
-            (shell.client).pretend_sharing(ShareTarget::Screen(1), started);
+            // As if picked in the app's own picker, which marks the same (`TestScreens`).
+            let screen = ShareTarget::Screen(1);
+            shell
+                .your_share
+                .picked(screen, Some("Test display 1".to_owned()));
+            (shell.client).pretend_sharing(screen, started);
             if call.sound {
                 (shell.client).pretend_share_sound_is(ShareSoundState::On);
             }
             shell.client.pretend_server_lets_two_share(true);
             shell.your_share_changed();
         }
-        let second = match call.share && call.second {
-            true => ScreenShare::On(ShareTarget::Window(1)),
-            false => ScreenShare::Off,
+        let second = match (call.share && call.second, call.picking) {
+            (true, false) => {
+                let window = ShareTarget::Window(3);
+                (shell.your_second_share).picked(window, Some("Test window".to_owned()));
+                ScreenShare::On(window)
+            }
+            (true, true) => ScreenShare::Starting(ShareTarget::SystemPicker),
+            (false, _) => ScreenShare::Off,
         };
         (shell.client).pretend_share_in(ShareSlot::Second, second, ShareStarted::default());
         if call.theirs && !call.share {
@@ -149,7 +159,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 let me = client.user_id();
                 client.pretend_share_frame(me, desktop());
                 shell.share_frame_came(me.into(), cx);
-                if call.second {
+                if call.second && !call.picking {
                     let second = ShareId::new(me, ShareSlot::Second);
                     client.pretend_share_frame(second, notes());
                     shell.share_frame_came(second, cx);

@@ -41,6 +41,8 @@ mod mac_microphone;
 #[cfg(any(target_os = "macos", test))]
 mod mac_programs;
 #[cfg(target_os = "macos")]
+mod mac_running;
+#[cfg(target_os = "macos")]
 mod mac_sound;
 #[cfg(target_os = "macos")]
 mod mac_still;
@@ -51,6 +53,7 @@ pub mod sound;
 pub mod stamp;
 pub mod still;
 pub(crate) mod test_screens;
+pub(crate) mod turns;
 // Its plain-data parts are tested on every platform.
 #[cfg(target_os = "windows")]
 mod win_build;
@@ -82,6 +85,7 @@ pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 pub use sound::{ShareSound, SoundOut, SoundSource};
 pub use test_screens::TestScreens;
+pub(crate) use turns::{Came, Told, Turn, Turns};
 
 /// Whether this app may use the camera or the microphone, as the OS says without asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +263,8 @@ pub struct FrameOut {
     said_ended: Arc<AtomicBool>,
     own_windows: Option<Arc<OwnWindows>>,
     preview: Preview,
-    wanted: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// When this capture's frames go out, where another may take its place.
+    turn: Option<Turn>,
 }
 
 /// Whether a share shows this app's own windows, and who hears when that changes.
@@ -284,14 +289,14 @@ impl FrameOut {
             said_ended: Arc::new(AtomicBool::new(false)),
             own_windows: None,
             preview: Preview::default(),
-            wanted: Arc::new(|| true),
+            turn: None,
         }
     }
 
-    /// Frames go out only while they're still `wanted`: a capture may give some before it says
-    /// that it started, when nothing can stop it yet.
-    pub(crate) fn while_wanted(self, wanted: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        FrameOut { wanted, ..self }
+    /// Frames go out only while it's its `turn`.
+    pub(crate) fn in_turn(self, turn: Turn) -> Self {
+        let turn = Some(turn);
+        FrameOut { turn, ..self }
     }
 
     /// No more than `fps` frames a second are of use, so no more need be captured.
@@ -331,6 +336,11 @@ impl FrameOut {
         }
     }
 
+    /// Whether they are, as last said.
+    pub(crate) fn this_app_is_shown(&self) -> bool {
+        (self.own_windows.as_ref()).is_some_and(|own| own.shown.load(Ordering::SeqCst))
+    }
+
     /// The largest picture to send; a capture scales its frames to fit.
     pub fn size(&self) -> FrameSize {
         self.size
@@ -343,9 +353,6 @@ impl FrameOut {
 
     /// Send one frame, captured now.
     pub fn frame<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
-        if !(self.wanted)() {
-            return;
-        }
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             // Zero: libwebrtc stamps it with the time it arrives.
@@ -353,9 +360,15 @@ impl FrameOut {
             frame_metadata: None,
             buffer,
         };
-        self.source.capture_frame(&frame);
-        // After it is on its way to the encoder, so drawing it here never delays that.
-        self.preview.offer(frame.buffer.as_ref());
+        let send = || {
+            self.source.capture_frame(&frame);
+            // After it is on its way to the encoder, so drawing it here never delays that.
+            self.preview.offer(frame.buffer.as_ref());
+        };
+        match &self.turn {
+            Some(turn) => turn.picture(send),
+            None => send(),
+        }
     }
 
     /// Capture stopped by itself. Said once, however often called.

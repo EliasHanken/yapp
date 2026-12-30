@@ -11,11 +11,13 @@
 //! - `YAPP_TEST_SCREEN=1`: it works.
 //! - `YAPP_TEST_SCREEN=denied`: the system refuses the screen (no permission).
 //! - `YAPP_TEST_SCREEN=fails`: no picture comes, and no share starts.
+//! - `YAPP_TEST_SCREEN=real`: this machine's own after all, for somebody to try by hand in
+//!   calls that open no microphone or speakers (with `YAPP_SOUNDS=off`, or the test camera).
 
 use std::sync::{Arc, Mutex};
 
 use yapp_media_livekit::capture::still::{StillSource, TestStills};
-use yapp_media_livekit::capture::{CaptureError, ScreenSource, TestScreens};
+use yapp_media_livekit::capture::{CaptureError, ScreenSource, TestScreens, platform};
 use yapp_media_livekit::{Hear, SAMPLE_RATE};
 
 /// The variable that turns the test screen on.
@@ -27,6 +29,8 @@ pub(crate) enum Mode {
     Works,
     Denied,
     Fails,
+    /// Not drawn: this machine's own.
+    Real,
 }
 
 /// The test screen `value` (of [`VAR`]) asks for: `None` for this machine's own.
@@ -36,8 +40,9 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Option<Mode>, String> {
         Some("1") => Ok(Some(Mode::Works)),
         Some("denied") => Ok(Some(Mode::Denied)),
         Some("fails") => Ok(Some(Mode::Fails)),
+        Some("real") => Ok(Some(Mode::Real)),
         Some(other) => Err(format!(
-            "{VAR}={other:?}: use 1, denied or fails (or leave it unset)"
+            "{VAR}={other:?}: use 1, denied, fails or real (or leave it unset)"
         )),
     }
 }
@@ -45,22 +50,28 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Option<Mode>, String> {
 impl Mode {
     fn error(self) -> Option<CaptureError> {
         match self {
-            Mode::Works => None,
+            Mode::Works | Mode::Real => None,
             Mode::Denied => Some(CaptureError::NotPermitted),
             Mode::Fails => Some(CaptureError::Failed("the screen went away (a test)".into())),
         }
     }
 
-    /// What quick capture sees.
-    pub(crate) fn stills(self) -> Arc<dyn StillSource> {
+    /// What quick capture sees; `None` for this machine's own.
+    pub(crate) fn stills(self) -> Option<Arc<dyn StillSource>> {
+        if self == Mode::Real {
+            return None;
+        }
         let source = TestStills::default();
         source.permit(self != Mode::Denied);
         source.fail_with(self.error());
-        Arc::new(source)
+        Some(Arc::new(source))
     }
 
     /// What there is to share.
     pub(crate) fn screens(self) -> Arc<dyn ScreenSource> {
+        if self == Mode::Real {
+            return platform();
+        }
         Arc::new(match self.error() {
             None => TestScreens::default(),
             Some(error) => TestScreens::failing(error),
@@ -140,6 +151,7 @@ mod tests {
         assert_eq!(mode(Some("1")), Ok(Some(Mode::Works)));
         assert_eq!(mode(Some("denied")), Ok(Some(Mode::Denied)));
         assert_eq!(mode(Some("fails")), Ok(Some(Mode::Fails)));
+        assert_eq!(mode(Some("real")), Ok(Some(Mode::Real)));
         assert!(mode(Some("yes")).unwrap_err().contains("denied"));
     }
 
@@ -150,14 +162,14 @@ mod tests {
             width: 4.0,
             height: 3.0,
         };
-        assert!(Mode::Works.stills().permitted());
-        assert_eq!(
-            Mode::Works.stills().stills(&[of], &[]).map(|s| s.len()),
-            Ok(1)
-        );
-        assert!(!Mode::Denied.stills().permitted());
-        assert!(Mode::Fails.stills().permitted());
-        assert!(Mode::Fails.stills().stills(&[], &[]).is_err());
+        let drawn = |mode: Mode| mode.stills().expect("drawn");
+        assert!(drawn(Mode::Works).permitted());
+        let stills = drawn(Mode::Works).stills(&[of], &[]);
+        assert_eq!(stills.map(|s| s.len()), Ok(1));
+        assert!(!drawn(Mode::Denied).permitted());
+        assert!(drawn(Mode::Fails).permitted());
+        assert!(drawn(Mode::Fails).stills(&[], &[]).is_err());
+        assert!(Mode::Real.stills().is_none(), "this machine's own");
     }
 
     #[test]
