@@ -200,6 +200,37 @@ fn golden_changes_to_a_page() {
     }
 }
 
+#[test]
+fn golden_a_page_an_agent_makes() {
+    let page = MakePageRequest {
+        request_id: DocEditId::from_uuid(Uuid::from_u128(32)),
+        parent: doc(11),
+        title: "A weekend by the sea".into(),
+        text: "- [ ] Find a train\n".into(),
+    };
+    check("make_page_request", &page);
+    check(
+        "made_page_response",
+        &AgentDocDto {
+            id: doc(12),
+            title: page.title.clone(),
+            changed_at: datetime!(2026-12-30 18:06:00 UTC),
+            may_change: true,
+        },
+    );
+    // It says where, and nothing about who sees it.
+    let asked = serde_json::to_value(&page).unwrap();
+    let mut nowhere = asked.clone();
+    nowhere.as_object_mut().unwrap().remove("parent");
+    let mut top = asked.clone();
+    top["parent"] = Value::Null;
+    let mut open = asked;
+    open["everyone"] = json!(true);
+    for refused in [nowhere, top, open] {
+        assert!(serde_json::from_value::<MakePageRequest>(refused).is_err());
+    }
+}
+
 /// What a newer server says still reads, and a server takes no more than it knows.
 #[test]
 fn newer_values_read() {

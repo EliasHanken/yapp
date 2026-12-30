@@ -519,8 +519,9 @@ impl View {
         }
     }
 
-    /// If this is an agent's: it may change what the page `doc` says. It was let in to write, by the
-    /// nearest place it was let into, and its owner may change that page themselves.
+    /// If this is an agent's: it may change what the page `doc` says, and make pages in it. It was
+    /// let in to write, by the nearest place it was let into, and its owner may change that page
+    /// themselves.
     pub(super) fn agent_may_change(&self, doc: DocId) -> Result<(), AppError> {
         let kind = self.item(doc)?.kind;
         let agent = self.who.agent.as_deref().ok_or(AppError::Forbidden)?;

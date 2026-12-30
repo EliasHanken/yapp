@@ -5,6 +5,10 @@
 //! - its owner alone lets it in, into a page they see. If that's for some only, or what it's in
 //!   is, they have to be somebody who says who sees it: it's one more reader;
 //! - its owner takes it out, and so does whoever says who sees the page.
+//!
+//! What it makes inside a page is in [`making`].
+
+pub(crate) mod making;
 
 use std::collections::HashMap;
 

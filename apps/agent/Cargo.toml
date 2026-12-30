@@ -29,6 +29,7 @@ url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 # The server itself (AGPL), for `setup` against the real one.
 yapp-server = { path = "../server", features = ["testing"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }

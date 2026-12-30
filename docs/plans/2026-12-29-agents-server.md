@@ -131,7 +131,7 @@ a second installation, `commands`, `games` and `widgets` as scopes, and Docs for
 **An exact command to its owner** (step 3; before that it's asked in the terminal only): `POST /v1/bot/jobs/{id}/questions` `{text, reason}`. The channel hears "waits for Tom". The text goes over the owner's own connections alone, and to
 `GET /v1/account/agents/questions` for a device that comes later. It's deleted once it's answered, taken back or 10 minutes old, and is in no log. `POST /v1/questions/{id}/answer` takes the owner alone. It goes with [#723](https://github.com/EliasHanken/yapp/issues/723).
 
-For the bot itself: `GET /v1/bot/docs`, `GET /v1/bot/docs/{id}`, `POST /v1/bot/docs/{id}/edits`, called through
+For the bot itself: `GET` and `POST /v1/bot/docs`, `GET /v1/bot/docs/{id}`, `POST /v1/bot/docs/{id}/edits` and `/pictures`, called through
 `apps::api`'s order (live, limits, scope, place, own rule).
 
 ### Changing a page
@@ -153,6 +153,19 @@ on the same path: `in_turn!`, `View::at` and `may_change` **inside the turn**, t
   the list. After a week it goes by the rules for all.
 - It has no cursor and isn't among those who have the page open.
 - A name with `@` in an agent's text tells people as `docs/mentions.rs` does, 10 a day for each agent.
+
+### Making a page
+
+Built (`agents.pages.v1`), for the page of a job. `docs::agents::making::make`, and `docs::pictures::add` with `By::Agent`.
+
+- `POST /v1/bot/docs` `{request_id, parent, title, text}`, answered with the page. `parent` is a page the agent may change (`agent_may_change`): never the top, never a folder. The page has no setting of
+  its own, so whoever sees `parent` sees it, and nobody else.
+- **It's the owner's** (`made_by`), written by the agent (`changed_by`, the log). So it counts among what one person may make, however many agents they have, and they may delete it.
+- `request_id` is kept with the page (`made_by_request`). Sent again, it's answered with the page there is; if that's gone, `409`.
+- The workspace is locked before the agent's token and places, as where an agent is let in; then everything is asked again.
+- `POST /v1/bot/docs/{id}/pictures`, the file as the body: as for people, but asked with `agent_may_change` and `Writer::hold`, before the file is taken in and in the transaction that keeps it.
+- 20 pages a day, their text among the 200 KB; 40 pictures a day, 5 MB each.
+- `yapp-agent` can ask for both (`pages::What::Make`, `What::Picture`). The AI has no tool for them yet: the program makes a job's page, and which files of a computer may go out as pictures is for the step that brings `show`.
 
 ### Limits
 

@@ -7,7 +7,8 @@
 //!   deleted, it's uninstalled with them ([`remove_of`]).
 //! - **Of the docs** it sees the pages it was let into, while its owner does ([`crate::docs::agents`]).
 //!   It changes what they say where it was let in to write and its owner may
-//!   ([`crate::docs::live::change`]).
+//!   ([`crate::docs::live::change`]), and there it makes pages ([`crate::docs::agents::making`]) and
+//!   adds pictures ([`crate::docs::pictures`]).
 //! - **In channels** it's like any other bot for now, but for private ones: nobody adds it there
 //!   ([`ensure_none`]).
 //! - **What it said** it may change, where it said it, as with "Working" that turns into "Done".
@@ -20,6 +21,7 @@ pub mod http;
 
 use std::collections::BTreeSet;
 
+use axum::body::Body;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -28,10 +30,11 @@ use yapp_domain::{
     DocId, InstallationId, Power, UserId, WorkspaceId, check_changes, has_hidden_characters,
 };
 use yapp_protocol::agents::{
-    AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, COMPUTER_LABEL_CHARS,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, COMPUTER_LABEL_CHARS,
     ChangeDocRequest, ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
-    MakeAgentRequest,
+    MakeAgentRequest, MakePageRequest,
 };
+use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::LinkCodeDto;
 
@@ -46,6 +49,7 @@ use crate::apps::registry::{self, Origin};
 use crate::apps::{api, installs};
 use crate::docs::agents::{self, Agent};
 use crate::docs::live::{self, Writer};
+use crate::docs::pictures;
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::standing;
@@ -497,6 +501,20 @@ fn ensure_docs(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<(), Ap
     api::require(bot, Scope::DocsRead)
 }
 
+/// [`ensure_docs`] for one that writes there: who that is.
+fn ensure_writes(state: &AppState, bot: &BotPrincipal, what: Use) -> Result<Writer, AppError> {
+    ensure_docs(state, bot, what)?;
+    api::require(bot, Scope::DocsWrite)?;
+    Ok(Writer {
+        bot: bot.user.id,
+        username: bot.user.username.clone(),
+        installation: bot.installation,
+        workspace: bot.workspace,
+        owner: bot.owner.as_ref().ok_or(AppError::NotFound)?.id,
+        token: bot.token.clone(),
+    })
+}
+
 /// `GET /v1/bot/docs`.
 async fn docs(state: &AppState, bot: &BotPrincipal) -> Result<AgentDocsResponse, AppError> {
     ensure_docs(state, bot, Use::Read)?;
@@ -523,18 +541,30 @@ async fn change(
     let checked = check_changes(&req.changes);
     let puts = checked.as_ref().map_or(0, |bytes| *bytes);
     let puts = u32::try_from(puts).unwrap_or(u32::MAX);
-    ensure_docs(state, bot, Use::DocChange(puts))?;
-    api::require(bot, Scope::DocsWrite)?;
+    let writer = ensure_writes(state, bot, Use::DocChange(puts))?;
     checked.map_err(|e| AppError::InvalidRequest(e.to_string()))?;
-    let owner = bot.owner.as_ref().ok_or(AppError::NotFound)?.id;
-    let writer = Writer {
-        bot: bot.user.id,
-        username: bot.user.username.clone(),
-        installation: bot.installation,
-        workspace: bot.workspace,
-        owner,
-        token: bot.token.clone(),
-    };
     let number = live::change(state, &writer, doc, req).await?;
     Ok(ChangedDocResponse { number })
+}
+
+/// `POST /v1/bot/docs`: one more page, whatever becomes of it.
+async fn make_page(
+    state: &AppState,
+    bot: &BotPrincipal,
+    req: &MakePageRequest,
+) -> Result<AgentDocDto, AppError> {
+    let puts = u32::try_from(req.text.len()).unwrap_or(u32::MAX);
+    let writer = ensure_writes(state, bot, Use::NewPage(puts))?;
+    agents::making::make(state, &writer, req).await
+}
+
+/// `POST /v1/bot/docs/{id}/pictures`: one more picture, whatever becomes of it.
+async fn add_picture(
+    state: &AppState,
+    bot: &BotPrincipal,
+    doc: DocId,
+    body: Body,
+) -> Result<DocPictureDto, AppError> {
+    let writer = ensure_writes(state, bot, Use::DocPicture)?;
+    pictures::add(state, pictures::By::Agent(writer), doc, body).await
 }

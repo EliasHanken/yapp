@@ -63,9 +63,12 @@ pub mod types {
         AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, InstallationId,
         InteractionId, MessageId, UserId, WorkspaceId,
     };
-    pub use yapp_protocol::agents::{AgentDocDto, AgentDocResponse, ChangeDocRequest};
+    pub use yapp_protocol::agents::{
+        AgentDocDto, AgentDocResponse, ChangeDocRequest, MAX_AGENT_PICTURE_BYTES, MakePageRequest,
+    };
     pub use yapp_protocol::apps::BotSelfDto;
     pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
+    pub use yapp_protocol::docs::{DocPictureDto, picture_address};
     pub use yapp_protocol::events::{
         AppInstalledData, AppUninstalledData, EVENT_VERSION, Event, EventEnvelope,
         MemberJoinedData, MessageDeletedData, MessageEventData, ReactionAddedData,
@@ -79,6 +82,6 @@ pub mod types {
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
-    pub use yapp_protocol::version::BOT_FORWARDED;
+    pub use yapp_protocol::version::{AGENTS_PAGES, BOT_FORWARDED};
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }
