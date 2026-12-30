@@ -4,13 +4,13 @@
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    EnumWindows, GetPropW, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, SetPropW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_DISPLAY_AFFINITY,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR, w};
 
 use super::{CaptureError, LeftOut, OurWindow, OurWindows, Shares};
 use crate::capture::win_build;
@@ -18,6 +18,12 @@ use crate::capture::win_build;
 /// Windows 10 2004, the first that leaves a window out. Before it the same call paints the
 /// window black in every capture instead, hiding what is behind it.
 const FIRST_BUILD: u32 = 19041;
+
+/// What we note on a window that stays out always. It goes with the window, so another one
+/// that gets its number later doesn't have it.
+const ALWAYS_OUT: PCWSTR = w!("YAPP.AlwaysOutOfCaptures");
+/// Any value but none.
+const NOTED: HANDLE = HANDLE(1 as *mut c_void);
 
 static SHARES: Mutex<Shares> = Mutex::new(Shares::none());
 
@@ -32,11 +38,27 @@ pub(in crate::capture) fn leave_out() -> Option<LeftOut<'static, ThisProcess>> {
     supported().then(|| LeftOut::new(&SHARES, ThisProcess))
 }
 
-/// Keep these windows of ours out of every capture from now on. One that closed is no
-/// error, and Windows refuses another program's.
-pub(in crate::capture) fn keep_out(windows: &[u64]) {
+/// Keep this window of ours out of every capture until it closes, also when a share ends.
+/// Takes no lock: a share may hold it while it waits for the thread with our windows.
+pub(in crate::capture) fn keep_out(window: u64) -> Result<(), CaptureError> {
+    let id = window as isize;
+    // First, so that a share that ends right now sees it.
+    // SAFETY: Windows checks the handle. The value is a number that nobody uses as a handle.
+    let noted = unsafe { SetPropW(HWND(id as *mut c_void), ALWAYS_OUT, Some(NOTED)) };
+    // Out for now at least, if it couldn't be noted.
+    set(id, WDA_EXCLUDEFROMCAPTURE)
+        .and(noted)
+        .map_err(|e| CaptureError::Failed(e.to_string()))
+}
+
+/// Those of `windows` that stay out always are out now, whatever happened since. Others are
+/// left as they are: a closed one's number may be another window's by now.
+pub(in crate::capture) fn still_out(windows: &[u64]) {
     for window in windows {
-        let _ = set(*window as isize, WDA_EXCLUDEFROMCAPTURE);
+        let id = *window as isize;
+        if ThisProcess.is_always_out(id) {
+            ThisProcess.leave_out(id);
+        }
     }
 }
 
@@ -67,6 +89,11 @@ impl OurWindows for ThisProcess {
     fn put_back(&self, id: isize) {
         // It may have closed since.
         let _ = set(id, WDA_NONE);
+    }
+
+    fn is_always_out(&self, id: isize) -> bool {
+        // SAFETY: Windows checks the handle.
+        unsafe { GetPropW(HWND(id as *mut c_void), ALWAYS_OUT) == NOTED }
     }
 }
 
@@ -130,9 +157,8 @@ fn on_screen(window: HWND) -> bool {
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, GetDesktopWindow, MSG, PM_REMOVE,
-        PeekMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        PeekMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_POPUP, WS_VISIBLE,
     };
-    use windows::core::w;
 
     use super::*;
 
@@ -161,6 +187,10 @@ mod tests {
 
     /// A window of this process, shown, this many pixels wide and high.
     fn shown(side: i32) -> HWND {
+        window(side, WS_POPUP | WS_VISIBLE)
+    }
+
+    fn window(side: i32, style: WINDOW_STYLE) -> HWND {
         // SAFETY: a plain window of a class Windows has, which the test closes on this
         // thread.
         unsafe {
@@ -168,7 +198,7 @@ mod tests {
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
                 w!("YAPP's test of leaving a window out"),
-                WS_POPUP | WS_VISIBLE,
+                style,
                 0,
                 0,
                 side,
@@ -211,10 +241,13 @@ mod tests {
         assert_eq!(is_ours(id), None);
     }
 
+    // One test for both: the shares of this process are counted together.
     #[test]
-    fn windows_leaves_a_window_of_ours_out_until_the_share_ends() {
-        let window = shown(64);
+    fn windows_leaves_a_window_of_ours_out_until_the_share_ends_and_a_card_always() {
+        let (window, card) = (shown(64), window(64, WS_POPUP));
         assert_eq!(affinity(window), WDA_NONE);
+        keep_out(card.0 as u64).expect("it's ours");
+        assert_eq!(affinity(card), WDA_EXCLUDEFROMCAPTURE);
 
         let share = meanwhile(|| {
             let share = leave_out().expect("Windows 10 2004 or later");
@@ -222,10 +255,18 @@ mod tests {
             share
         });
         assert_eq!(affinity(window), WDA_EXCLUDEFROMCAPTURE);
+        assert_eq!(affinity(card), WDA_EXCLUDEFROMCAPTURE);
 
         meanwhile(move || drop(share));
         assert_eq!(affinity(window), WDA_NONE, "screenshots show it again");
-        // SAFETY: the window made above, on its own thread.
-        unsafe { DestroyWindow(window) }.expect("it closes");
+        assert_eq!(affinity(card), WDA_EXCLUDEFROMCAPTURE, "it never does");
+        for window in [window, card] {
+            // SAFETY: the windows made above, on their own thread.
+            unsafe { DestroyWindow(window) }.expect("it closes");
+        }
+        assert!(
+            keep_out(card.0 as u64).is_err(),
+            "a window that's gone is said"
+        );
     }
 }

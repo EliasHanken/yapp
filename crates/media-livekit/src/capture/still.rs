@@ -92,6 +92,14 @@ pub fn platform_stills() -> Option<Arc<dyn StillSource>> {
     None
 }
 
+/// Keep `window` of this app (its `HWND`) out of every capture until it closes: of stills,
+/// of screens shared by anyone, and of other programs' pictures. Call it as the window
+/// opens.
+#[cfg(target_os = "windows")]
+pub fn keep_out_of_captures(window: u64) -> Result<(), CaptureError> {
+    super::leave_out::windows::keep_out(window)
+}
+
 /// `rows` of pixels as the system lays them out (`stride` bytes apart), without the gap
 /// after each; `None` if they don't hold a picture of `width` × `height`.
 #[cfg_attr(target_os = "linux", allow(dead_code))]

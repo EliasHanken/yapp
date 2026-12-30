@@ -11,19 +11,19 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowDisplayAffinity,
-    SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+    GetClientRect, GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
 };
 use windows::core::Result;
+use yapp_media_livekit::capture::still::keep_out_of_captures;
 
-/// Keep `window` out of captures. Answers with its handle, which is what a still leaves it
+/// Keep `window` out of captures until it closes. Answers with its handle, which is what a still leaves it
 /// out by.
 pub(crate) fn float(window: &Window) -> Option<u64> {
-    let window = handle(window)?;
+    let window = handle(window)?.0 as u64;
     if let Err(e) = keep_out_of_captures(window) {
         log::warn!("a quick capture window may be seen by people watching the screen: {e}");
     }
-    Some(window.0 as u64)
+    Some(window)
 }
 
 /// Lay `window` over all of its display, taskbar included. GPUI takes a window's place from
@@ -45,11 +45,6 @@ fn handle(window: &Window) -> Option<HWND> {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
         _ => None,
     }
-}
-
-fn keep_out_of_captures(window: HWND) -> Result<()> {
-    // SAFETY: Windows checks the handle, and refuses one that's gone or another program's.
-    unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) }
 }
 
 /// The display `window` is on, all of it.
@@ -97,8 +92,7 @@ fn lay_over(window: HWND, area: RECT) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetWindowDisplayAffinity, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_POPUP,
     };
     use windows::core::w;
 
@@ -174,15 +168,5 @@ mod tests {
     fn a_window_is_on_a_display_that_has_a_size() {
         let display = display_of(Unseen::new(WS_POPUP).0).unwrap();
         assert!(display.right > display.left && display.bottom > display.top);
-    }
-
-    #[test]
-    fn a_capture_window_is_kept_out_of_captures() {
-        let window = Unseen::new(WS_POPUP);
-        keep_out_of_captures(window.0).unwrap();
-        let mut now = 0;
-        // SAFETY: reads this test's own window into a number of ours.
-        unsafe { GetWindowDisplayAffinity(window.0, &mut now) }.unwrap();
-        assert_eq!(now, WDA_EXCLUDEFROMCAPTURE.0);
     }
 }

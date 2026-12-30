@@ -1,7 +1,7 @@
 //! Stills on Windows, for quick capture: one frame of each display from the SDK's desktop
 //! capturer, which sharing uses too ([`super::desktop`]). As on macOS a still is of the
 //! whole display, this app's main window included; only the windows the caller names are
-//! left out.
+//! left out, once they're kept out of captures ([`super::still::keep_out_of_captures`]).
 //!
 //! Windows asks nobody: any program may look at the screen. So it's allowed from the start,
 //! and there's nothing to ask for.
@@ -47,7 +47,7 @@ impl StillSource for DesktopStills {
     fn ask(&self) {}
 
     fn stills(&self, displays: &[StillOf], leave_out: &[u64]) -> Result<Vec<Still>, CaptureError> {
-        our_windows::keep_out(leave_out);
+        our_windows::still_out(leave_out);
         // All at once, so they show one moment.
         let answers = std::thread::scope(|s| {
             let taking: Vec<_> = (displays.iter())
