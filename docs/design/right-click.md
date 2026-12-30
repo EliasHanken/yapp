@@ -111,14 +111,14 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 
 | Group | Someone's | Yours |
 |---|---|---|
-| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me; while hidden, Show |
+| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything · Throw a reaction ›: eight emoji (a share you see, not a terminal; the menu stays) | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me · Throw a reaction › (not a terminal); while hidden, Show |
 | Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
 | The end | Who watches (a screen or a window), then Stop watching | Who watches, then Stop sharing |
 
 A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 
-A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
+A face and a camera have their person's menu, with Bigger, Move the tile and Throw a reaction on top ✅, and a camera's with Enlarge before those.
 
 **A game inside YAPP** ✅ (on macOS 27, #804) has this menu on its bar, under More there, on its place and its tile in a call: Put away / Enlarge · Bigger, Move the tile › (on its tile) · Pop out · Only the picture / Show everything · Chat below, Chat beside (outside a call; in one the stage's own button has them) · Let it know me… or Forget me here (a game with a program) · Leave, or Close once the game stopped by itself. A double-click on it is the game's own, and so is a right-click while the game has your keys; the bar still has the menu then.
 

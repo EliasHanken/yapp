@@ -30,6 +30,7 @@ use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
+use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
@@ -1036,6 +1037,8 @@ impl Shell {
             None => self.render_sound_on_tile(who, size, cx),
             Some(_) => Vec::new(),
         };
+        let over =
+            (tile.ghost.is_none()).then(|| self.over_picture(TileId::Person(who), Fit::Whole, cx));
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
@@ -1074,6 +1077,7 @@ impl Shell {
                     .debug_selector(move || format!("face-{who}"))
                     .child(speaking_ring(picture, face, tile.level, ring)),
             )
+            .children(over)
             .children(label)
             .children(sound);
         self.face_with_menu(element, &tile_person, cx)
@@ -1110,8 +1114,10 @@ impl Shell {
                 let label = self.describe_in_voice(&person.display_name, state, level.is_some());
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
+                let who = person.id;
                 let element = div()
-                    .id(SharedString::from(format!("strip-{}", person.id)))
+                    .id(SharedString::from(format!("strip-{who}")))
+                    .debug_selector(move || format!("strip-{who}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .on_mouse_down(

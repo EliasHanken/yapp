@@ -26,6 +26,7 @@ mod restart;
 mod sounds;
 #[path = "support/mod.rs"]
 mod support;
+mod thrown;
 
 use std::cell::Cell;
 use std::collections::HashSet;

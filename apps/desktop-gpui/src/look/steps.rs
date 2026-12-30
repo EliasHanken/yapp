@@ -96,6 +96,8 @@ pub(super) struct MadeUpCall {
     pub seen: bool,
     /// What you share only ends.
     pub stopping: bool,
+    /// They throw reactions at the first ones' tiles, and at what is shared.
+    pub thrown: bool,
 }
 
 /// More than a call holds.
@@ -197,7 +199,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays, unheard, seen, stopping: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays, unheard, seen, stopping, thrown: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -225,6 +227,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         unheard: false,
         seen: false,
         stopping: false,
+        thrown: false,
     };
     for word in words {
         match word {
@@ -248,6 +251,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "unheard" => (call.yours_plays, call.unheard) = (true, true),
             "seen" => (call.share, call.seen) = (true, true),
             "stopping" => call.stopping = true,
+            "thrown" => call.thrown = true,
             _ => return Err(how()),
         }
     }

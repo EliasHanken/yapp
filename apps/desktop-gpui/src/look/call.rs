@@ -10,12 +10,13 @@ use yapp_client_core::call::{
     ScreenShare, ShareFrame, ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf,
     TalkingAside, Unheard, YourCamera, YourTerminal,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
+use yapp_protocol::thrown::{ReactionThrownDto, Spot, ThrownAt};
 use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
@@ -41,6 +42,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let last = others.last().map(|person| person.id);
     let first = others.first().map(|person| person.id);
     let chosen: Vec<UserId> = others.iter().take(2).map(|person| person.id).collect();
+    let all: Vec<UserId> = others.iter().map(|person| person.id).collect();
     let watching: Vec<UserId> = others.iter().map(|person| person.id).collect();
     // Whom the last one talks aside to: the one before, or you.
     let aside = call.aside.then(|| {
@@ -248,7 +250,58 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             hands.live(Duration::from_secs(1));
         }
     }
+    in_shell(hands, move |shell, cx| {
+        shell.client.pretend_server_has_thrown_reactions(true);
+        cx.notify();
+        Some(())
+    })?;
+    if call.thrown {
+        in_shell(hands, move |shell, cx| {
+            throw_some(shell, shell.channel?, call, &all, cx);
+            Some(())
+        })?;
+    }
     Ok(())
+}
+
+/// Two of `others` throw a reaction at the first one's tile and at your share or theirs, and
+/// one at yours: from the last on, so that who throws isn't whom it lands on.
+fn throw_some(
+    shell: &mut Shell,
+    channel_id: ChannelId,
+    call: MadeUpCall,
+    others: &[UserId],
+    cx: &mut gpui::Context<Shell>,
+) {
+    let me = shell.client.user_id();
+    let first = others.first().copied().unwrap_or(me);
+    let mut on = vec![
+        (first, ThrownAt::Person, (2_500, 3_500), "🎉"),
+        (first, ThrownAt::Person, (7_500, 6_000), "😂"),
+        (me, ThrownAt::Person, (5_000, 5_000), "👍"),
+    ];
+    if call.share || call.theirs {
+        let whose = if call.share { me } else { first };
+        on.push((whose, ThrownAt::Screen, (7_200, 3_000), "👀"));
+        on.push((whose, ThrownAt::Screen, (2_000, 7_500), "🔥"));
+        if call.second {
+            on.push((whose, ThrownAt::SecondScreen, (5_000, 5_000), "👏"));
+        }
+    }
+    for (by, (user_id, at, (x, y), emoji)) in others.iter().rev().cycle().zip(on) {
+        let Ok(emoji) = ReactionEmoji::parse(emoji) else {
+            continue;
+        };
+        let thrown = ReactionThrownDto {
+            channel_id,
+            by: *by,
+            user_id,
+            at,
+            spot: Spot { x, y },
+            emoji,
+        };
+        shell.reaction_came(thrown, cx);
+    }
 }
 
 /// The cameras of `users` are received, and each has sent a picture.

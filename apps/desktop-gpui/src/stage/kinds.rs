@@ -130,6 +130,8 @@ pub(crate) struct Brings {
     pub quieter: bool,
     /// Whether it's bigger than the others, where it can be one or the other.
     pub bigger: Option<bool>,
+    /// Reactions can be thrown at it.
+    pub throws: bool,
     /// Where it can go among the others, if anywhere.
     pub moves: Option<Moves>,
     /// What only a game has.
@@ -172,6 +174,10 @@ pub(crate) enum TileAction {
     Move(Way),
     /// All the tiles as at the start.
     Tidy,
+    /// Opens the reactions to throw at it.
+    Reactions,
+    /// The one of them so far down ([`crate::thrown::offered`]).
+    Throw(usize),
     /// Nothing else in the window.
     OnlyThis,
     /// The rest again.
@@ -209,6 +215,7 @@ impl Brings {
     /// Nothing is known yet of the tile `id` but whose it is.
     pub(crate) fn bare(id: TileId, yours: bool, alone: bool) -> Self {
         Brings {
+            throws: false,
             id,
             kind: Kind::Face,
             name: String::new(),
@@ -329,6 +336,7 @@ impl Brings {
                 false => TileAction::OnlyThis,
             }),
             (opened && shared && self.yours).then_some(TileAction::Hide),
+            (opened && self.throws).then_some(TileAction::Reactions),
         ];
         let chat = self.game.and_then(|game| game.chat).filter(|_| large);
         let chat = [
@@ -397,6 +405,7 @@ mod tests {
             volume: None,
             quieter: true,
             bigger: None,
+            throws: false,
             moves: None,
             game: None,
         }
@@ -434,6 +443,22 @@ mod tests {
         );
         assert!(rows(&theirs(Shown::Blocked)).is_empty());
         assert!(rows(&theirs(Shown::Out)).is_empty(), "its place has a menu");
+    }
+
+    #[test]
+    fn reactions_are_thrown_at_what_you_see() {
+        let throws = |kind, shown| Brings {
+            throws: true,
+            ..tile(kind, false, shown)
+        };
+        for shown in [Shown::Small, Shown::Large] {
+            assert!(rows(&throws(Kind::Share, shown)).contains(&Reactions));
+            assert!(rows(&throws(Kind::Camera, shown)).contains(&Reactions));
+        }
+        assert_eq!(rows(&throws(Kind::Face, Shown::Small)), [Reactions]);
+        for shown in [Shown::Closed, Shown::Hidden, Shown::Out, Shown::Blocked] {
+            assert!(!rows(&throws(Kind::Share, shown)).contains(&Reactions));
+        }
     }
 
     #[test]
