@@ -77,6 +77,7 @@ mod tests {
     use yapp_domain::Role;
 
     use super::*;
+    use crate::a11y_tree;
     use crate::shell_fixture::{Opened, message, open, person, workspace};
 
     /// #general with `body` in it.
@@ -108,7 +109,8 @@ mod tests {
     fn an_address_that_reads_as_another_says_where_it_goes_first(cx: &mut TestAppContext) {
         let mut o = general(cx, "https://аpple.example/id");
         press_it(&mut o);
-        assert!(o.says("Open a link to xn--pple-43d.example?"));
+        let tree = a11y_tree::tree(o.cx);
+        assert!(tree.has("AlertDialog", "Open a link to xn--pple-43d.example?"));
         assert_eq!(o.cx.opened_url(), None);
     }
 
@@ -145,6 +147,22 @@ mod tests {
             Some("xn--pple-43d.example"),
             "also when it's written so"
         );
+        for (written, address) in [
+            (
+                "www.аpple.example/?u=https://x",
+                "https://www.аpple.example/?u=https://x",
+            ),
+            (
+                "https://www.аpple.example/://x",
+                "https://www.аpple.example/://x",
+            ),
+        ] {
+            assert_eq!(
+                asks_about(press(written, address, &none)).as_deref(),
+                Some("www.xn--pple-43d.example"),
+                "{written}"
+            );
+        }
     }
 
     #[test]

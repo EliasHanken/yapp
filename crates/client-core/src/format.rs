@@ -301,6 +301,8 @@ fn rendered_in(text: &str, place: In) -> Rendered {
 
 /// The schemes a link may have: the only addresses ever opened from a message.
 const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+/// Those of the web.
+const WEB: [&str; 2] = ["https://", "http://"];
 
 /// Characters that change how text looks or which way it runs without showing
 /// themselves (direction overrides, zero-width ones): they let a link read as one
@@ -370,7 +372,7 @@ fn turns_direction(c: char) -> bool {
 /// `name@example.com` to the mail app.
 fn opened_by(written: &str) -> String {
     match written {
-        web if web.starts_with("http") && web.contains("://") => web.to_owned(),
+        web if WEB.iter().any(|scheme| web.starts_with(scheme)) => web.to_owned(),
         www if www.starts_with("www.") => format!("https://{www}"),
         mail => format!("mailto:{mail}"),
     }
@@ -381,34 +383,28 @@ pub fn opens(address: &str) -> bool {
     destination(address).is_some()
 }
 
-/// Whether a link's `text` names where it goes, so it can open at once: the text, read
-/// by the same parser as an address (`a.example`, `https://a.example/x`), has the
-/// address's host, in plain letters: others may only look like it. Anything else (other
-/// words, another host, hidden characters) shows the real destination first.
+/// Whether a link's `text` names where it goes, so it can open at once: read as an address
+/// (`a.example`, `https://a.example/x`) it goes to the same host, and it has that host in it
+/// letter for letter, as [`destination`] gives it. So whatever the parser reads as another
+/// than it looks (a lookalike, `。` for a full stop, `%61`, a number for an address) asks,
+/// and so does anything else: other words, another host, hidden characters.
 pub fn shows_its_target(text: &str, address: &str) -> bool {
     let Some(goes) = destination(address) else {
         return false;
     };
     let text = text.trim();
-    let after_scheme = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let host = after_scheme.split(['/', '?', '#']).next();
-    if text.chars().any(hides_something) || !host.is_some_and(str::is_ascii) {
-        return false;
-    }
     if address.starts_with("mailto:") {
         // More recipients or a prepared text (`?cc=…&body=…`) aren't in the text.
-        if address.contains('?') {
-            return false;
-        }
         let named = text.strip_prefix("mailto:").unwrap_or(text);
-        return destination(&format!("mailto:{named}")).is_some_and(|d| d.host == goes.host);
+        return !address.contains('?') && named.eq_ignore_ascii_case(&goes.host);
     }
-    let named = if SCHEMES.iter().any(|scheme| text.starts_with(scheme)) {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    };
-    destination(&named).is_some_and(|d| d.host == goes.host)
+    let shown = (WEB.iter())
+        .find_map(|scheme| text.strip_prefix(scheme))
+        .unwrap_or(text);
+    let has_host = (shown.get(..goes.host.len()))
+        .is_some_and(|host| host.eq_ignore_ascii_case(&goes.host))
+        && !shown[goes.host.len()..].starts_with(|c| !"/?#:".contains(c));
+    has_host && destination(&format!("https://{shown}")).is_some_and(|d| d.host == goes.host)
 }
 
 /// What the selection bar can do to a selection.
@@ -1134,7 +1130,7 @@ mod tests {
             ("me@a.example", "mailto:me@a.example"),
         ] {
             let link = (text.to_owned(), address.to_owned());
-            assert_eq!(links(text), [link.clone()]);
+            assert_eq!(links(text), std::slice::from_ref(&link));
             assert_eq!(links(&format!("- (see {text}), ok")), [link]);
             assert_eq!(rendered(text).text, text);
             assert_eq!(page_segments(text), segments(text));
@@ -1523,6 +1519,60 @@ mod tests {
             "good.example\\@evil.example",
             "https://evil.example"
         ));
+    }
+
+    /// The host that's shown is the one the parser found, never one read from the text.
+    #[test]
+    fn what_reads_as_another_host_never_opens_at_once() {
+        for written in [
+            "www.аpple.example/?u=https://x",
+            "https://аpple.example/://x",
+            "https://аpple.example?https://x",
+            "https://аpple.example/xn--pple-43d.example",
+            "https://good。example",
+            "https://ｇood.example",
+            "https://%67ood.example",
+            "https://2130706433/",
+        ] {
+            let address = opened_by(written);
+            assert!(opens(&address), "{written}");
+            assert!(!shows_its_target(written, &address), "{written} asks");
+        }
+        // These name the host behind them, which `text` doesn't.
+        for text in [
+            "аpple.example/://xn--pple-43d.example",
+            "good.example@xn--pple-43d.example",
+            "xn--pple-43d.example@evil.example",
+            "xn--pple-43d.example\\@evil.example",
+            "xn--pple-43d.example.evil.example",
+            "xn--pple-43d.example /evil",
+            "xn--pple-43d.example/\u{200b}",
+            "HTTPS://xn--pple-43d.example",
+            "https://https://xn--pple-43d.example",
+        ] {
+            assert!(!shows_its_target(text, "https://аpple.example"), "{text:?}");
+        }
+        for refused in [
+            "https://good.example@evil.example",
+            "https://good.example\\.evil.example",
+            "https:\\\\evil.example",
+            "HTTPS://good.example",
+            "https://good.example /x",
+            "https://good\u{200b}.example",
+            "https://good\u{202e}.example",
+        ] {
+            assert_eq!(destination(refused), None, "{refused:?}");
+            assert!(!shows_its_target(refused, refused), "{refused:?}");
+        }
+        for plain in [
+            "https://xn--pple-43d.example/x",
+            "https://A.example:443/x?u=https://y",
+            "http://[::1]:8080/x",
+        ] {
+            assert!(shows_its_target(plain, plain), "{plain} is what it says");
+        }
+        assert!(!shows_its_target("me@а.example", "mailto:me@а.example"));
+        assert!(!shows_its_target("me@a。example", "mailto:me@a。example"));
     }
 
     fn toggled(text: &str, sel: Range<usize>, f: Format) -> Option<(String, String)> {
