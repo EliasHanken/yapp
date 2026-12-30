@@ -143,6 +143,7 @@ impl Shell {
                     },
                     pops_out: self.can_pop_out(out),
                     another: (share.yours).then(|| self.another_share()).flatten(),
+                    switches: share.yours && self.may_switch(id.slot),
                     sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.

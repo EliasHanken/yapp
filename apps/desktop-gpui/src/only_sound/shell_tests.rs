@@ -600,7 +600,7 @@ fn your_screen_and_a_sound_have_one_line_and_a_stop_each(cx: &mut TestAppContext
             ..ShareStarted::default()
         };
         (s.client).pretend_sharing(ShareTarget::Window(7), started);
-        s.your_share.title = Some("Notes".into());
+        (s.your_share).picked(ShareTarget::Window(7), Some("Notes".into()));
     });
     sound_is(&mut s.o, player_on());
     let line = "Sharing “Notes” and the sound of Player in lounge";

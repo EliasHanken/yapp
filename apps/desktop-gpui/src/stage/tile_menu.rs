@@ -81,6 +81,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Message => (Icon::Message, "Message"),
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
+        TileAction::Switch => (crate::share::SWITCH_ICON, crate::share::SWITCH),
         TileAction::ShareAnother => (Icon::Share, crate::share::ANOTHER),
         TileAction::CallOff => (Icon::Close, "Cancel"),
         TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
@@ -105,6 +106,7 @@ pub(crate) fn item<A: Clone + PartialEq + 'static>(
         TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
         TileAction::Move(way) => row.shortcut(keys::STAGE_MOVE.nth(way as usize)),
         TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
+        TileAction::Switch => row.shortcut(keys::SWITCH_SHARE.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
         TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),
         TileAction::StopSharing | TileAction::Forget => row.danger(),
@@ -380,6 +382,7 @@ impl Shell {
             (TileAction::Message, _) => self.open_conversation_with(user, cx),
             (TileAction::StopWatching, TileId::Share(share)) => self.close_share(share, cx),
             (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
+            (TileAction::Switch, TileId::Share(share)) => self.switch_share(share.slot, window, cx),
             (TileAction::ShareAnother, _) => self.share_another(window, cx),
             (TileAction::StopSharing | TileAction::CallOff, TileId::Share(share)) => {
                 self.stop_share(share.slot, cx)
@@ -391,7 +394,10 @@ impl Shell {
             // The menu opens the card where it was, and a person's tile has their menu.
             (TileAction::ViewProfile | TileAction::Moves(_), _)
             | (_, TileId::Person(_) | TileId::Game(_))
-            | (TileAction::PopOut | TileAction::CallOff, TileId::Terminal(_)) => {}
+            | (
+                TileAction::PopOut | TileAction::Switch | TileAction::CallOff,
+                TileId::Terminal(_),
+            ) => {}
         }
     }
 
