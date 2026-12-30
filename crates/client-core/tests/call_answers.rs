@@ -24,6 +24,6 @@ async fn an_answer_reaches_a_server_that_takes_them(pool: PgPool) {
             .fetch_all(&env.pool)
             .await
             .unwrap();
-    let one = ("bad_sound".into(), "0.0.10".into(), "linux".into(), 1);
+    let one = ("poor".into(), "0.0.10".into(), "linux".into(), 1);
     assert_eq!(kept, [one]);
 }

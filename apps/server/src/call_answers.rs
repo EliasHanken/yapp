@@ -9,9 +9,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use sqlx::PgPool;
 use time::{Date, Duration, OffsetDateTime};
-use yapp_protocol::call_answers::{
-    CallAnswerRequest, MAX_CALL_ANSWER_OS_CHARS, MAX_CALL_ANSWER_VERSION_CHARS,
-};
+use yapp_protocol::call_answers::CallAnswerRequest;
 use yapp_protocol::http::RateLimitKind;
 
 use crate::app::AppState;
@@ -38,25 +36,27 @@ pub async fn take_call_answer(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Whether `req`'s texts are a version and a system's name. They reach the operator's
-/// terminal, so nothing else gets in.
+/// The systems the app is made for, as it names them.
+const SYSTEMS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// Whether `req`'s texts are a version and a system of the app's. They're kept, and reach
+/// the operator's terminal, so no other word gets in.
 fn check(req: &CallAnswerRequest) -> Result<(), AppError> {
-    let plain = |text: &str, max: usize, extra: &[char]| {
-        (1..=max).contains(&text.len())
-            && (text.chars()).all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
-    };
     let invalid = |why: &str| Err(AppError::InvalidRequest(why.into()));
-    if !plain(
-        &req.app_version,
-        MAX_CALL_ANSWER_VERSION_CHARS,
-        &['.', '-', '+'],
-    ) {
-        return invalid("app_version is a version, at most 32 characters");
+    if !is_version(&req.app_version) {
+        return invalid("app_version is three numbers, such as 0.0.10");
     }
-    if !plain(&req.os, MAX_CALL_ANSWER_OS_CHARS, &[]) {
-        return invalid("os is a system's name, at most 16 characters");
+    if !SYSTEMS.contains(&req.os.as_str()) {
+        return invalid("os is macos, windows or linux");
     }
     Ok(())
+}
+
+/// `0.0.10`: three numbers of at most 4 digits.
+fn is_version(text: &str) -> bool {
+    let number =
+        |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    text.split('.').count() == 3 && text.split('.').all(number)
 }
 
 /// One more who said this on `day`.
@@ -121,7 +121,7 @@ pub async fn tallies(
     Ok(sqlx::query_as(
         "SELECT app_version, os,
                 coalesce(sum(count) FILTER (WHERE answer = 'good'), 0)::bigint AS good,
-                coalesce(sum(count) FILTER (WHERE answer = 'bad_sound'), 0)::bigint AS bad_sound
+                coalesce(sum(count) FILTER (WHERE answer = 'poor'), 0)::bigint AS bad_sound
          FROM call_answers
          WHERE $1::date IS NULL OR day >= $1
          GROUP BY app_version, os

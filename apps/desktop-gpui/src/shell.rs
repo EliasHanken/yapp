@@ -3644,6 +3644,7 @@ impl Render for Shell {
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
+        self.settle_call_question();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

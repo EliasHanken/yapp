@@ -332,7 +332,6 @@ fn pretend_weak(shell: &Shell, channel: ChannelId, but: Option<UserId>) {
     });
 }
 
-/// Does `change` to the chat, which must be there and say yes.
 /// You leave the call, which was long enough to be asked about.
 pub(super) fn over(hands: &mut Hands<Root>) -> Result<(), String> {
     in_shell(hands, |shell, cx| {
@@ -348,6 +347,7 @@ pub(super) fn over(hands: &mut Hands<Root>) -> Result<(), String> {
     })
 }
 
+/// Does `change` to the chat, which must be there and say yes.
 fn in_shell<T>(
     hands: &mut Hands<Root>,
     change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> Option<T>,

@@ -38,7 +38,7 @@ async fn answers_are_counted_without_who_gave_them(pool: PgPool) {
     assert!(FEATURES.contains(&CALL_ANSWERS));
     let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    for (who, said) in [(&alice, "good"), (&bob, "good"), (&bob, "bad_sound")] {
+    for (who, said) in [(&alice, "good"), (&bob, "good"), (&bob, "poor")] {
         let r = c.say(who, &answer(said)).await;
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
@@ -103,9 +103,17 @@ async fn an_answer_with_anything_else_in_it_is_refused(pool: PgPool) {
         with("channel_id", json!("0193a1c2-0000-7000-8000-000000000001")),
         with("app_version", json!("")),
         with("app_version", json!("0.0.10\u{1b}[2J")),
-        with("app_version", json!("1".repeat(33))),
+        with("app_version", json!("bob")),
+        with("app_version", json!("1.2")),
+        with("app_version", json!("1.2.3.4")),
+        with("app_version", json!("0.0.10-bob")),
+        with("app_version", json!("0..10")),
+        with("app_version", json!("0.0.12345")),
+        with("app_version", json!("0.0.+1")),
+        with("os", json!("")),
         with("os", json!("bobs laptop")),
-        with("os", json!("x".repeat(17))),
+        with("os", json!("plan9")),
+        with("os", json!("Windows")),
     ];
     for body in &refused {
         let r = c.say(&bob, body).await;
@@ -117,17 +125,13 @@ async fn an_answer_with_anything_else_in_it_is_refused(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn one_account_cant_outvote_everyone(pool: PgPool) {
-    let config = Config {
-        call_answers_per_user: (2, Duration::from_secs(60 * 60)),
-        ..Config::default()
-    };
-    let c = Ctx::with_config(pool, config).await;
+    let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     for _ in 0..2 {
-        let r = c.say(&bob, &answer("bad_sound")).await;
+        let r = c.say(&bob, &answer("poor")).await;
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
-    let r = c.say(&bob, &answer("bad_sound")).await;
+    let r = c.say(&bob, &answer("poor")).await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     let r = c.say(&alice, &answer("good")).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT, "others still answer");

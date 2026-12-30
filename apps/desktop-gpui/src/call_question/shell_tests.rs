@@ -207,6 +207,33 @@ fn it_doesnt_come_under_an_invite_that_is_asked_about(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn it_goes_for_good_when_you_open_something_over_it(cx: &mut TestAppContext) {
+    let mut h = home(cx);
+    h.call_of(LONG);
+    assert!(h.asks());
+    h.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    h.o.cx.run_until_parked();
+    assert!(!h.asks(), "not over the settings");
+    h.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    h.o.cx.run_until_parked();
+    assert!(!h.asks(), "nor after them");
+}
+
+/// Those who gave up on a bad connection have the most to tell.
+#[gpui::test]
+fn it_asks_when_you_leave_while_the_call_is_reconnecting(cx: &mut TestAppContext) {
+    let mut h = home(cx);
+    h.in_call(true);
+    h.wait(LONG);
+    h.o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Reconnecting);
+        s.on_event(Some(ClientEvent::CallChanged), cx);
+    });
+    h.over(true);
+    assert!(h.asks());
+}
+
+#[gpui::test]
 fn in_the_next_call_the_question_is_gone(cx: &mut TestAppContext) {
     let mut h = home(cx);
     h.call_of(LONG);

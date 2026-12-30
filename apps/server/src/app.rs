@@ -217,7 +217,8 @@ pub struct Config {
     /// a few accounts can't spend it all.
     pub crash_reports_per_user_per_day: usize,
     pub crash_reports_per_day: usize,
-    /// Answers about calls an account may send (`call_answers`). Our app asks once a week.
+    /// Answers about calls an account may send (`call_answers`). Our app asks once a week, on
+    /// each device; more would let one account outvote the rest on a small server.
     pub call_answers_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
@@ -385,7 +386,7 @@ impl Default for Config {
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
-            call_answers_per_user: (5, Duration::from_secs(24 * 60 * 60)),
+            call_answers_per_user: (2, Duration::from_secs(24 * 60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             ring_rests: Default::default(),
             trusted_proxies: Default::default(),

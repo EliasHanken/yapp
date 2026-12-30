@@ -15,10 +15,10 @@ This server counts it with the date, YAPP 0.0.10     Good   Bad sound   Don't as
 and Windows, not who said it.
 ```
 
-It's a notice like the one after a move, under the channel's header. It takes no keys from what you
-write, can be reached with Tab, and goes after 20 seconds, not counting while YAPP is behind another
-app. A press sends the answer and says "Thanks. Your answer was counted." An answer that can't be sent
-isn't kept to try again, and says so.
+It's a notice like the one after a move, under the channel's header. It takes no keys from what you write,
+can be reached with Tab, and goes after 20 seconds, not counting while YAPP is behind another app. It goes
+for good when you open something over it, such as Settings or a picture. A press sends the answer and says
+"Thanks. Your answer was counted." An answer that can't be sent isn't kept to try again, and says so.
 
 **Settings › Voice › Calls › Ask how a call was** turns it off and on. "Don't ask again" is the same
 switch.
@@ -32,6 +32,7 @@ All of these, or not at all. A call that isn't asked about now isn't asked about
 | At most once in 7 days on this device, answered or not | Often enough to notice bad sound, rare enough not to be a chore |
 | You were connected with someone else there for 5 minutes or more | A shorter one was hardly a call |
 | You left it, or YAPP left as you were alone | If you were taken out, or the server restarted, that is what you're told about |
+| Leaving while it was reconnecting counts too | Those who gave up on a bad connection have the most to tell |
 | No dialog, invite, picture or other notice is open | Never in the way |
 | The server takes answers (`call_answers.v1`) | Nothing else to do with one |
 
@@ -41,13 +42,16 @@ counts as off.
 
 ## What is kept, and where
 
-`POST /v1/call-answers` takes `answer` (`good` or `bad_sound`), `app_version` and `os` (the name only).
-Anything else is refused. It follows ADR-0007 as an added feature, so no protocol version changes.
+`POST /v1/call-answers` takes `answer` (`good`, or `poor` for "Bad sound"), `app_version` (three numbers)
+and `os` (`macos`, `windows` or `linux`). Anything else is refused. The two answers are equally long: a
+proxy's log has the address, the time and the length of a request, and would otherwise say who answered
+what. Our own Caddyfile leaves these requests out of its log. It follows ADR-0007 as an added feature, so no
+protocol version changes.
 
 The table is a count for each day, answer, version and system. There is no row for an answer, no time of
-day, and no person, session, address, channel or length. Counts go after 90 days, as crash reports do.
-An account may answer 5 times a day, held in memory; going over it is listed among the rate-limit hits
-that instance admins see, with the account's name.
+day, and no person, session, address, channel or length. Counts go after 90 days, as crash reports do. An
+account may answer twice a day, so that one can't outvote the rest, held in memory; going over it is listed
+among the rate-limit hits that instance admins see, with the account's name.
 
 The operator reads them on the server:
 
@@ -58,8 +62,9 @@ $ yapp-server admin call-answers --since 30d
     YAPP 0.0.10 on macos: 7 good, 0 bad sound
 ```
 
-**Weak spot:** on a server with a handful of people, the only one who uses Linux can be guessed. That is
-why nothing else is kept with an answer, and why it says the version and the system before you press.
+**Weak spot:** on a server with a handful of people, the only one who uses Linux can be guessed. That is why
+nothing else is kept with an answer, why it says the version and the system before you press, and why
+Settings says that people may be guessed.
 
 ## The founder's picks
 

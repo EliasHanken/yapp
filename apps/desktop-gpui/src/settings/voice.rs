@@ -159,7 +159,8 @@ const ALONE: &str = "Two minutes after the others have left, or after ten if nob
 
 /// Under Calls: what the question after one is.
 const ASKS: &str = "At most once a week, after a call of five minutes or more. You never have \
-                    to answer. Whoever runs this server sees how many said what, not who.";
+                    to answer. Whoever runs this server sees how many said what, not who. With few \
+                    people, they may be able to guess.";
 
 /// Under Output: what making everyone equally loud does, and what it leaves alone.
 const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \

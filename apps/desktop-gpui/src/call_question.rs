@@ -131,6 +131,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Something you opened after it, or another notice, has the place now: the question goes
+    /// for good, rather than lie over that or come back after it.
+    pub(crate) fn settle_call_question(&mut self) {
+        if self.call_question.asking.is_some() && (self.window_covered() || self.has_other_notice())
+        {
+            self.call_question.asking = None;
+        }
+    }
+
     /// Another notice has the place, and says more than this one.
     fn has_other_notice(&self) -> bool {
         self.call_lost.is_some() || self.says_you_moved() || self.lost_edits.is_some()
@@ -182,9 +191,7 @@ impl Shell {
     }
 
     pub(crate) fn render_call_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.call_question.asking.is_none() || self.has_other_notice() {
-            return None;
-        }
+        self.call_question.asking.as_ref()?;
         let t = &self.theme;
         let actions = [
             notice::action(t, "call-was-good", "Good").on_click(
