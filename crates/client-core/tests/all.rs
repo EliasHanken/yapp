@@ -12,6 +12,7 @@ mod apps;
 mod attachments;
 mod backlog;
 mod cache;
+mod call_answers;
 mod calls;
 mod camera;
 mod channel_access;

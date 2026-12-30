@@ -460,6 +460,8 @@ pub struct Shell {
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     pub(crate) call_lost: Option<crate::call_lost::CallLost>,
+    /// "How was the call?"
+    pub(crate) call_question: crate::call_question::CallQuestion,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -651,6 +653,7 @@ impl Shell {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
                 this.run_lost_call_notice(cx);
+                this.run_call_question(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
@@ -918,6 +921,7 @@ impl Shell {
             connecting: Default::default(),
             moved: Default::default(),
             call_lost: None,
+            call_question: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -1287,6 +1291,7 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 self.follow_time_alone(cx);
+                self.question_follows_call(self.last_call.is_leaving(), cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1321,6 +1326,9 @@ impl Shell {
                     self.call_details.close();
                 }
                 self.restart_may_wait(cx);
+                if self.client.voice_here().is_some() {
+                    self.question_follows_call(false, cx);
+                }
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call. A
@@ -3649,6 +3657,7 @@ impl Render for Shell {
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
+        self.settle_call_question();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -4195,6 +4204,7 @@ impl Render for Shell {
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
         .children(self.render_lost_call(cx))
+        .children(self.render_call_question(cx))
         .child(self.watch_first_clicks(cx))
     }
 }

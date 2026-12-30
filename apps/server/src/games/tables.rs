@@ -1483,7 +1483,8 @@ mod tests {
     }
 
     /// What waited for its turn goes with whoever said it, and holds up nobody after that.
-    #[tokio::test]
+    /// The clock stands still but for the wait, so nothing gathers while a slow machine works.
+    #[tokio::test(start_paused = true)]
     async fn whoever_goes_takes_what_they_were_about_to_say_along() {
         let table = GameTableId::new();
         let tables = Tables::that_send(2, 40 * 1024, ALL_SEND);
@@ -1499,6 +1500,8 @@ mod tests {
         b.hears();
         c.hears();
         b.at.pass(large()).await;
+        // Time enough for one more, if it still waited.
+        sleep(Duration::from_secs(5)).await;
         assert_eq!((b.hears().len(), c.hears().len()), (0, 1));
     }
 

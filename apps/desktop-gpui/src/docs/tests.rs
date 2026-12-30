@@ -25,6 +25,7 @@ use yapp_protocol::docs_comments::{
     DocThreadDoneRequest, DocThreadDto, NewDocCommentRequest, NewDocCommentResponse,
 };
 use yapp_protocol::docs_live::DocSelection;
+use yapp_protocol::docs_search::{DocHitDto, DocSearchResponse};
 use yapp_protocol::http::{ErrorBody, ErrorCode, ErrorDetail, ListMembersResponse, UserDto};
 use yapp_protocol::roles::ListRolesResponse;
 
@@ -64,6 +65,11 @@ struct Kept {
     /// The same for the lists of pages, and how many were asked for.
     slow_lists: Option<tokio::sync::watch::Sender<()>>,
     lists_asked: usize,
+    /// What was searched for in the text of pages, whether that fails, and the same for its
+    /// answers.
+    searched: Vec<String>,
+    searches_broken: bool,
+    slow_searches: Option<tokio::sync::watch::Sender<()>>,
     /// How often the versions were.
     versions_asked: usize,
     /// What's written, moved or deleted is done, and the answer doesn't come.
@@ -239,6 +245,30 @@ impl Kept {
                 may_set_access,
             };
             return json(200, &all);
+        }
+        if let ["workspaces", ws, "docs", "search"] = parts[..] {
+            let typed = query.strip_prefix("q=").unwrap().replace(['+'], " ");
+            let typed = typed.replace("%20", " ").trim().to_owned();
+            self.searched.push(typed.clone());
+            if self.searches_broken {
+                return refused(500, ErrorCode::Internal);
+            }
+            let ws: WorkspaceId = ws.parse().unwrap();
+            let newest = self.docs.iter().map(|d| d.last().unwrap());
+            let hits = newest.filter(|d| d.summary.workspace_id == ws);
+            let words = yapp_domain::SearchWords::typed(&typed);
+            let hits = hits.filter_map(|doc| {
+                let at = words.places(&doc.text).first()?.at.start;
+                let line = doc.text.lines().find(|l| !words.places(l).is_empty())?;
+                Some(DocHitDto {
+                    doc_id: doc.summary.id,
+                    at: doc.text[..at].chars().count(),
+                    piece: line.to_owned(),
+                })
+            });
+            let hits = hits.collect();
+            let has_more = false;
+            return json(200, &DocSearchResponse { hits, has_more });
         }
         if let ["workspaces", ws, "docs", "bin"] = parts[..] {
             if self.bin_broken {
@@ -445,8 +475,10 @@ fn gamers(cx: &mut TestAppContext, may_write: bool) -> Fx<'_> {
         }
         let is_list = asked.method == "GET" && asked.path.ends_with("/docs");
         kept.lists_asked += usize::from(is_list);
+        let is_search = asked.path.contains("/docs/search");
         let slow = match is_list {
             true => kept.slow_lists.as_ref(),
+            false if is_search => kept.slow_searches.as_ref(),
             false => kept.slow.as_ref().filter(|_| asked.method != "GET"),
         };
         let slow = slow.map(|slow| slow.subscribe());

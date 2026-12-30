@@ -100,6 +100,8 @@ impl Shell {
                 segments,
                 emoji,
             } = laid_out;
+            let pills = mention_pills::pills(&words, self.client.username());
+            let pills = mention_pills::outside_links(pills, &segments);
             let mut text = match &selecting {
                 Some(s) => {
                     let (on, base) = (s.on_select.clone(), part.range.start);
@@ -115,7 +117,6 @@ impl Shell {
             }
             .formatted(segments, rich);
             let Some(language) = code else {
-                let pills = mention_pills::pills(&words, self.client.username());
                 text = text
                     .mentions(pills, &t)
                     .on_mention(self.mention_opens_card(cx))

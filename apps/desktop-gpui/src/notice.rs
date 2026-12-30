@@ -91,18 +91,19 @@ pub(crate) fn action(t: &Theme, id: &'static str, label: &'static str) -> Statef
         .child(label)
 }
 
-/// The notice, under the channel's header, clear of a toast above it: what happened, why
-/// what you pressed didn't work, if it didn't, and what you can press.
+/// The notice, under the channel's header, clear of a toast above it: what happened, `more`
+/// about it (such as why what you pressed didn't work), and what you can press.
 pub(crate) fn render(
     t: &Theme,
     id: &'static str,
     text: SharedString,
-    failed: Option<SharedString>,
+    more: Option<SharedString>,
     actions: impl IntoIterator<Item = Stateful<Div>>,
 ) -> AnyElement {
     let c = t.colors;
-    let read_out = match &failed {
-        Some(why) => format!("{text}. {why}").into(),
+    let read_out = match &more {
+        Some(more) if text.ends_with('?') => format!("{text} {more}").into(),
+        Some(more) => format!("{text}. {more}").into(),
         None => text.clone(),
     };
     let notice = div()
@@ -125,7 +126,7 @@ pub(crate) fn render(
             div()
                 .min_w_0()
                 .child(text)
-                .children(failed.map(|why| div().text_size(px(t.size.caption)).child(why))),
+                .children(more.map(|more| div().text_size(px(t.size.caption)).child(more))),
         )
         .children(actions);
     div()

@@ -2,6 +2,7 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod address;
 mod channel_event;
 mod channel_use;
 mod code_block;
@@ -33,6 +34,7 @@ mod repository;
 mod role_look;
 mod rooms;
 mod scheduling;
+mod search_words;
 mod section;
 mod sound;
 mod spelling;
@@ -45,6 +47,7 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use address::address_spans;
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
@@ -123,6 +126,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use search_words::{FoundWord, MIN_SEARCH_WORD_CHARS, SearchWords, search_words};
 pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
 pub use spelling::closest;

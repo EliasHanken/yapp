@@ -39,7 +39,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.13>
+version=<the newest, such as 0.0.14>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -242,6 +242,8 @@ the login limit for all, and a network one person signed in from would count as 
   `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
   its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
   again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
+  `POST /v1/call-answers` says who answered about a call, and when, though not what: leave it out of the
+  access log altogether, in Caddy with `log_skip /v1/call-answers`.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
@@ -576,6 +578,16 @@ fixed:
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --since 7d'
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fingerprint>'
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
+```
+
+After a call, the app may ask how it was: at most once a week, and people can turn it off
+(Settings › Voice). The server counts the answers by day, app version and system, without who
+answered or which call it was, for 90 days. Nobody reads them in the app. With few people on the
+server, you may still be able to guess who it was, say the only one on Linux, and Settings says so.
+To see whether people hear bad sound, and with which version:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since 30d'
 ```
 
 People can turn on two-step sign-in (a code from an authenticator app after the

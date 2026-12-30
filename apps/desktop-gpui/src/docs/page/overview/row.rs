@@ -1,5 +1,7 @@
 //! A page or a folder as a row of the list.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, Context, HighlightStyle, InteractiveElement as _, IntoElement as _,
     MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
@@ -63,11 +65,13 @@ impl DocsPage {
         let saved = (!is_folder(doc)).then(|| who_and_when(doc, now, &self.tz));
         let holds = listed.line.and_then(|line| line.holds_in_words());
         let path = path.map(|path| format!("in {path}"));
+        let found = listed.piece.map(|piece| format!("“{}”", piece.text));
         let closed = doc.closed.then(|| match self.overview.only_for.of(doc.id) {
             Some(names) => format!("only for {names}"),
             None => "only some see it".to_owned(),
         });
         let about = saved.into_iter().chain(holds).chain(path).chain(closed);
+        let about = about.chain(found);
         let about = about.collect::<Vec<_>>().join(", ");
         let says = match (is_folder(doc), about.is_empty()) {
             (true, true) => format!("{}. Folder", doc.title),
@@ -99,11 +103,15 @@ impl DocsPage {
 
     /// `words`, with what's typed in the field marked in them.
     fn with_marks(&self, words: &str) -> AnyElement {
-        let c = self.theme.colors;
         if self.shows() != Shows::Found {
             return SharedString::from(words.to_owned()).into_any_element();
         }
         let marks = find::marks(words, &find::words(&self.overview.typed));
+        self.marked(words, marks)
+    }
+
+    fn marked(&self, words: &str, marks: Vec<Range<usize>>) -> AnyElement {
+        let c = self.theme.colors;
         let look = HighlightStyle {
             color: Some(c.accent_text),
             background_color: Some(c.accent_pill),
@@ -163,6 +171,9 @@ impl DocsPage {
         }
         if let Some(path) = &path {
             row = row.path(self.with_marks(path));
+        }
+        if let Some(piece) = listed.piece {
+            row = row.under(self.marked(&piece.text, piece.marks.clone()));
         }
         let row = row
             .cell(&HERE, self.here_cell(doc, &here, room))

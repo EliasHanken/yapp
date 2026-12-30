@@ -68,6 +68,10 @@ async fn files_and_links_are_listed_newest_first_without_the_talk(pool: PgPool) 
     c.say(&alice, ch, "nice, very http", &[]).await;
     let link = (c.say(&alice, ch, "prices: HTTPS://print.example/a", &[])).await;
     assert_eq!(c.brought(&bob, ch).await.unwrap(), [link.id, file.id]);
+    c.say(&alice, ch, "awww. that's all", &[]).await;
+    let www = c.say(&alice, ch, "or www.print.example", &[]).await;
+    let listed = [www.id, link.id, file.id];
+    assert_eq!(c.brought(&bob, ch).await.unwrap(), listed);
 
     // Deleted: no longer listed.
     let gone = c
@@ -78,7 +82,7 @@ async fn files_and_links_are_listed_newest_first_without_the_talk(pool: PgPool) 
         .await
         .unwrap();
     assert!(gone.status().is_success());
-    assert_eq!(c.brought(&bob, ch).await.unwrap(), [link.id]);
+    assert_eq!(c.brought(&bob, ch).await.unwrap(), [www.id, link.id]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
