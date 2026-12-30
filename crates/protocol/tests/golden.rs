@@ -4138,8 +4138,8 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, FEATURES, GAMES_PROGRAM, LINES,
-        LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_PROGRAM,
+        LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4152,6 +4152,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         "client-core opens pages"
     );
     assert!(named.contains(&DOCS_COMMENTS), "and comments on them");
+    assert!(named.contains(&DOCS_SEARCH), "and finds words in them");
     assert!(named.contains(&AGENTS), "`yapp-cli agent` makes them");
     assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     let keeps = "what a game with a program stores it keeps apart";
@@ -4437,6 +4438,22 @@ fn golden_doc_picture() {
         yapp_protocol::docs::picture_address(id),
         "yapp:01900000-0000-7000-8000-00000000000a"
     );
+}
+
+/// Words found in the text of pages (`docs.search.v1`).
+#[test]
+fn golden_doc_search() {
+    use yapp_protocol::docs_search::{DocHitDto, DocSearchResponse};
+    let hit = DocHitDto {
+        doc_id: yapp_domain::DocId::from_uuid(uid(9)),
+        at: 412,
+        piece: "…the **raid** starts at eight…".into(),
+    };
+    let found = DocSearchResponse {
+        hits: vec![hit],
+        has_more: true,
+    };
+    check("doc_search_response", &found);
 }
 
 /// Who sees and who changes a doc (`docs.access.v1`).
