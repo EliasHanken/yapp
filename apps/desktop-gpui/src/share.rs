@@ -95,10 +95,13 @@ fn share_button(
 }
 
 /// Said in the place of a share you haven't picked yet, beside the one that's on.
-pub(crate) const PICKING: &str = match cfg!(target_os = "macos") {
-    true => "Pick a screen or window in the Mac's picker",
-    false => "Pick a screen or window in the system's picker",
-};
+pub(crate) const PICKING: &str = PICKING_ON_EACH[cfg!(target_os = "macos") as usize];
+
+/// [`PICKING`] elsewhere, and on a Mac.
+pub(crate) const PICKING_ON_EACH: [&str; 2] = [
+    "Pick a screen or window in the system's picker",
+    "Pick a screen or window in the Mac's picker",
+];
 
 /// One more share beside the one that's on, as the menus and tiles of that one have it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

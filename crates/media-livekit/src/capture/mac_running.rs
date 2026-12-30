@@ -177,7 +177,11 @@ impl Running {
                     return Err(e);
                 }
             };
+            // Never while it's locked: macOS is asked to stop what's dropped, and may be
+            // waiting in its callback for this lock.
             let Some(Coming { address, let_go }) = coming else {
+                drop(state);
+                drop(capture);
                 return Err(CaptureError::Failed("a stream nobody knows".into()));
             };
             let meant = let_go.is();
@@ -186,14 +190,17 @@ impl Running {
                 let_go,
                 _capture: capture,
             };
-            if state.over {
-                return Ok(());
-            }
-            if !meant {
-                state.anew = false;
-                let old = state.now.replace(new);
-                drop(state);
-                drop(old);
+            let gone = match (state.over, meant) {
+                (true, _) | (false, true) => Some(new),
+                (false, false) => {
+                    state.anew = false;
+                    state.now.replace(new)
+                }
+            };
+            let goes_on = state.over || !meant;
+            drop(state);
+            drop(gone);
+            if goes_on {
                 return Ok(());
             }
         }
@@ -272,6 +279,15 @@ mod tests {
             let mut run = locked(&self.1.run);
             let gone = run.iter().position(|(one, _)| *one == self.0).unwrap();
             assert!(run.remove(gone).1.is(), "let go before it's asked to stop");
+            drop(run);
+            // macOS may name one just then, and has to get through.
+            let (number, (through, gets)) = (self.0, mpsc::channel());
+            std::thread::spawn(move || {
+                put_back(number);
+                let _ = through.send(());
+            });
+            let got = gets.recv_timeout(Duration::from_secs(2));
+            assert!(got.is_ok(), "stopped with the lock held");
         }
     }
 

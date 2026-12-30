@@ -74,7 +74,8 @@ struct PickingTile {
 }
 
 impl PickingTile {
-    fn in_tile(size: TileSize) -> PickingTile {
+    /// `whole`: the words where there's room, [`PICKING`].
+    fn in_tile(size: TileSize, whole: &'static str) -> PickingTile {
         let cancel = size.detail() != Detail::Sign;
         // A letter and a line of the words, Cancel, and what's around and between them.
         const LETTER: f32 = 6.6;
@@ -84,7 +85,7 @@ impl PickingTile {
         let across = ((size.width - 14.0) / LETTER).max(1.0);
         let lines = |words: &str| (words.chars().count() as f32 / across * 1.15).ceil();
         let left = size.height - 14.0 - CANCEL;
-        let words = [PICKING, PICKING_SHORT].into_iter();
+        let words = [whole, PICKING_SHORT].into_iter();
         let words = words.filter(|words| cancel && lines(words) * LINE + 4.0 <= left);
         let words = words.max_by_key(|words| words.len());
         let taken = words.map_or(0.0, |words| lines(words) * LINE + 4.0);
@@ -482,7 +483,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let id = tile.id;
-        let has = PickingTile::in_tile(size);
+        let has = PickingTile::in_tile(size, PICKING);
         let words = has.words.map(|words| {
             div()
                 .max_w_full()
@@ -622,32 +623,36 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::share::PICKING_ON_EACH;
 
     #[test]
     fn the_place_of_one_being_picked_keeps_cancel_longest() {
-        let tile = |width, height| PickingTile::in_tile(TileSize { width, height });
-        let all = PickingTile {
-            icon: true,
-            words: Some(PICKING),
-            cancel: true,
-        };
-        assert_eq!(tile(180.0, 101.0), PickingTile { icon: false, ..all });
-        assert_eq!(tile(260.0, 146.0), all);
-        for (width, height) in [(120.0, 68.0), (150.0, 84.0)] {
-            let small = tile(width, height);
-            assert_eq!((small.words, small.cancel), (Some(PICKING_SHORT), true));
-            assert!(!small.icon);
+        for whole in PICKING_ON_EACH {
+            let tile = |width, height| PickingTile::in_tile(TileSize { width, height }, whole);
+            let all = PickingTile {
+                icon: true,
+                words: Some(whole),
+                cancel: true,
+            };
+            assert_eq!(tile(260.0, 146.0), all, "{whole}");
+            // Lower: the icon goes first.
+            assert_eq!(tile(220.0, 110.0), PickingTile { icon: false, ..all });
+            for (width, height) in [(120.0, 68.0), (150.0, 84.0)] {
+                let small = tile(width, height);
+                assert_eq!((small.words, small.cancel), (Some(PICKING_SHORT), true));
+                assert!(!small.icon);
+            }
+            for (width, height) in [(96.0, 54.0), (110.0, 62.0)] {
+                let alone = tile(width, height);
+                assert_eq!((alone.words, alone.icon, alone.cancel), (None, false, true));
+            }
+            let sign = PickingTile {
+                icon: true,
+                words: None,
+                cancel: false,
+            };
+            assert_eq!(tile(72.0, 40.0), sign);
         }
-        for (width, height) in [(96.0, 54.0), (110.0, 62.0)] {
-            let alone = tile(width, height);
-            assert_eq!((alone.words, alone.icon, alone.cancel), (None, false, true));
-        }
-        let sign = PickingTile {
-            icon: true,
-            words: None,
-            cancel: false,
-        };
-        assert_eq!(tile(72.0, 40.0), sign);
     }
 
     #[test]
