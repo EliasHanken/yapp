@@ -47,6 +47,9 @@ impl MenuOf {
 
 pub(crate) type TileMenu = ContextMenu<MenuOf>;
 
+/// Room for what there is to know, in sentences.
+const MENU_WIDE: f32 = 300.0;
+
 /// Under the bar of what fills the main area, where its menu hangs.
 const UNDER_THE_BAR: f32 = 40.0;
 
@@ -166,20 +169,26 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
 }
 
 /// The menu of `tile`.
-fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
+fn menu(tile: &Brings, notes: Vec<String>, muted: gpui::Hsla) -> Menu<TileAction> {
     let mut menu = Menu::new("tile-menu", tile.name.clone());
+    if !notes.is_empty() {
+        menu = menu.width(MENU_WIDE);
+    }
     for (i, group) in tile.rows().into_iter().enumerate() {
         if i > 0 {
             menu = menu.separator();
+        }
+        // All there is to know of yours, over what ends it.
+        if group.contains(&TileAction::StopSharing) {
+            let notes = notes.iter();
+            menu = notes.fold(menu, |menu, note| menu.note(note.clone(), muted));
         }
         for action in group {
             // What a tile has no room for: before you watch, that your name will show; and
             // everyone by name.
             let says = match action {
                 TileAction::Watch => tile.described(),
-                TileAction::StopSharing | TileAction::StopWatching => {
-                    tile.watched_by.as_ref().map(|by| by.words(None))
-                }
+                TileAction::StopWatching => tile.watched_by.as_ref().map(|by| by.words(None)),
                 _ => None,
             };
             if let Some(words) = says {
@@ -279,7 +288,7 @@ impl Shell {
         self.tile_menu.target().filter(|open| open.id == id)?;
         self.tile_menu.render_along(
             edge,
-            menu(tile, self.theme.colors.muted),
+            menu(tile, self.notes_on(tile, cx), self.theme.colors.muted),
             |this: &mut Self| &mut this.tile_menu,
             move |this, event, window, cx| {
                 cx.notify();

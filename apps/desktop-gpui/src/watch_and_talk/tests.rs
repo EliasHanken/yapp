@@ -445,7 +445,7 @@ fn the_picture_alone_comes_back_after_a_restart(cx: &mut TestAppContext) {
 const BARS: [&str; 4] = [
     "camera-note-close",
     "sharing-sound",
-    "sharing-info",
+    "sharing-more",
     "sharing-stop",
 ];
 const LARGE: [&str; 3] = ["only-picture", "share-shrink", "share-close"];
