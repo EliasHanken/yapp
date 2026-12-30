@@ -409,7 +409,11 @@ database. The team's data must go in **before** that, while the database is stil
   An app that can't reach us keeps games for up to a week on Windows. On a Mac it keeps them until it has
   heard "off" (ADR-0021). It stays off, whatever the attack runs say, until `… games-word.py auto windows`.
   Without it, Windows follows the runs by itself: every hour
-  `yapp-games-word.timer` asks GitHub how they went. `… games-word.py show` prints the
+  `yapp-games-word.timer` asks GitHub how they went. A web view needs twenty clean attacks from at least two runs. To have
+  that sooner after a change to the walls, start `game-window-views` by hand on `main`, and once more when it's
+  done. With `times` 5 (about 45 minutes) two runs are enough for what people have, which is tried on two Windows versions, and
+  four for the others; with 10 (about 80 minutes) two are enough for all. **Each one started on `main` counts:** cancelled or failed, it takes games away for two days. To try something,
+  start it on a branch. `… games-word.py show` prints the
   word, and `journalctl -u yapp-games-word` says why something didn't come. A run that lacks a result counts as not
   clean too, and the journal names it. **Read the run's log on GitHub first.** Only if it failed through a mistake of the
   trial's own, now mended, or GitHub broke it off: `… games-word.py explained <number>`, with the number from the journal

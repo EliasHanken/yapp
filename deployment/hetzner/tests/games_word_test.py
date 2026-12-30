@@ -18,8 +18,8 @@ HOUR, DAY = 3600, 86400
 NOW = 1_800_000_000
 
 
-def result(version, at, clean=5, of=5, view="stable", walls=1, run=1, artifact=None):
-    return {"artifact": artifact or at, "run": run, "walls": walls, "version": version, "clean": clean, "of": of, "view": view, "at": at}
+def result(version, at, clean=5, of=5, view="stable", walls=1, run=None, artifact=None):
+    return {"artifact": artifact or at, "run": run or at, "walls": walls, "version": version, "clean": clean, "of": of, "view": view, "at": at}
 
 
 def twenty(version, last=NOW, **more):
@@ -31,13 +31,42 @@ class Held(unittest.TestCase):
     def held(self, results, **more):
         return games.held(results, NOW, **more)
 
-    def test_twenty_clean_ones_over_two_days_are_enough(self):
+    def test_twenty_clean_ones_are_enough_however_soon(self):
         self.assertEqual(self.held(twenty("159.0.1.1")), {"1": [159]})
+        within_hours = [result("159.0.1.1", NOW - n * 2 * HOUR, clean=10, of=10) for n in range(2)]
+        self.assertEqual(self.held(within_hours), {"1": [159]})
 
-    def test_fewer_or_all_at_once_are_not(self):
+    def test_fewer_or_all_from_one_run_are_not(self):
         self.assertEqual(self.held(twenty("159.0.1.1")[1:]), {})
-        at_once = [result("159.0.1.1", NOW - n * HOUR) for n in range(8)]
-        self.assertEqual(self.held(at_once), {})
+        one_run = [result("159.0.1.1", NOW - n, clean=10, of=10, run=5) for n in range(4)]
+        self.assertEqual(self.held(one_run), {})
+
+    def test_after_one_that_isnt_clean_it_takes_two_days(self):
+        def since(hours, version="159.0.1.1", **more):
+            tries = [result("159.0.1.1", NOW - hours * HOUR, clean=9, of=10)]
+            return self.held(tries + [result(version, NOW - n * HOUR, clean=10, of=10, **more) for n in range(6)])
+
+        self.assertEqual(since(7), {}, "sixty clean ones right after")
+        self.assertEqual(since(47), {})
+        self.assertEqual(since(48), {"1": [159]})
+        self.assertEqual(since(7, "160.0.1.1", view="beta"), {"1": [160]}, "each web view by itself")
+        self.assertEqual(since(7, walls=2), {"2": [159]}, "and each walls")
+
+    def test_time_alone_heals_nothing(self):
+        # The two days are up, and nobody attacked since the first hours.
+        tries = [result("159.0.1.1", NOW - 3 * DAY, clean=9, of=10)]
+        tries += [result("159.0.1.1", NOW - 3 * DAY + n * HOUR, clean=10, of=10) for n in (1, 2, 3)]
+        self.assertEqual(self.held(tries), {})
+        self.assertEqual(self.held([*tries, result("159.0.1.1", NOW)]), {"1": [159]})
+
+    def test_after_one_that_is_missing_all_take_two_days(self):
+        def since(hours):
+            gap = {"run": 3, "at": NOW - hours * HOUR, "missing": "the whole run is gone"}
+            # Also a web view that nobody had seen before it.
+            return self.held([gap] + [result("160.0.1.1", NOW - n * HOUR, view="beta") for n in range(6)])
+
+        self.assertEqual(since(7), {})
+        self.assertEqual(since(48), {"1": [160]})
 
     def test_one_that_isnt_clean_starts_them_anew(self):
         after = twenty("159.0.1.1") + [result("159.0.2.1", NOW, clean=4)]
@@ -105,11 +134,14 @@ class Hub:
 
     def __init__(self):
         self.runs, self.artifacts, self.jobs, self.asked, self.down = [], {}, {}, [], False
+        # What main's newest commit was, and since when.
+        self.main = [(0, "first")]
 
     def add(self, run, left, attempt=1, at=NOW, jobs=JOBS, **other):
         self.runs = [r for r in self.runs if r["id"] != run]
         ours = {"id": games.REPOSITORY}
         self.runs.append({"id": run, "run_number": run, "event": "schedule", "head_branch": "main", "status": "completed",
+                          "head_sha": self.newest(when(at - HOUR)),
                           "run_attempt": attempt, "path": ".github/workflows/game-window-views.yml", "updated_at": when(at), "created_at": when(at - HOUR),
                           "repository": ours, "head_repository": ours, **other})
         self.runs.sort(key=lambda r: -r["run_number"])
@@ -117,6 +149,14 @@ class Hub:
         first = run * 1000 + len(self.asked) * 100
         kept += [{"id": first + n, "name": name, "created_at": when(at)} for n, name in enumerate(left)]
         self.jobs.setdefault(run, []).extend({"name": job, "started_at": when(at - 600 + attempt)} for job in jobs)
+
+    def newest(self, until):
+        return [commit for since, commit in self.main if when(since) <= until][-1]
+
+    def by_hand(self, run, left=None, at=NOW, **other):
+        """One started by hand, with ten attacks for each."""
+        left = [name.replace("5-of-5", "10-of-10") for name in names()] if left is None else left
+        self.add(run, left, at=at, **{"event": "workflow_dispatch", **other})
 
     def two_days(self, first=1):
         """Clean ones, twice a day, until now."""
@@ -127,6 +167,8 @@ class Hub:
         self.asked.append(path)
         if self.down:
             raise OSError("no network")
+        if path.startswith("/commits?sha=refs/heads/main&"):
+            return [{"sha": self.newest(path.split("&until=")[1].split("&")[0])}]
         if "/runs/" in path:
             run = int(path.split("/runs/")[1].split("/")[0])
             what = "artifacts" if "/artifacts" in path else "jobs"
@@ -139,9 +181,9 @@ class Hub:
         return {"total_count": len(self.runs), "workflow_runs": self.runs[(page - 1) * 100:page * 100]}
 
     def others(self, first, many):
-        """That many runs that are no scheduled ones."""
+        """That many runs of pull requests."""
         for run in range(first, first + many):
-            self.add(run, [], event="workflow_dispatch", jobs=[])
+            self.add(run, [], event="pull_request", head_branch="mine", jobs=[])
 
 
 class Whole(unittest.TestCase):
@@ -233,10 +275,94 @@ class Whole(unittest.TestCase):
     def test_other_kinds_of_runs_say_nothing(self):
         self.hub.two_days()
         self.hub.add(6, names(bad=JOBS), event="pull_request", head_branch="mine")
-        self.hub.add(7, names(bad=JOBS), event="workflow_dispatch")
+        self.hub.add(7, names(bad=JOBS), event="workflow_dispatch", head_branch="mine")
         self.assertEqual(self.turn(), {"1": [159]})
         for run in range(8, 12):
-            self.hub.add(run, names("160.0.1.1"), event="workflow_dispatch", at=NOW - (12 - run) * DAY)
+            self.hub.add(run, names("160.0.1.1"), event="workflow_dispatch", head_branch="mine", at=NOW - (12 - run) * DAY)
+        self.assertEqual(self.turn(), {"1": [159]})
+
+    def test_two_started_by_hand_are_enough(self):
+        self.hub.by_hand(1, at=NOW - 2 * HOUR)
+        self.assertEqual(self.turn(), {})
+        self.hub.by_hand(2)
+        self.assertEqual(self.turn(), {"1": [159]})
+
+    def test_one_by_hand_and_one_by_the_clock_count_together(self):
+        self.hub.by_hand(1, at=NOW - 2 * HOUR)
+        self.hub.add(2, names())
+        # On two Windows versions, so ten of it by the clock.
+        self.assertEqual(self.turn(), {"1": [159]})
+
+    def test_one_run_started_again_is_still_one(self):
+        self.hub.by_hand(1, at=NOW - 2 * HOUR)
+        self.hub.by_hand(1, names(attempt=2), attempt=2)
+        self.assertEqual(self.turn(), {})
+
+    def test_nobody_starts_runs_until_one_fits(self):
+        bad = names(bad=["stable on windows-latest"])
+        ways = {"it failed": {"left": bad}, "it was cancelled": {"left": [], "jobs": [], "conclusion": "cancelled"},
+                "a result was taken away": {"left": [name for name in names() if "_stable_windows-latest" not in name]}}
+        for way, how in ways.items():
+            with self.subTest(way):
+                self.setUp()
+                self.hub.two_days()
+                self.assertEqual(self.turn(), {"1": [159]})
+                self.hub.by_hand(6, **how)
+                self.assertEqual(self.turn(), {})
+                for run in range(7, 12):
+                    self.hub.by_hand(run, at=NOW + (run - 6) * HOUR)
+                self.assertEqual(self.turn(NOW + 6 * HOUR), {}, "a hundred clean ones right after")
+                self.hub.by_hand(12, at=NOW + 2 * DAY)
+                self.assertEqual(self.turn(NOW + 2 * DAY), {"1": [159]})
+
+    def test_one_by_hand_that_is_gone_or_never_ends_isnt_clean(self):
+        self.hub.two_days()
+        self.hub.by_hand(6, [], status="in_progress")
+        self.assertEqual(self.turn(), {"1": [159]})
+        self.assertEqual(self.turn(NOW + 12 * HOUR), {})
+        self.setUp()
+        self.hub.two_days()
+        self.hub.by_hand(6, names(bad=JOBS), status="in_progress")
+        self.turn()
+        self.hub.runs = [run for run in self.hub.runs if run["id"] != 6]
+        self.hub.by_hand(7)
+        self.turn()
+        self.assertEqual(self.turn(), {})
+
+    def test_one_by_hand_that_isnt_what_main_was_is_no_evidence(self):
+        # A tag named "main" looks like the branch, with any workflow in it or an old attack.
+        self.hub.main = [(0, "old"), (NOW - 5 * DAY, "new")]
+        for commit in ("never on main", "old"):
+            with self.subTest(commit):
+                self.hub.runs.clear()
+                self.places.state.unlink(missing_ok=True)
+                self.hub.by_hand(1, at=NOW - 2 * HOUR, head_sha=commit)
+                self.hub.by_hand(2, head_sha=commit)
+                self.assertEqual(self.turn(), {})
+                self.hub.by_hand(2, [], attempt=2, head_sha=commit)
+                self.assertEqual(self.turn(), {})
+                self.assertEqual([one for one in self.results() if not games.is_gap(one)], [])
+
+    def test_what_main_was_is_asked_of_the_branch_and_of_then(self):
+        self.hub.main = [(0, "old"), (NOW - 90 * 60, "new")]
+        self.hub.by_hand(1, at=NOW - 2 * HOUR)
+        self.hub.by_hand(2)
+        self.assertEqual([run["head_sha"] for run in self.hub.runs], ["new", "old"])
+        self.assertEqual(self.turn(), {"1": [159]})
+        self.assertIn(f"/commits?sha=refs/heads/main&until={when(NOW - HOUR)}&per_page=1", self.hub.asked)
+
+    def test_one_by_hand_from_another_repository_is_no_evidence(self):
+        for other in [{"repository": {"id": 7}}, {"head_repository": {"id": 7}}, {"path": ".github/workflows/x.yml"}]:
+            with self.subTest(other):
+                self.setUp()
+                self.hub.by_hand(1, at=NOW - 2 * HOUR, **other)
+                self.hub.by_hand(2, **other)
+                self.assertEqual(self.turn(), {})
+
+    def test_one_by_hand_from_before_they_counted_is_read_too(self):
+        self.hub.by_hand(1, at=NOW - 2 * HOUR)
+        self.hub.by_hand(2)
+        games.write(self.places.state, {"upto": 2, "open": {}, "again": {}, "results": [], "behind": False})
         self.assertEqual(self.turn(), {"1": [159]})
 
     def test_a_scheduled_run_that_isnt_ours_is_no_evidence(self):
@@ -325,12 +451,15 @@ class Whole(unittest.TestCase):
         self.assertEqual(self.turn(), {"1": [159]})
 
     def test_it_never_asks_more_than_github_answers(self):
-        for n in range(60):
-            self.hub.add(1 + n, names(), at=NOW - (59 - n) * 12 * HOUR)
-        for _ in range(4):
-            self.hub.asked.clear()
-            self.turn()
-            self.assertLessEqual(len(self.hub.asked), 52)
+        for kind in ("schedule", "workflow_dispatch"):
+            self.setUp()
+            for n in range(60):
+                self.hub.add(1 + n, names(), at=NOW - (59 - n) * 12 * HOUR, event=kind)
+            for _ in range(4):
+                self.hub.asked.clear()
+                self.turn()
+                self.assertLessEqual(len(self.hub.asked), games.ASKED_AT_MOST)
+            self.assertEqual(self.turn(), {"1": [159]})
 
     def test_off_by_hand_wins_and_needs_no_network(self):
         self.hub.two_days()

@@ -111,12 +111,14 @@ never catches up. Evidence can.
 
 A web view's version (its first number, as 159) **has held** once all of this is true:
 
-1. **Twenty full attack runs of it on GitHub, over two days or more, all clean:** nothing wrong and nothing unknown.
+1. **Twenty full attack runs of it on GitHub, from two runs of the workflow or more, all clean:** nothing wrong and
+   nothing unknown. They may be hours apart, and runs started by hand on `main` count like those by the clock (changed
+   2026-12-30, below).
    For the first release on Windows that goes for what people have, what comes next, and the oldest we allow, on two
    Windows versions where GitHub has them. On 2026-12-28 it has what people have (159) on both, and the oldest (158) and
    the next (160) on one.
-2. **A run that isn't clean starts the twenty anew.** Unless its cause is found, was in the trial and not in the
-   window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
+2. **A run that isn't clean starts the twenty anew, and then it takes two days at least.** Unless its cause is found, was
+   in the trial and not in the window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
 3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
    app on Windows is such a change.
 
@@ -144,7 +146,7 @@ they start and every three hours. GitHub knows nothing of our server and holds n
 
 | Where the result could lie | Who could forge it | |
 |---|---|---|
-| **The name of the run's own artifact** | Whoever gets code into `main`, takes over an action the run uses, or GitHub. Only runs by the clock count, always with a commit that is on `main`. Whoever may push can start one again: that adds a result and takes none away. The job may write nothing in the repository | **Taken** |
+| **The name of the run's own artifact** | Whoever gets code into `main`, takes over an action the run uses, or GitHub. Only runs of what `main` was as they were started count, by the clock or by hand. Whoever may push can start one, or start one again: that adds a result and takes none away. The job may write nothing in the repository | **Taken** |
 | A file on a branch | The same, and everybody who may push to the repository, and every other workflow that may write. The job itself would need that right | |
 | A file at a release | The same as a branch, and it can be exchanged without a trace | |
 
@@ -152,11 +154,19 @@ Whoever forged it could let games run in a web view that nobody attacked. The wa
 on that the app hasn't built in.
 
 **Every run is accounted for.** GitHub numbers the runs of a workflow one by one, and our server goes through them without a gap:
-each number is another kind of run, or it has been read with a result for every web view that counts. Whatever isn't, because it's
-gone, was broken off, can't be read or doesn't end within twelve hours, counts as not clean, for every version. While more
+each number is another kind of run (a pull request's, or one started on a branch), or it has been read with a result for every web view that counts. Whatever isn't, because it's
+gone, was broken off, ran out of time, can't be read or doesn't end within twelve hours, counts as not clean, for every version. While more
 is waiting than can be read, no walls hold. A newest run that is gone shows with the next one; whoever also turns the
 workflow off leaves no next one, and then the seven days above are the limit. If GitHub itself broke a run off, or the trial made a mistake, we leave that run
 out by hand with its number, after reading its log: that leaves out its bad results too.
+
+**Started by hand** (since 2026-12-30). Whoever may push can start a run on `main` at any time, with one to ten attacks for each web
+view. From then on it counts, whatever comes of it: one that fails, is cancelled or is deleted isn't clean, and puts off
+every web view it may have been about for two days. So nobody can start runs until one fits, and whoever only wants to try
+something starts it on a branch, where it says nothing. One waits for the other: GitHub cancels a run that is still waiting
+when a third is started, and that one counts as cancelled too. A run's branch is only a name in GitHub's list, and a tag
+can be called `main` as well, with any workflow in it. So for each run by hand our server also asks which commit
+the branch `main` had at that moment. Any other counts as not clean.
 
 If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
 of its own for the last word it heard, so in the worst case it takes two weeks.
@@ -170,8 +180,29 @@ a game. If that file is lost or can't be written, a Mac that starts again withou
 **A change to a wall** raises `WALLS` in `crates/web-game/src/held.rs`. A test knows the walls' files and fails when they
 change without anybody having thought of it.
 
+**Why two days are no longer asked of everything** (2026-12-30). Until then the twenty had to be spread over two days, and only runs
+by the clock counted. New walls came out with 0.0.14, and everybody on Windows would have lost all games for days,
+though nothing had gone wrong. What the two days gave, looked at again:
+
+- *Seldom faults:* it's the number of tries that finds those, not the days between them. Twenty clean ones find a fault that
+  comes once in ten tries with 88 %, and one that comes once in a hundred with 18 %, in an hour as in two days.
+- *A web view that changes in between:* a new version has to hold by itself anyway. Small updates within one come
+  whenever they like, and the runs twice a day see them, before the twenty and after.
+- *A trial that is broken* says "clean" for as long as it's broken. Waiting doesn't mend it.
+- *Trying until it fits:* this is what they did protect from. A fault that comes once in ten tries lets twenty through
+  one time in eight, so with runs at will somebody would soon have twenty. That's why the two days stay after
+  anything that wasn't clean, for that web view with those walls, or for all if nobody knows which. They count from the
+  last unclean one to the newest clean one, so waiting alone isn't enough.
+- *Something that depends on the day,* as a switch Microsoft turns on from afar, or GitHub's image of that week: two days gave
+  four looks before games opened, and now it can be two. The runs twice a day find it after, and take games away.
+
+Two runs are asked for because ten attacks on two Windows versions would make twenty in one, and that is one moment.
+
 **Where this is weaker than waiting:**
 
+- Walls that have just been built can open games to people within hours. What the attack only finds on the second day has
+  reached them by then, until the next run by the clock, our server's next look and the app's next question: up to about
+  seventeen hours, more if GitHub's clock is late, as it often is by some hours.
 - GitHub's Windows is a server without a graphics card, and the same few images each time. Twenty runs there are twenty
   looks at one kind of computer, not at twenty. Four weeks there wouldn't have shown more.
 - The runs try the ways out we know. In a month somebody might have published another. The daily run and the switch
