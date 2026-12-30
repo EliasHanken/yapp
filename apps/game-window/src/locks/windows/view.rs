@@ -130,7 +130,11 @@ impl View {
     pub fn run(&self, script: &str, then: impl Fn(String) + 'static) {
         let done =
             ExecuteScriptWithResultCompletedHandler::create(Box::new(move |error, result| {
-                let Some(result) = result else { return error };
+                let Some(result) = result else {
+                    // Whoever asked waits for an answer, and this is one.
+                    then(String::new());
+                    return error;
+                };
                 let mut worked = BOOL::default();
                 // Safety: COM calls on the thread that made the web view.
                 let _ = unsafe { result.Succeeded(&mut worked) };
@@ -430,8 +434,8 @@ fn text(
     Ok(take_pwstr(text))
 }
 
-/// What a page posted, if it's text and short enough to be a word of ours: a longer one isn't
-/// copied. A page's string can hold half a character, which no text of ours can.
+/// What a page posted, if it's text and short enough to be a word of ours. WebView2 copies all of
+/// it before its length can be seen; of a longer one we make no text of our own. A page's string can hold half a character, which no text of ours can.
 fn said(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<String, Refused> {
     let mut text = PWSTR::null();
     // Safety: a COM call on the thread that made the web view. The text it writes ends in a zero,

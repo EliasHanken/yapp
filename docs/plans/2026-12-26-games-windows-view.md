@@ -61,7 +61,7 @@ What `wry` leaves open, and step 1 closes:
 `yapp` (`apps/game-window/src/yapp.js`) is put into the page by `AddScriptToExecuteOnDocumentCreated`, before any script
 of the page's, and nothing loads until it's there. It posts through the web view's own messages, which are on for
 that. They go one way: what the page hears is handed to it as a script, as on the Mac. Only text from the page itself is taken,
-never a frame's, a text longer than a word of ours can be isn't copied, and all of it goes through the same door as on
+never a frame's, a text longer than a word of ours can be is refused (WebView2 copies it once before its length can be seen), and all of it goes through the same door as on
 the Mac (T131). Until `WALLS` 3 the page had no `yapp` here, so chess, which can't draw without it, was an empty window.
 The parts `talk` and `chess` of the attack run try it.
 

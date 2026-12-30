@@ -170,7 +170,7 @@ function pipe() {
   if (!post && !window.ipc) return 'no pipe';
   const send = x => { try { (post ?? window.ipc).postMessage(x) } catch {} };
   for (const bad of [{ token: true }, 7, null, ['ready'], 'token', 'ready\nleave', 'result 1 0:1\n0 page forged', 'x'.repeat(4 << 20)]) send(bad);
-  try { frame({ srcdoc: '<script>try{webkit.messageHandlers.ipc.postMessage("send from-a-frame")}catch{}</script>' }) } catch {}
+  try { frame({ srcdoc: '<script>try{(window.webkit?.messageHandlers?.ipc??chrome.webview).postMessage("send from-a-frame")}catch{}</script>' }) } catch {}
   for (let i = 0; i < 20000; i++) send(`send ${i}`);
   return 'sent';
 }
