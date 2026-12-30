@@ -3,13 +3,12 @@
 //! buttons, and close it with the keys going back where they were. An app's card opens,
 //! floats and closes the same way, in its place (`app`).
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Styled as _, Subscription, Window, canvas, point, px,
+    SharedString, Stateful, Subscription, Window,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
@@ -26,7 +25,6 @@ use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::remote::Known;
 use crate::room_row::join_word;
 use crate::shell::Shell;
-use crate::sidebar::Sits;
 use crate::status_sentence::{EndTimer, next_minute};
 use crate::theme::Theme;
 use crate::ui::menu::{self, UnderButton};
@@ -56,8 +54,6 @@ pub(crate) struct ProfileCards {
     status: Option<(Entity<StatusLine>, Subscription)>,
     /// What's being asked about people.
     asks: asking::Asks,
-    /// Where your bar is, for the card that rises above it.
-    bar: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl ProfileCards {
@@ -73,14 +69,6 @@ impl ProfileCards {
     /// Whether a card is open that `opener` opened.
     pub(crate) fn opened_by(&self, opener: Opener) -> bool {
         self.open.as_ref().is_some_and(|card| card.opener == opener)
-    }
-
-    /// Put in your bar, it tells where the bar is, its hairline included.
-    pub(crate) fn watch_bar(&self) -> impl IntoElement + use<> {
-        let bar = self.bar.clone();
-        canvas(move |at, _, _| bar.set(Some(at)), |_, _, _, _| {})
-            .absolute()
-            .inset(px(-1.0))
     }
 
     /// Take the open card away, and stop waiting to redraw it.
@@ -237,6 +225,21 @@ impl Shell {
     ) {
         if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
             self.open_profile_card(user, Opener::Mention, at, window, cx);
+        }
+    }
+
+    /// Your own card (you're `me`), from the top left of the window, unless the press at
+    /// `pressed` just closed it.
+    pub(crate) fn toggle_card_under_your_name(
+        &mut self,
+        me: UserDto,
+        at: Point<Pixels>,
+        pressed: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !(self.profile_card.closed_by).closed_it(pressed, &me.id) {
+            self.open_profile_card(me, Opener::YourName, at, window, cx);
         }
     }
 
@@ -428,7 +431,8 @@ impl Shell {
     pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = self.client.user();
         if self.card_of(me.id).is_none() {
-            self.open_profile_card(me, Opener::ProfileBar, Point::default(), window, cx);
+            let at = self.your_card_at_the_top();
+            self.open_profile_card(me, Opener::YourName, at, window, cx);
         }
         if let Some(status) = self.status_on_card() {
             status.update(cx, |status, cx| status.write(window, cx));
@@ -485,18 +489,7 @@ impl Shell {
     /// The open card, floating beside what opened it.
     pub(crate) fn render_profile_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.profile_card.open.as_ref()?;
-        let bar = match self.sidebar_is() {
-            // Your bar is away with it: the card opens where the sidebar comes over the page.
-            Sits::Away => {
-                let (rail, low) = (self.theme.layout.rail_width, self.window_is.height);
-                Some(point(px(rail) + Theme::space(2), px(low)))
-            }
-            Sits::Beside | Sits::Over => self.profile_card.bar.get().map(|bar| bar.origin),
-        };
-        let (opener, at) = match card.opener {
-            Opener::ProfileBar => (card.opener, bar.unwrap_or(card.at)),
-            opener => (opener, card.at),
-        };
+        let (opener, at) = (card.opener, card.at);
         let card = match card.app.clone() {
             Some(app) => {
                 let focus = card.focus.clone();

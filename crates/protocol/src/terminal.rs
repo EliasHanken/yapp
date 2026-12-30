@@ -10,13 +10,21 @@
 //!   the app connected to the media server anew. Send nothing until it's answered. It
 //!   never begins a share: `not_found` if that one is over. An error ends it, as above.
 //! - `DELETE /v1/voice/terminal`: you stopped.
-//! - `PUT /v1/voice/terminal/{user_id}/watch`: you watch theirs from the device in the call.
+//! - `PUT /v1/voice/terminal/watching` ([`WatchTerminalRequest`]): you watch theirs from the
+//!   device in the call.
 //!   Sent again it asks for a fresh screen, at most every [`FRESH_EVERY_S`] seconds, and
 //!   less often if you keep asking: `rate_limited` says how long to wait.
 //!   `forbidden` if they don't show it to you.
-//! - `DELETE /v1/voice/terminal/{user_id}/watch`: you stopped watching.
-//! - `DELETE /v1/voice/terminal/watchers/{user_id}`: they no longer watch yours, and can't
-//!   again until you start a new share. `not_found` for someone who isn't in the room.
+//! - `DELETE /v1/voice/terminal/watching` ([`WatchTerminalRequest`]): you stopped watching
+//!   theirs.
+//! - `DELETE /v1/voice/terminal/watchers` ([`RemoveWatcherRequest`]): they no longer watch
+//!   yours, and can't again until you start a new share. `not_found` for someone who isn't in
+//!   the room.
+//!
+//! The last three came with `terminal.watching.v1`. Before it, and still for the apps that
+//! know only them, the person's id stood in the address, which a proxy may log: `PUT` and
+//! `DELETE /v1/voice/terminal/{user_id}/watch` and
+//! `DELETE /v1/voice/terminal/watchers/{user_id}`, which do the same.
 //!
 //! The sharer's app addresses each packet to those in the last `terminal.watchers` and to
 //! nobody else, and sends nothing while it has no connection to the server. Both the
@@ -30,7 +38,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::TerminalId;
+use yapp_domain::{TerminalId, UserId};
 
 /// Terminals shared at once in one call.
 pub const MAX_TERMINALS: usize = 4;
@@ -45,4 +53,16 @@ pub struct TerminalShareDto {
     pub id: TerminalId,
     #[serde(with = "time::serde::rfc3339")]
     pub since: OffsetDateTime,
+}
+
+/// `PUT` and `DELETE /v1/voice/terminal/watching`: whose terminal you watch, or no longer do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchTerminalRequest {
+    pub user_id: UserId,
+}
+
+/// `DELETE /v1/voice/terminal/watchers`: who no longer watches yours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveWatcherRequest {
+    pub user_id: UserId,
 }

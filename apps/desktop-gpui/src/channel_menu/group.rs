@@ -14,6 +14,7 @@ use super::opening::{Place, shown_end};
 use super::{ChannelAction, MuteFor, WIDTH, mark_read_row, mute_for_row, unmute_row};
 use crate::icons::Icon;
 use crate::people::conversation_name;
+use crate::person_menu::pin_words;
 use crate::shell::Shell;
 use crate::ui::menu::{Menu, MenuItem, ShowMenu};
 
@@ -27,12 +28,22 @@ pub(super) struct GroupFacts {
     pub muted_until: Option<String>,
     /// The server mutes for a while (`mute.timed.v1`).
     pub timed_mute: bool,
+    /// Whether to offer to pin it, or to let it go again; `None` where neither is.
+    pub pin: Option<bool>,
 }
 
 /// The menu for the group `f`; `now` is the wall clock, for when a mute for a while would
 /// end.
 pub(super) fn group_menu(f: &GroupFacts, now: PrimitiveDateTime) -> Menu<ChannelAction> {
     let menu = Menu::new("group-menu", f.name.clone()).width(WIDTH);
+    let menu = match f.pin {
+        None => menu,
+        Some(pin) => {
+            let (glyph, label) = pin_words(pin);
+            let row = MenuItem::new(ChannelAction::Pin(pin), label).icon(glyph);
+            menu.item(row).separator()
+        }
+    };
     let menu = match f.unread {
         0 => menu,
         _ => menu.item(mark_read_row()).separator(),
@@ -81,6 +92,7 @@ impl Shell {
                 muted: group.muted,
                 muted_until: group.muted_until.map(shown_end),
                 timed_mute: self.client.server_has_timed_mute(),
+                pin: self.offers_pin(channel),
             };
             self.channel_menu.render(
                 group_menu(&facts, crate::local_time::now()),
@@ -111,6 +123,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
+            ChannelAction::Pin(pin) => self.pin_conversation(id, pin, cx),
             ChannelAction::MarkRead => self.mark_channel_read(id, cx),
             // Only where the server mutes on and off: otherwise Mute has a submenu.
             ChannelAction::Mute => self.mute_channel(id, MuteFor::Unmuted, cx),
@@ -136,6 +149,7 @@ mod tests {
             muted: false,
             muted_until: None,
             timed_mute: true,
+            pin: None,
         }
     }
 

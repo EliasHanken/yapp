@@ -99,7 +99,7 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - `YAPP_TEST_STARTUP='Software\YAPP-test'` (debug builds only, Windows): Settings offers starting with Windows, and keeps it in this key of your registry instead of the one Windows reads. Without it a debug build doesn't offer it, so no build folder ends up in your startup. Delete the key afterwards.
 - `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
 - `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
-- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. Off until somebody has seen it work on a real PC; without it they're files to save.
+- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. They did on one real PC; off for everyone else until the founder decides whether that waits for slice 6 of [the plan](plans/2026-12-24-videos-in-chat.md). Without it they're files to save.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio
@@ -155,7 +155,7 @@ yc channels
 yc send "Dev Collective/general" "hello from the CLI"
 yc tail "Dev Collective/general"                   # live; Ctrl-C to stop
 yc history "Dev Collective/general" --json --all
-yc inbox                                           # Activity: all that needs you
+yc inbox                                           # For you: all that needs you
 yc inbox done <id> …                               # finish rows by the ids it prints
 yc inbox back <message id> …                       # put mentions and replies back
 yc logout                                          # revokes the session, deletes local data
