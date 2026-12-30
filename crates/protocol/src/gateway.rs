@@ -301,6 +301,10 @@ pub enum ServerFrame {
     /// hears of it.
     #[serde(rename = "friend.waved")]
     FriendWaved { from: UserId },
+    /// What a friend of yours is doing changed (`doing.v1`, [`crate::doing`]). Sent to
+    /// nobody but that person's friends.
+    #[serde(rename = "friend.doing")]
+    FriendDoing(crate::doing::FriendDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -678,6 +682,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "friend.waved",
+    "friend.doing",
     "inbox.changed",
     "passkeys.changed",
     "account.export",

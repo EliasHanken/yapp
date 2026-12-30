@@ -458,6 +458,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
+                        | ClientEvent::DoingChanged
                         | ClientEvent::PasskeysChanged
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }

@@ -21,6 +21,7 @@ mod calls;
 mod company;
 mod direct;
 mod docs;
+mod doing;
 mod friends;
 mod game_seats;
 mod game_tables;
@@ -396,6 +397,8 @@ struct Inner {
     sounds_played: sounds::Played,
     /// Who has a doc open, and who shows a list of docs.
     docs: docs::Docs,
+    /// What people are doing, for their friends.
+    doings: doing::Doings,
 }
 
 impl Inner {
@@ -660,6 +663,7 @@ impl Hub {
             live_lines: wants_live_lines,
         };
         let mut out = voice::Outbox::default();
+        let mut dead = Vec::new();
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
             kill.kill(KillReason::SessionRevoked);
@@ -687,6 +691,9 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
+        // It starts with nothing, whatever its connection before this one said.
+        inner.end_doing(user, Some(session), &mut dead);
+        inner.hold_doing(user, &mut dead);
         inner.voice_reconnected(user, session, self.request_turn(), &mut out);
         if wants_games_together {
             inner.game_device_back(user, session);
@@ -709,6 +716,7 @@ impl Hub {
         inner.hold_audiences(&mut out);
         drop(inner);
         self.finish_voice(out);
+        self.finish(PublishStats::default(), dead);
     }
 
     /// `conn` was sent who is in voice and who shares.
@@ -728,6 +736,7 @@ impl Hub {
     pub fn unregister(&self, conn: ConnId) {
         let mut out = voice::Outbox::default();
         let mut docs = docs::DocsOut::default();
+        let mut dead = Vec::new();
         let mut inner = self.write();
         if let Some(entry) = inner.conns.remove(&conn) {
             if let Some(conns) = inner.by_user.get_mut(&entry.user) {
@@ -753,6 +762,7 @@ impl Hub {
                 }
             }
             inner.docs_disconnected((entry.user, entry.session), &mut docs);
+            inner.doing_disconnected(conn, (entry.user, entry.session), &mut dead);
             // A device that can't be told who watches its terminal doesn't share one, and
             // one that can't be told it's over doesn't watch.
             inner.hold_company(&mut out);
@@ -760,6 +770,7 @@ impl Hub {
         drop(inner);
         self.finish_voice(out);
         self.finish_docs(docs);
+        self.finish(PublishStats::default(), dead);
     }
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.
@@ -855,12 +866,17 @@ impl Hub {
 
     /// `user` chose `chosen` (change counter `rev`). Kept while they are connected;
     /// ignored if a newer choice is already held. A device that connects later reads
-    /// the stored choice itself.
+    /// the stored choice itself. What they do ends here if friends may no longer see it.
     pub fn set_presence(&self, user: UserId, chosen: Chosen, rev: i64) {
-        let mut inner = self.write();
-        if inner.by_user.contains_key(&user) {
-            inner.choose(user, chosen, rev);
+        let mut dead = Vec::new();
+        {
+            let mut inner = self.write();
+            if inner.by_user.contains_key(&user) {
+                inner.choose(user, chosen, rev);
+                inner.hold_doing(user, &mut dead);
+            }
         }
+        self.finish(PublishStats::default(), dead);
     }
 
     /// Record whether `session`'s person has left it alone (only while it's connected:
@@ -1026,6 +1042,7 @@ impl Hub {
     pub fn revoke_session(&self, session: SessionId) {
         let now = Instant::now();
         let mut docs = docs::DocsOut::default();
+        let mut dead = Vec::new();
         {
             let mut inner = self.write();
             inner
@@ -1038,8 +1055,10 @@ impl Hub {
                 }
             }
             inner.docs_signed_out(session, &mut docs);
+            inner.doing_signed_out(session, &mut dead);
         }
         self.finish_docs(docs);
+        self.finish(PublishStats::default(), dead);
         // A signed-out device leaves voice, and a game, now: not after the grace period.
         self.unseat_session(session);
         self.end_games_of(session);

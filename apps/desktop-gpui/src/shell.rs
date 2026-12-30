@@ -1265,6 +1265,8 @@ impl Shell {
             // The sidebar's Friends and the open Friends page.
             Some(ClientEvent::FriendsChanged) => self.friends_changed(cx),
             Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
+            // Not drawn yet (docs/plans/2026-12-30-playing.md, slice 2).
+            Some(ClientEvent::DoingChanged) => {}
             // Settings › Account follows the list itself, while it's open; a new one is
             // asked about after any event (`passkey_added.rs`).
             Some(ClientEvent::PasskeysChanged) => {}
