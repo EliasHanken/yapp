@@ -40,10 +40,10 @@ It needs a newer server for some of it.
 
 Then, in this order (founder 2026-12-30):
 
-1. **Games that are easy to play:** chess works on Windows ([#1028](https://github.com/EliasHanken/yapp/issues/1028)), and a Play button in the chat, to find a game and invite somebody to it. A proposal with
+1. **Games that are easy to play:** make chess work on Windows ([#1028](https://github.com/EliasHanken/yapp/issues/1028)), and a Play button in the chat, to find a game and invite somebody to it. A proposal with
    pictures comes first
 2. **Agents that work together** ([#943](https://github.com/EliasHanken/yapp/issues/943)): one that works by itself while you watch and can stop it, then a lead with helpers
-3. **The call stays in view** while you use the rest of YAPP ([#1026](https://github.com/EliasHanken/yapp/issues/1026)), **what a friend is playing** ([#596](https://github.com/EliasHanken/yapp/issues/596)), and one list style for the whole app ([#942](https://github.com/EliasHanken/yapp/issues/942))
+3. **The call stays in view** while you use the rest of YAPP ([#1026](https://github.com/EliasHanken/yapp/issues/1026)), **what a friend is playing** ([#596](https://github.com/EliasHanken/yapp/issues/596)), and the rest of the new look for Docs and one list style for the whole app ([#942](https://github.com/EliasHanken/yapp/issues/942))
 4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then the rest of [friends in the same game world](https://github.com/EliasHanken/yapp/issues/764): your own games, Unity and Godot, and **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
 
 Small releases come on any day, with whatever is ready.
@@ -78,7 +78,7 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 
 What's left of these comes with the games below.
 
-### After Docs, your own place and agents: the music bot and more games
+### After that: the music bot and more games
 
 | | What people get | Plan |
 |---|---|---|
@@ -90,7 +90,6 @@ What's left of these comes with the games below.
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
-| [#515](https://github.com/EliasHanken/yapp/issues/515) | **YAPP stays with you on Windows**: close the window, and it goes on as an icon by the clock. It can start with Windows, if you choose so | In the issue |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
@@ -114,7 +113,7 @@ Wanted, and not tied to a release:
 
 - the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)), [what you're playing](plans/2026-12-24-activity.md) on your
   profile ([#596](https://github.com/EliasHanken/yapp/issues/596)), and [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485))
-- in calls: several screens at once ([#737](https://github.com/EliasHanken/yapp/issues/737)), reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), and "How was the call?" ([#728](https://github.com/EliasHanken/yapp/issues/728)), one question that nobody
+- in calls: reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), and "How was the call?" ([#728](https://github.com/EliasHanken/yapp/issues/728)), one question that nobody
   has to answer
 
 **Waits for a designer:** a logo and app icon ([#574](https://github.com/EliasHanken/yapp/issues/574)).
