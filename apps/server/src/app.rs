@@ -117,6 +117,11 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How often those with passes from before they may send less are looked at. When the
+    /// media server says that one of them came in, that's looked at at once.
+    pub older_passes_look: Duration,
+    /// Messages the media server may send us, from each address.
+    pub media_events_per_address: (usize, Duration),
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
@@ -319,6 +324,9 @@ impl Default for Config {
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            older_passes_look: crate::media::LOOK_EVERY,
+            // A thousand people coming back at once, with every kind of message it has.
+            media_events_per_address: (10_000, Duration::from_secs(60)),
             voice_reclaim: crate::voice::restart::MOMENT,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
@@ -478,6 +486,10 @@ pub struct AppState {
     pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
+    /// Those who may come into a call with a pass that says too much.
+    pub(crate) older_passes: Arc<crate::media::OlderPasses>,
+    /// Messages from the media server, by address ([`Config::media_events_per_address`]).
+    pub media_event_limiter: Arc<LoginLimiter>,
     /// What this run of the server does about calls from before its start.
     pub voice_restart: Arc<crate::voice::restart::Restart>,
     /// In which order people are told what they have scheduled.
@@ -710,6 +722,11 @@ impl AppState {
             )),
             looked: Arc::default(),
             media: config.media.clone(),
+            older_passes: Arc::default(),
+            media_event_limiter: Arc::new(LoginLimiter::new(
+                config.media_events_per_address.0,
+                config.media_events_per_address.1,
+            )),
             voice_restart: Arc::default(),
             scheduled_told: Arc::default(),
             gifs: config
@@ -1699,10 +1716,23 @@ pub fn router(state: AppState) -> Router {
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
+    // What the media server says of its own accord. Not for apps, nor for the internet.
+    let media_events = Router::new()
+        .route("/v1/media/events", post(crate::media::heard::heard))
+        .layer(DefaultBodyLimit::max(crate::media::heard::MAX_BODY_BYTES))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::media::heard::limited,
+        ))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ));
     Router::new()
         .merge(api)
         .merge(uploads)
         .merge(hooks)
+        .merge(media_events)
         .route("/healthz", get(|| async { "ok" }))
         // The page an invite link opens in a browser (beta slice 4).
         .route("/i/{code}", get(crate::invite_page::show))
