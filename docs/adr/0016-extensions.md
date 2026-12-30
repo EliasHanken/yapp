@@ -807,6 +807,11 @@ that it did.
 
 - **A scope, `asks`** ("Ask people for a yes"), beside `messages:write`, since the card is a message. The host API
   goes from 1.1 to 1.2. An installed bot gets the scope only when an admin approves it (section 1.8).
+- **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
+  somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
+  [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say
+  yes, and it's gone after 10 minutes. The rules are the same: the exact words, one yes for one time, not after its
+  time. The card isn't. What an agent may be given is a fixed list on the server, and `asks` doesn't go on it.
 - **Actions are in the manifest**: `[[actions]]` with an `id` and a `title`, shown when the app is installed. An ask
   names one of the approved version's. A version that adds an action or changes one's title waits for an admin, as one
   that asks for a new scope does **(new: the plan has this in slice 4)**. Otherwise the list an admin approved could
@@ -948,5 +953,4 @@ waited for a lock would say yes after the end.
 - An older server refuses a manifest with `asks` or `[[actions]]`. A bot looks in `features` of `GET /v1/bot/me`
   first, and never does the thing without a yes. The server doesn't list `asks.v1` there before an app can show the
   card.
-- Agents ([ADR-0022](https://github.com/EliasHanken/yapp/pull/910), not merged yet) are bots, so none can say yes.
-  Whether one may ask is decided there.
+- Agents are bots, so none can say yes here either.
