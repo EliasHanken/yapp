@@ -106,7 +106,12 @@ bool AudioDeviceController::set_playout_device_by_guid(rust::String guid) const 
     char device_guid[webrtc::kAdmMaxGuidSize] = {0};
     if (adm_proxy_->PlayoutDeviceName(i, name, device_guid) == 0) {
       if (device_guid[0] != '\0' && target_guid == std::string(device_guid)) {
+#if defined(WEBRTC_WIN)
+        // YAPP patch: its place in the list can become another's.
+        return adm_proxy_->PickPlayoutDevice(target_guid) == 0;
+#else
         return adm_proxy_->SetPlayoutDevice(i) == 0;
+#endif
       }
     }
   }
@@ -159,7 +164,12 @@ bool AudioDeviceController::set_recording_device_by_guid(rust::String guid) cons
     char device_guid[webrtc::kAdmMaxGuidSize] = {0};
     if (adm_proxy_->RecordingDeviceName(i, name, device_guid) == 0) {
       if (device_guid[0] != '\0' && target_guid == std::string(device_guid)) {
+#if defined(WEBRTC_WIN)
+        // YAPP patch: its place in the list can become another's.
+        return adm_proxy_->PickRecordingDevice(target_guid) == 0;
+#else
         return adm_proxy_->SetRecordingDevice(i) == 0;
+#endif
       }
     }
   }
@@ -184,6 +194,27 @@ bool AudioDeviceController::set_recording_device_by_guid(rust::String guid) cons
 #endif
 
   return false;
+}
+
+// YAPP patch: back to whatever Windows has as its default for calls, looked up now and
+// at each start. Only its device module knows these types, so the others say no here.
+bool AudioDeviceController::set_playout_device_to_default() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetPlayoutDevice(
+             webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+#else
+  return false;
+#endif
+}
+
+// YAPP patch
+bool AudioDeviceController::set_recording_device_to_default() const {
+#if defined(WEBRTC_WIN)
+  return adm_proxy_->SetRecordingDevice(
+             webrtc::AudioDeviceModule::kDefaultCommunicationDevice) == 0;
+#else
+  return false;
+#endif
 }
 
 bool AudioDeviceController::stop_recording() const {
@@ -256,6 +287,16 @@ void AudioDeviceController::set_adm_recording_silent(bool silent) const {
 
 bool AudioDeviceController::adm_recording_silent() const {
   return adm_proxy_->recording_silent();
+}
+
+// YAPP patch
+bool AudioDeviceController::adm_playout_asked() const {
+  return adm_proxy_->playout_asked();
+}
+
+// YAPP patch
+bool AudioDeviceController::adm_recording_asked() const {
+  return adm_proxy_->recording_asked();
 }
 
 void AudioDeviceController::set_adm_playout_enabled(bool enabled) const {

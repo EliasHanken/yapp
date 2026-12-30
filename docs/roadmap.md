@@ -1,6 +1,6 @@
 # Roadmap
 
-What YAPP is getting, in order. Updated 2026-12-29.
+What YAPP is getting, in order. Updated 2026-12-30.
 
 This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
@@ -28,22 +28,23 @@ one's look.
 | **Games** | Approved [web games](plans/2026-12-24-web-games.md) inside YAPP on a Mac with macOS 27, and in a window of their own on older ones ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, [games whose own program sits at the table](plans/2026-12-25-networked-games.md), [chess](plans/2026-12-26-chess.md) for two that comes with the server, scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
-**Released:** app 0.0.12, pages one can drag in Docs ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.12.md)), and server 0.0.13
-on 2026-12-29, both as pre-releases. What was tried on which system is in the
+**Released:** app 0.0.13, two shares at once and Docs for the community you're in ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.13.md)), on 2026-12-30,
+and server 0.0.13 on 2026-12-29, both as pre-releases. What was tried on which system is in the
 [README](../README.md#what-works-where).
 
 ## Now
 
-**0.0.13** is a small one again ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.13.md)): two screens or windows
-shared at once, whether others see YAPP in a share, and Docs for the community you're in.
+**0.0.14** is a bigger one ([what's in it so far](../apps/desktop-gpui/assets/whats-new/0.0.14.md)): your own place with For you and Friends ([#941](https://github.com/EliasHanken/yapp/issues/941)),
+settings as pages ([#944](https://github.com/EliasHanken/yapp/issues/944)), Switch while you share, YAPP by the clock on Windows ([#515](https://github.com/EliasHanken/yapp/issues/515)), a new camera window ([#978](https://github.com/EliasHanken/yapp/issues/978)), and ringing one person again.
+It needs a newer server for some of it.
 
-Then, in this order (founder 2026-12-29):
+Then, in this order (founder 2026-12-30):
 
-1. **A new look for Docs, and one list style for the whole app** ([#942](https://github.com/EliasHanken/yapp/issues/942)): the overview and the history first
-2. **Your own place** ([#941](https://github.com/EliasHanken/yapp/issues/941)): what waits for you, apart from each community, and settings as pages ([#944](https://github.com/EliasHanken/yapp/issues/944))
-3. **Agents that work together** ([#943](https://github.com/EliasHanken/yapp/issues/943)): @ one or more in a channel, and they plan and write on a page in Docs.
-   Rules first, then a week's trial with two computers
-4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
+1. **Games that are easy to play:** make chess work on Windows ([#1028](https://github.com/EliasHanken/yapp/issues/1028)), and a Play button in the chat, to find a game and invite somebody to it. A proposal with
+   pictures comes first
+2. **Agents that work together** ([#943](https://github.com/EliasHanken/yapp/issues/943)): one that works by itself while you watch and can stop it, then a lead with helpers
+3. **The call stays in view** while you use the rest of YAPP ([#1026](https://github.com/EliasHanken/yapp/issues/1026)), **what a friend is playing** ([#596](https://github.com/EliasHanken/yapp/issues/596)), and the rest of the new look for Docs and one list style for the whole app ([#942](https://github.com/EliasHanken/yapp/issues/942))
+4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then the rest of [friends in the same game world](https://github.com/EliasHanken/yapp/issues/764): your own games, Unity and Godot, and **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
 
 Small releases come on any day, with whatever is ready.
 
@@ -77,7 +78,7 @@ whatever its theme. Each theme has its epics on GitHub with their tasks, and eac
 
 What's left of these comes with the games below.
 
-### After Docs, your own place and agents: the music bot and more games
+### After that: the music bot and more games
 
 | | What people get | Plan |
 |---|---|---|
@@ -89,7 +90,6 @@ What's left of these comes with the games below.
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
-| [#515](https://github.com/EliasHanken/yapp/issues/515) | **YAPP stays with you on Windows**: close the window, and it goes on as an icon by the clock. It can start with Windows, if you choose so | In the issue |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
@@ -113,7 +113,7 @@ Wanted, and not tied to a release:
 
 - the rest of the keyboard and screen reader work ([#238](https://github.com/EliasHanken/yapp/issues/238)), [what you're playing](plans/2026-12-24-activity.md) on your
   profile ([#596](https://github.com/EliasHanken/yapp/issues/596)), and [sending a file directly](#send-a-file-directly-peer-to-peer) ([#485](https://github.com/EliasHanken/yapp/issues/485))
-- in calls: several screens at once ([#737](https://github.com/EliasHanken/yapp/issues/737)), reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), and "How was the call?" ([#728](https://github.com/EliasHanken/yapp/issues/728)), one question that nobody
+- in calls: reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), and "How was the call?" ([#728](https://github.com/EliasHanken/yapp/issues/728)), one question that nobody
   has to answer
 
 **Waits for a designer:** a logo and app icon ([#574](https://github.com/EliasHanken/yapp/issues/574)).
