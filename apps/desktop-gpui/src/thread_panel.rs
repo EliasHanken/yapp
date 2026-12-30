@@ -701,15 +701,13 @@ impl Shell {
         // What the message holds, as in the channel: its text (custom emoji as images),
         // then its files and GIF.
         let text = (!row.body.trim().is_empty()).then(|| {
-            let rich = self.render_body_with_emoji(&row.body, c.text);
+            let shown = yapp_client_core::format::rendered(&row.body);
+            let key = row.local_id as u64 as usize;
+            let numbers = self.numbers_in(row);
             div()
                 .text_size(px(t.size.body))
                 .line_height(px(MESSAGE_ROW))
-                .child(rich.unwrap_or_else(|| {
-                    let shown = yapp_client_core::format::rendered(&row.body);
-                    let key = row.local_id as u64 as usize;
-                    self.render_message_text(shown, c.text, key, self.numbers_in(row), None, cx)
-                }))
+                .child(self.render_message_text(shown, c.text, key, numbers, None, cx))
         });
         let files = (!row.attachments.is_empty()).then(|| {
             let files = self.render_attachments(row, ComposeTarget::Thread, cx);

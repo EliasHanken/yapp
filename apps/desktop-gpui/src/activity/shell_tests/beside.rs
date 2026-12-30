@@ -44,7 +44,7 @@ impl Opened<'_> {
 fn what_you_open_is_beside_the_list_in_your_place(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     assert!(o.read(|s| s.in_your_place()), "opened from Acme's sidebar");
     assert_eq!(o.drawn(), (true, false));
     o.press("down enter");
@@ -67,7 +67,7 @@ fn what_you_open_is_beside_the_list_in_your_place(cx: &mut TestAppContext) {
 fn the_arrows_read_nothing_and_what_you_open_is_read_as_far_as_you_see(cx: &mut TestAppContext) {
     let mut o = open_long(cx, 20, 1..=90);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down down up up end home");
     o.wait();
     assert_eq!((o.unread(), o.red()), (70, 3));
@@ -96,7 +96,7 @@ fn the_arrows_read_nothing_and_what_you_open_is_read_as_far_as_you_see(cx: &mut 
 fn with_the_window_away_whats_beside_isnt_read(cx: &mut TestAppContext) {
     let mut o = open_long(cx, 20, 1..=90);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     o.shell(|s, _, _| s.window_active = false);
     o.press("down down enter");
     o.wait();
@@ -107,7 +107,7 @@ fn with_the_window_away_whats_beside_isnt_read(cx: &mut TestAppContext) {
 fn in_a_narrow_window_theres_one_at_a_time_and_back_is_where_you_were(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.is_wide(NARROW);
-    o.click("open-activity");
+    o.open_for_you();
     assert_eq!(o.drawn(), (true, false));
     o.press("down enter");
     assert_eq!(o.drawn(), (false, false));
@@ -133,7 +133,7 @@ fn in_a_narrow_window_theres_one_at_a_time_and_back_is_where_you_were(cx: &mut T
 fn a_thread_has_the_messages_place_until_its_channel_is_opened(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("enter");
     assert!(o.read(|s| s.thread.is_some()));
     assert_eq!(o.drawn(), (true, true));
@@ -166,7 +166,7 @@ fn a_channel_behind_its_thread_isnt_looked_at(cx: &mut TestAppContext) {
 fn opened_whole_its_in_its_community_with_the_way_back(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down enter");
     o.click("beside-whole");
     assert_eq!(o.drawn(), (false, false));
@@ -182,7 +182,7 @@ fn opened_whole_its_in_its_community_with_the_way_back(cx: &mut TestAppContext) 
 fn done_beside_what_you_opened_leaves_it_open(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     o.is_wide(WIDE);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down enter");
     o.keys_to_the_list();
     o.press("e");

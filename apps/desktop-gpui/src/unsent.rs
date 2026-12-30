@@ -85,7 +85,8 @@ pub(crate) fn call_ended(channel: &str) -> String {
 }
 
 impl Shell {
-    /// Take the open `channel`'s message box and thread away, keeping what's written there
+    /// Take the open `channel`'s message box and thread away (it's gone, or nothing is on
+    /// screen after it), keeping what's written there
     /// as when you switch to another. Returns what an edit had, which is kept nowhere.
     pub(crate) fn put_writing_away(
         &mut self,

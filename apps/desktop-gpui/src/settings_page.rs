@@ -135,11 +135,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let there = self.settings_page().is_some() && self.sidebar_is() == Sits::Beside;
-        let call = there.then(|| self.render_call_on_bar(window, cx)).flatten();
+        let call = there
+            .then(|| self.render_call_on_bar(None, window, cx))
+            .flatten();
         let t = self.theme;
         div()
             .when_some(call, |d, call| {
-                let frame = crate::user_card::bar_frame(&t)
+                let frame = crate::call_box::bar_frame(&t)
                     .debug_selector(|| "call-under-list".to_owned())
                     .child(call);
                 d.p(Theme::space(2)).child(frame)
