@@ -1,11 +1,13 @@
 //! The list of pages: one line each, in the columns of [`crate::ui::list`]. It stands in folders,
-//! or by the day pages were changed ("Latest"), and gets shorter as you type a name. Over it are
+//! or by the day pages were changed ("Latest"), and gets shorter as you type what you look for. Over it are
 //! the field for that, the choice between the two, and New.
 //!
-//! What's in it is in [`sections`], one row of it in [`row`], New in [`new`], the names of
-//! whom a page is only for in [`only_for`], and dragging one in [`carrying`].
+//! What's in it is in [`sections`], what's found in the text of pages in [`in_text`], one row of it
+//! in [`row`], New in [`new`], the names of whom a page is only for in [`only_for`], and dragging
+//! one in [`carrying`].
 
 mod carrying;
+mod in_text;
 mod new;
 mod only_for;
 mod row;
@@ -27,6 +29,7 @@ use yapp_domain::{DocId, WorkspaceId};
 pub(super) use self::sections::Shows;
 
 use self::carrying::{Cargo, Carrying, Over};
+use self::in_text::InText;
 use self::only_for::OnlyFor;
 use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
@@ -74,6 +77,8 @@ pub(super) struct Overview {
     find: Entity<TextInput>,
     /// What's in that field.
     typed: String,
+    /// What's found for that in the text of pages.
+    in_text: InText,
     /// In a narrow list the field is there only once it's asked for.
     shows_field: bool,
     new_menu: ContextMenu<()>,
@@ -105,7 +110,7 @@ impl Overview {
     ) -> Self {
         let find = cx.new(|cx| {
             let mut input = TextInput::new("Find a page", input_colors(theme), cx);
-            input.set_label("Find a page by its name", cx);
+            input.set_label("Find a page", cx);
             input
         });
         let subs = [
@@ -116,6 +121,7 @@ impl Overview {
                     this.went_there = false;
                 }
                 this.keep_cursor();
+                this.look_in_texts(cx);
                 cx.notify();
             }),
             cx.subscribe(&find, |this: &mut DocsPage, _, _: &Submit, cx| {
@@ -135,6 +141,7 @@ impl Overview {
             ways: Tabs::new(cx),
             find,
             typed: String::new(),
+            in_text: InText::default(),
             shows_field: false,
             new_menu: ContextMenu::new(cx),
             new_in: None,
@@ -180,6 +187,7 @@ impl DocsPage {
         }
         self.overview.shows_field = false;
         self.overview.typed.clear();
+        self.overview.in_text = InText::default();
         self.overview
             .find
             .update(cx, |input, cx| input.set_text("", cx));
@@ -494,6 +502,10 @@ impl DocsPage {
         // One that's still to come, or couldn't be had, is in it too.
         if self.sections(OffsetDateTime::now_utc()).is_empty() {
             let says = SharedString::from(match self.shows() {
+                Shows::Found if self.looked_in_texts() => {
+                    let typed = &self.overview.typed;
+                    format!("No page has “{typed}” in its name or its text.")
+                }
                 Shows::Found => format!("No page is called “{}”.", self.overview.typed),
                 _ => "No pages yet, only folders.".to_owned(),
             });
@@ -659,6 +671,12 @@ impl DocsPage {
             Entry::Quiet(words) => {
                 (line.text_color(t.colors.muted).child(*words)).into_any_element()
             }
+            Entry::Said(words) => (line.id("docs-found-says"))
+                .role(Role::Status)
+                .aria_label(*words)
+                .text_color(t.colors.muted)
+                .child(div().min_w_0().truncate().child(*words))
+                .into_any_element(),
             Entry::Failed(why) => line
                 .h(px(FAILED))
                 .gap(Theme::space(3))
@@ -666,6 +684,20 @@ impl DocsPage {
                 .child(
                     retry_button("docs-retry", &t)
                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                )
+                .into_any_element(),
+            Entry::NotSearched(why) => line
+                .h(px(FAILED))
+                .gap(Theme::space(3))
+                .child(problem((*why).to_owned(), &t).id("docs-search-problem"))
+                .child(
+                    retry_button("docs-search-again", &t)
+                        .debug_selector(|| "docs-search-again".to_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // The button goes away: the keys are where the words are.
+                            window.focus(&this.overview.find.focus_handle(cx), cx);
+                            this.look_in_texts_again(cx);
+                        })),
                 )
                 .into_any_element(),
             Entry::Doc(listed) => {
@@ -796,8 +828,9 @@ fn button_row(id: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
 /// How high everything is, each section's name before its rows.
 fn heights(sections: &[Section]) -> Heights {
     let of = |entry: &Entry| match entry {
-        Entry::Failed(..) => FAILED,
-        Entry::Quiet(_) | Entry::Doc(_) => list::ROW,
+        Entry::Failed(..) | Entry::NotSearched(..) => FAILED,
+        Entry::Doc(listed) if listed.piece.is_some() => list::TWO_LINES,
+        Entry::Quiet(_) | Entry::Said(_) | Entry::Doc(_) => list::ROW,
     };
     Heights::new(
         sections
