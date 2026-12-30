@@ -1,18 +1,21 @@
 //! What a screen reader says of what comes to the open channel, in the shell.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use gpui::{ListOffset, TestAppContext};
 use time::OffsetDateTime;
-use yapp_client_core::{ClientError, ClientEvent, ConnectionState};
-use yapp_domain::{ChannelId, ClientMessageId, MessageBody, Role};
+use yapp_client_core::call::YourCamera;
+use yapp_client_core::{ClientError, ClientEvent, ConnectionState, NotificationPrefs, SayMessages};
+use yapp_domain::{ChannelId, ClientMessageId, MessageBody, Presence, Role};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::PAUSE;
 use crate::a11y_tree;
 use crate::shell_fixture::{COVERS, Opened, message, open, person, seq, workspace};
 
-/// A window in front on #general, where Mira wrote `count` messages, with Mira.
+/// A window in front on #general, where Mira wrote `count` messages, with Mira, and a
+/// screen reader on.
 struct General<'a> {
     o: Opened<'a>,
     general: ChannelId,
@@ -21,6 +24,13 @@ struct General<'a> {
 }
 
 fn general(cx: &mut TestAppContext, count: i64) -> General<'_> {
+    let g = unheard(cx, count);
+    a11y_tree::tree(g.o.cx);
+    g
+}
+
+/// The same without a screen reader, until something looks at the tree.
+fn unheard(cx: &mut TestAppContext, count: i64) -> General<'_> {
     let home = workspace("Home", Role::Member, &["general", "other"]);
     let (general, other) = (home.channels[0].id, home.channels[1].id);
     let mira = person("Mira");
@@ -28,6 +38,7 @@ fn general(cx: &mut TestAppContext, count: i64) -> General<'_> {
     let mut o = open(cx, vec![home], there.collect());
     o.shell(|s, _, cx| {
         s.window_active = true;
+        s.client.pretend_online();
         s.connection_is(ConnectionState::Online, cx);
     });
     General {
@@ -42,6 +53,48 @@ impl General<'_> {
     /// Mira's `n`th message.
     fn mira(&self, n: i64) -> MessageDto {
         message(self.general, n, &self.mira, &format!("message {n}"))
+    }
+
+    /// Mira's `n`th message, which mentions you.
+    fn to_you(&mut self, n: i64) -> MessageDto {
+        let you = self.o.shell(|s, _, _| s.client.username().to_owned());
+        message(self.general, n, &self.mira, &format!("@{you} message {n}"))
+    }
+
+    fn mute(&mut self) {
+        let general = self.general;
+        self.o.shell(|s, _, _| {
+            let mut channels = s.workspaces.iter_mut().flat_map(|w| &mut w.channels);
+            let channel = channels.find(|c| c.id == general);
+            channel.expect("it's there").muted = true;
+        });
+    }
+
+    fn choose(&mut self, say_messages: SayMessages) {
+        let client = self.o.shell(|s, _, _| s.client.clone());
+        let prefs = NotificationPrefs {
+            say_messages,
+            ..client.notification_prefs()
+        };
+        let kept = client.set_notification_prefs(prefs);
+        self.o.rt.block_on(kept).unwrap();
+    }
+
+    /// You write "hi", which waits to be sent.
+    fn write(&mut self) -> i64 {
+        let you = person("You");
+        let me = self.o.shell(|s, _, _| s.client.user_id());
+        let (cache, general) = (self.o.cache.clone(), self.general);
+        let queued = self.o.rt.block_on(async {
+            let (mine, me) = (ClientMessageId::new(), UserDto { id: me, ..you });
+            let words = MessageBody::parse("hi").unwrap();
+            cache.enqueue_send(general, mine, words, me, 1).await
+        });
+        queued.unwrap()
+    }
+
+    fn status(&mut self, presence: Presence) {
+        (self.o).shell(|s, _, _| s.client.pretend_my_status(presence, None));
     }
 
     /// `messages` come, all at once.
@@ -152,10 +205,150 @@ fn what_comes_right_after_waits_and_is_said_in_one_go(cx: &mut TestAppContext) {
     let first = g.row("message 2");
     assert_eq!(g.news(), Some(first));
     g.wait();
-    let rest = [g.row("message 3"), g.row("message 4")].join("\n");
+    let newest = g.row("message 4");
+    let rest = format!("2 new messages. The newest: {newest}");
     assert_eq!(g.news(), Some(rest));
     g.wait();
     assert_eq!(g.said(), None);
+}
+
+/// Before, all 30 were read out by name.
+#[gpui::test]
+fn a_steady_flow_is_counted_and_said_less_and_less_often(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    let second = Duration::from_secs(1);
+    let mut said: Vec<(u64, String)> = Vec::new();
+    for at in 0..100 {
+        if at < 30 {
+            g.come(vec![g.mira(at as i64 + 2)]);
+        }
+        let now = g.news();
+        if let Some(words) = now.filter(|now| said.last().is_none_or(|(_, last)| last != now)) {
+            said.push((at, words));
+        }
+        g.o.cx.executor().advance_clock(second);
+        g.o.cx.run_until_parked();
+    }
+    let when: Vec<u64> = said.iter().map(|(at, _)| *at).collect();
+    assert!(said.len() <= 5, "{said:#?}");
+    let gaps: Vec<u64> = when.windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(gaps.is_sorted(), "longer each time: {when:?}");
+    let counted: u32 = (said[1..].iter())
+        .map(|(_, words)| {
+            let many = words.split_once(" new messages. The newest: Mira, ");
+            many.expect(words).0.parse::<u32>().expect("a number")
+        })
+        .sum();
+    assert_eq!(counted + 1, 30, "each is in one of them: {said:#?}");
+    assert!(said.last().is_some_and(|(_, w)| w.ends_with("message 31")));
+    // It's over: the next is said as it comes, and what's after it soon again.
+    g.come(vec![g.mira(32)]);
+    let row = g.row("message 32");
+    assert_eq!(g.news(), Some(row));
+    g.come(vec![g.mira(33)]);
+    g.wait();
+    let row = g.row("message 33");
+    assert_eq!(g.news(), Some(row));
+}
+
+#[gpui::test]
+fn a_muted_channel_is_quiet_but_for_whats_to_you(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    g.mute();
+    g.come(vec![g.mira(2)]);
+    assert_eq!(g.said(), None);
+    let to_you = g.to_you(3);
+    g.come(vec![g.mira(4), to_you]);
+    let row = g.row("message 3");
+    assert_eq!(g.news(), Some(row), "as a notification would");
+}
+
+#[gpui::test]
+fn do_not_disturb_is_quiet_and_nothing_is_said_later(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    g.status(Presence::DoNotDisturb);
+    let to_you = g.to_you(3);
+    g.come(vec![g.mira(2), to_you]);
+    assert_eq!(g.said(), None);
+    g.status(Presence::Online);
+    g.changed();
+    g.wait();
+    assert_eq!(g.said(), None);
+    g.come(vec![g.mira(4)]);
+    let row = g.row("message 4");
+    assert_eq!(g.news(), Some(row));
+    // What waits its turn as it begins isn't said either.
+    g.come(vec![g.mira(5)]);
+    g.status(Presence::DoNotDisturb);
+    g.wait();
+    assert_eq!(g.said(), None);
+}
+
+#[gpui::test]
+fn what_was_sent_silently_isnt_said(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    g.come(vec![MessageDto {
+        silent: true,
+        ..g.mira(2)
+    }]);
+    assert_eq!(g.said(), None);
+}
+
+#[gpui::test]
+fn without_a_screen_reader_nothing_is_asked_or_drawn_for_one(cx: &mut TestAppContext) {
+    let mut g = unheard(cx, 1);
+    let before = g.o.shell(|s, _, _| s.news.up_to);
+    g.come(vec![g.mira(2)]);
+    let limited = ClientError::RateLimited {
+        retry_after_s: 90,
+        limit: None,
+    };
+    g.o.shell(|s, _, cx| s.show_failure(None, &limited, cx));
+    let after = g.o.shell(|s, _, _| (s.news.times, s.news.up_to));
+    assert_eq!(after, (0, before), "nothing said, nothing looked at");
+    // One comes on: what's there is no news, and what comes is.
+    assert_eq!(g.said(), None);
+    g.changed();
+    assert_eq!(g.said(), None);
+    g.come(vec![g.mira(3)]);
+    let row = g.row("message 3");
+    assert_eq!(g.news(), Some(row));
+}
+
+#[gpui::test]
+fn in_a_call_nothing_is_said_over_the_people(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    let other = g.other;
+    (g.o).shell(|s, _, _| s.client.pretend_in_call(other, Vec::new(), YourCamera::Off));
+    g.come(vec![g.mira(2)]);
+    assert_eq!(g.said(), None);
+    g.o.shell(|s, _, _| s.client.pretend_left_call());
+    g.come(vec![g.mira(3)]);
+    let row = g.row("message 3");
+    assert_eq!(g.news(), Some(row));
+}
+
+#[gpui::test]
+fn always_and_never_are_as_chosen_and_whats_not_sent_is_said_anyway(cx: &mut TestAppContext) {
+    let mut g = general(cx, 1);
+    let other = g.other;
+    (g.o).shell(|s, _, _| s.client.pretend_in_call(other, Vec::new(), YourCamera::Off));
+    g.choose(SayMessages::Always);
+    g.come(vec![g.mira(2)]);
+    assert!(g.news().is_some(), "in a call too");
+    g.wait();
+    g.o.shell(|s, _, _| s.client.pretend_left_call());
+    g.choose(SayMessages::Never);
+    g.status(Presence::DoNotDisturb);
+    g.mute();
+    g.come(vec![g.mira(3)]);
+    assert_eq!(g.said(), None);
+    let queued = g.write();
+    let failed = g.o.cache.mark_failed(queued, "Too long.".into());
+    g.o.rt.block_on(failed).unwrap();
+    g.changed();
+    let said = Some(("Assertive".to_owned(), "Not sent: Too long.".to_owned()));
+    assert_eq!(g.said(), said);
 }
 
 #[gpui::test]
@@ -277,16 +470,8 @@ fn further_up_you_hear_how_many_came_and_not_what(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_message_of_yours_that_isnt_sent_is_said_at_once_and_each_time(cx: &mut TestAppContext) {
     let mut g = general(cx, 1);
-    let you = person("You");
-    let me = g.o.shell(|s, _, _| s.client.user_id());
+    let queued = g.write();
     let cache = g.o.cache.clone();
-    let general = g.general;
-    let queued = g.o.rt.block_on(async {
-        let (mine, me) = (ClientMessageId::new(), UserDto { id: me, ..you });
-        let words = MessageBody::parse("hi").unwrap();
-        cache.enqueue_send(general, mine, words, me, 1).await
-    });
-    let queued = queued.unwrap();
     g.changed();
     assert_eq!(g.said(), None, "on its way");
     // Over what's being said already.

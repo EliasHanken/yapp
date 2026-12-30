@@ -1620,6 +1620,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn when_new_messages_are_said_is_chosen_and_kept_beside_the_rest(cx: &mut TestAppContext) {
+        use yapp_client_core::{NotificationPrefs, SayMessages};
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let chosen = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let mut strips = tree.with_role("RadioGroup").into_iter();
+            let strip = strips.find(|n| n.label.as_deref() == Some(find::SAY_MESSAGES));
+            let choices = tree.children_of(strip.expect("the choice"));
+            let on = choices
+                .into_iter()
+                .filter(|n| n.toggled.as_deref() == Some("True"));
+            on.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(cx), ["Not in a call"], "until you choose");
+        let before = NotificationPrefs {
+            previews: false,
+            ..client.notification_prefs()
+        };
+        rt.block_on(client.set_notification_prefs(before)).unwrap();
+        for (press, label, say_messages) in [
+            ("say-messages-Never", "Never", SayMessages::Never),
+            ("say-messages-Always", "Always", SayMessages::Always),
+        ] {
+            crate::form::testing::press(cx, press);
+            let now = NotificationPrefs {
+                say_messages,
+                ..before
+            };
+            let kept = crate::form::testing::run_jobs_until(&rt, cx, |_| {
+                client.notification_prefs() == now
+            });
+            assert!(kept, "{label}");
+            redraw(&view, cx);
+            assert_eq!(chosen(cx), [label]);
+        }
+    }
+
+    #[gpui::test]
     fn yapp_staying_by_the_clock_is_turned_off_and_on_where_it_can(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
         let row = |cx: &mut VisualTestContext| {

@@ -405,7 +405,7 @@ impl Shell {
     }
 
     /// `channel` as a notification names it, if the sidebar has it.
-    fn notice_place(&self, channel: ChannelId) -> Option<Place> {
+    pub(crate) fn notice_place(&self, channel: ChannelId) -> Option<Place> {
         if let Some(d) = self.directs.iter().find(|d| d.id == channel) {
             let at = match d.others.as_slice() {
                 [_] => Where::Direct,
@@ -445,7 +445,7 @@ fn ring_ids(calls: &[IncomingCall]) -> Vec<RingId> {
 }
 
 /// A held message as the rules see it.
-fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
+pub(crate) fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
     Arrival {
         seq: m.seq.map(Seq::get),
         author: m.author.id,

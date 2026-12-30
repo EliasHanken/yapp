@@ -3634,6 +3634,7 @@ impl Render for Shell {
         self.settle_settings(window, cx);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
+        self.settle_news(window);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);

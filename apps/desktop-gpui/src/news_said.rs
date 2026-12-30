@@ -1,14 +1,18 @@
 //! A message that comes to the open channel, said by a screen reader as its row names it.
 //!
 //! The first is said politely as it comes. What comes in the next moment waits, and is then
-//! said in one go: a few by their rows' names, more as how many they are and the newest. So
-//! nobody hears a hundred in a row, and each is said once, or never: what isn't said as it
-//! comes is no news later.
+//! said in one go: how many they are and the newest. While it goes on, each wait is longer
+//! than the last. So nobody hears a hundred in a row, and each is said once, or never: what
+//! isn't said as it comes is no news later.
 //!
-//! Only others' messages, and only what is on the screen: nothing while the window is
-//! behind another or something covers the messages, and only how many while you read
-//! further up. Nothing from someone you blocked, no call records (the call rang), and not
-//! what a connection catches up on. Posts of a forum and replies in a thread aren't said yet.
+//! What's quiet is up to the rules of notifications (`notifications/rules.rs`): Do not
+//! disturb, a muted channel, people you blocked, what was sent silently, call records. A
+//! choice of its own is when they're said at all: not in a call, until you say otherwise.
+//! And only what is on the screen: nothing while the window is behind another or something
+//! covers the messages, only how many while you read further up, and not what a connection
+//! catches up on. Posts of a forum and replies in a thread aren't said yet.
+//!
+//! Without a screen reader nothing here asks the store or draws.
 
 #[cfg(test)]
 mod shell_tests;
@@ -17,25 +21,30 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gpui::accesskit::Live;
-use gpui::{Context, IntoElement, SharedString, Task};
+use gpui::{Context, IntoElement, SharedString, Task, Window};
 use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::DeliveryState;
 use yapp_domain::{ChannelId, Seq};
 
+use crate::notifications::hooks::arrival;
+use crate::notifications::rules;
 use crate::shell::Shell;
 use crate::ui::say;
 use crate::unread::badge;
 
-/// How long what was said stays for the system to read, and what comes meanwhile waits.
+/// How long what was said stays for the system to read, and how long what comes after news
+/// waits at first.
 pub(crate) const PAUSE: Duration = Duration::from_secs(3);
-/// The most that are said by name in one go.
-const BY_NAME: usize = 3;
+/// The longest it waits, while messages keep coming.
+const LONGEST: Duration = Duration::from_secs(24);
 /// The most looked at in one go: the count says no more than "99+".
 const LOOK_BACK: usize = 100;
 
 /// What is said, and how far it got in the open channel.
 #[derive(Default)]
 pub(crate) struct News {
+    /// A screen reader is on, as of the last draw.
+    heard: bool,
     /// Per channel, what the server had when this connection came online: up to there it's
     /// catching up, not news. `None` while offline.
     caught_up: Option<BTreeMap<ChannelId, Seq>>,
@@ -48,8 +57,18 @@ pub(crate) struct News {
     /// How many times something was said.
     times: usize,
     line: Option<(SharedString, Live)>,
-    /// Until it's over nothing more is said.
-    pause: Option<Task<()>>,
+    /// Takes the line away again. No news is said over it.
+    fades: Option<Task<()>>,
+    flow: Option<Flow>,
+}
+
+/// News was said a moment ago, and more may be coming.
+struct Flow {
+    /// How long what comes after it waits.
+    wait: Duration,
+    /// It's still waiting. After that, news is said as it comes, and waits longer yet.
+    holds: bool,
+    _over: Task<()>,
 }
 
 impl News {
@@ -76,27 +95,85 @@ impl Shell {
             return;
         }
         self.news.channel = Some(channel);
-        self.news.up_to = self.newest_seq();
-        self.news.unsent = self.newest_unsent().map(|(id, _)| id);
-        // What was said belongs to the channel you left.
+        self.nothing_is_news();
+    }
+
+    /// Before each draw: whether a screen reader is on. What came while none was is no news.
+    pub(crate) fn settle_news(&mut self, window: &Window) {
+        let heard = window.is_a11y_active();
+        if std::mem::replace(&mut self.news.heard, heard) != heard {
+            self.nothing_is_news();
+        }
+    }
+
+    /// What's in the open channel now is no news, and what was said is over: it belongs to
+    /// the channel you left.
+    fn nothing_is_news(&mut self) {
         self.news.line = None;
-        self.news.pause = None;
+        self.news.fades = None;
+        self.news.flow = None;
+        if self.news.heard {
+            self.news.up_to = self.newest_seq();
+            self.news.unsent = self.newest_unsent().map(|(id, _)| id);
+        }
     }
 
     /// Something in the open channel changed: say what's new in it, unless something was
     /// said just now.
     pub(crate) fn say_whats_new(&mut self, cx: &mut Context<Self>) {
+        if !self.news.heard {
+            return;
+        }
         let unsent = self.newest_unsent();
         let before = std::mem::replace(&mut self.news.unsent, unsent.as_ref().map(|(id, _)| *id));
         if let Some((_, why)) = unsent.filter(|(id, _)| before.is_none_or(|before| *id > before)) {
             return self.say(format!("Not sent: {why}"), Live::Assertive, cx);
         }
-        if self.news.pause.is_some() {
+        if self.is_quiet_here() {
+            self.news.up_to = self.news.up_to.max(self.newest_seq());
+            return;
+        }
+        let waits = self.news.flow.as_ref().is_some_and(|flow| flow.holds);
+        if waits || self.news.line.is_some() {
             return;
         }
         if let Some(words) = self.news_in_words(cx) {
             self.say(words, Live::Polite, cx);
+            self.wait_for_more(cx);
         }
+    }
+
+    /// Whether nothing that comes to the open channel now is said.
+    fn is_quiet_here(&self) -> bool {
+        let in_call = self.client.my_voice_channel().is_some();
+        !rules::says_news(&self.notice_situation(), in_call)
+            || self.news.caught_up.is_none()
+            || self.channel_covered()
+            || self.forum.is_some()
+    }
+
+    /// News was said: what comes next waits, twice as long each time while it goes on. It's
+    /// over once nothing came for that long again.
+    fn wait_for_more(&mut self, cx: &mut Context<Self>) {
+        let before = self.news.flow.as_ref();
+        let wait = before.map_or(PAUSE, |flow| (flow.wait * 2).min(LONGEST));
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            // Saying more puts another flow in this one's place, and ends this here.
+            let _ = this.update(cx, |this, cx| {
+                if let Some(flow) = &mut this.news.flow {
+                    flow.holds = false;
+                }
+                this.say_whats_new(cx);
+            });
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, _| this.news.flow = None);
+        });
+        self.news.flow = Some(Flow {
+            wait,
+            holds: true,
+            _over: over,
+        });
     }
 
     /// Have a screen reader say `words`, which are on the screen in another shape.
@@ -106,13 +183,15 @@ impl Shell {
         live: Live,
         cx: &mut Context<Self>,
     ) {
+        if !self.news.heard {
+            return;
+        }
         self.news.times += 1;
         self.news.line = Some((words.into(), live));
-        self.news.pause = Some(cx.spawn(async move |this, cx| {
+        self.news.fades = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let _ = this.update(cx, |this, cx| {
                 this.news.line = None;
-                this.news.pause = None;
                 this.say_whats_new(cx);
                 cx.notify();
             });
@@ -142,13 +221,14 @@ impl Shell {
         self.news.up_to = came.first().and_then(|m| m.seq).or(self.news.up_to);
         let caught_up = self.news.caught_up.as_ref()?;
         let caught_up = caught_up.get(&channel).copied().unwrap_or(Seq::ZERO);
-        if !self.window_active || self.channel_covered() || self.forum.is_some() {
-            return None;
-        }
-        let news: Vec<_> = (came.into_iter().rev())
-            .filter(|m| m.seq > Some(caught_up) && m.call.is_none() && !self.is_collapsed(m))
-            .collect();
-        let newest = news.last()?;
+        let place = self.notice_place(channel)?;
+        let (me, username) = (self.client.user_id(), self.client.username());
+        let mut news = came;
+        news.retain(|m| {
+            let arrival = arrival(m, username, self.is_collapsed(m));
+            m.seq > Some(caught_up) && rules::is_said(&place, &arrival, me)
+        });
+        let newest = news.first()?;
         let many = badge(news.len() as u32).unwrap_or_default();
         if !self.list.as_ref()?.state.is_following_tail() {
             return Some(match news.len() {
@@ -156,15 +236,10 @@ impl Shell {
                 _ => format!("{many} new messages below"),
             });
         }
+        let row = self.row_says(newest, cx);
         Some(match news.len() {
-            ..=BY_NAME => {
-                let names: Vec<_> = news.iter().map(|m| self.row_says(m, cx)).collect();
-                names.join("\n")
-            }
-            _ => format!(
-                "{many} new messages. The newest: {}",
-                self.row_says(newest, cx)
-            ),
+            1 => row,
+            _ => format!("{many} new messages. The newest: {row}"),
         })
     }
 

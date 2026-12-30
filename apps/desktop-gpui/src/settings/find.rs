@@ -37,6 +37,8 @@ pub(crate) const STAYS: &str = "Keep running when I close the window";
 pub(crate) const STARTS: &str = "Start YAPP when I sign in to Windows";
 /// On Sounds, where the server has one.
 pub(super) const SOUNDBOARD: &str = "Soundboard";
+/// On Notifications, for a screen reader.
+pub(super) const SAY_MESSAGES: &str = "Say new messages";
 /// On Notifications, while you have any.
 pub(super) const ROOM_BELLS: &str = "Bells on voice rooms";
 
@@ -178,6 +180,11 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "background tray taskbar icon clock minimize quit exit",
             ),
             (STARTS, "startup autostart launch boot login automatically"),
+            (
+                SAY_MESSAGES,
+                "screen reader narrator voiceover nvda orca speak speech read aloud \
+                 announce accessibility blind",
+            ),
         ],
         SettingsTab::Privacy => &[
             (

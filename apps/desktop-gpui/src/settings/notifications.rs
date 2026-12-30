@@ -1,21 +1,23 @@
 //! Notification settings for this device: notifications on or off, whether they show
 //! what a message says, and whether calls notify (see `notifications.rs`). A sample on
-//! top shows what one would say, worded as the real ones are.
+//! top shows what one would say, worded as the real ones are. And when a screen reader says
+//! new messages (`news_said.rs`).
 
 use gpui::{
     Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::{ClientError, ClientHandle, NotificationPrefs, StayPrefs};
+use yapp_client_core::{ClientError, ClientHandle, NotificationPrefs, SayMessages, StayPrefs};
 use yapp_domain::ChannelId;
 
 use super::check::Check;
-use super::find::{ROOM_BELLS, STARTS, STAYS};
+use super::find::{ROOM_BELLS, SAY_MESSAGES, STARTS, STAYS};
 use super::{SettingsPanel, choice_card, helper_text, preview_frame, section};
 use crate::errors;
 use crate::form;
 use crate::notifications::text;
+use crate::segmented::{segment, segmented};
 use crate::startup::{self, Starts};
 use crate::staying;
 use crate::theme::Theme;
@@ -55,6 +57,15 @@ fn sample_alert(prefs: NotificationPrefs) -> Option<(String, String)> {
 /// The sample call notification with `prefs`: none while notifications or calls are off.
 fn sample_call(prefs: NotificationPrefs) -> Option<(String, String)> {
     (prefs.on && prefs.calls).then(|| text::ring("Mira", None))
+}
+
+/// What each choice of when to say new messages is called.
+fn say_label(choice: SayMessages) -> &'static str {
+    match choice {
+        SayMessages::Always => "Always",
+        SayMessages::NotInCall => "Not in a call",
+        SayMessages::Never => "Never",
+    }
 }
 
 /// A voice room you have a bell on.
@@ -168,6 +179,32 @@ impl SettingsPanel {
             },
             cx,
         )
+    }
+
+    /// When a screen reader says what comes to the open channel.
+    fn render_say_messages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let current = self.client.notification_prefs().say_messages;
+        let choices = SayMessages::ALL.map(|choice| {
+            let label = say_label(choice);
+            let id = SharedString::from(format!("say-messages-{label}"));
+            segment(id, label, choice == current, &t)
+                .debug_selector(|| format!("say-messages-{label}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let prefs = NotificationPrefs {
+                        say_messages: choice,
+                        ..this.client.notification_prefs()
+                    };
+                    this.save_notifications(prefs, cx);
+                }))
+        });
+        let what = "For a screen reader: it says what comes to the channel you have open. Muted \
+                    channels and Do Not Disturb stay quiet. That something went wrong, or wasn't \
+                    sent, is always said.";
+        let strip = segmented("say-messages", SAY_MESSAGES, &t).children(choices);
+        section(&t, SAY_MESSAGES)
+            .child(div().max_w(px(360.0)).child(strip))
+            .child(helper_text(what, &t))
     }
 
     fn take_bell_off(&mut self, room: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,6 +398,7 @@ impl SettingsPanel {
                 let any = stay.is_some() || start.is_some();
                 any.then(|| choice_card(&t).gap(px(2.0)).children(stay).children(start))
             })
+            .child(self.render_say_messages(cx))
             .children(
                 self.notifications_result
                     .clone()
@@ -378,6 +416,7 @@ mod tests {
             on,
             previews,
             calls,
+            ..NotificationPrefs::default()
         }
     }
 

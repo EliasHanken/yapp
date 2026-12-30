@@ -7,7 +7,7 @@
 
 use gpui::{App, SharedString, SystemNotification, SystemNotificationAction};
 
-mod hooks;
+pub(crate) mod hooks;
 pub mod room_bells;
 pub mod rules;
 #[cfg(test)]
