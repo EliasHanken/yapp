@@ -32,7 +32,7 @@ use crate::status_sentence::{
 };
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
-use crate::ui::button::{ghost_button, primary_button};
+use crate::ui::button::{answering_button, ghost_button};
 use crate::ui::focus::reachable;
 use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::icon_button;
@@ -516,8 +516,7 @@ impl StatusLine {
                     .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
             )
             .child(
-                primary_button("status-set", set, !self.busy && !too_long, &t)
-                    .debug_selector(|| "status-set".to_owned())
+                answering_button("status-set", set, !too_long, self.busy, &t)
                     .map(|b| small(b, &t))
                     .on_click(cx.listener(|this, _, window, cx| this.set(window, cx))),
             );

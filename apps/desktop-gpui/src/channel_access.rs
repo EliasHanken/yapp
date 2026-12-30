@@ -32,6 +32,7 @@ mod view;
 pub(crate) mod words;
 
 use draft::Draft;
+pub(crate) use view::role_chip;
 
 /// The channel the page is about.
 #[derive(Clone)]

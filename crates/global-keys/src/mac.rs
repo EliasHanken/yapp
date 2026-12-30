@@ -8,11 +8,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::rc::Rc;
 
 use objc2_core_foundation::{CFData, CFRetained, CFString};
 
-use crate::{Combination, GlobalKeys, Layout, Modifiers, RegisterError, Registered};
+use crate::{Combination, GlobalKeys, Layout, Modifiers, Pressed, RegisterError, Registered};
 
 type OSStatus = i32;
 type EventRef = *mut c_void;
@@ -104,7 +103,7 @@ unsafe extern "C" {
 
 thread_local! {
     /// What to call for each hot key taken, by its id.
-    static PRESSED: RefCell<HashMap<u32, Rc<dyn Fn()>>> = RefCell::default();
+    static PRESSED: RefCell<HashMap<u32, Pressed>> = RefCell::default();
     /// The last id given, and whether our handler is installed.
     static LAST: RefCell<(u32, bool)> = const { RefCell::new((0, false)) };
 }
@@ -117,7 +116,7 @@ impl GlobalKeys for HotKeys {
     fn register(
         &self,
         combination: &Combination,
-        pressed: Rc<dyn Fn()>,
+        pressed: Pressed,
     ) -> Result<Registered, RegisterError> {
         let place = (self.layout().place_of(combination)).ok_or(RegisterError::NoSuchKey)?;
         listen()?;
@@ -265,7 +264,8 @@ fn layout_of(source: *mut c_void) -> Option<Layout> {
     };
     // SAFETY: takes nothing.
     let keyboard = u32::from(unsafe { LMGetKbdType() });
-    Some(Layout::from_keys(|place, shift| {
+    // Every place with a character on it, the number pad left out.
+    Some(Layout::from_keys(0..=50, |place, shift| {
         let mut dead_keys = 0;
         let mut out = [0_u16; 4];
         let mut length = 0;

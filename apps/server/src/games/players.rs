@@ -22,7 +22,7 @@ use yapp_domain::{
 use yapp_protocol::game_program::{GamePlayersResponse, KnownToDto};
 
 use super::programs;
-use super::tables::TableOf;
+use super::tables::{Served, TableOf};
 use crate::app::AppState;
 use crate::apps::live::installation_live;
 use crate::auth::AuthedSession;
@@ -228,22 +228,24 @@ async fn get_up(
 
 /// The table of whoever has `seat`, and the number its program knows `user` by, if they said
 /// yes to one before they sat down: said there, it would tell the program who the guest at that
-/// seat was all along. From now on it may have heard of it. `None`: the game or the channel is
-/// gone.
+/// seat was all along. From now on it may have heard of it. And its program's id, if that's one of
+/// YAPP's own and runs there ([`official`]). `None`: the game or the channel is gone.
 ///
 /// Whoever calls this holds [`super::tables::Tables::numbers`] until they're at the table.
 pub(super) async fn at_the_table(
     pool: &PgPool,
     user: UserId,
     seat: &TableSeat,
-) -> Result<Option<(TableOf, Option<GamePlayerId>)>, AppError> {
+) -> Result<Option<(TableOf, Option<GamePlayerId>, Option<String>)>, AppError> {
     let mut conn = pool.acquire().await?;
     let Some(of) = table_of(&mut conn, seat.channel, seat.game).await? else {
         return Ok(None);
     };
-    let Some((app, workspace)) = of.app.zip(of.workspace) else {
-        return Ok(Some((of, None)));
+    let Some(served) = of.served_by() else {
+        return Ok(Some((of, None, None)));
     };
+    let official = official(&mut conn, served).await?;
+    let Served { app, workspace } = served;
     let player: Option<Uuid> = sqlx::query_scalar(
         "UPDATE game_players p SET told = true FROM app_installations i \
          WHERE i.id = p.installation_id AND i.app_id = $1 AND i.workspace_id = $2 \
@@ -255,7 +257,41 @@ pub(super) async fn at_the_table(
     .bind(seat.since)
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(Some((of, player.map(GamePlayerId::from_uuid))))
+    Ok(Some((of, player.map(GamePlayerId::from_uuid), official)))
+}
+
+/// The id of the app that serves there, if this server registered it itself as one of YAPP's own,
+/// and it runs there now: not taken from everybody, nor switched off in that community.
+async fn official(conn: &mut PgConnection, served: Served) -> sqlx::Result<Option<String>> {
+    let id = concat!(
+        "SELECT a.manifest_id FROM app_installations i JOIN apps a ON a.id = i.app_id \
+         WHERE a.id = $1 AND i.workspace_id = $2 AND a.official AND ",
+        installation_live!()
+    );
+    let id = sqlx::query_scalar(id).bind(served.app.as_uuid());
+    let id = id.bind(served.workspace.as_uuid());
+    id.fetch_optional(conn).await
+}
+
+/// An app may have been removed or switched off somewhere: once this returns, no page is told a
+/// name any more where its program is one of those.
+pub(super) async fn recheck_names(state: &AppState) {
+    // Whoever comes read it before that, and is at the table by now, or reads it after.
+    let _nobody_comes = state.tables.numbers.write().await;
+    for served in state.tables.where_names_are_given() {
+        let still = async {
+            let mut conn = state.pool.acquire().await?;
+            official(&mut conn, served).await
+        };
+        match still.await {
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "looking whether a game's program is ours failed");
+            }
+        }
+        state.tables.gives_no_names(served);
+    }
 }
 
 async fn table_of(

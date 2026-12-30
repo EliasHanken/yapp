@@ -169,7 +169,8 @@ start_server() {
   ! curl -s -o /dev/null "$server/healthz" || fail "something else answers on port $port"
   local klipy=()
   [[ -f "$HOME/.config/yapp/klipy.key" ]] && klipy=(--klipy-key-file "$HOME/.config/yapp/klipy.key")
-  start server target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" \
+  # Docs are off unless a server is told; one from before them takes no notice.
+  YAPP_DOCS=1 start server target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" \
     --data-dir "$dir/server-data" ${klipy[@]+"${klipy[@]}"} "$@"
   for _ in $(seq 120); do
     curl -fs "$server/healthz" >/dev/null 2>&1 && return

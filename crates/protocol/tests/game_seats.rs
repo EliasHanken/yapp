@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, GameId, GameLabel, GameTableId, UserId};
+use yapp_domain::{ChannelId, GameDigest, GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TableWish, TakeGameSeatRequest,
 };
@@ -141,10 +141,18 @@ fn golden_game_table() {
         protocol: 1,
         token: "secret-token".into(),
         table: table(),
+        page: None,
     };
     check("table_hello", &hello);
     assert!(!format!("{hello:?}").contains("secret-token"));
-    assert_eq!(TableHello::read(&hello.to_line()), Some(hello));
+    let with_page = TableHello {
+        page: Some(GameDigest::parse(&"0f".repeat(32)).unwrap()),
+        ..hello.clone()
+    };
+    check("table_hello_page", &with_page);
+    for hello in [hello, with_page] {
+        assert_eq!(TableHello::read(&hello.to_line()), Some(hello));
+    }
     let person = |seat, n, name: &str| TablePersonDto {
         seat,
         user_id: UserId::from_uuid(uid(n)),

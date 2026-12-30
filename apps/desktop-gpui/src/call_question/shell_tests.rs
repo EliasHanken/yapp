@@ -57,6 +57,7 @@ impl Home<'_> {
                 self_mute: false,
                 self_deaf: false,
                 sharing: None,
+                second_share: None,
                 camera: false,
                 muted_by_staff: false,
                 terminal: None,

@@ -14,6 +14,7 @@ use yapp_protocol::http::{AttachmentDto, ReactionDto, UserDto};
 
 use super::Inner;
 use super::codec::{blob, opt_uuid_at, uuid_at};
+use crate::at_once::Over;
 use crate::error::{ClientError, Result};
 
 /// `SELECT ... FROM messages m ...` for [`map_row`], ending with a space.
@@ -66,7 +67,8 @@ pub struct MessageView {
     /// The text was changed after sending.
     pub edited: bool,
     pub attachments: Vec<AttachmentDto>,
-    /// Reactions, first added first; `me` marks yours.
+    /// Reactions, first added first; `me` marks yours, also one the server hasn't
+    /// answered yet.
     pub reactions: Vec<ReactionDto>,
     /// The message this one answers.
     pub reply_to: Option<Quote>,
@@ -282,12 +284,16 @@ pub struct TimelineView {
 
 pub(super) const SELECT_ROWS: &str = select_rows!();
 
-pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
+/// Row `r` of [`SELECT_ROWS`], with what you changed that the server hasn't answered `over`
+/// it.
+pub(super) fn map_row(r: &rusqlite::Row<'_>, over: &Over) -> rusqlite::Result<MessageView> {
+    let id = opt_uuid_at(r, 1)?.map(MessageId::from_uuid);
+    let reactions = super::reactions_from(&r.get::<_, String>(13)?);
     let state: String = r.get(8)?;
     let seq: Option<i64> = r.get(2)?;
     Ok(MessageView {
         local_id: r.get(0)?,
-        id: opt_uuid_at(r, 1)?.map(MessageId::from_uuid),
+        id,
         seq: seq.and_then(|s| Seq::try_from(s).ok()),
         author: UserDto {
             id: UserId::from_uuid(uuid_at(r, 3)?),
@@ -308,7 +314,10 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         },
         edited: r.get::<_, Option<i64>>(10)?.is_some(),
         attachments: super::attachments_from(&r.get::<_, String>(11)?),
-        reactions: super::reactions_from(&r.get::<_, String>(13)?),
+        reactions: match id {
+            Some(id) => over.reactions_on(id, reactions),
+            None => reactions,
+        },
         reply_to: map_quote(r)?,
         gif: super::gif_from(r.get(25)?),
         call: super::call_from(r.get(27)?),
@@ -440,11 +449,12 @@ impl TimelineView {
             .collect();
         let q = self.timeline.queries();
         let scope = self.timeline.scope();
+        let over = self.inner.over.now();
         self.inner.reads().with(|conn| {
             let mut out = Vec::with_capacity(keys.len());
             if let (Some(lo), Some(hi)) = (sent.first(), sent.last()) {
                 let mut stmt = conn.prepare_cached(q.rows_between)?;
-                let rows = stmt.query_map(params![&scope, lo, hi], map_row)?;
+                let rows = stmt.query_map(params![&scope, lo, hi], |r| map_row(r, &over))?;
                 for r in rows {
                     out.push(r?);
                 }
@@ -452,7 +462,7 @@ impl TimelineView {
             for local in &locals {
                 let mut stmt =
                     conn.prepare_cached(&format!("{SELECT_ROWS} WHERE m.local_id = ?1"))?;
-                let mut rows = stmt.query_map([local], map_row)?;
+                let mut rows = stmt.query_map([local], |r| map_row(r, &over))?;
                 if let Some(r) = rows.next() {
                     out.push(r?);
                 }

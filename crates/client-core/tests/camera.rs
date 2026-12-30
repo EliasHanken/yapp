@@ -24,13 +24,13 @@ use support::{Env, eventually};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
-    AudioDeviceLists, BlurStrength, BoxFuture, BuiltinBackground, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect, CameraEffectFallback,
-    CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
-    CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OpenCamera, PersonVolumes, Picture, PreviewEnd, PreviewNews, PreviewOf,
-    PreviewRequest, PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, TileSizes,
-    YourCamera,
+    AudioDeviceLists, BackgroundError, BlurStrength, BoxFuture, BuiltinBackground, Call,
+    CallControls, CallEnd, CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect,
+    CameraEffectFallback, CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality,
+    CameraSetup, CameraStop, CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind,
+    DeviceSelection, MOST_PICTURES, MeasuredStats, MediaPass, OpenCamera, PersonVolumes, Picture,
+    PictureId, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest, PreviewSize, SelfView,
+    ShareFrame, ShareFrames, TileSize, TileSizes, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -747,7 +747,10 @@ async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_an
         ..env.config(env.origin(), "alice")
     };
     let alice = device(&env, "alice", &engine).await;
-    assert_eq!(alice.camera_effect(), CameraEffect::StrongBlur);
+    assert_eq!(
+        alice.camera_effect(),
+        CameraEffect::Blur(BlurStrength::STRONG)
+    );
     let room = lounge(&env, &alice).await;
     join(&alice, room).await;
     let last_look = |want: fn(&CameraLook) -> bool| {
@@ -758,7 +761,7 @@ async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_an
         }
     };
     assert!(
-        last_look(|l| *l == CameraLook::Blur(BlurStrength::Strong)).await,
+        last_look(|l| *l == CameraLook::Blur(BlurStrength::STRONG)).await,
         "the call hears the effect before any camera"
     );
 
@@ -807,17 +810,100 @@ async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_an
         .save(&file)
         .unwrap();
     alice.import_camera_background(&file).await.unwrap();
-    assert_eq!(alice.camera_effect(), CameraEffect::YourImage);
+    assert_eq!(
+        alice.camera_effect(),
+        CameraEffect::YourPicture(PictureId::FIRST)
+    );
     assert!(
         last_look(|l| matches!(l, CameraLook::Image(p) if p.rgb()[..3] == [10, 200, 30])).await,
         "the picture, cropped to fill"
     );
-    alice.set_camera_effect(CameraEffect::LightBlur);
+    alice.set_camera_effect(CameraEffect::Blur(BlurStrength::LIGHT));
     alice.shutdown().await;
 
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
-    assert_eq!(alice.camera_effect(), CameraEffect::LightBlur, "remembered");
+    assert_eq!(
+        alice.camera_effect(),
+        CameraEffect::Blur(BlurStrength::LIGHT),
+        "remembered"
+    );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_pictures_are_kept_up_to_six_and_the_one_removed_gives_way_to_blur(pool: PgPool) {
+    let env = env(pool, 12).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", &engine).await;
+    let dir = tempfile::tempdir().unwrap();
+    let picture = |red: u8| {
+        let file = dir.path().join(format!("{red}.png"));
+        let picture = image::RgbImage::from_pixel(32, 18, image::Rgb([red, 200, 30]));
+        picture.save(&file).unwrap();
+        file
+    };
+    assert_eq!(alice.camera_pictures().await, []);
+    alice.import_camera_background(&picture(1)).await.unwrap();
+    let mut all = vec![PictureId::FIRST];
+    for red in 2..=MOST_PICTURES as u8 {
+        all.push(alice.add_camera_picture(&picture(red)).await.unwrap());
+    }
+    // Refused before it's even looked at.
+    let nothing = dir.path().join("nothing.png");
+    let one_more = alice.add_camera_picture(&nothing).await;
+    assert_eq!(one_more, Err(BackgroundError::TooMany));
+    let ids = |client: ClientHandle| async move {
+        let pictures = client.camera_pictures().await;
+        pictures.iter().map(|p| p.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(alice.clone()).await, all);
+    let small = alice.camera_picture_thumbnail(all[3], 16, 9).await.unwrap();
+    assert_eq!(small.rgb()[..3], [4, 200, 30], "each its own");
+    let first = CameraEffect::YourPicture(PictureId::FIRST);
+    assert_eq!(alice.camera_effect(), first, "adding one chooses none");
+
+    let room = lounge(&env, &alice).await;
+    join(&alice, room).await;
+    let sent = |want: fn(&CameraLook) -> bool| {
+        let engine = engine.clone();
+        async move {
+            let told = || async { engine.with(0, |c| c.looks.last().is_some_and(want)) };
+            eventually(T, told).await
+        }
+    };
+    alice.set_camera_effect(CameraEffect::Blur(BlurStrength::new(30)));
+    assert!(sent(|l| *l == CameraLook::Blur(BlurStrength::new(30))).await);
+    alice.set_camera_effect(CameraEffect::YourPicture(all[3]));
+    assert!(sent(|l| matches!(l, CameraLook::Image(p) if p.rgb()[..3] == [4, 200, 30])).await);
+
+    // Another's removal changes nothing for the one behind you.
+    alice.remove_camera_picture(all[1]).await.unwrap();
+    assert_eq!(alice.camera_effect(), CameraEffect::YourPicture(all[3]));
+    let mut events = alice.events();
+    alice.change_effect_settings(|s| s.keep_in_middle = true);
+    let told = async { while events.recv().await.unwrap() != ClientEvent::CameraEffectChanged {} };
+    tokio::time::timeout(T, told).await.expect("said");
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(alice.camera_effect(), CameraEffect::YourPicture(all[3]));
+    let settings = alice.effect_settings();
+    assert_eq!(
+        settings.blur.get(),
+        30,
+        "the last blur, for going back to it"
+    );
+    assert!(settings.keep_in_middle && !settings.better_light);
+    alice.remove_camera_picture(all[3]).await.unwrap();
+    let strong = CameraEffect::Blur(BlurStrength::STRONG);
+    assert_eq!(alice.camera_effect(), strong, "never no effect");
+    alice.remove_camera_picture(all[3]).await.unwrap();
+    assert_eq!(ids(alice.clone()).await, [all[0], all[2], all[4], all[5]]);
 }
 
 const PANE: PreviewSize = PreviewSize {
@@ -874,7 +960,7 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
     let preview = alice.preview_camera(PANE);
     assert!(eventually(T, || async { engine.previews() == (1, true) }).await);
     engine.preview(0, |p| {
-        assert_eq!(p.looks, [CameraLook::Blur(BlurStrength::Strong)]);
+        assert_eq!(p.looks, [CameraLook::Blur(BlurStrength::STRONG)]);
         assert_eq!(p.setup, CameraSetup::default());
         let mirrored = SelfView {
             size: PANE,
@@ -888,11 +974,11 @@ async fn a_preview_shows_you_to_yourself_and_follows_your_choices(pool: PgPool) 
     let with_the_last_effect = engine.preview(0, |p| p.frames.clone());
 
     // Another effect, and how you see yourself: the same camera goes on.
-    alice.set_camera_effect(CameraEffect::LightBlur);
+    alice.set_camera_effect(CameraEffect::Blur(BlurStrength::LIGHT));
     alice.change_camera_settings(|s| s.mirror = false);
     let followed = || async {
         engine.preview(0, |p| {
-            p.looks.last() == Some(&CameraLook::Blur(BlurStrength::Light))
+            p.looks.last() == Some(&CameraLook::Blur(BlurStrength::LIGHT))
                 && p.views.last().is_some_and(|v| !v.mirrored)
         })
     };

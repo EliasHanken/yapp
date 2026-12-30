@@ -1,4 +1,4 @@
-//! "How was the call?" (docs/plans/2026-12-27-how-was-the-call.md, T137): the server counts
+//! "How was the call?" (docs/plans/2026-12-27-how-was-the-call.md, T171): the server counts
 //! what people press after a call, without who pressed it, for 90 days, and only the
 //! operator reads the counts.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

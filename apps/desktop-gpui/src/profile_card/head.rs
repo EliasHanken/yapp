@@ -87,7 +87,7 @@ pub fn name(name: String, t: &Theme) -> Stateful<Div> {
 
 /// Words a screen reader reads as they're written.
 pub fn label(id: &'static str, said: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).role(Role::Label).aria_label(said)
+    div().id(id).role(Role::Label).aria_value(said)
 }
 
 /// @username, with its tag for a `bot` (whether it's one of YAPP's own).

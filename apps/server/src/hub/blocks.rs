@@ -117,6 +117,8 @@ impl Hub {
     ) -> PublishStats {
         let at = OffsetDateTime::now_utc();
         let mut out = super::voice::Outbox::default();
+        let mut docs = super::docs::DocsOut::default();
+        let mut lost = Vec::new();
         let shown = {
             let mut inner = self.write();
             let was = inner.blocks.hidden(blocker, blocked);
@@ -130,6 +132,13 @@ impl Hub {
             // In a call together, neither watches the other's terminal or talks aside to
             // them any more.
             inner.hold_company(&mut out);
+            // Nor does either see that the other has a doc open.
+            inner.docs_shown_changed(&[blocker, blocked], &mut docs);
+            // Nor what the other does. A lifted block doesn't bring it back: it ended their
+            // friendship.
+            if hidden {
+                inner.doing_shown_between(blocker, blocked, false, &mut lost);
+            }
             (share && was != hidden).then(|| {
                 merge(
                     inner.show_to(blocker, blocked, hidden, at),
@@ -138,6 +147,8 @@ impl Hub {
             })
         };
         self.finish_voice(out);
+        self.finish_docs(docs);
+        self.finish(PublishStats::default(), lost);
         let (stats, dead) = shown.unwrap_or_default();
         self.finish(stats, dead)
     }

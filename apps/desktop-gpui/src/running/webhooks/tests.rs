@@ -12,6 +12,7 @@ use yapp_protocol::webhooks::WebhookDto;
 
 use super::{Copyable, Shown, WebhooksPage, new_webhook, outlived};
 use crate::a11y_tree;
+use crate::form::testing::press;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -113,6 +114,19 @@ fn enter_in_the_name_says_what_is_missing(cx: &mut TestAppContext) {
             .role,
         "Alert"
     );
+}
+
+#[gpui::test]
+fn with_no_channel_to_post_in_the_button_still_says_so(cx: &mut TestAppContext) {
+    let (view, cx, _rt) = page(cx, ChannelId::new(), Vec::new());
+    view.update(cx, |p, cx| {
+        p.set_channels(Vec::new(), cx);
+        p.name.update(cx, |name, cx| name.set_text("Deploys", cx));
+    });
+    cx.run_until_parked();
+    assert!(!a11y_tree::tree(cx).labelled("Make webhook").disabled);
+    press(cx, "webhook-create");
+    assert!(a11y_tree::tree(cx).has("Alert", "Pick the channel it posts in."));
 }
 
 #[gpui::test]

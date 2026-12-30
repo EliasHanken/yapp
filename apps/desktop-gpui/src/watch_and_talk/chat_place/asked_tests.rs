@@ -453,7 +453,7 @@ fn the_narrowest_bar_says_what_waits(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
     read_all(&mut o);
     o.shell(|s, _, cx| s.back_beside_the_others(cx));
-    resize(&mut o, crate::NARROWEST_WINDOW, 800.0);
+    resize(&mut o, crate::shell_fixture::TIGHT, 800.0);
     assert!(!shows(&mut o, "chat-place"), "it's in More");
     assert!(tree(o.cx).has("Button", "More"));
     put(&mut o, ChatPlace::Away);

@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
         GameTableId::new(),
         "0198c0de-0000-7000-8000-000000000001".parse::<ChannelId>()?,
     );
+    let (lets_go, _forgotten) = mpsc::unbounded_channel();
     let reads = async {
         events.send(Event::There).await.context("it's over")?;
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -169,6 +170,6 @@ async fn main() -> Result<()> {
     tokio::select! {
         done = reads => done,
         done = writes => done,
-        () = play(&keeps, happens, says) => Ok(()),
+        () = play(&keeps, happens, says, lets_go) => Ok(()),
     }
 }

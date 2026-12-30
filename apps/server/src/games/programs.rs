@@ -2,7 +2,7 @@
 //! docs/plans/2026-12-25-networked-games.md). It takes two yeses: whoever runs the server named
 //! the app as the game's program ([`super::operator`]), and the community added that app, with
 //! the right `games`. The answer is one function here ([`may_serve`]). It's asked as the program
-//! comes, whenever a table opens, every second, and before whoever changes something is told
+//! comes, whenever a table opens, every second while there's one (else every ten or more), and before whoever changes something is told
 //! that it's done ([`recheck`]). A program it can't be read for is cut off, and so is one that
 //! no game names any more.
 //!
@@ -78,7 +78,10 @@ pub async fn look(state: &AppState, program: &Arc<Program>) {
                 tracing::warn!(error = %e, "telling a game's program to forget somebody failed");
             }
         }
-        Ok(None) => program.goes(ProgramOver::Revoked),
+        Ok(None) => {
+            program.goes(ProgramOver::Revoked);
+            players::recheck_names(state).await;
+        }
         Err(e) => {
             tracing::warn!(error = %e, "looking again at a game's program failed");
             program.goes(ProgramOver::TryAgain);
@@ -157,7 +160,7 @@ async fn may_serve(
 
 /// The app `program` connected for, if it's still any game's program.
 async fn its_bot(state: &AppState, program: &Program) -> Result<Option<BotPrincipal>, AppError> {
-    let bot = match bot::authenticate(&state.pool, program.token()).await {
+    let bot = match bot::authenticate(state, program.token()).await {
         Ok(bot) if bot.scopes.contains(&Scope::Games) => bot,
         Ok(_) | Err(AppError::Unauthorized | AppError::AppDisabled) => return Ok(None),
         Err(e) => return Err(e),

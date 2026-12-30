@@ -2,6 +2,8 @@
 //! one change costs. The real one is in tests/inbox.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod doc_mentions;
+
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
@@ -206,11 +208,12 @@ async fn what_the_server_refuses_goes_back_to_how_it_has_it() {
     assert_eq!(server.bodies(DONE).len(), 1, "not asked again");
     let mut refused = Vec::new();
     while let Ok(event) = events.try_recv() {
-        if let ClientEvent::InboxChangeRefused { messages, done } = event {
-            refused.push((messages, done));
+        if let ClientEvent::InboxChangeRefused { rows, done } = event {
+            refused.push((rows, done));
         }
     }
-    assert_eq!(refused, [(vec![id], true)], "the app can say so");
+    let row = InboxKey::Message(id);
+    assert_eq!(refused, [(vec![row], true)], "the app can say so");
 }
 
 /// Past when a second request would go.

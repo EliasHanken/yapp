@@ -7,6 +7,16 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
+/// The macOS versions on which somebody saw a game inside the app. Add one after looking: the
+/// place can stay empty without any error. **Only the first number is asked, so look again at
+/// each new 27.x** (docs/testing-on-screen.md) before it reaches people, or soon after.
+const SEEN_ON: &[isize] = &[27];
+
+/// Whether a game may be inside the app on this macOS. The app and the game's program both ask.
+pub fn seen_on(macos: isize) -> bool {
+    SEEN_ON.contains(&macos)
+}
+
 /// The system's number for a game's picture. **Whoever knows it can show the picture**, any
 /// program of the same person's too. So it goes over the pipe alone, and nothing prints it:
 /// it has no `Display`, and its `Debug` says nothing.
@@ -267,6 +277,12 @@ mod tests {
             down,
             held: Held::default(),
         })
+    }
+
+    #[test]
+    fn games_are_inside_only_where_somebody_looked() {
+        let seen: Vec<isize> = (0..40).filter(|macos| seen_on(*macos)).collect();
+        assert_eq!(seen, [27]);
     }
 
     #[test]

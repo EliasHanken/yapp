@@ -28,10 +28,14 @@ pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
 pub(super) const ASK_HOW_IT_WAS: &str = "Ask how a call was";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
+/// On Sharing, where the system can leave YAPP out.
+pub(super) const HIDE_YAPP: &str = "Hide YAPP when I share a whole screen";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 /// Whether YAPP stays by the clock, where it can.
 pub(crate) const STAYS: &str = "Keep running when I close the window";
+/// Whether YAPP starts with Windows, where it can.
+pub(crate) const STARTS: &str = "Start YAPP when I sign in to Windows";
 /// On Sounds, where the server has one.
 pub(super) const SOUNDBOARD: &str = "Soundboard";
 /// On Notifications, while you have any.
@@ -124,11 +128,13 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ),
         ],
         SettingsTab::Video => &[
-            ("Camera", "webcam video device picture preview test my"),
+            (
+                "Camera",
+                "webcam video device picture preview test my flip mirror reversed",
+            ),
             ("Effect", "blur background face track tracking filter"),
             ("Quality", "resolution hd 720p data saver bandwidth"),
             ("In calls", ""),
-            ("Mirror my view", "flip camera reversed"),
             ("Show others' cameras", "hide video turn off webcams data"),
             ("Always show the preview first", "camera before call check"),
         ],
@@ -136,6 +142,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 "Screen sharing",
                 "stream window screenshare present sound quality",
+            ),
+            (
+                HIDE_YAPP,
+                "privacy private confidential own windows show visible invisible seen leave out",
             ),
             (
                 QUICK_CAPTURE,
@@ -172,6 +182,7 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 STAYS,
                 "background tray taskbar icon clock minimize quit exit",
             ),
+            (STARTS, "startup autostart launch boot login automatically"),
         ],
         SettingsTab::Privacy => &[
             (
@@ -186,6 +197,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 super::aside::NAME,
                 "side talk whisper private call voice reach few",
+            ),
+            (
+                super::game_programs::NAME,
+                "play guest number forget me chess program bot remember",
             ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
@@ -223,6 +238,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
+        (SettingsTab::Sharing, HIDE_YAPP) => client.share_support().leaves_app_out,
         (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
         (SettingsTab::Notifications, ROOM_BELLS) => {
             !super::notifications::room_bells(client).is_empty()
@@ -231,6 +247,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
         (SettingsTab::Privacy, super::aside::NAME) => client.server_has_asides(),
+        (SettingsTab::Privacy, super::game_programs::NAME) => client.server_has_game_programs(),
         _ => true,
     }
 }
@@ -240,6 +257,7 @@ pub(crate) fn offered(client: &ClientHandle, tab: SettingsTab, name: &str, cx: &
     let running = match name {
         QUICK_CAPTURE => crate::quick_capture::available(cx),
         STAYS => crate::staying::offered(cx),
+        STARTS => crate::startup::starts(cx).is_some(),
         _ => true,
     };
     running && available(client, tab, name)

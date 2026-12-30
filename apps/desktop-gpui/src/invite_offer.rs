@@ -20,8 +20,8 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage,
-    Role, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{IconEmoji, IconLetters, WorkspaceId};
@@ -35,6 +35,7 @@ use crate::form;
 use crate::servers::Servers;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::note::note;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 /// The most of a workspace's name the card shows.
@@ -598,6 +599,8 @@ impl Render for InviteOffer {
                 .text_color(c.muted)
                 .child(text)
         };
+        // Said as the card opens too: who can't see it may answer before reading on.
+        let server = SharedString::from(format!("{SERVER} {host}"));
         form::trap_focus(div().id("invite-offer"), &self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 // Not while it's joining: the answer comes to this card.
@@ -607,6 +610,7 @@ impl Render for InviteOffer {
             }))
             .role(Role::Dialog)
             .aria_label(offer.question())
+            .aria_description(server.clone())
             .w(px(420.0))
             .p(Theme::space(5))
             .rounded(px(t.radius.md))
@@ -618,11 +622,12 @@ impl Render for InviteOffer {
             .gap(Theme::space(3))
             // The host first and largest, and the only line naming a server: it's the
             // part the link can't fake.
-            .child(label("Invite link for the server"))
+            .child(label(SERVER))
             .child(
                 div()
                     .id("invite-offer-host")
-                    .aria_label(host.clone())
+                    .role(Role::Label)
+                    .aria_value(server)
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::BOLD)
                     .font_family(crate::rich_text::MONO)
@@ -631,7 +636,7 @@ impl Render for InviteOffer {
             // The server's own words for its workspace, on a line of their own.
             .when_some(offer.workspace().map(str::to_owned), |d, name| {
                 let icon = offer.icon(self.picture.clone());
-                d.child(label("Workspace, as that server names it")).child(
+                d.child(label(WORKSPACE)).child(
                     div()
                         .flex()
                         .items_center()
@@ -643,7 +648,8 @@ impl Render for InviteOffer {
                                 .flex_1()
                                 .min_w_0()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .aria_label(name.clone())
+                                .role(Role::Label)
+                                .aria_value(SharedString::from(format!("{WORKSPACE}: {name}")))
                                 .child(name),
                         ),
                 )
@@ -653,10 +659,14 @@ impl Render for InviteOffer {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(offer.question()),
             )
-            .child(div().text_color(c.muted).child(offer.detail()))
+            .child(note(offer.detail(), &t))
             .child(buttons)
     }
 }
+
+/// Before the server's name and the workspace's, drawn and said.
+const SERVER: &str = "Invite link for the server";
+const WORKSPACE: &str = "Workspace, as that server names it";
 
 fn cancel(t: &Theme, cx: &mut Context<InviteOffer>) -> impl IntoElement + use<> {
     button::secondary_button("invite-offer-cancel", "Cancel", t)
@@ -980,6 +990,35 @@ mod tests {
             assert_eq!(card.offer.workspace(), Some("Night Owls"));
             card.picture.is_some()
         })
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_is_told_whose_invite_it_is(cx: &mut gpui::TestAppContext) {
+        let (rt, _client, dir) = crate::form::testing::offline_client();
+        let servers = Servers::new(None, dir.path().into());
+        let handle = crate::job::Jobs::on(rt.handle());
+        let offer = Offer::new(invite(), out(false));
+        let (card, cx) = cx.add_window_view(|_, cx| {
+            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
+        });
+        let server = "Invite link for the server chat.example.org";
+        let says = |cx: &mut gpui::VisualTestContext| {
+            let tree = crate::a11y_tree::tree(cx);
+            let card = tree.one("Dialog");
+            assert_eq!(card.description.as_deref(), Some(server), "as it opens");
+            assert!(tree.has("Label", server));
+            tree
+        };
+        let detail = card.read_with(cx, |card, _| card.offer.detail());
+        assert!(says(cx).has("Note", &detail), "why to be careful");
+
+        card.update(cx, |card, cx| {
+            card.offer.trust();
+            card.offer.previewed(said("Lobby", true));
+            cx.notify();
+        });
+        let named = "Workspace, as that server names it: Lobby";
+        assert!(says(cx).has("Label", named));
     }
 
     #[gpui::test]

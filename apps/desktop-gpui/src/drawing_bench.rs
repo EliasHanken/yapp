@@ -6,6 +6,8 @@
 //! This tells what they can't: `docs/benchmarks/README.md`, "Drawing without a window".
 
 pub mod lines;
+pub mod page;
+mod wheel;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -72,8 +74,10 @@ pub fn run(fixture: &Path) -> Result<(), String> {
     };
     chat.frames(channels.len(), &mut switch)?;
     print("switch", &chat.frames(SWITCHES, &mut switch)?);
+    wheel::run(&mut chat)?;
     print("picture", &pictures_made_small()?);
-    lines::run()
+    lines::run()?;
+    page::run()
 }
 
 /// A profile picture straight from a camera, read and made as small as it's drawn. That's

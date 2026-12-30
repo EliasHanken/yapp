@@ -164,12 +164,12 @@ async fn a_removed_game_is_gone(pool: PgPool) {
     here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
     let snake = here.games(&bob).await.remove(0);
     let remove = async |name| {
-        operator::remove(&here.c.pool, &here.store, name)
+        operator::remove(&here.c.pool, &here.store, &[], name)
             .await
             .unwrap()
     };
     assert_eq!(remove("Snail").await, None);
-    assert_eq!(remove("snake").await, Some(snake.id));
+    assert_eq!(remove("snake").await.map(|gone| gone.id), Some(snake.id));
     assert_eq!(here.games(&bob).await, []);
     assert_eq!(
         here.fetch(&bob, &snake).await.status(),

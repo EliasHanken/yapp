@@ -11,15 +11,16 @@ use std::time::Duration;
 use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFByteStream, IMFMediaBuffer, IMFMediaType, IMFSourceReader,
-    MF_BYTESTREAM_CONTENT_TYPE, MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
+    MF_BYTESTREAM_CONTENT_TYPE, MF_E_INVALIDMEDIATYPE, MF_MT_ALL_SAMPLES_INDEPENDENT,
+    MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_DISABLE_DXVA, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READERF_ERROR, MFAudioFormat_Float, MFMediaType_Audio, MFMediaType_Video,
-    MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+    MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPVARIANT};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
@@ -35,6 +36,9 @@ const PICTURES: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const SOUND: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 /// Two samples of 32 bits.
 const SOUND_FRAME: usize = 8;
+/// The profiles of H.264 that keep more than 8 bits, or a colour for more than every two by two
+/// pixels. Windows' decoder takes such a file and then fails at its first picture, or has none.
+const NOT_IN_WINDOWS: [u32; 4] = [44, 110, 122, 244];
 
 type StreamOver = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 type ReaderOver = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
@@ -86,7 +90,12 @@ fn read(file: &[u8], wanted: Wanted) -> std::result::Result<Reader, Refused> {
 }
 
 fn damaged(e: windows::core::Error) -> Refused {
-    Refused::Damaged(e.to_string())
+    match e.code() {
+        // Said of a sound HEVC video too, one that keeps its colours in a way only some decoders
+        // know.
+        MF_E_INVALIDMEDIATYPE => Refused::Here(e.to_string()),
+        _ => Refused::Damaged(e.to_string()),
+    }
 }
 
 /// A reader for `file`, which nothing but memory is opened for.
@@ -158,6 +167,12 @@ fn pictures(
     // SAFETY: live objects, and keys with the kinds of values they're documented to have.
     unsafe {
         let encoded = reader.GetNativeMediaType(PICTURES, 0)?;
+        let profile = encoded.GetUINT32(&MF_MT_MPEG2_PROFILE);
+        if encoded.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_H264
+            && profile.is_ok_and(|profile| NOT_IN_WINDOWS.contains(&profile))
+        {
+            return Err(MF_E_INVALIDMEDIATYPE.into());
+        }
         let size = split(encoded.GetUINT64(&MF_MT_FRAME_SIZE)?);
         let pixels = encoded.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO);
         let pixels = pixels.map_or((1, 1), split);
@@ -373,6 +388,30 @@ mod tests {
 
     const RATE: u32 = 44_100;
 
+    /// The same bytes `name` has as a file, as our own reader writes them.
+    fn written(name: &str) -> Vec<u8> {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
+        let video = Prepared::new(&fixtures.join(name)).expect("prepared");
+        std::fs::read(&video.file).expect("read")
+    }
+
+    /// As HEVC on the many computers without the add-on for it. Some have it, so the file says
+    /// it's of a kind that nothing decodes.
+    #[test]
+    fn a_video_without_a_decoder_isnt_called_damaged() {
+        let mut file = written("hdr.mov");
+        let at = file.windows(4).position(|name| name == b"hvc1");
+        file[at.expect("its kind")..][..4].copy_from_slice(b"none");
+        let wanted = Wanted {
+            from: Duration::ZERO,
+            width: 192,
+            height: 128,
+            rate: None,
+        };
+        let refused = read(&file, wanted).err();
+        assert!(matches!(refused, Some(Refused::Here(_))), "{refused:?}");
+    }
+
     /// The times Windows gives, as they are. Microsoft doesn't say whether they follow a
     /// file's edit list, and versions of Windows differ in it, so it's not left in. Whoever
     /// looks into that next finds them in the log, passed or not. Those without edits are in
@@ -380,9 +419,7 @@ mod tests {
     #[test]
     fn what_windows_says_of_times() {
         for name in ["halves.mp4", "lead-in.mov"] {
-            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
-            let video = Prepared::new(&fixtures.join(name)).expect("prepared");
-            let plain = std::fs::read(&video.file).expect("read");
+            let plain = written(name);
             let mut without = plain.clone();
             let mut later = plain.clone();
             for at in 0..plain.len() - 24 {

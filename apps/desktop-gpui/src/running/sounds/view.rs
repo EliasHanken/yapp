@@ -109,7 +109,11 @@ impl SoundsPage {
         let list = match sounds.is_empty() {
             true => {
                 let hint = "Short ones, five seconds at most: a drum roll, a door, a laugh.";
-                empty_state(Icon::Sounds, "No sounds yet", Some(hint.into()), &t).into_any_element()
+                empty_state(Icon::Sounds, "No sounds yet", Some(hint.into()), &t)
+                    .id("sounds-empty")
+                    .role(Role::Status)
+                    .aria_label("No sounds yet")
+                    .into_any_element()
             }
             false => div()
                 .id("sounds-here")
@@ -133,12 +137,12 @@ impl SoundsPage {
     fn render_add(&self, count: usize, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         if count >= MAX_SOUNDS_PER_WORKSPACE {
-            return helper_text(
+            return div().child(helper_text(
                 format!(
                     "That's all {MAX_SOUNDS_PER_WORKSPACE} there can be. Delete one to add another."
                 ),
                 &t,
-            );
+            ));
         }
         div()
             .flex()

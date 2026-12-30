@@ -29,6 +29,7 @@ fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
         muted_by_staff: false,
         terminal: None,
         aside: None,
+        second_share: None,
     }
 }
 
@@ -92,7 +93,7 @@ fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice
 #[gpui::test]
 fn the_menu_key_on_its_tile_has_it_too(cx: &mut TestAppContext) {
     let (mut o, ada) = watching(cx);
-    o.keys_to_tile(TileId::Share(ada));
+    o.keys_to_tile(TileId::Share(ada.into()));
     o.cx.simulate_keystrokes("shift-f10");
     o.cx.run_until_parked();
     assert!(slider(&mut o).is_some());
@@ -138,7 +139,7 @@ fn quieter_while_people_talk_is_ticked_in_its_menu_until_you_turn_it_off(cx: &mu
 fn enlarged_a_button_says_how_loud_it_is_and_sets_it(cx: &mut TestAppContext) {
     let (mut o, ada) = watching(cx);
     o.shell(|s, _, cx| {
-        s.enlarged_share = Some(ada);
+        s.enlarged_share = Some(ada.into());
         cx.notify();
     });
     o.cx.run_until_parked();

@@ -327,13 +327,10 @@ impl WorkspaceAiToolsPage {
                     .on_click(cx.listener(|this, _, _, cx| this.flip(cx)))
             }))
             .child(helper_text(state, &t))
-            .children((!self.can_switch_on).then(|| {
-                div()
-                    .id("workspace-ai-no-switching-on")
-                    .role(Role::Note)
-                    .aria_label(NO_SWITCHING_ON)
-                    .child(helper_text(NO_SWITCHING_ON, &t))
-            }))
+            .children(
+                (!self.can_switch_on)
+                    .then(|| helper_text(NO_SWITCHING_ON, &t).id("workspace-ai-no-switching-on")),
+            )
     }
 
     fn render_tokens(&self, tokens: &[MemberAiTokenDto], cx: &mut Context<Self>) -> Div {

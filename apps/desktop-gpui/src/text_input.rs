@@ -21,6 +21,8 @@
 //!   sends);
 //! - a faint [ghost](TextInput::set_ghost) after the text (a command's usage), and
 //!   ⌫ at the very start reported to an owner that asks ([`BackspaceAtStart`]);
+//! - what's done can be undone and redone ([`history`]), as long as the text is the same
+//!   one: [`TextInput::set_text`] and [`TextInput::clear`] begin another;
 //! - a public API ([`TextInput::new`], [`TextInput::text`], [`TextInput::clear`]);
 //! - the demo wrapper and its `main` are removed.
 
@@ -34,21 +36,25 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, Task, TextRun,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Size, Style, Task, TextRun, TruncateFrom,
     UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
-mod a11y;
+pub(crate) mod a11y;
 mod dragging;
+pub(crate) mod history;
 #[cfg(test)]
 mod one_line_tests;
 mod scrolling;
 #[cfg(test)]
+mod undo_tests;
+#[cfg(test)]
 mod word_tests;
 
 use crate::text_layout::{
-    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, lay_out, runs_for, selection_quads,
+    LaidLine, Layout, MeasureKey, TextMetrics, block_quad, code_quads, lay_out, runs_for,
+    selection_quads,
 };
 use crate::text_model::{
     BULLET, Mask, line_for_offset, line_starts, normalize_pasted, whole, word_range,
@@ -56,7 +62,8 @@ use crate::text_model::{
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::format::{self, Format};
 
-use crate::rich_text::{RichColors, styled_runs, underlined};
+use self::history::{Change, History, How, Selected, Through};
+use crate::rich_text::{RichColors, code_ranges, styled_runs, underlined};
 use crate::ui::in_view::has_keys_at;
 
 actions!(
@@ -83,6 +90,8 @@ actions!(
         Down,
         SelectUp,
         SelectDown,
+        Undo,
+        Redo,
         Tab,
         BackTab,
         FormatBold,
@@ -169,6 +178,7 @@ pub struct TextInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    history: History,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
@@ -327,7 +337,8 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        let mut range = self.replaced_range(None);
+        if range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
             if self.cursor_offset() == prev && self.reports_start && self.marked_range.is_none() {
                 cx.emit(BackspaceAtStart);
@@ -337,21 +348,112 @@ impl TextInput {
                 window.play_system_bell();
                 return;
             }
-            self.select_to(prev, window, cx)
+            range = prev..self.cursor_offset();
         }
-        self.replace_text_in_range(None, "", window, cx)
+        self.type_over(range, "", window, cx)
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        let mut range = self.replaced_range(None);
+        if range.is_empty() {
             let next = self.next_boundary(self.cursor_offset());
             if self.cursor_offset() == next {
                 window.play_system_bell();
                 return;
             }
-            self.select_to(next, window, cx)
+            range = self.cursor_offset()..next;
         }
-        self.replace_text_in_range(None, "", window, cx)
+        self.type_over(range, "", window, cx)
+    }
+
+    /// Take back the last thing done to the text, or do it again ([`history`]).
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_through(History::undo, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_through(History::redo, window, cx);
+    }
+
+    /// Take a `step` in the history, and select what it says.
+    fn go_through(&mut self, step: Through, window: &mut Window, cx: &mut Context<Self>) {
+        let mut content = self.content.to_string();
+        let selected = step(&mut self.history, &mut |edit| {
+            let back = edit.undoing(&content).ok()?;
+            content = edit.apply(&content).ok()?;
+            Some(back)
+        });
+        let Some(Selected { range, reversed }) = selected else {
+            return cx.notify();
+        };
+        self.put(content.into(), 0..0);
+        self.select(self.byte_of(range.start)..self.byte_of(range.end), reversed);
+        self.revealed = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// The byte of the character that is `chars` from the start.
+    fn byte_of(&self, chars: usize) -> usize {
+        let at = self.content.char_indices().nth(chars);
+        at.map_or(self.content.len(), |(at, _)| at)
+    }
+
+    /// What a key or an input method replaces: `range_utf16` if it says, else what's being
+    /// composed, else the selection.
+    fn replaced_range(&self, range_utf16: Option<&Range<usize>>) -> Range<usize> {
+        let said = range_utf16.map(|range| self.range_from_utf16(range));
+        let range = said.or(self.marked_range.clone());
+        range.unwrap_or(self.selected_range.clone())
+    }
+
+    /// Put `text` in place of `range` by a key: what was being composed is done.
+    fn type_over(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.splice_in(range, text, None, How::Keys);
+        self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Replace `range` with `text`, and remember it for undo. `selection` is selected after,
+    /// or else the caret is behind `text`. Whether there is such a range.
+    fn splice_in(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        selection: Option<Range<usize>>,
+        how: How,
+    ) -> bool {
+        let spliced = crate::text_model::splice(&self.content, range.clone(), text);
+        let Some((content, end)) = spliced else {
+            return false;
+        };
+        let change = Change {
+            at: self.content[..range.start].chars().count(),
+            removed: self.content[range].to_owned(),
+            added: text.to_owned(),
+        };
+        let before = self.selected();
+        self.put(content.into(), selection.unwrap_or(end..end));
+        self.history.record(&change, before, self.selected(), how);
+        true
+    }
+
+    fn selected(&self) -> Selected {
+        let Range { start, end } = self.selected_range;
+        let before = self.content[..start].chars().count();
+        Selected {
+            range: before..before + self.content[start..end].chars().count(),
+            reversed: self.selection_reversed,
+        }
     }
 
     fn on_mouse_down(
@@ -432,7 +534,7 @@ impl TextInput {
         }
         if let Some(text) = item.text() {
             let text = normalize_pasted(&text, self.multiline);
-            self.replace_text_in_range(None, &text, window, cx);
+            self.put_at_once(&text, window, cx);
         }
     }
 
@@ -448,12 +550,22 @@ impl TextInput {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-            self.replace_text_in_range(None, "", window, cx)
+            self.put_at_once("", window, cx)
         }
+    }
+
+    /// Put `text` in place of what's selected, as a step of its own.
+    fn put_at_once(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.splice_in(self.replaced_range(None), text, None, How::AtOnce);
+        self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
+        cx.notify();
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.select(offset..offset, false);
+        self.history.close();
         self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
@@ -535,6 +647,7 @@ impl TextInput {
         };
         let back = offset < from || offset == from && self.selection_reversed;
         self.select(from.min(offset)..from.max(offset), back);
+        self.history.close();
         self.revealed = None;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(CaretMoved);
@@ -596,6 +709,7 @@ impl TextInput {
 
     fn reset(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.put("".into(), 0..0);
+        self.history.forget();
         self.marked_range = None;
         self.last_layout = None;
         self.last_bounds = None;
@@ -621,6 +735,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            history: History::default(),
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -698,7 +813,8 @@ impl TextInput {
         self
     }
 
-    /// Replace the text (cursor at the end), as if typed. Not while the IME composes.
+    /// Another text (cursor at the end): what was done to the one before can't be undone.
+    /// Not while the IME composes.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         if self.marked_range.is_some() {
             return;
@@ -709,6 +825,7 @@ impl TextInput {
         }
         let end = text.len();
         self.put(text, end..end);
+        self.history.forget();
         cx.emit(Changed);
         cx.notify();
     }
@@ -815,7 +932,8 @@ impl TextInput {
         let Some(done) = change(&self.content) else {
             return;
         };
-        self.put(done.text.into(), done.selection);
+        let (range, text) = crate::text_model::difference(&self.content, &done.text);
+        self.splice_in(range, text, Some(done.selection), How::AtOnce);
         cx.emit(Changed);
         cx.notify();
     }
@@ -854,10 +972,7 @@ impl TextInput {
         };
         let wrapped = format!("{open}{inner}{close}");
         let caret = range.start + open.len() + inner.len();
-        let Some((content, _)) = crate::text_model::splice(&self.content, range, &wrapped) else {
-            return;
-        };
-        self.put(content.into(), caret..caret);
+        self.splice_in(range, &wrapped, Some(caret..caret), How::AtOnce);
         cx.emit(Changed);
         cx.notify();
     }
@@ -868,12 +983,10 @@ impl TextInput {
         if self.marked_range.is_some() {
             return;
         }
-        let Some((content, cursor)) = crate::text_model::splice(&self.content, range, text) else {
-            return;
-        };
-        self.put(content.into(), cursor..cursor);
-        cx.emit(Changed);
-        cx.notify();
+        if self.splice_in(range, text, None, How::AtOnce) {
+            cx.emit(Changed);
+            cx.notify();
+        }
     }
 
     /// Empty the input (also tells the IME, which may hold composition state).
@@ -941,6 +1054,11 @@ impl TextInput {
     }
 }
 
+/// Set as you write in any text box. An input method does so without a key that the app hears.
+pub(crate) struct YouWrote;
+
+impl gpui::Global for YouWrote {}
+
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
@@ -978,6 +1096,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         self.select(self.range_from_utf16(&range_utf16), false);
+        self.history.close();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -1001,7 +1120,9 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
+        if let Some(marked) = self.marked_range.take() {
+            self.history.compose_ends(&self.content[marked]);
+        }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -1013,20 +1134,13 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        let content = self.content[0..range.start].to_owned() + new_text;
-        let caret = content.len();
-        let content = content + &self.content[range.end..];
-        self.put(content.into(), caret..caret);
-        self.marked_range.take();
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.emit(Changed);
-        cx.notify();
+        cx.set_global(YouWrote);
+        self.type_over(
+            self.replaced_range(range_utf16.as_ref()),
+            new_text,
+            window,
+            cx,
+        );
     }
 
     fn replace_and_mark_text_in_range(
@@ -1037,20 +1151,13 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        let content = self.content[0..range.start].to_owned() + new_text;
-        let caret = content.len();
-        let content = content + &self.content[range.end..];
-        self.put(content.into(), caret..caret);
+        let range = self.replaced_range(range_utf16.as_ref());
+        self.splice_in(range.clone(), new_text, None, How::Composing);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
             self.marked_range = None;
+            self.history.compose_ends("");
         }
         let insertion_start_utf16 = self.offset_to_utf16(range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
@@ -1060,6 +1167,7 @@ impl EntityInputHandler for TextInput {
             self.select(selected, false);
         }
 
+        cx.set_global(YouWrote);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(Changed);
         cx.notify();
@@ -1136,7 +1244,7 @@ struct PrepaintState {
     content_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
-    /// The code blocks' boxes, behind their rows.
+    /// The code blocks' boxes, behind their rows, and those behind code among words.
     blocks: Vec<PaintQuad>,
     /// The ghost after the text, shaped, and where it starts in content coordinates.
     ghost: Option<(gpui::ShapedLine, Point<Pixels>)>,
@@ -1186,6 +1294,22 @@ fn text_runs(
     }
 }
 
+/// Whether only the hint of a message box shows, which stays on one line: it names the channel,
+/// and a narrow box has no room for more.
+fn is_short_hint(input: &TextInput) -> bool {
+    input.formatting.is_some() && input.content.is_empty()
+}
+
+/// `text` on one line, cut with "…" where it's wider than `width`.
+fn cut_to(text: SharedString, width: Pixels, window: &Window) -> SharedString {
+    let font = window.text_style().font();
+    let size = TextMetrics::of(window).font_size;
+    let runs = runs_for(text.len(), font.clone(), gpui::black(), None);
+    let mut wrapper = window.text_system().line_wrapper(font, size);
+    let (cut, _) = wrapper.truncate_line(text, width, "…", &runs, TruncateFrom::End);
+    cut
+}
+
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1210,6 +1334,10 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         if !input.multiline {
             style.size.height = window.line_height().into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        if is_short_hint(input) {
+            style.size.height = TextMetrics::of(window).line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
         // Height follows the wrapped text, up to `max_rows` rows.
@@ -1253,7 +1381,11 @@ impl Element for TextElement {
         let marked_range =
             (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
-        let (text, color) = display(input);
+        let (mut text, color) = display(input);
+        let short_hint = is_short_hint(input);
+        if short_hint {
+            text = cut_to(text, bounds.size.width, window);
+        }
         let shown_len = input.shown(input.content.len());
         let runs = text_runs(
             input,
@@ -1262,7 +1394,7 @@ impl Element for TextElement {
             window.text_style().font(),
             marked_range.as_ref(),
         );
-        let wrap = multiline.then_some(bounds.size.width);
+        let wrap = (multiline && !short_hint).then_some(bounds.size.width);
         let metrics = TextMetrics::of(window);
         let (lines, content_height) = lay_out(text, &runs, wrap, metrics, window);
         let line_height = window.line_height();
@@ -1278,12 +1410,21 @@ impl Element for TextElement {
                 (format::code_blocks(&input.content).into_iter())
                     .map(|b| {
                         let rows = input.shown(b.range.start)..input.shown(b.range.end);
-                        (rows, rich.code_fill)
+                        (rows, rich.block_fill)
                     })
                     .collect()
             }
             _ => Vec::new(),
         };
+
+        let code = (input.formatting)
+            .filter(|_| !input.content.is_empty() && !input.masked)
+            .map(|rich| {
+                (
+                    code_ranges(&format::segments(&input.content)),
+                    rich.code_fill,
+                )
+            });
 
         let cursor_pos = layout.position_for(cursor);
         let caret = Bounds::new(cursor_pos, size(px(CARET), line_height));
@@ -1308,9 +1449,12 @@ impl Element for TextElement {
             window.request_autoscroll(caret + origin);
         }
 
-        let blocks = (block_rows.into_iter())
+        let mut blocks: Vec<_> = (block_rows.into_iter())
             .map(|(rows, fill)| block_quad(&layout, rows, origin, bounds.size.width, fill))
             .collect();
+        if let Some((code, fill)) = code {
+            blocks.extend(code_quads(&layout, code, origin, fill));
+        }
         let (selections, cursor) = if selected_range.is_empty() {
             let quad = fill(
                 Bounds::new(origin + caret.origin, caret.size),
@@ -1443,6 +1587,13 @@ impl TextInput {
         if self.takes_tab {
             context.add("takes_tab");
         }
+        // Only then: with nothing left to undo here, the key is the window's (a toast's Undo).
+        if self.history.can_undo() {
+            context.add("can_undo");
+        }
+        if self.history.can_redo() {
+            context.add("can_redo");
+        }
         if let Some(kind) = self.kind {
             context.add(kind);
         }
@@ -1477,6 +1628,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -1555,6 +1708,29 @@ mod tests {
         // 14 px text, GPUI's default line height (1.618), rounded: 23 px. Measuring with
         // the window's default 16 px text instead gave 26.
         assert_eq!(field.size.height, px(23.));
+    }
+
+    /// "Message #kitchen-and-garden" where there's little room beside it.
+    #[gpui::test]
+    fn a_message_boxs_hint_is_one_line_cut_with_dots(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let hint: SharedString = "Message #kitchen-and-garden".into();
+        let cut = cx.update(|window, _| {
+            assert_eq!(cut_to(hint.clone(), px(2000.), window), hint);
+            cut_to(hint.clone(), px(120.), window)
+        });
+        assert!(cut.starts_with("Message") && cut.ends_with('…'), "{cut}");
+        let rich = crate::shell::rich_colors(&crate::theme::Theme::load(false));
+        let view = cx.new(|cx| Field14 {
+            input: cx.new(|cx| (TextInput::new(hint, colors(), cx).multiline(5)).formatted(rich)),
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(px(120.), px(300.)),
+            move |_, _| view.into_any_element(),
+        );
+        let field = cx.debug_bounds("field").expect("the field was drawn");
+        assert_eq!(field.size.height, px(23.), "one line");
     }
 
     pub(super) fn colors() -> InputColors {
@@ -1691,7 +1867,9 @@ mod tests {
             text: gpui::black(),
             marker: gpui::black(),
             link: gpui::black(),
-            code_fill: gpui::black(),
+            code: gpui::black(),
+            code_fill: gpui::red(),
+            block_fill: gpui::blue(),
         }
     }
 
@@ -1774,6 +1952,29 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
         (input, cx)
+    }
+
+    /// While it's written code has its fill, and a block its box, as in the message.
+    #[gpui::test]
+    fn code_has_its_fill_while_it_is_written(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "run `ls -l` now");
+        let boxes = |cx: &mut gpui::VisualTestContext, color: Hsla| {
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let quads = quads.iter();
+            let boxes = quads.filter(|quad| quad.background.as_solid() == Some(color));
+            let mut boxes: Vec<_> = boxes.map(|quad| quad.bounds).collect();
+            // One with round corners is drawn in several pieces.
+            boxes.dedup();
+            boxes.len()
+        };
+        assert_eq!(boxes(cx, rich().code_fill), 1);
+        assert_eq!(boxes(cx, rich().block_fill), 0);
+        input.update(cx, |i, cx| i.set_text("```\nls\n```", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
+        assert_eq!(boxes(cx, rich().block_fill), 1);
+        input.update(cx, |i, cx| i.set_text("run ls", cx));
+        assert_eq!(boxes(cx, rich().code_fill), 0);
     }
 
     #[gpui::test]
@@ -1867,6 +2068,30 @@ mod tests {
             "the caret's again"
         );
         assert_eq!(input.read_with(cx, |i, _| i.cursor()), 0);
+    }
+
+    /// As an input method writes Japanese or Chinese: the word it's still making is marked, and
+    /// the text it was accepted as takes its place.
+    #[gpui::test]
+    fn the_enter_that_accepts_a_composed_word_doesnt_send(cx: &mut TestAppContext) {
+        let (input, cx) = message_input(cx, "");
+        let making = |i: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>| {
+            i.replace_and_mark_text_in_range(None, "にほんご", None, window, cx)
+        };
+        input.update_in(cx, making);
+        for list_open in [false, true] {
+            input.update(cx, |i, _| i.set_list_open(list_open));
+            for keys in ["enter", "cmd-enter"] {
+                assert_eq!(heard(&input, cx, keys), Vec::<String>::new(), "{keys}");
+                input.read_with(cx, |i, _| assert_eq!(i.text(), "にほんご", "{keys}"));
+            }
+        }
+        input.update(cx, |i, _| i.set_list_open(false));
+        input.update_in(cx, |i, window, cx| {
+            i.replace_text_in_range(None, "日本語", window, cx)
+        });
+        input.read_with(cx, |i, _| assert_eq!(i.text(), "日本語"));
+        assert_eq!(heard(&input, cx, "enter"), ["Submit"], "the next one does");
     }
 
     #[gpui::test]

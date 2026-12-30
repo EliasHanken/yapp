@@ -11,10 +11,13 @@
 //! - [`button`]: an action in words: primary, secondary, ghost or danger.
 //! - [`check_box`]: the box of a choice that is on or off.
 //! - `choice`: one of a few small things to pick, with a ring round the chosen one.
+//! - `closed_up`: names in a line, with no gap after one that is cut.
 //! - `day_grid`: a month to pick a day in, by the keys too.
 //! - [`grid`]: things to pick from in rows or columns, walked with the arrows.
+//! - `list`: one line for each thing, in columns, with groups, a tree, and what's done on hover.
 //! - [`row`]: one entry in a list: an icon, a label, something at the end.
 //! - [`section_label`]: the small heading over a group of rows.
+//! - `scrollbar`: whatever scrolls up and down, with its bar.
 //! - `scroll_keys`: the arrows and Page Up and Page Down, for words that scroll.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
@@ -22,6 +25,8 @@
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
+//! - [`waiting`]: the empty place of what's on its way, which says nothing if it comes soon.
+//! - [`note`]: a sentence that explains, which a screen reader finds too.
 //! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
@@ -35,6 +40,7 @@ pub mod button;
 pub(crate) mod card_parts;
 pub mod check_box;
 pub(crate) mod choice;
+pub(crate) mod closed_up;
 pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
@@ -44,9 +50,11 @@ pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;
 pub(crate) mod keys_to;
+pub(crate) mod list;
 pub mod load_failed;
 pub mod look;
 pub mod menu;
+pub mod note;
 pub(crate) mod over_buttons;
 pub mod pill;
 pub mod problem;
@@ -55,12 +63,15 @@ pub mod qr_code;
 pub mod row;
 pub mod save_bar;
 pub(crate) mod scroll_keys;
+pub(crate) mod scrollbar;
 pub mod section_label;
 pub mod shortcut;
+pub(crate) mod slider;
 pub mod steady;
 pub mod switch;
 pub mod tabs;
 pub mod toast;
 pub mod toolbar;
 pub mod tooltip;
+pub mod waiting;
 pub(crate) mod way_back;

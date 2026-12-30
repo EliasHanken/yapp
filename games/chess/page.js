@@ -106,6 +106,8 @@ const EMPTY = {
 
 /** Whether a move was asked about when it was last drawn. */
 let asked = false;
+/** Whether it was told that there's no table. */
+let toldForTwo = false;
 /** The premove that was told of last. */
 let premove = null;
 
@@ -121,13 +123,17 @@ function draw() {
   } else {
     const silent = state.silentSince !== null;
     const says = !state.there
-      ? "Trying to reach YAPP…"
+      ? state.noTable
       : silent
         ? "Chess isn't answering"
-        : EMPTY[state.where];
+        : state.wentOn
+          ? WENT_ON
+          : EMPTY[state.where];
     fill(byId("them"), "");
     fill(byId("you"), `<span class="beside alone">${says}</span>`);
     fill(byId("moves"), "");
+    if (says === FOR_TWO && !toldForTwo) tell(`${says}.`);
+    toldForTwo = says === FOR_TWO;
   }
   const more = game
     ? '<button data-act="more" class="more" aria-label="More" aria-haspopup="menu" title="More">⋯</button>'
@@ -437,9 +443,20 @@ document.documentElement.addEventListener("mouseleave", () => state.tellSettings
 // Another width: the list of moves may fit now, or no longer.
 addEventListener("resize", draw);
 
+function tellItsSilent() {
+  // What became of a premove is said once the bot is back.
+  premove = state.premove;
+  tell("Chess isn't answering. The clocks stand still.");
+}
+
+function here(me, people, program) {
+  state.here(me, people, program);
+  if (state.program(program)) tellItsSilent();
+}
+
 yapp.hear((m, from) => {
   if (from === "yapp") {
-    if (m.here) state.here(m.here.me);
+    if (m.here) here(m.here.me, m.here.people, m.here.program);
     if (m.missed && state.there) state.afresh();
   } else if (from === "program") tellWhatHappened(state.hear(m));
   // Nobody else has a say here: another player's page is a stranger's.
@@ -448,7 +465,7 @@ yapp.hear((m, from) => {
 });
 
 byId("middle").append(board.svg);
-state.here(yapp.me);
+here(yapp.me, yapp.people, yapp.program);
 draw();
 board.svg.focus({ preventScroll: true });
 
@@ -456,11 +473,7 @@ setInterval(tick, 250);
 let seconds = 0;
 setInterval(() => {
   seconds += 1;
-  if (state.passes()) {
-    // What became of a premove is said once the bot is back.
-    premove = state.premove;
-    tell("Chess isn't answering. The clocks stand still.");
-  }
+  if (state.passes()) tellItsSilent();
   if (seconds % 5 === 0) state.asksAgain();
   // "First move within", and whatever else changes by itself.
   draw();

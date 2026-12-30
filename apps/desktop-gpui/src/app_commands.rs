@@ -26,6 +26,7 @@ use yapp_domain::ChannelId;
 use yapp_protocol::interactions::CommandDto;
 
 use crate::composer::ComposeTarget;
+use crate::edit_lost::NOT_SENT;
 use crate::icons::{Icon, icon};
 use crate::one_at_a_time::OneAtATime;
 use crate::shell::Shell;
@@ -515,16 +516,16 @@ impl Shell {
                     Ok(Err(e)) => s.show_failure_in(target, "Not sent to the app", &e, cx),
                     Err(e) => s.show_problem_in(target, format!("Not sent to the app: {e}")),
                 }
-                s.put_back_draft(Timeline::Channel(channel), &sent, cx);
+                s.put_back_unsent(Timeline::Channel(channel), &sent, NOT_SENT, cx);
             });
         })
         .detach();
     }
 
-    /// After using an app: redraw when its answer would be late (it then shows it
-    /// failed), and when that's no longer shown. A bot that says it needs longer moves both.
-    pub(crate) fn redraw_when_interactions_change(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    /// After using an app, and when something is heard of one: redraw when what shows of it
+    /// changes by itself, until nothing shows. What's heard moves that, so it starts anew.
+    pub(crate) fn redraw_when_interactions_change(&mut self, cx: &mut Context<Self>) {
+        self.interactions_redraw = Some(cx.spawn(async move |this, cx| {
             let nudge = Duration::from_millis(50);
             loop {
                 let next = this.update(cx, |s, _| s.client.next_interaction_change());
@@ -534,8 +535,7 @@ impl Shell {
                     return;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     /// The line under the composer while a command you used is waiting for its bot, or

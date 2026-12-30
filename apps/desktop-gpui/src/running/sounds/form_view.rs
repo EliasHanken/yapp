@@ -17,7 +17,7 @@ use crate::icons::{Icon, icon};
 use crate::popover::{may_click, pressed_at};
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::{ghost_button, primary_button, secondary_button};
+use crate::ui::button::{answering_button, ghost_button, secondary_button};
 use crate::ui::card_parts::group;
 use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
@@ -228,7 +228,7 @@ impl SoundForm {
             (What::Add { .. }, false) => "Add sound",
             (What::Change(_), false) => "Save",
         };
-        let ready = !self.is_saving() && self.ready(cx).is_ok();
+        let ready = self.ready(cx).is_ok();
         div()
             .flex()
             .justify_end()
@@ -240,8 +240,7 @@ impl SoundForm {
             )
             // Before everything is there it says what's missing.
             .child(
-                primary_button("sound-save", done, ready, &t)
-                    .debug_selector(|| "sound-save".into())
+                answering_button("sound-save", done, ready, self.is_saving(), &t)
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )
     }

@@ -1,7 +1,6 @@
 # "How was the call?", 2026-12-27
 
-**Status: proposed.** Built on a branch as described here. The five picks at the end are
-the founder's; each says what changes if the answer is another. For
+**Status: agreed and built.** The founder said yes to all five picks at the end on 2026-12-27, in
 [#728](https://github.com/EliasHanken/yapp/issues/728).
 
 **In short.** After a call you left, YAPP may ask how it was. One press answers, and you never have to.
@@ -64,7 +63,7 @@ why nothing else is kept with an answer, and why it says the version and the sys
 
 ## The founder's picks
 
-| # | Question | Built as | If you choose otherwise |
+| # | Question | Agreed | If it changes later |
 |---|---|---|---|
 | 1 | Who can read the answers? | Only whoever runs the server, in a command there | Instance admins in the app needs a route and a page. Workspace owners too would need the workspace kept with each answer, which makes people easier to guess |
 | 2 | How often may it ask? | Once in 7 days, after 5 minutes or more | Two constants (`BETWEEN`, `A_REAL_CALL`) |

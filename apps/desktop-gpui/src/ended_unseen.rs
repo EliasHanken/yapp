@@ -3,6 +3,8 @@
 //! them, and you read that once when you're back, in one sentence. None comes back by
 //! itself.
 
+use yapp_protocol::share::ShareSlot;
+
 use crate::lifecycle::PutAway;
 
 /// Something of yours that others see in the call.
@@ -10,9 +12,20 @@ use crate::lifecycle::PutAway;
 pub(crate) enum Shown {
     Camera,
     Share,
+    /// The second of two shares.
+    SecondShare,
     Terminal,
     /// Only the sound of a program.
     Sound,
+}
+
+impl Shown {
+    pub(crate) fn share(slot: ShareSlot) -> Self {
+        match slot {
+            ShareSlot::First => Shown::Share,
+            ShareSlot::Second => Shown::SecondShare,
+        }
+    }
 }
 
 /// What ended so, and why, until you close it or turn it on again.
@@ -103,6 +116,7 @@ fn name(what: Shown) -> &'static str {
     match what {
         Shown::Camera => "camera",
         Shown::Share => "screen share",
+        Shown::SecondShare => "second screen share",
         Shown::Terminal => "shared terminal",
         Shown::Sound => "shared sound",
     }

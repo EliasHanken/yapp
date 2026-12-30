@@ -3,13 +3,16 @@
 //! passes only by taking out whoever is connected, which would cut off someone who
 //! listens quietly. So whoever stays connected keeps their place, and their older passes
 //! end as soon as they're gone from the room, or there by another connection than the
-//! one the media server was told about.
+//! one the media server was told about. Everyone of whom there may be such a pass is looked
+//! at every so often, and at once when the media server says that they came in
+//! ([`OlderPasses::came`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use time::OffsetDateTime;
+use tokio::sync::Notify;
 
 use super::{Connection, MediaBackend, MediaSource, Occupant, sources, within};
 use crate::app::AppState;
@@ -19,12 +22,18 @@ use crate::hub::Hub;
 /// ([`super::GRANT_TTL`]), then what LiveKit renewed it to for whoever used it, ten more
 /// (measured on 1.14).
 pub(super) const LIVE_FOR: Duration = Duration::from_secs(11 * 60);
-/// How often whoever holds one is looked at.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How often whoever holds one is looked at ([`crate::app::Config::older_passes_look`]).
+pub(crate) const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Those who may hold a pass that says more than they may send.
 #[derive(Debug, Default)]
-pub(super) struct OlderPasses(Mutex<HashMap<Occupant, Held>>);
+pub(crate) struct OlderPasses {
+    held: Mutex<HashMap<Occupant, Held>>,
+    /// Those of them who came into their room since the last look.
+    came: Mutex<HashSet<Occupant>>,
+    /// Rung when someone did.
+    look_now: Notify,
+}
 
 #[derive(Debug, Clone)]
 struct Held {
@@ -83,6 +92,15 @@ impl OlderPasses {
         all.insert(who.clone(), held);
     }
 
+    /// The media server says that `who` came into their room. Whether by an older pass is
+    /// seen by looking, so it may say so late, twice or of anyone.
+    pub(super) fn came(&self, who: Occupant) {
+        if self.all().contains_key(&who) {
+            self.just_came().insert(who);
+            self.look_now.notify_one();
+        }
+    }
+
     /// `who` was taken out, their passes voided.
     pub(super) fn ended(&self, who: &Occupant) {
         self.all().remove(who);
@@ -95,10 +113,16 @@ impl OlderPasses {
         }
     }
 
-    /// End the passes of whoever left or came back since. What fails is tried again at
-    /// the next look.
-    pub(super) async fn look(&self, media: &dyn MediaBackend, hub: &Hub, now: OffsetDateTime) {
-        for (room, everyone) in self.due(now) {
+    /// End the passes of whoever left or came back since: of `these`, or of everyone. What
+    /// fails is tried again at the next look at everyone.
+    async fn look(
+        &self,
+        media: &dyn MediaBackend,
+        hub: &Hub,
+        now: OffsetDateTime,
+        these: Option<&HashSet<Occupant>>,
+    ) {
+        for (room, everyone) in self.due(now, these) {
             let present = match media.in_room(&room).await {
                 Ok(present) => present,
                 Err(e) => {
@@ -154,12 +178,17 @@ impl OlderPasses {
         Ok(())
     }
 
-    /// Those to look at, by room: until their passes ran out.
-    fn due(&self, now: OffsetDateTime) -> HashMap<String, Vec<(Occupant, Held)>> {
+    /// Those to look at, by room, `these` or everyone: until their passes ran out.
+    fn due(
+        &self,
+        now: OffsetDateTime,
+        these: Option<&HashSet<Occupant>>,
+    ) -> HashMap<String, Vec<(Occupant, Held)>> {
         let mut all = self.all();
         all.retain(|_, held| now - held.since < LIVE_FOR);
         let mut rooms: HashMap<String, Vec<_>> = HashMap::new();
-        for (who, held) in all.iter() {
+        let asked_for = |who: &Occupant| these.is_none_or(|these| these.contains(who));
+        for (who, held) in all.iter().filter(|(who, _)| asked_for(who)) {
             let room = rooms.entry(who.room.clone()).or_default();
             room.push((who.clone(), held.clone()));
         }
@@ -175,22 +204,32 @@ impl OlderPasses {
     }
 
     fn all(&self) -> std::sync::MutexGuard<'_, HashMap<Occupant, Held>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn just_came(&self) -> std::sync::MutexGuard<'_, HashSet<Occupant>> {
+        self.came.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
-/// Look at `older` every so often, until shutdown.
+/// Look at `older` every so often, and at whoever just came, until shutdown.
 pub(super) fn spawn_looker(state: AppState, media: Arc<dyn MediaBackend>, older: Arc<OlderPasses>) {
     tokio::spawn(async move {
-        let mut look = tokio::time::interval(LOOK_EVERY);
+        let mut look = tokio::time::interval(state.config.older_passes_look);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 () = state.shutdown.cancelled() => return,
-                _ = look.tick() => {}
+                _ = look.tick() => {
+                    let now = OffsetDateTime::now_utc();
+                    older.look(media.as_ref(), &state.hub, now, None).await;
+                }
+                () = older.look_now.notified() => {
+                    let came = std::mem::take(&mut *older.just_came());
+                    let now = OffsetDateTime::now_utc();
+                    older.look(media.as_ref(), &state.hub, now, Some(&came)).await;
+                }
             }
-            let now = OffsetDateTime::now_utc();
-            older.look(media.as_ref(), &state.hub, now).await;
         }
     });
 }
@@ -221,9 +260,30 @@ mod tests {
         let older = OlderPasses::default();
         older.hold(&who, &[MediaSource::Microphone], now);
         let half = Duration::from_millis(500);
-        assert_eq!(older.due(now + half).len(), 1);
-        assert_eq!(older.due(now + LIVE_FOR - half).len(), 1);
-        assert!(older.due(now + LIVE_FOR).is_empty());
+        assert_eq!(older.due(now + half, None).len(), 1);
+        assert_eq!(older.due(now + LIVE_FOR - half, None).len(), 1);
+        assert!(older.due(now + LIVE_FOR, None).is_empty());
         assert!(older.all().is_empty(), "forgotten");
+    }
+
+    /// Most people who come into a room hold no older pass, and anyone may come in often.
+    #[test]
+    fn only_someone_with_an_older_pass_is_looked_at_as_they_come() {
+        let (bob, kim) = (
+            Occupant::of(UserId::new(), ChannelId::new()),
+            Occupant::of(UserId::new(), ChannelId::new()),
+        );
+        let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        let older = OlderPasses::default();
+        older.hold(&bob, &[MediaSource::Microphone], now);
+        for _ in 0..3 {
+            older.came(bob.clone());
+            older.came(kim.clone());
+        }
+        let came = std::mem::take(&mut *older.just_came());
+        assert_eq!(came, HashSet::from([bob.clone()]));
+        older.hold(&kim, &[MediaSource::Microphone], now);
+        let due = older.due(now, Some(&came));
+        assert_eq!(due.keys().collect::<Vec<_>>(), [&bob.room], "not kim's");
     }
 }

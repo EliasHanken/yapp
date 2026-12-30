@@ -27,6 +27,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
+    InteractionOutcome,
 };
 use yapp_protocol::live_lines::{LinesAnswer, OpenLinesRequest};
 use yapp_protocol::panels::{
@@ -37,7 +38,7 @@ use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
 use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
-use crate::apps::bot::{self, BotPrincipal};
+use crate::apps::bot::{self, AgentOrBot, BotPrincipal};
 use crate::apps::limits::Use;
 use crate::apps::panels::{Place, Whose};
 use crate::apps::{
@@ -53,8 +54,21 @@ impl FromRequestParts<AppState> for BotPrincipal {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let AgentOrBot(bot) = AgentOrBot::from_request_parts(parts, state).await?;
+        match bot.owner {
+            None => Ok(bot),
+            // It exists for other bots, and a route's name is no secret.
+            Some(_) => Err(AppError::Forbidden),
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AgentOrBot {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bot::bearer(&parts.headers).ok_or(AppError::Unauthorized)?;
-        let bot = bot::authenticate(&state.pool, token).await?;
+        let bot = bot::authenticate_any(state, token).await?;
         // Who it is, for [`log_refusals`] around the handler.
         if let Some(slot) = parts.extensions.get::<CallerSlot>() {
             let _ = slot.0.set(Caller {
@@ -63,7 +77,7 @@ impl FromRequestParts<AppState> for BotPrincipal {
                 workspace: bot.workspace,
             });
         }
-        Ok(bot)
+        Ok(AgentOrBot(bot))
     }
 }
 
@@ -362,6 +376,7 @@ pub async fn uninstall(
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         state.members_changed(workspace);
+        crate::games::seats::leave_gone(&state).await;
         panels::tell_gone(&state, panels, PanelGone::Stopped);
         Ok(StatusCode::NO_CONTENT)
     })
@@ -468,7 +483,7 @@ pub async fn set_webhook(
 /// `GET /v1/bot/me`: the bot, by its token.
 pub async fn bot_me(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
 ) -> Result<Json<BotSelfDto>, AppError> {
     api::me(&state, &bot).map(Json)
 }
@@ -496,7 +511,7 @@ pub async fn bot_readers(
 /// `GET /v1/bot/channels/{id}/messages`.
 pub async fn bot_history(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path(channel): Path<String>,
     query: Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<BotHistoryResponse>, AppError> {
@@ -510,7 +525,7 @@ pub async fn bot_history(
 /// `POST /v1/bot/channels/{id}/messages`.
 pub async fn bot_post(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path(channel): Path<String>,
     body: Result<Json<BotPostRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<BotMessageDto>), AppError> {
@@ -523,7 +538,7 @@ pub async fn bot_post(
 /// `PATCH /v1/bot/channels/{id}/messages/{message}`.
 pub async fn bot_edit(
     State(state): State<AppState>,
-    bot: BotPrincipal,
+    AgentOrBot(bot): AgentOrBot,
     Path((channel, message)): Path<(String, String)>,
     body: Result<Json<BotEditRequest>, JsonRejection>,
 ) -> Result<Json<BotMessageDto>, AppError> {
@@ -533,6 +548,17 @@ pub async fn bot_edit(
     api::edit(&state, &bot, channel, message, req)
         .await
         .map(Json)
+}
+
+/// `POST /v1/bot/channels/{id}/typing`: an agent is at work on an answer. For agents alone.
+pub async fn bot_typing(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    api::typing(&state, &bot, channel).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `DELETE /v1/bot/channels/{id}/messages/{message}`.
@@ -600,6 +626,19 @@ pub async fn interact(
     let Json(req) = body.map_err(json_error)?;
     let started = interactions::interact(&state, &session.user, channel, req).await?;
     Ok((StatusCode::ACCEPTED, Json(started)))
+}
+
+/// `GET /v1/channels/{id}/interactions/{interaction_id}`: what became of your own use of an app
+/// there.
+pub async fn interaction_outcome(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, id)): Path<(String, String)>,
+) -> Result<Json<InteractionOutcome>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let id = parse_id::<InteractionId>(&id)?;
+    let outcome = interactions::outcome(&state, session.user.id, channel, id).await?;
+    Ok(Json(outcome))
 }
 
 /// `POST /v1/bot/interactions/{id}/answer`.

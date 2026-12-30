@@ -25,6 +25,10 @@ pub enum Error {
         /// With `rate_limited`: how long to wait.
         retry_after: Option<Duration>,
     },
+    /// Words named in a change don't stand in the page exactly once, so nothing was changed.
+    /// `near` are the page's lines that come closest.
+    #[error("{message}")]
+    WordsChanged { message: String, near: Vec<String> },
     /// The token was refused: it is unknown, rotated, or the installation is gone or
     /// disabled. Reconnecting with it won't help.
     #[error("the bot token was refused ({0}); install the app again or rotate its token")]

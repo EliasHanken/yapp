@@ -54,7 +54,9 @@ impl ClientHandle {
     pub async fn roles(&self, workspace: WorkspaceId) -> Result<Vec<RoleDto>> {
         self.need_roles()?;
         let path = format!("/v1/workspaces/{workspace}/roles");
+        let asked = std::time::Instant::now();
         let listed: ListRolesResponse = self.shared.api.get_json(&path).await?;
+        (self.shared.keep_roles(workspace, &listed.roles, asked)).await;
         Ok(listed.roles)
     }
 

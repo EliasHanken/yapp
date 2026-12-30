@@ -176,7 +176,7 @@ impl Call<'_> {
     fn watching(&mut self) -> bool {
         let a = self.others[0];
         self.o
-            .shell(|s, _, _| s.client.watched_shares().contains(&a))
+            .shell(|s, _, _| s.client.watched_shares().contains(&a.into()))
     }
 
     /// The names in the call, of people with these (username, display name).
@@ -254,7 +254,7 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
         format!("You and {bo} are watching.")
     );
     assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
-    let names = call.o.shell(|s, _, _| s.share_watched_by(a));
+    let names = call.o.shell(|s, _, _| s.share_watched_by(a.into()));
     assert_eq!(names, Some(Watchers::named(vec!["You".to_owned(), bo])));
     call.watched(&[me], &[]);
     let described = call.described(&enlarge).expect("said");
@@ -269,7 +269,7 @@ fn the_names_are_written_while_the_keys_are_on_the_tile(cx: &mut TestAppContext)
     let written = |call: &mut Call<'_>| call.o.cx.debug_bounds("words-by-keys").is_some();
     assert!(!written(&mut call));
     let me = call.me;
-    call.keys_on(TileId::Share(me));
+    call.keys_on(TileId::Share(me.into()));
     assert!(written(&mut call));
 }
 
@@ -285,7 +285,7 @@ fn on_a_server_from_before_nothing_is_said(cx: &mut TestAppContext) {
     let watch = format!("{}'s screen, watch", call.names[0]);
     assert_eq!(call.described(&watch), None);
     assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
-    assert_eq!(call.o.shell(|s, _, _| s.share_watched_by(a)), None);
+    assert_eq!(call.o.shell(|s, _, _| s.share_watched_by(a.into())), None);
 }
 
 #[gpui::test]
@@ -368,7 +368,7 @@ fn whoever_shares_isnt_among_those_who_may_watch_it(cx: &mut TestAppContext) {
     let bo = call.names[1].clone();
     let [a, b] = call.others;
     call.watched(&[b], &[a]);
-    let names = call.o.shell(|s, _, _| s.share_watched_by(a));
+    let names = call.o.shell(|s, _, _| s.share_watched_by(a.into()));
     assert_eq!(names, Some(Watchers::named(vec![bo])));
 }
 
@@ -394,7 +394,7 @@ fn a_large_share_says_who_watches(cx: &mut TestAppContext) {
     let ([a, b], me) = (call.others, call.me);
     call.o.shell(|s, _, cx| {
         s.client.watch_share(a);
-        s.enlarge_share(Some(a), cx);
+        s.enlarge_share(Some(a.into()), cx);
     });
     call.watched(&[me, b], &[]);
     let says = format!("You and {bo} are watching.");
@@ -421,7 +421,7 @@ fn a_tiles_menu_says_who_watches(cx: &mut TestAppContext) {
     let ([a, b], me) = (call.others, call.me);
     call.watched(&[b], &[]);
     // Before you watch, that your name will show, however small the tile is.
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.cx.simulate_keystrokes("shift-f10");
     call.o.cx.run_until_parked();
     let before = format!("Everyone in the call sees that you watch. {bo} is watching.");
@@ -459,7 +459,7 @@ fn a_press_on_a_tile_too_small_to_say_it_opens_the_menu_that_does(cx: &mut TestA
     // By keyboard too, and a screen reader says what a press does.
     assert!(call.says(&format!("{ada}'s screen, open its menu")));
     let a = call.others[0];
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.press("enter");
     assert!(!call.watching() && call.says(note));
     call.o.press("down");
@@ -567,14 +567,14 @@ fn a_press_that_slips_on_a_small_tile_opens_no_share_either(cx: &mut TestAppCont
 fn h_opens_what_you_havent_watched_no_faster_than_a_press(cx: &mut TestAppContext) {
     let mut call = too_small(cx);
     let a = call.others[0];
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.press("h");
     assert!(!call.watching() && call.says(NOTE));
     call.o.press("down");
     call.o.press("enter");
     assert!(call.watching());
 
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.press("h");
     assert!(!call.watching());
     call.o.press("h");
@@ -612,7 +612,7 @@ fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
         }
         s.client.pretend_in_voice(lounge, seats);
         s.client.watch_share(b);
-        s.enlarge_share(Some(b), cx);
+        s.enlarge_share(Some(b.into()), cx);
     });
     let now = VoiceCompanyDto {
         shares: vec![WatchedShareDto {
@@ -627,7 +627,7 @@ fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
     });
     call.o.run_jobs();
     let large = |call: &mut Call<'_>| call.o.shell(|s, _, _| s.large_tile());
-    assert_eq!(large(&mut call), Some(TileId::Share(b)));
+    assert_eq!(large(&mut call), Some(TileId::Share(b.into())));
     let small = call.shrunk(|tile| tile.width < px(160.0));
     let strip = call.o.cx.debug_bounds("large-strip").expect("a strip");
     let tile = call.o.cx.debug_bounds("share-tile").expect("a tile");
@@ -637,7 +637,7 @@ fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
     // The large one says who watches it, and the small one, by keys, what a press means.
     let by_large = format!("You and {ada} are watching.");
     assert!(call.hovered("watched-by", &by_large));
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     let words = call.o.cx.debug_bounds("words-by-keys").expect("written");
     let window = call.o.cx.update(|window, _| window.viewport_size());
     assert!(words.top() >= px(0.0) && words.left() >= px(0.0));
@@ -648,21 +648,21 @@ fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
     call.o.cx.simulate_click(at, Modifiers::none());
     call.o.cx.run_until_parked();
     assert!(!call.watching() && call.says(NOTE));
-    assert_eq!(large(&mut call), Some(TileId::Share(b)), "it stays");
+    assert_eq!(large(&mut call), Some(TileId::Share(b.into())), "it stays");
     call.o.press("escape");
     assert!(!call.says(NOTE));
     assert_eq!(
         large(&mut call),
-        Some(TileId::Share(b)),
+        Some(TileId::Share(b.into())),
         "only the menu goes"
     );
 
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.press("enter");
     call.o.press("down");
     call.o.press("enter");
     assert!(call.watching());
-    assert_eq!(large(&mut call), Some(TileId::Share(b)));
+    assert_eq!(large(&mut call), Some(TileId::Share(b.into())));
 }
 
 /// The call is one stop for Tab, and the arrows go from tile to tile: the words are those of
@@ -681,7 +681,7 @@ fn the_words_go_with_the_keys_from_tile_to_tile(cx: &mut TestAppContext) {
             s.stage_look.tile_with(&keys)
         })
     };
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     assert!(written(&mut call));
     let me = call.me;
     call.o.press("home");
@@ -691,7 +691,7 @@ fn the_words_go_with_the_keys_from_tile_to_tile(cx: &mut TestAppContext) {
     for key in ["right", "right", "down", "left", "left"] {
         if !there {
             call.o.press(key);
-            there = seen(&mut call) == Some(TileId::Share(a));
+            there = seen(&mut call) == Some(TileId::Share(a.into()));
         }
     }
     assert!(there && written(&mut call));
@@ -702,7 +702,7 @@ fn the_words_go_with_the_keys_from_tile_to_tile(cx: &mut TestAppContext) {
 fn a_tile_made_bigger_says_it_itself_and_one_press_is_enough(cx: &mut TestAppContext) {
     let mut call = too_small(cx);
     let a = call.others[0];
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     call.o.press("enter");
     assert!(call.says(NOTE) && call.says("Bigger") && call.says("Move the tile"));
     call.o.press("escape");
@@ -725,7 +725,7 @@ fn the_words_by_keys_are_whole_on_the_smallest_tile_too(cx: &mut TestAppContext)
     let mut call = call(cx, false);
     let [a, b] = call.others;
     call.watched(&[b], &[]);
-    call.keys_on(TileId::Share(a));
+    call.keys_on(TileId::Share(a.into()));
     let label = |tile: Size<Pixels>| tile.width < px(130.0) && tile.width >= px(96.0);
     let sign = |tile: Size<Pixels>| tile.width < px(90.0);
     let sizes: [&dyn Fn(Size<Pixels>) -> bool; 3] = [&|_| true, &label, &sign];

@@ -211,9 +211,11 @@ fn the_list_has_every_game_and_works_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn in_a_small_window_the_words_give_way_and_the_button_stays(cx: &mut TestAppContext) {
+fn with_little_room_the_words_give_way_and_the_button_stays(cx: &mut TestAppContext) {
     let mut e = evening(cx);
-    e.app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    e.app
+        .cx
+        .simulate_resize(size(px(crate::shell_fixture::TIGHT), px(400.0)));
     let long = person("Bartholomew Featherstonehaugh-Cholmondeley");
     let said = message(e.games, 4, &long, "hi");
     let cache = e.app.cache.clone();
@@ -248,7 +250,10 @@ fn who_cant_play_sees_who_does_and_why_not(cx: &mut TestAppContext) {
     cx.update(pretend_none);
     let mut e = evening_without_a_window(cx);
     e.sits(e.seat(&e.ada, &e.lantern, 1));
-    e.reads("Ada is playing Lantern. Games run on Macs for now", &[]);
+    e.reads(
+        "Ada is playing Lantern. Games run on Macs and Windows for now",
+        &[],
+    );
     e.app.shell(|_, _, cx| {
         cx.set_global(NoGames::OldMacos);
         cx.notify();

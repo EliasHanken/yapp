@@ -438,6 +438,10 @@ database. The team's data must go in **before** that, while the database is stil
   page, and running it again. Before that, run media-livekit's test
   `sounds_that_were_never_sent_leave_no_place_to_take` against the new version: side talk
   goes by how 1.14 gives a track its place (`crates/media-livekit/src/announcing.rs`).
+- **LiveKit's settings** (`livekit.yaml`) aren't part of a deploy either. When a release changes
+  them, run `box/setup.sh` again, then `sudo systemctl restart livekit` when nobody is in a
+  call. Don't copy the file by hand: LiveKit doesn't start with its webhook before `setup.sh`
+  has added `LIVEKIT_WEBHOOK_API_KEY` to `/etc/livekit/keys.env`.
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
   14 days. Caddy's logs show which route was asked for, with "…" for every id,
   secret and query string (the Caddyfile says which).

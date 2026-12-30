@@ -1,7 +1,7 @@
 //! Whether a picture that moves does (idea 20): it keeps going, except in Focus, where it
 //! rests until you press Play. At rest it shows its first frame and a Play button, which
-//! plays it once. GPUI plays only what's on the screen, in a window that's in front. While
-//! the system asks for less motion it plays nothing, so there's no button either.
+//! plays it once. What plays it is `moving_picture.rs`. While the system asks for less motion
+//! nothing plays, so there's no button either.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -11,14 +11,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Image, ImageCacheError, ImageSource, ImgResourceLoader,
+    AnyElement, App, Context, Div, Image, ImageCacheError, ImageSource, Img, ImgResourceLoader,
     InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px, relative,
 };
-use yapp_domain::{AttachmentId, Tone};
+use yapp_domain::{AttachmentId, DocPictureId, Tone};
 
 use crate::icons::{Icon, icon};
+use crate::moving_picture::{moving_picture, stays};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -33,6 +34,7 @@ pub(crate) enum Which {
     File(AttachmentId),
     /// A GIF from the library, by its message's local id.
     Gif(i64),
+    Doc(DocPictureId),
 }
 
 /// Where it comes from.
@@ -44,7 +46,7 @@ pub(crate) enum Source {
 
 /// Whether pictures wait for you to press Play. Only Focus asks for that: anywhere else a
 /// GIF that stops is a GIF that looks broken.
-fn wait_for_you(tone: Tone) -> bool {
+pub(crate) fn wait_for_you(tone: Tone) -> bool {
     tone == Tone::Focus
 }
 
@@ -60,7 +62,7 @@ enum Shown {
 
 /// One picture, as far as it has played.
 #[derive(Debug, Default)]
-struct Playing {
+pub(crate) struct Playing {
     /// How long it takes to go round, once it's been read; nothing for one frame.
     round: Rc<Cell<Option<Duration>>>,
     /// When you pressed Play.
@@ -68,6 +70,11 @@ struct Playing {
 }
 
 impl Playing {
+    /// Play was pressed.
+    pub(crate) fn press(&mut self) {
+        self.since = Some(Instant::now());
+    }
+
     fn shown(&self, now: Instant) -> Shown {
         let Some(round) = self.round.get() else {
             return Shown::Still;
@@ -129,7 +136,11 @@ impl Source {
             if let Some(Ok(image)) = &loaded
                 && round.get().is_none()
             {
-                round.set(Some(goes_round_in(image)));
+                round.set(Some(match cx.reduce_motion() {
+                    // Pressed, it still wouldn't.
+                    true => Duration::ZERO,
+                    false => goes_round_in(image),
+                }));
                 window.request_animation_frame();
             }
             loaded
@@ -140,13 +151,41 @@ impl Source {
 fn goes_round_in(image: &RenderImage) -> Duration {
     match image.frame_count() {
         0 | 1 => Duration::ZERO,
-        frames => (0..frames).map(|ix| Duration::from(image.delay(ix))).sum(),
+        frames => (0..frames).map(|ix| stays(image, ix)).sum(),
     }
 }
 
 /// Whether a file of this type may have more than one frame that GPUI plays.
 pub(crate) fn may_move(content_type: &str) -> bool {
     matches!(content_type, "image/gif" | "image/webp")
+}
+
+/// The picture, `dressed`, and while it rests the Play button to lay over it, without what
+/// that does ([`Playing::press`]). One without a `playing` doesn't wait to be played. `name` is
+/// what the button plays.
+pub(crate) fn drawn(
+    which: Which,
+    source: Source,
+    playing: Option<&Playing>,
+    name: &str,
+    dressed: impl FnOnce(Img) -> Img,
+    t: &Theme,
+) -> (AnyElement, Option<Stateful<Div>>) {
+    let id = SharedString::from(format!("picture-{which:?}"));
+    let Some(playing) = playing else {
+        let picture = moving_picture(id, source.plain(), dressed);
+        return (picture.into_any_element(), None);
+    };
+    let source = source.timed(playing.round.clone());
+    let shown = playing.shown(Instant::now());
+    if shown == Shown::Moving {
+        let picture = moving_picture(id, source, dressed);
+        return (picture.into_any_element(), None);
+    }
+    // At rest: GPUI's own shows the first frame.
+    let button = || play_button(format!("play-{which:?}"), name, t);
+    let button = (shown == Shown::Resting).then(button);
+    (dressed(img(source)).into_any_element(), button)
 }
 
 impl Shell {
@@ -165,26 +204,15 @@ impl Shell {
         name: &str,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
-        // GPUI plays a picture with an id (it keeps its frame there), and shows the first
-        // frame of one without.
-        let id = SharedString::from(format!("picture-{which:?}"));
-        if !wait_for_you(self.tone_here()) || cx.reduce_motion() {
-            let picture = img(source.plain()).id(id).size_full();
-            return (picture.into_any_element(), None);
-        }
-        let playing = self.pictures.0.entry(which).or_default();
-        let shown = playing.shown(Instant::now());
-        let picture = img(source.timed(playing.round.clone())).size_full();
-        let picture = match shown {
-            Shown::Moving => picture.id(id).into_any_element(),
-            Shown::Resting | Shown::Still => picture.into_any_element(),
-        };
-        let button = (shown == Shown::Resting).then(|| {
-            play_button(format!("play-{which:?}"), name, &self.theme)
+        let waits = wait_for_you(self.tone_here()) && !cx.reduce_motion();
+        let playing = waits.then(|| &*self.pictures.0.entry(which).or_default());
+        let (picture, button) = drawn(which, source, playing, name, Img::size_full, &self.theme);
+        let button = button.map(|button| {
+            button
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // Not the picture under it, which opens.
                     cx.stop_propagation();
-                    this.pictures.0.entry(which).or_default().since = Some(Instant::now());
+                    this.pictures.0.entry(which).or_default().press();
                     cx.notify();
                 }))
                 .into_any_element()
@@ -227,7 +255,10 @@ fn play_button(id: String, name: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{ImageFormat, Render, TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::moving_picture::testing::gif_file;
 
     fn of(round: Duration) -> Playing {
         Playing {
@@ -270,5 +301,72 @@ mod tests {
             still.round = Rc::new(Cell::new(round));
             assert_eq!(still.shown(Instant::now()), Shown::Still);
         }
+    }
+
+    /// Else one without any times would take none: a picture that stands still.
+    #[gpui::test]
+    fn a_frame_without_a_time_counts_for_as_long_as_it_stays(cx: &mut TestAppContext) {
+        let round = |delays: &[u32]| {
+            let gif = Image::from_bytes(ImageFormat::Gif, gif_file(delays));
+            let gif = gif.to_image_data(cx.update(|cx| cx.svg_renderer()));
+            goes_round_in(&gif.expect("a GIF"))
+        };
+        assert_eq!(round(&[0, 0]), Duration::from_millis(200));
+        assert_eq!(round(&[0, 10, 20]), Duration::from_millis(220));
+    }
+
+    /// A GIF that waits for you, and how often it was drawn.
+    struct Waiting {
+        gif: Arc<Image>,
+        playing: Playing,
+        rests: bool,
+        draws: usize,
+    }
+
+    impl Render for Waiting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let (which, source) = (Which::Gif(1), Source::Held(self.gif.clone()));
+            let (playing, t) = (Some(&self.playing), Theme::load(true));
+            let (picture, button) = drawn(which, source, playing, "it", Img::size_full, &t);
+            self.rests = button.is_some();
+            self.draws += 1;
+            div().size_full().child(picture).children(button)
+        }
+    }
+
+    /// Nothing but the picture draws, so its own draws have to bring the button back.
+    #[gpui::test]
+    fn in_focus_nothing_is_drawn_but_while_it_plays(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let gif = Image::from_bytes(ImageFormat::Gif, gif_file(&[100, 100]));
+        let (waiting, cx) = cx.add_window_view(|_, _| Waiting {
+            gif: Arc::new(gif),
+            playing: Playing::default(),
+            rests: false,
+            draws: 0,
+        });
+        cx.update(|window, _| window.activate_window());
+        let pass = |cx: &mut VisualTestContext| {
+            let before = waiting.read_with(cx, |w, _| w.draws);
+            for _ in 0..100 {
+                cx.executor().advance_clock(Duration::from_millis(10));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            waiting.read_with(cx, |w, _| (w.rests, w.draws - before))
+        };
+        // It's read, and known to move.
+        assert!(pass(cx).0);
+        assert_eq!(pass(cx), (true, 0));
+        waiting.update(cx, |w, cx| {
+            w.playing.press();
+            cx.notify();
+        });
+        assert_eq!(pass(cx), (false, 10), "ten frames a second");
+        // As if it had gone on for its three seconds, which aren't the test's.
+        waiting.update(cx, |w, _| {
+            w.playing.since = Instant::now().checked_sub(3 * SECOND)
+        });
+        assert_eq!(pass(cx), (true, 1));
+        assert_eq!(pass(cx), (true, 0));
     }
 }

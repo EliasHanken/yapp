@@ -1,4 +1,4 @@
-//! "How was the call?" (docs/plans/2026-12-27-how-was-the-call.md, T137): apps send what
+//! "How was the call?" (docs/plans/2026-12-27-how-was-the-call.md, T171): apps send what
 //! someone pressed after a call. The server only counts it, by day, app version and system,
 //! without who sent it, for 90 days. The operator reads the counts with
 //! `yapp-server admin call-answers`; no HTTP route reads them.

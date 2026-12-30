@@ -1,5 +1,6 @@
-//! A name you type to ask someone to be friends is yours: it never reaches the logs,
-//! whatever comes of it. Its own test binary, since it holds the process's only
+//! A name you type to ask someone to be friends is yours, and what you're doing is for your
+//! friends: neither reaches the logs, whatever comes of it, here or on the server. Its own
+//! test binary, since it holds the process's only
 //! subscriber.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -70,4 +71,44 @@ async fn a_typed_username_never_reaches_the_logs(pool: PgPool) {
     for typed in ["Zq-Typed-Name-91", "zq-typed-name-91", "CaRoL"] {
         assert!(!text.contains(typed), "{typed} was logged");
     }
+}
+
+/// With everything that can come of it: seen, refused, limited, over, and a server that's gone.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_you_play_never_reaches_the_logs(pool: PgPool) {
+    use yapp_client_core::Doing;
+    use yapp_domain::DoingName;
+    use yapp_protocol::doing::DoingKind;
+
+    let logs = logs();
+    let mut env = Env::new(pool).await;
+    sqlx::query(
+        "INSERT INTO friendships (user_lo, user_hi) VALUES (least($1, $2), greatest($1, $2))",
+    )
+    .bind(env.s.alice.as_uuid())
+    .bind(env.s.carol.as_uuid())
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let (alice, carol) = (env.client("alice").await, env.client("carol").await);
+    support::back_online(&[&alice, &carol]).await;
+    let playing = |name: &str, kind| {
+        Some(Doing {
+            kind,
+            name: DoingName::parse(name).unwrap(),
+        })
+    };
+    let game = playing("Quillfeather Harbour", DoingKind::Playing);
+    alice.set_doing(game.clone());
+    let a = env.s.alice;
+    assert!(eventually(support::PATIENCE, || async { carol.doing_of(a) == game }).await);
+    // The server refuses this one.
+    alice.set_doing(playing("Quillfeather Harbour 2", DoingKind::Unknown));
+    assert!(eventually(support::PATIENCE, || async { carol.doing_of(a).is_none() }).await);
+    alice.set_doing(game);
+    env.stop_server().await;
+    support::gone_offline(&[&alice, &carol]).await;
+    let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    assert!(text.contains("saying what you do failed"), "it was refused");
+    assert!(!text.contains("Quillfeather"), "a game was logged");
 }

@@ -7,7 +7,7 @@
 //!
 //! What a game may be made of is up to its kind: [`Rules`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Read as _};
 use std::ops::Range;
@@ -83,6 +83,41 @@ pub fn pack(folder: &Path, rules: &Rules) -> Result<Packed, Error> {
     } = found;
     files.sort_unstable();
     left_out.sort_unstable();
+    let open = |name: &str| fs::File::open(folder.join(name));
+    write(files, left_out, open, rules)
+}
+
+/// Pack the game whose `files` are held here, by name: the same package as [`pack`] makes of a
+/// folder with these files.
+pub fn pack_held(files: &[(&str, &[u8])], rules: &Rules) -> Result<Packed, Error> {
+    let held: BTreeMap<&str, &[u8]> = files.iter().copied().collect();
+    let (mut names, mut left_out) = (Vec::new(), Vec::new());
+    for name in held.keys() {
+        if !(rules.takes)(name) {
+            left_out.push((*name).to_owned());
+        } else if !is_name(name) {
+            return Err(Error::Name((*name).to_owned()));
+        } else if names.len() == rules.max_files {
+            return Err(Error::TooManyFiles(rules.max_files));
+        } else {
+            names.push((*name).to_owned());
+        }
+    }
+    let open = |name: &str| {
+        held.get(name)
+            .copied()
+            .ok_or(io::ErrorKind::NotFound.into())
+    };
+    write(names, left_out, open, rules)
+}
+
+/// The package of `files`, which are in order.
+fn write<R: io::Read>(
+    files: Vec<String>,
+    left_out: Vec<String>,
+    open: impl Fn(&str) -> io::Result<R>,
+    rules: &Rules,
+) -> Result<Packed, Error> {
     if !files.iter().any(|name| name == rules.start) {
         return Err(Error::NoStart(rules.start));
     }
@@ -91,8 +126,7 @@ pub fn pack(folder: &Path, rules: &Rules) -> Result<Packed, Error> {
     for name in files {
         let before = contents.len();
         let left = rules.max_bytes - before as u64;
-        let file = fs::File::open(folder.join(&name))?;
-        file.take(left + 1).read_to_end(&mut contents)?;
+        open(&name)?.take(left + 1).read_to_end(&mut contents)?;
         let size = (contents.len() - before) as u64;
         if size > left {
             return Err(Error::TooLarge(rules.max_bytes));

@@ -26,7 +26,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{GameTableId, UserId};
+use yapp_domain::{GameDigest, GameTableId, UserId};
 
 /// Close codes, beside [`crate::gateway::close`]'s, which mean the same here.
 pub mod close {
@@ -50,6 +50,12 @@ pub struct TableHello {
     pub protocol: u32,
     pub token: String,
     pub table: GameTableId,
+    /// The package their window plays, for a page that came with the server
+    /// ([`crate::games::GameDto::comes_with_server`]): with a program that is YAPP's own such a
+    /// page hears names, others "Guest 3". The server compares it each time. Only to a server
+    /// that said so of the package: others don't know this field, and refuse it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<GameDigest>,
 }
 
 impl fmt::Debug for TableHello {
@@ -89,8 +95,9 @@ pub struct TablePersonDto {
     /// Theirs until they get up, a dropped line included. The next person gets another number.
     pub seat: u8,
     pub user_id: UserId,
-    /// As they were called when they came. In a game that has a program, "Guest 3": what one of
-    /// its pages knows, the program can learn.
+    /// As they were called when they came. In a game that has a program, "Guest 3", but for the
+    /// server's own page ([`TableHello::page`]): what one of its pages knows, the program can
+    /// learn.
     pub name: String,
 }
 

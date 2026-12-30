@@ -29,7 +29,7 @@ use yapp_protocol::version::app_features;
 use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
-    Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
+    Cache, DirectView, MessageView, Mute, SearchHit, Timeline, TimelineView, WorkspaceView,
 };
 use crate::call::CallEngine;
 use crate::downloaded;
@@ -246,6 +246,9 @@ pub enum ClientEvent {
     /// device, or in the list fetched on connecting); also when a followed thread's
     /// unread may have changed by reading it here.
     ThreadFollowsChanged,
+    /// You muted or unmuted a channel or conversation here, or that went back: read them
+    /// again. A mute from another device comes with [`Self::ChannelsChanged`].
+    MutesChanged,
     /// Where you have read the channel up to moved (here or on another device).
     ReadChanged {
         channel_id: ChannelId,
@@ -365,7 +368,7 @@ pub enum ClientEvent {
     /// A new frame of a share you watch is waiting (see [`ClientHandle::share_frame`]).
     /// Said once until it's taken, however many frames come meanwhile.
     ShareFrame {
-        user_id: UserId,
+        share: crate::call::ShareId,
     },
     /// Your own camera turned on, off or is starting (see [`ClientHandle::camera`]).
     CameraChanged,
@@ -391,8 +394,9 @@ pub enum ClientEvent {
         channel_id: ChannelId,
         ended: Option<yapp_protocol::gateway::RingEnd>,
     },
-    /// Who declined the call in a conversation you're in changed: someone declined, or
-    /// the call ended (see [`ClientHandle::declined_in`]).
+    /// Who declined the call in a conversation you're in, or was rung again there, changed:
+    /// someone did, was, or came in, or the call ended (see [`ClientHandle::declined_in`] and
+    /// [`ClientHandle::rung_again_in`]).
     DeclinesChanged {
         channel_id: ChannelId,
     },
@@ -423,6 +427,20 @@ pub enum ClientEvent {
     /// There's more on a live sheet you follow, somebody came or left, or how it goes changed:
     /// read it from its [`Following`](crate::live_lines::Following).
     LiveLinesChanged(Box<crate::live_lines::LinesPlace>),
+    /// A page you have open changed: what's written, who's there, where their cursors are, or
+    /// how it goes. Read it from its [`LiveDoc`](crate::live_docs::LiveDoc).
+    LiveDocChanged(yapp_domain::DocId),
+    /// Who has which docs of a workspace open changed
+    /// ([`WatchingDocs::now`](crate::live_docs::WatchingDocs::now)).
+    DocsOpenChanged(WorkspaceId),
+    /// There's another "Your copy", of this doc, or for `None` one less: ask again
+    /// ([`ClientHandle::doc_copies`]). It comes for docs that aren't open here too.
+    DocCopiesChanged(Option<yapp_domain::DocId>),
+    /// Where you were mentioned in docs may have changed: ask again
+    /// ([`ClientHandle::doc_mentions`]).
+    DocMentionsChanged,
+    /// The list of a workspace's docs changed: fetch it again if it's shown.
+    DocsChanged(WorkspaceId),
     /// The answer to your press on `panel` is this message in its channel: show it to
     /// someone still on the panel. It may still be on its way here.
     TakeThere {
@@ -467,6 +485,9 @@ pub enum ClientEvent {
         from: UserId,
         answers: bool,
     },
+    /// What a friend is doing changed, or what they see of you (`doing.v1`). Read it with
+    /// [`ClientHandle::doing_of`] and [`ClientHandle::my_doing`].
+    DoingChanged,
     /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
     /// or on another device, or the list was read for the first time. Read them with
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
@@ -478,7 +499,7 @@ pub enum ClientEvent {
     /// The server refused to finish these (`done`), or to put them back: they're in
     /// Activity again as it has them. Say so where it's shown.
     InboxChangeRefused {
-        messages: Vec<MessageId>,
+        rows: Vec<crate::inbox::InboxKey>,
         done: bool,
     },
     /// Your export (`account.v1`) is ready, or failed: read it with
@@ -621,6 +642,9 @@ pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
         &config.features,
     )
 }
+
+/// How long signing out waits until what's written in docs is sent.
+const DOCS_SENT_WITHIN: Duration = Duration::from_secs(2);
 
 impl ClientHandle {
     /// Log in with a password, save the session, and start syncing. An account with
@@ -977,6 +1001,7 @@ impl ClientHandle {
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
+        let extras = crate::profile_extras::Mine::restored(&cache, user.id);
         Arc::new(Shared {
             open_here: Default::default(),
             cache_was_here: Default::default(),
@@ -1008,7 +1033,9 @@ impl ClientHandle {
             tones: Default::default(),
             looks: Default::default(),
             waves: Default::default(),
+            doings: Default::default(),
             link_cards: Default::default(),
+            repositories: Default::default(),
             kept_out: Default::default(),
             access: Default::default(),
             sections: Default::default(),
@@ -1017,6 +1044,7 @@ impl ClientHandle {
             voice: Default::default(),
             rings: Default::default(),
             declines: Default::default(),
+            rings_again: Default::default(),
             calls: Default::default(),
             alone: Default::default(),
             custom_emoji: Default::default(),
@@ -1039,9 +1067,17 @@ impl ClientHandle {
             server_crash_reports: Default::default(),
             server_call_answers: Default::default(),
             server_profile_extras: Default::default(),
-            extras: Default::default(),
+            extras,
             server_welcome: Default::default(),
+            server_docs: Default::default(),
+            server_doc_trees: Default::default(),
+            server_doc_access: Default::default(),
+            server_agents: Default::default(),
+            server_agents_write: Default::default(),
+            server_live_docs: Default::default(),
+            server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
+            server_doc_pictures: Default::default(),
             passkeys,
             server_webhooks: Default::default(),
             server_roles: Default::default(),
@@ -1050,12 +1086,14 @@ impl ClientHandle {
             server_voice_ping: Default::default(),
             server_camera: Default::default(),
             server_terminal: Default::default(),
+            server_terminal_watching: Default::default(),
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
+            server_game_programs: Default::default(),
             server_panels: Default::default(),
             server_makes_apps: Default::default(),
             dm_requests: Default::default(),
@@ -1077,6 +1115,8 @@ impl ClientHandle {
             interactions: Default::default(),
             polls: Default::default(),
             live_lines: Default::default(),
+            live_docs: Default::default(),
+            live_docs_jobs: Default::default(),
             channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),
@@ -1701,25 +1741,39 @@ impl ClientHandle {
         self.apply_change(tombstone).await
     }
 
-    /// Add (`on`) or remove your reaction on a message. Shown here as soon as the server
-    /// answers; others see it live.
-    pub async fn react(
+    /// Whether what you change shows before the server answers: only while connected, or it
+    /// would look saved, and not while trying out a role, when nothing you press counts.
+    fn shows_at_once(&self) -> bool {
+        self.connection() == ConnectionState::Online && !self.shared.api.trying_out().is_on()
+    }
+
+    /// Add (`on`) or remove your reaction on a message. While connected it shows here from
+    /// this call on, before what it returns is awaited; others see it live. If the server
+    /// refuses, it goes back and the error says why. Changed again meanwhile, the newest is
+    /// what counts, and says whether that worked.
+    pub fn react(
         &self,
         channel: ChannelId,
         message: MessageId,
         emoji: &ReactionEmoji,
         on: bool,
-    ) -> Result<()> {
-        let answer = self.shared.api.react(channel, message, emoji, on).await?;
-        if self
-            .shared
-            .cache
-            .apply_own_reactions(message, answer.rev, answer.reactions)
-            .await?
-        {
-            self.shared.messages_changed(channel);
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let (sh, emoji) = (self.shared.clone(), emoji.clone());
+        let look = self.shared.clone();
+        let change = sh.cache.over().reactions.change(
+            (message, emoji.clone()),
+            self.shows_at_once().then_some(on),
+            move || look.messages_changed(channel),
+        );
+        async move {
+            let ask = async {
+                let answer = sh.api.react(channel, message, &emoji, on).await?;
+                let (rev, reactions) = (answer.rev, answer.reactions);
+                let own = sh.cache.apply_own_reactions(message, rev, reactions);
+                own.await.map(drop)
+            };
+            change.settle(ask).await
         }
-        Ok(())
     }
 
     /// A message the server just answered with, sent by us: into the cache now rather
@@ -1790,35 +1844,76 @@ impl ClientHandle {
         Ok(self.shared.api.saved().await?)
     }
 
-    /// Mute (`on`) or unmute a channel or conversation, on all your devices. In
-    /// [`workspaces`](Self::workspaces) and [`directs`](Self::directs) when this returns.
-    pub async fn set_muted(&self, channel: ChannelId, on: bool) -> Result<()> {
-        self.shared.api.set_muted(channel, on).await?;
-        self.refresh_workspaces().await
+    /// Mute (`on`) or unmute a channel or conversation, on all your devices. While
+    /// connected it's in [`workspaces`](Self::workspaces) and [`directs`](Self::directs)
+    /// from this call on, before what it returns is awaited, and goes back if the server
+    /// refuses; the newest change counts, as in [`Self::react`].
+    pub fn set_muted(
+        &self,
+        channel: ChannelId,
+        on: bool,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.change_mute(channel, on, None)
+    }
+
+    /// Mute `channel` (`on`), for `seconds` if given, or unmute it.
+    fn change_mute(
+        &self,
+        channel: ChannelId,
+        on: bool,
+        seconds: Option<u32>,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let ends = |s| OffsetDateTime::now_utc() + time::Duration::seconds(i64::from(s));
+        let mute = Mute {
+            on,
+            until: seconds.map(ends),
+        };
+        let (client, look) = (self.clone(), self.shared.clone());
+        let shows = self.shows_at_once().then_some(mute);
+        let change = (self.shared.cache.over().mutes).change(channel, shows, move || {
+            let _ = look.events.send(ClientEvent::MutesChanged);
+        });
+        async move {
+            let ask = async {
+                let sh = &client.shared;
+                match seconds {
+                    Some(seconds) => sh.api.mute_for(channel, seconds).await?,
+                    None => sh.api.set_muted(channel, on).await?,
+                }
+                sh.cache.set_mute(channel, mute).await?;
+                // The list has the server's own time for its end.
+                client.read_changed_list().await;
+                Ok(())
+            };
+            change.settle(ask).await
+        }
     }
 
     /// Mute a channel or conversation for `how_long` (rounded up to a second, at most
     /// [`MUTE_FOR_MAX_SECONDS`](yapp_protocol::http::MUTE_FOR_MAX_SECONDS)), or until you
-    /// unmute (`None`), on all your devices. A mute for a while needs a server that
-    /// [mutes for a while](Self::server_has_timed_mute): an older one refuses it here
-    /// ([`ClientError::ServerOutdated`]) rather than mute for longer than asked.
-    pub async fn mute_for(
+    /// unmute (`None`), on all your devices, shown as [`Self::set_muted`] is. A mute for a
+    /// while needs a server that [mutes for a while](Self::server_has_timed_mute): an older
+    /// one refuses it here ([`ClientError::ServerOutdated`]) rather than mute for longer
+    /// than asked.
+    pub fn mute_for(
         &self,
         channel: ChannelId,
         how_long: Option<std::time::Duration>,
-    ) -> Result<()> {
-        let Some(how_long) = how_long else {
-            return self.set_muted(channel, true).await;
-        };
-        if !self.server_has_timed_mute() {
-            return Err(ClientError::ServerOutdated);
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let seconds = how_long.map(|how_long| {
+            let seconds = how_long.as_secs() + u64::from(how_long.subsec_nanos() > 0);
+            u32::try_from(seconds)
+                .unwrap_or(u32::MAX)
+                .clamp(1, yapp_protocol::http::MUTE_FOR_MAX_SECONDS)
+        });
+        let can = seconds.is_none() || self.server_has_timed_mute();
+        let mutes = can.then(|| self.change_mute(channel, true, seconds));
+        async move {
+            match mutes {
+                Some(mutes) => mutes.await,
+                None => Err(ClientError::ServerOutdated),
+            }
         }
-        let seconds = how_long.as_secs() + u64::from(how_long.subsec_nanos() > 0);
-        let seconds = u32::try_from(seconds)
-            .unwrap_or(u32::MAX)
-            .clamp(1, yapp_protocol::http::MUTE_FOR_MAX_SECONDS);
-        self.shared.api.mute_for(channel, seconds).await?;
-        self.refresh_workspaces().await
     }
 
     /// Whether the server mutes for a while (`mute.timed.v1`), as of the last connection:
@@ -2019,6 +2114,12 @@ impl ClientHandle {
         self.shared.cache.directs(self.shared.user.id)
     }
 
+    /// Your conversations, who talked last first, as far as this device holds their messages:
+    /// [`directs`](Self::directs) has them by when they were begun.
+    pub fn directs_lately(&self) -> Result<Vec<ChannelId>> {
+        self.shared.cache.directs_lately()
+    }
+
     /// The conversation with exactly these people, created if needed; it is in
     /// [`directs`](Self::directs) when this returns.
     pub async fn open_direct(&self, users: &[UserId]) -> Result<ChannelId> {
@@ -2041,6 +2142,7 @@ impl ClientHandle {
         let members = self.shared.api.members(workspace).await?;
         let people = members.iter().map(|m| &m.user);
         self.shared.learn_people(people, asked).await;
+        self.shared.keep_everyone(workspace, &members, asked).await;
         Ok(members)
     }
 
@@ -2050,7 +2152,7 @@ impl ClientHandle {
         workspace: WorkspaceId,
         people: &[UserId],
     ) -> Result<Vec<MemberDto>> {
-        let mut found = Vec::new();
+        let (first_asked, mut found) = (Instant::now(), Vec::new());
         for some in people.chunks(yapp_protocol::http::MAX_MEMBERS_NAMED) {
             let asked = Instant::now();
             let members = self.shared.api.members_among(workspace, some).await?;
@@ -2058,6 +2160,10 @@ impl ClientHandle {
             self.shared.learn_people(people, asked).await;
             found.extend(members.into_iter().filter(|m| some.contains(&m.user.id)));
         }
+        (self
+            .shared
+            .keep_members(workspace, people, &found, first_asked))
+        .await;
         Ok(found)
     }
 
@@ -2087,6 +2193,7 @@ impl ClientHandle {
         let asked = Instant::now();
         let people = self.shared.api.channel_members(channel).await?;
         self.shared.learn_people(&people, asked).await;
+        self.shared.keep_readers(channel, &people, asked).await;
         Ok(people)
     }
 
@@ -2460,7 +2567,9 @@ impl ClientHandle {
     }
 
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: its cache, its files and the saved session. What another client still
+    /// this account: its cache, its files and the saved session. What's written in docs is
+    /// sent first, for two seconds at the most; what isn't by then is deleted as well, so
+    /// ask [`Self::unsent_docs`] before calling this. What another client still
     /// uses stays for now, and the answer says so. On an error not all of it is gone, and
     /// after [`ClientError::NotAllDeleted`] the next start tries again. An offline handle
     /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
@@ -2478,6 +2587,7 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(LeftHere::Nothing);
         }
+        crate::live_docs::all_sent(&self.shared, DOCS_SENT_WITHIN).await;
         self.end_session().await;
         self.delete_saved(true).await
     }
@@ -2545,6 +2655,7 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+        self.shared.live_docs_jobs.end().await;
         self.shared.games.end().await;
     }
 }

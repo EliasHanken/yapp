@@ -2,17 +2,19 @@
 //! who hit a rate limit lately (spotting abuse, or a limit set too low).
 
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, px,
+    Context, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use yapp_domain::UserId;
-use yapp_protocol::http::RateLimitKind;
+use yapp_protocol::http::{RateLimitKind, UserDto};
 
 use super::{SettingsPanel, SettingsTab};
+use crate::avatar;
 use crate::errors;
 use crate::form;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::load_failed::{load_failed, retry_button};
 
 impl SettingsPanel {
@@ -46,54 +48,81 @@ impl SettingsPanel {
         }));
     }
 
-    pub(super) fn render_blocked(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_blocked_list(
+        &self,
+        list: &[UserDto],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let rows = (list.iter().enumerate()).map(|(at, user)| {
+            let id = user.id;
+            let line = SharedString::from(format!("blocked-{id}"));
+            let person = Person::new(user);
+            let row = (self.blocked_list).row(at, line, person, window, &t, |person| {
+                let colour = avatar::chosen_colour(&self.client, id);
+                let picture =
+                    (user.avatar).and_then(|id| self.blocked_images.ready_picture(id, FACE.px()));
+                let label = format!("Unblock {}", self.blocked_list.name_of(user));
+                let unblock = SharedString::from(format!("unblock-{id}"));
+                let unblock = form::link(unblock, "Unblock", t.colors.accent_text, &t)
+                    .aria_label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.unblock(id, cx)));
+                (person.picture(avatar::avatar_in(user, picture, FACE.px(), colour)))
+                    .button(unblock)
+            });
+            row.cursor_default().into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        let hears =
+            |this: &mut Self, key: PeopleKey, window: &mut Window, cx: &mut Context<Self>| {
+                let asked = this.blocked_list.hears(key, window, cx);
+                if let Some(Asked::Press(user, _) | Asked::Menu(user, _)) = asked {
+                    this.blocked_list.pick(user, window, cx);
+                }
+            };
+        (self.blocked_list)
+            .frame("blocked-people", "Blocked people", window, cx, hears)
+            .children(rows)
+    }
+
+    /// Before they're drawn: who is blocked now, and their pictures.
+    pub(super) fn settle_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blocked_images.set_scale(window.scale_factor());
+        let list = self.blocked.loaded().map_or(&[][..], Vec::as_slice);
+        let pictures: Vec<_> = list.iter().filter_map(|u| u.avatar).collect();
+        let now = list.iter().map(|u| u.id).collect();
+        let page = self.frame.page.clone();
+        self.blocked_list.tells_apart(list.iter());
+        self.blocked_list.show(now, &page, window, cx);
+        for id in pictures {
+            (self.blocked_images).picture(id, FACE.px(), &self.client, &self.rt, cx, |p| {
+                &mut p.blocked_images
+            });
+        }
+    }
+
+    pub(super) fn render_blocked(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let list =
-            match &self.blocked {
-                Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => {
-                    div().child(load_failed(
-                        e.clone(),
-                        retry_button("blocked-retry", &t).on_click(cx.listener(
-                            |this, _, _, cx| this.retry_if_failed(SettingsTab::Blocked, cx),
-                        )),
-                        &t,
-                    ))
-                }
-                Remote::Loaded(list) if list.is_empty() => div()
-                    .text_color(c.muted)
-                    .child("You haven't blocked anyone."),
-                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
-                    list.iter().enumerate().map(|(i, u)| {
-                        let id = u.id;
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(Theme::space(2))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(u.display_name.clone()),
-                                    )
-                                    .child(
-                                        div().text_color(c.muted).child(format!("@{}", u.username)),
-                                    ),
-                            )
-                            .child(
-                                form::link(("unblock", i), "Unblock", c.accent_text, &t)
-                                    .focusable()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.unblock(id, cx)),
-                                    ),
-                            )
-                    }),
+        let list = match &self.blocked {
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Failed(e) => div().child(load_failed(
+                e.clone(),
+                retry_button("blocked-retry", &t).on_click(
+                    cx.listener(|this, _, _, cx| this.retry_if_failed(SettingsTab::Blocked, cx)),
                 ),
-            };
+                &t,
+            )),
+            Remote::Loaded(list) if list.is_empty() => div()
+                .text_color(c.muted)
+                .child("You haven't blocked anyone."),
+            Remote::Loaded(list) => div().child(self.render_blocked_list(list, window, cx)),
+        };
         div()
             .flex()
             .flex_col()
@@ -188,6 +217,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Roles => "role change",
         RateLimitKind::Asides => "side talk",
         RateLimitKind::Games => "game in a channel",
+        RateLimitKind::Rings => "ring in a call",
         RateLimitKind::ServerBusy => "busy server",
         RateLimitKind::Unknown => "other",
     }

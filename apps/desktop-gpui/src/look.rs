@@ -91,7 +91,16 @@ fn source() -> Result<Source, String> {
     // Drawn ones and made-up programs, never this computer's.
     let drawn = std::env::var(crate::dev_screen::VAR).ok();
     let engine = match crate::dev_screen::mode(drawn.as_deref())? {
+        Some(crate::dev_screen::Mode::Real) => {
+            return Err(format!("{}=real isn't for looking", crate::dev_screen::VAR));
+        }
         Some(mode) => engine.with_screens(mode.screens()),
+        None => engine,
+    };
+    // The drawn camera, which is there anyway, as it's asked to behave.
+    let camera = std::env::var(crate::dev_camera::VAR).ok();
+    let engine = match crate::dev_camera::mode(camera.as_deref())? {
+        Some(mode) => engine.with_cameras(Arc::new(crate::dev_camera::DevCamera::new(mode))),
         None => engine,
     };
     let servers = crate::servers::Servers::new(Some(server), told("YAPP_DATA_DIR")?.into())
@@ -153,6 +162,11 @@ impl Looking<'_> {
                 let at = self.place(at)?;
                 self.hands.point_at(at);
             }
+            Step::Hold(at) => {
+                let at = self.place(at)?;
+                self.hands.hold(at);
+            }
+            Step::LetGo => hands.let_go()?,
             Step::Scroll(at, by) => {
                 hands.inside(*at)?;
                 hands.scroll(*at, *by);
@@ -168,6 +182,10 @@ impl Looking<'_> {
             Step::Yours(game, how) => {
                 self.in_chat(|shell, cx| games::yours(shell, game, *how, cx))?
             }
+            Step::GamesInside => self.in_chat(|_, cx| {
+                crate::games::pretend_inside(cx);
+                Ok(())
+            })?,
             Step::NoGames => self.in_chat(|_, cx| {
                 crate::games::pretend_none(cx);
                 Ok(())

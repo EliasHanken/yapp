@@ -2,7 +2,10 @@
 // every page before the page's own scripts run. What it posts is checked in the window, word
 // by word: whatever a page changes in here, it changes for itself alone.
 (() => {
-  const door = window.webkit?.messageHandlers?.yapp;
+  // On Windows it's put into every frame as well, and a frame has none.
+  if (window !== window.top) return;
+  // The Mac's, or Windows'.
+  const door = window.webkit?.messageHandlers?.yapp ?? window.chrome?.webview;
   if (!door) return;
   // One line of text: the signs between U+007F and U+009F aren't text, and are written out as
   // those below U+0020 already are.
@@ -52,7 +55,8 @@
     get me() { return me; },
     get people() { return people; },
     get lead() { return lead; },
-    // Whether the game's own program is there. While it isn't, what's said to it is lost.
+    // Whether the game's own program is there. While it isn't, what's said to it is lost. With no
+    // `me` it's true only while nobody is at your computer: any input there sits you down again.
     get program() { return program; },
     // Arrives, in order. `to`: "all" the others, "program", "lead" (you too, if you do), or a
     // seat's number. A leader can go at any moment, and what was on its way to them is lost: if

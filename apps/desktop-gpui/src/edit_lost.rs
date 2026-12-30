@@ -1,6 +1,10 @@
 //! What you had written in an edit whose message was deleted: it goes into the message box
 //! of that chat or thread if nothing is there, and else a notice has it to copy, until you do
 //! or close it. Nothing of it is sent, or copied, by itself.
+//!
+//! The same notice has what wasn't sent and couldn't go back into its message box.
+
+use std::collections::HashSet;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, StatefulInteractiveElement as _, Window,
@@ -18,14 +22,27 @@ use crate::shell::Shell;
 use crate::unsent::excerpt;
 
 const DELETED: &str = "The message you were editing was deleted.";
+/// Of a message or a command that wasn't sent.
+pub(crate) const NOT_SENT: &str = "Not sent, and not back in the message box.";
+/// Of a voice message's caption. Still true once you've sent the voice message without it.
+pub(crate) const NO_CAPTION: &str = "Your voice message came back without its caption.";
 
-/// What edits had, whose messages were deleted.
+/// What edits had, whose messages were deleted, and what else found no room in its message
+/// box.
 #[derive(Default)]
 pub(crate) struct LostEdits {
-    /// Their words, and the chat or thread each was in.
-    wrote: Vec<(Timeline, String)>,
-    /// What else you changed in them, which is gone.
+    wrote: Vec<Wrote>,
+    /// What else you changed in the edits, which is gone.
     gone: Vec<&'static str>,
+}
+
+/// Your words.
+struct Wrote {
+    /// The chat or thread they were in.
+    place: Timeline,
+    text: String,
+    /// What happened, in a sentence.
+    why: &'static str,
 }
 
 impl LostEdits {
@@ -40,7 +57,11 @@ impl LostEdits {
         let files = (!edit.removed.is_empty()).then_some("its files");
         self.join(LostEdits {
             wrote: wrote
-                .map(|text| (place, text.to_owned()))
+                .map(|text| Wrote {
+                    place,
+                    text: text.to_owned(),
+                    why: DELETED,
+                })
                 .into_iter()
                 .collect(),
             gone: gif.into_iter().chain(files).collect(),
@@ -49,7 +70,7 @@ impl LostEdits {
 
     /// Their words, to copy.
     fn text(&self) -> String {
-        let texts: Vec<_> = self.wrote.iter().map(|(_, text)| text.as_str()).collect();
+        let texts: Vec<_> = self.wrote.iter().map(|w| w.text.as_str()).collect();
         texts.join("\n\n")
     }
 
@@ -62,12 +83,17 @@ impl LostEdits {
         }
     }
 
-    /// The note: that the message was deleted, `then` what became of your words, and what
-    /// is gone.
+    /// The note: what happened, `then` what became of your words, and what is gone.
     fn note(&self, then: Option<String>) -> String {
+        let mut why: Vec<_> = self.wrote.iter().map(|w| w.why).collect();
+        if !self.gone.is_empty() {
+            why.insert(0, DELETED);
+        }
+        let mut said = HashSet::new();
+        why.retain(|why| said.insert(*why));
         let gone =
             (!self.gone.is_empty()).then(|| format!("Gone with it: {}.", self.gone.join(" and ")));
-        let parts = [Some(DELETED.to_owned()), then, gone];
+        let parts = [Some(why.join(" ")), then, gone];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 }
@@ -243,7 +269,26 @@ impl Shell {
         any
     }
 
-    /// What an edit had that found no room in the message box, to copy. It has no time to be
+    /// Put `text`, which wasn't sent, back into the message box of `place`. If that takes
+    /// nothing now, the notice has it to copy, and says `why`. Whether it's in the box.
+    pub(crate) fn put_back_unsent(
+        &mut self,
+        place: Timeline,
+        text: &str,
+        why: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let went_in = self.put_back_draft(place, text, cx);
+        if !went_in {
+            let text = text.to_owned();
+            let lost = self.lost_edits.get_or_insert_default();
+            lost.wrote.push(Wrote { place, text, why });
+            cx.notify();
+        }
+        went_in
+    }
+
+    /// What found no room in the message box, to copy. It has no time to be
     /// gone by, as nothing else has it.
     pub(crate) fn render_lost_edits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lost = self.lost_edits.as_ref()?;
@@ -274,12 +319,12 @@ impl Shell {
         let Some(mut lost) = self.lost_edits.take() else {
             return;
         };
-        for (place, text) in std::mem::take(&mut lost.wrote).into_iter().rev() {
-            if self.put_back_draft(place, &text, cx) {
+        for wrote in std::mem::take(&mut lost.wrote).into_iter().rev() {
+            if self.put_back_draft(wrote.place, &wrote.text, cx) {
                 // It may not close after all.
-                self.keys_of_lost.filled.push(Filled::new(place));
+                self.keys_of_lost.filled.push(Filled::new(wrote.place));
             } else {
-                lost.wrote.insert(0, (place, text));
+                lost.wrote.insert(0, wrote);
             }
         }
         if !lost.wrote.is_empty() {
@@ -291,13 +336,13 @@ impl Shell {
     /// What didn't go into its message box goes before what was just saved of that, for the
     /// next time YAPP opens.
     pub(crate) fn keep_waiting_edits(&mut self) {
-        for (place, text) in self.lost_edits.iter().flat_map(|l| l.wrote.iter().rev()) {
-            let typed = self.drafts.get(&self.client, *place);
-            self.drafts.put(*place, put_back(text, &typed));
+        for wrote in self.lost_edits.iter().flat_map(|l| l.wrote.iter().rev()) {
+            let typed = self.drafts.get(&self.client, wrote.place);
+            (self.drafts).put(wrote.place, put_back(&wrote.text, &typed));
         }
     }
 
-    fn copy_lost_edits(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_lost_edits(&mut self, cx: &mut Context<Self>) {
         if let Some(lost) = self.lost_edits.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(lost.text()));
             self.show_toast("Copied", None, cx);

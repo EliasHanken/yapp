@@ -24,13 +24,18 @@ impl ChangedAt {
         at.insert(user, Instant::now());
     }
 
-    fn since(&self, user: UserId, asked: Instant) -> bool {
+    pub(super) fn since(&self, user: UserId, asked: Instant) -> bool {
         let at = self.0.lock().unwrap_or_else(|p| p.into_inner());
         at.get(&user).is_some_and(|at| *at >= asked)
     }
 }
 
 impl Cache {
+    /// Whether `who` changed after `asked`.
+    pub(crate) fn changed_since(&self, who: UserId, asked: Instant) -> bool {
+        self.inner.people_changed.since(who, asked)
+    }
+
     /// A cached user, if known.
     pub fn user(&self, id: UserId) -> Result<Option<UserDto>> {
         self.inner.reads.with(|conn| user(conn, id))
@@ -72,7 +77,7 @@ impl Cache {
     }
 }
 
-fn user(conn: &Connection, id: UserId) -> Result<Option<UserDto>> {
+pub(super) fn user(conn: &Connection, id: UserId) -> Result<Option<UserDto>> {
     Ok(conn
         .query_row(
             "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",

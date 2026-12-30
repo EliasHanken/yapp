@@ -264,7 +264,15 @@ mod tests {
         std::fs::write(&said, bytes).unwrap();
         let path = dir.path().join("box");
         let script = format!("#!/bin/sh\n/bin/cat '{}'\n{script}\n", said.display());
-        std::fs::write(&path, script).unwrap();
+        // Another program writes it. While we have it open for writing, a test beside this one
+        // may start a program, which then has it open too, and it can't be run ("Text file
+        // busy").
+        let text = dir.path().join("text");
+        std::fs::write(&text, script).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .args([&text, &path])
+            .status();
+        assert!(copied.unwrap().success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         (dir, path)
     }
@@ -351,7 +359,9 @@ mod tests {
 
     #[tokio::test]
     async fn what_it_writes_about_its_end_is_heard_and_harmless() {
-        let red = r"printf 'its rules: \033[31mfuel\a\n\n  at \342\200\256step\n' >&2; exit 24";
+        // It waits for the game first: gone before that, nothing opened.
+        let red = r"/usr/bin/head -c 1 > /dev/null
+            printf 'its rules: \033[31mfuel\a\n\n  at \342\200\256step\n' >&2; exit 24";
         let heard = news(&[READY, Tell::Opened], red, 1).await;
         let why = ["its rules:  [31mfuel ", "  at \\u{202e}step"].map(String::from);
         let expected = [

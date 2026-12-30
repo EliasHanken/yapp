@@ -40,8 +40,23 @@ const MESSAGES_PER_ROUND: i64 = 500;
 /// Accounts emptied per round; the rest wait for the next.
 const ACCOUNTS_PER_ROUND: i64 = 20;
 
+/// Hold the instance admins' rows until `tx` ends, so that two admins can't both leave. **Before
+/// the account of whoever leaves**, or two at once would each hold their own and wait for the
+/// other's. And apart from [`blocked`]: what that reads has to be from after the wait. Whoever
+/// stores something that names an admin doesn't wait for it: an agent's change holds its
+/// owner's row like that, and may need the row of whoever leaves next.
+async fn hold_admins(tx: &mut PgConnection) -> Result<(), AppError> {
+    sqlx::query(
+        "SELECT 1 FROM users WHERE instance_admin AND deleted_at IS NULL \
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// Why `user` can't ask for deletion yet, in words for them; `None` if they can. Checked
-/// in `tx`, which holds the instance admins' rows so two admins can't both leave.
+/// in `tx`, which [holds the instance admins' rows](hold_admins).
 async fn blocked(tx: &mut PgConnection, user: UserId) -> Result<Option<&'static str>, AppError> {
     let owns: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND role = 'owner')",
@@ -54,18 +69,20 @@ async fn blocked(tx: &mut PgConnection, user: UserId) -> Result<Option<&'static 
             "you own a workspace: delete it first, or ask to have it handed over",
         ));
     }
-    let develops: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1)")
-            .bind(user.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
+    // Their agents go with them.
+    let develops: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM apps WHERE developer_id = $1 AND NOT agent)",
+    )
+    .bind(user.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
     if develops {
         return Ok(Some("you registered apps: delete them first"));
     }
     let admins: Vec<(Uuid, bool)> = sqlx::query_as(
         "SELECT u.id, d.user_id IS NOT NULL FROM users u \
          LEFT JOIN account_deletions d ON d.user_id = u.id \
-         WHERE u.instance_admin AND u.deleted_at IS NULL ORDER BY u.id FOR UPDATE OF u",
+         WHERE u.instance_admin AND u.deleted_at IS NULL",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -93,6 +110,13 @@ pub async fn request(
 ) -> Result<(OffsetDateTime, Vec<Uuid>), AppError> {
     let checked = super::check_password(pool, user, password).await?;
     let mut tx = pool.begin().await?;
+    // Asked for before: whoever empties the account ([`purge`]) holds that, and then takes the
+    // account. So that first here too.
+    sqlx::query("SELECT 1 FROM account_deletions WHERE user_id = $1 FOR UPDATE")
+        .bind(user.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    hold_admins(&mut tx).await?;
     checked.lock(&mut tx).await?;
     let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
         .bind(user.as_uuid())
@@ -126,6 +150,7 @@ pub async fn request(
     .fetch_all(&mut *tx)
     .await?;
     crate::ai_tokens::revoke_all_of(&mut tx, user).await?;
+    crate::apps::agents::unlink_all_of(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(%user, delete_messages, "account deletion asked for");
     Ok((delete_at, ended))
@@ -229,7 +254,10 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     let Some(delete_messages) = waiting else {
         return Ok(());
     };
+    // Workspaces and their rooms before people, as everywhere.
+    crate::rooms::lock_around(&mut tx, user).await?;
     // Asking checked these; only an operator's change since can make them true.
+    hold_admins(&mut tx).await?;
     if let Some(why) = blocked(&mut tx, user).await? {
         sqlx::query("DELETE FROM account_deletions WHERE user_id = $1")
             .bind(user.as_uuid())
@@ -284,9 +312,9 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Everything personal of `user` goes, in `tx`; the row stays, renamed and emptied.
+/// Everything personal of `user` goes, in `tx`, which [holds the rooms around
+/// them](crate::rooms::lock_around); the row stays, renamed and emptied.
 async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> {
-    crate::rooms::lock_around(&mut *tx, user).await?;
     let sharers = crate::presence::sharers(&mut *tx, user).await?.users;
     let id = user.as_uuid();
     let username: String =
@@ -358,6 +386,10 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM read_states WHERE user_id = $1",
         "DELETE FROM saved_messages WHERE user_id = $1",
         "DELETE FROM message_reminders WHERE user_id = $1",
+        "DELETE FROM doc_mentions WHERE user_id = $1",
+        "DELETE FROM doc_names WHERE user_id = $1 OR by_id = $1",
+        "DELETE FROM workspace_doc_authors WHERE user_id = $1",
+        "UPDATE workspace_doc_pictures SET added_by = NULL WHERE added_by = $1",
         "DELETE FROM inbox_items WHERE user_id = $1",
         "DELETE FROM scheduled_messages WHERE author_id = $1",
         "DELETE FROM channel_mutes WHERE user_id = $1",

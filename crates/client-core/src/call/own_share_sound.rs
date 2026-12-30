@@ -64,9 +64,11 @@ impl ClientHandle {
     }
 
     /// Send the sound of the share you have on now too, or stop only that. Your next share
-    /// starts without.
-    pub fn send_share_sound(&self, on: bool) {
-        self.shared.calls.command(CallCommand::ShareSound(on));
+    /// starts without. `switches`: [`Self::share_switches`] as it was for what you were shown.
+    /// Turning it on does nothing once the share shows something else.
+    pub fn send_share_sound(&self, on: bool, switches: u64) {
+        let ask = CallCommand::ShareSound(on, switches);
+        self.shared.calls.command(ask);
     }
 }
 
@@ -80,7 +82,7 @@ impl PretendShareSound {
     /// Whether your share was told to stop since the last look.
     pub fn was_stopped(&mut self) -> bool {
         std::iter::from_fn(|| self.0.try_recv().ok())
-            .any(|asked| matches!(asked, CallCommand::Stop(_)))
+            .any(|asked| matches!(asked, CallCommand::Stop(..)))
     }
 
     /// Whether the sound you share without a picture was told to stop since the last look.
@@ -92,7 +94,7 @@ impl PretendShareSound {
     /// The next ask: on, or off.
     pub fn next_ask(&mut self) -> Option<bool> {
         loop {
-            if let CallCommand::ShareSound(on) = self.0.try_recv().ok()? {
+            if let CallCommand::ShareSound(on, _) = self.0.try_recv().ok()? {
                 return Some(on);
             }
         }

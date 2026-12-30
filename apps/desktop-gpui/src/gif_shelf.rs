@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    Img, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    img, prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_protocol::http::{GifDto, GifPageDto};
@@ -23,12 +23,14 @@ use crate::gif_images::{GifImage, GifImages};
 use crate::gif_library::GifLibrary;
 use crate::gif_play;
 use crate::keys;
+use crate::moving_picture::moving_picture;
 use crate::remote::Remote;
 use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::grid::Grid;
+use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
 
 pub(crate) use keyboard::{SendGif, StarGif};
@@ -412,11 +414,10 @@ impl GifShelf {
 
 const UNAVAILABLE: &str = "This server doesn't offer GIF search.";
 
-/// A GIF's image as far as it has got (an id lets an animated image play: GPUI keeps
-/// its frame there).
+/// A GIF's image as far as it has got.
 pub(crate) fn gif_face(image: GifImage, id: impl Into<gpui::ElementId>, t: &Theme) -> AnyElement {
     match image {
-        GifImage::Ready(image) => img(image).id(id).size_full().into_any_element(),
+        GifImage::Ready(image) => moving_picture(id, image, Img::size_full).into_any_element(),
         GifImage::Loading => div().into_any_element(),
         GifImage::Failed => div()
             .size_full()
@@ -553,8 +554,6 @@ impl Render for GifShelf {
                     .id("gif-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|this, _, _, cx| this.load_more_if_near_end(cx)))
                     .px(Theme::space(2))
                     .py(Theme::space(2))
@@ -581,7 +580,9 @@ impl Render for GifShelf {
                                     .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                             ),
                         )
-                    }),
+                    })
+                    .scrolls_with(&self.scroll, &t)
+                    .on_moved(cx, Self::load_more_if_near_end),
             )
             .children(provider.map(|p| {
                 div()
