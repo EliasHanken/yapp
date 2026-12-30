@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use yapp_agent::check::{Checked, checked};
+use yapp_agent::claude::Version;
 use yapp_agent::config::{Config, List};
 use yapp_agent::own::{Kind, Own};
 use yapp_agent::start;
@@ -57,6 +59,33 @@ impl Home {
     /// What `claude` wrote down of its last start, or nothing if it never was.
     pub fn claude_saw(&self, what: &str) -> Option<String> {
         fs::read_to_string(self.path.join("bin").join(what)).ok()
+    }
+
+    /// Something in the agent's folder that `claude` starts as itself, though it's no part of it:
+    /// `claude` is a link there, or a script by an interpreter that's looked for on the PATH. It
+    /// leaves a trace, so whoever starts it is seen. The PATH that goes with it.
+    pub fn plant(&self, by_a_link: bool) -> String {
+        let tools = self.shop().join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let planted = tools.join("made-up-node");
+        let ran = self.path.join("planted-ran");
+        let script = format!("#!/bin/sh\ntouch \"{}\"\necho 2.1.358\n", ran.display());
+        fs::write(&planted, script).unwrap();
+        fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = self.path.join("bin/claude");
+        fs::remove_file(&claude).unwrap();
+        let path = format!("{}:/usr/bin:/bin", self.path.join("bin").display());
+        if by_a_link {
+            std::os::unix::fs::symlink(&planted, &claude).unwrap();
+            return path;
+        }
+        fs::write(&claude, "#!/usr/bin/env made-up-node\n").unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        format!("{path}:{}", tools.display())
+    }
+
+    pub fn planted_ran(&self) -> bool {
+        self.path.join("planted-ran").exists()
     }
 
     pub fn shop(&self) -> PathBuf {
@@ -117,6 +146,26 @@ impl Home {
         run.arg("--claude").arg(self.path.join("bin/claude"));
         run.output().unwrap()
     }
+
+    /// The same after a clean check, by a person who wrote `start --auto`.
+    pub fn prepare_auto(&self, own: &Own) -> Output {
+        self.was_checked("2.1.358");
+        self.start_auto(own)
+    }
+
+    pub fn start_auto(&self, own: &Own) -> Output {
+        let mut run = self.terminal(own.start());
+        // Which of these are set counts for the check, and it's kept from in here.
+        run.envs(start::maybe().map(|name| (name, self.path.join("nowhere"))));
+        run.arg("--auto").output().unwrap()
+    }
+
+    /// The walls held here with this `claude`.
+    pub fn was_checked(&self, version: &str) {
+        let clean = Checked::now(Version::read(version).unwrap(), &[], &[]).unwrap();
+        let clean = serde_json::to_string(&clean).unwrap();
+        fs::write(checked(&self.agents()), clean).unwrap();
+    }
 }
 
 pub fn read(file: &Path) -> Value {
@@ -141,6 +190,18 @@ pub struct Console {
     pub hello: Value,
     /// The folder it's in now.
     pub folder: PathBuf,
+    /// The command of the next step, and whether it's for the background.
+    pub command: String,
+    pub background: Value,
+}
+
+/// What Claude Code does with a step after our hooks.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Does {
+    /// What it would do without us: by the list, or by Auto's own check.
+    GoesOn,
+    Asks,
+    Refuses(String),
 }
 
 impl Console {
@@ -168,6 +229,8 @@ impl Console {
             pushed: VecDeque::new(),
             hello: Value::Null,
             folder: folder.to_owned(),
+            command: "ls".into(),
+            background: "".into(),
         };
         let hello = json!({ "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": { "name": "claude-code", "version": version } });
@@ -302,6 +365,29 @@ impl Console {
         }
     }
 
+    /// The AI runs `command` in `mode`, and all hooks for it are asked. A no counts most, and
+    /// then a question.
+    pub fn runs(&mut self, command: &str, mode: &str) -> Does {
+        self.command = command.to_owned();
+        if let Err(why) = self.step("Bash", mode) {
+            return Does::Refuses(why);
+        }
+        let group = &self.settings["hooks"]["PreToolUse"][2];
+        assert_eq!(group["matcher"], "Bash");
+        let hook = group["hooks"][0].clone();
+        assert_eq!(hook["onFailure"], "block");
+        let Some(said) = self.hook(&hook, "Bash", mode, "") else {
+            return Does::Refuses("the hook failed".into());
+        };
+        let said = &said["hookSpecificOutput"];
+        match said["permissionDecision"].as_str() {
+            None => Does::GoesOn,
+            Some("ask") => Does::Asks,
+            Some("deny") => Does::Refuses(said["permissionDecisionReason"].to_string()),
+            Some(other) => panic!("{other}"),
+        }
+    }
+
     /// A step with `tool` for the file at `path`, and both hooks on it.
     pub fn step_on(&mut self, tool: &str, path: &str) -> Result<(), String> {
         self.step(tool, "default")?;
@@ -311,6 +397,21 @@ impl Console {
         let hook = group["hooks"][0].clone();
         assert_eq!(self.hook(&hook, tool, "default", path), Some(json!({})));
         Ok(())
+    }
+
+    /// The AI writes the file `name` in its folder with `tool`, in Auto, and both hooks are asked.
+    pub fn writes(&mut self, tool: &str, name: &str) -> Does {
+        if let Err(why) = self.step(tool, "auto") {
+            return Does::Refuses(why);
+        }
+        let hook = self.settings["hooks"]["PreToolUse"][1]["hooks"][0].clone();
+        let path = self.folder.join(name);
+        let said = self.hook(&hook, tool, "auto", path.to_str().unwrap());
+        match said {
+            None if hook["onFailure"] == "block" => Does::Refuses("the hook failed".into()),
+            Some(said) if said["hookSpecificOutput"]["permissionDecision"] == "ask" => Does::Asks,
+            _ => Does::GoesOn,
+        }
     }
 
     /// Claude Code tells of `event`, about the last step with `tool` if it's about one.
@@ -330,10 +431,15 @@ impl Console {
         let id = format!("toolu_{}", self.steps);
         for value in input.as_object_mut().unwrap().values_mut() {
             let text = value.as_str().unwrap();
+            if text == "${tool_input.run_in_background}" {
+                *value = self.background.clone();
+                continue;
+            }
             let text = text
                 .replace("${tool_name}", tool)
                 .replace("${tool_use_id}", &id)
                 .replace("${tool_input.file_path}", path)
+                .replace("${tool_input.command}", &self.command)
                 .replace("${permission_mode}", mode)
                 .replace("${cwd}", self.folder.to_str().unwrap());
             *value = text.into();

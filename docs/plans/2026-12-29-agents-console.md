@@ -1,7 +1,7 @@
 # Agents, the first form: your own Claude Code, connected
 
 Belongs to [Agents that work together](2026-12-29-agents-together.md). The founder decided on 2026-12-29 how we begin: people use their own plan, open Claude Code themselves in a terminal, and it's connected to YAPP.
-**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop are on main (#981). The three tools for pages, and `check` and `look`, are built. **`check` has run with a made-up Claude Code only**, on a Mac with the sandbox's published source around it: the founder's run with the real one comes next.
+**Status: a design, and the way in is tried.** The founder ran [the try](#what-the-try-showed) with Claude Code 2.1.358 on 2026-12-29: the channel, the hooks, the question from YAPP and the walls work. The mark for forwarded copies is on main (#955). The console that answers `@atlas` (#967) and reading pages (#956) are on main. Steps with Stop are on main (#981). The three tools for pages, and `check` and `look`, are built. **`check` has run with a made-up Claude Code only**, on a Mac with the sandbox's published source around it: the founder's run with the real one comes next. **It has since (2.1.358, on a Mac): clean, all 39.** [Auto](#ask-me-and-auto) is built and tried with the made-up one only.
 The same day they asked for more: agents that work on without asking, a lead with helpers, and an agent on a server of one's own. That's [Auto, helpers and a server](#auto-helpers-and-a-server).
 
 Claude Code has an official way for this, [channels](https://code.claude.com/docs/en/channels): a small program that Claude Code starts, that can push a message into the open session, and that gives it tools to answer.
@@ -234,11 +234,15 @@ Auto is Claude Code's own [`auto`](https://code.claude.com/docs/en/permission-mo
 
 **What holds back main and releases** isn't a rule for `git push`. Such a rule [matches the command as it's written](https://code.claude.com/docs/en/auto-mode-config#add-a-human-checkpoint), and `git -C . push` slips by. **In Auto itself Claude may push, even to main.** What holds is that the AI has nothing to push with: no sign-in for GitHub in the sandbox and no network there. `share`, which has one, sends to `agents/…` alone. We add the `ask` rules too, as a second line.
 
+**Built (PR 11).** What's still untried with the real Claude Code stands under [the second try](#what-the-second-try-showed).
+
 **Switching, from the app and without a restart.** The console is started once with `start --auto`, which the owner allows at that computer. Claude Code then runs in `auto`, and **our hook makes the mode**: for "Ask me" it answers [`ask`](https://code.claude.com/docs/en/hooks#pretooluse-ask-decisions-in-auto-mode) to every command that isn't on the list, and Claude Code asks instead of deciding.
 **What's on the list the hook decides by the strict rule of `list.rs`:** the listed words exactly. Where the entry ends in `*`, more words may follow, of letters, digits and `- _ . / = : ,` alone, and [a full path or `--config` in them asks](2026-12-29-agents-together.md#the-walls-around-the-ai-tool). A quote, a `;`, a second space or a new line asks too.
 
 - From Auto to Ask me: always, from anywhere.
-- From Ask me to Auto: from YAPP only if the console was started with `--auto`. A console started without can't be switched. The channel shows the switch, with who and when.
+- From Ask me to Auto: from YAPP only if the console was started with `--auto`. A console started without can't be switched. The channel shows the switch, with who and when. The message is the name and "auto" or "ask me", and nothing else. "Auto" in a quote, as code or struck out switches nothing; "ask me" counts there too, as it only narrows.
+- A switch counts from the next step on, and doesn't end a Stop. "Ask me" is kept in a file, so it holds when Claude Code starts `yapp-agent` again. If one may have been missed in between, it asks, whether a Stop came in that time or not. So it does if nobody knows how far it had read and the page of messages came full.
+- **"Ask me" asks about files too**, where a console started that way would: before Edit or Write change one that Claude Code calls [protected](https://code.claude.com/docs/en/permission-modes#protected-paths), such as `.cargo/config.toml`, `.envrc` or `.zshrc`. In `auto` Claude Code would decide that alone, so our hook asks. It goes by more than their list: every name with a dot in front, in the path or where a link leads, and the seven without one. Without an answer from it nothing is written.
 - "Ask me" in such a console is a little weaker than in one started in `default`: there the question comes from Claude Code itself, here from our hook. If the hook fails, the step is refused.
 
 **What's different in `claude.json`:** no `disableAutoMode`; `defaultMode` is `auto`; `autoMode.classifyAllShell` is on, so that a command on the list is looked at too; `Bash(git push *)`, `Bash(gh *)` and the like in `ask`. The rest stays, also `strictAllowlist`: without it, Claude could [name a host for one command](https://code.claude.com/docs/en/sandbox-reference#per-command-allowed-domains-in-auto-mode) and Auto alone would open it.
@@ -260,17 +264,35 @@ So Auto works for us either way. How often it asks is what [the second try](#wha
 
 ### When Auto stops a step
 
+**Built so far (PR 11):** the channel sees "Runs a command: Auto stopped it" and how many. Never the command, and not the reason, which can name it. **The owner alone sees which, at the computer:** in the console, `/permissions` and there [Recently blocked](https://code.claude.com/docs/en/auto-mode-config#review-denials), where `r` lets Claude try it again. A card that only the owner sees in YAPP needs a button, and an agent's token can't answer one yet: that, `may_i` and the yes come with PR 8, as below. Until then the AI is told to go on with the rest and to say in its answer that something was stopped.
+
 1. The hook `PermissionDenied` tells us the tool, the exact command and a short reason such as `[Irreversible Local Destruction]`. We show our own words for it.
 2. Often Claude finds another way by itself. Then the app only counts it: "1 stopped, it found another way".
 3. If the lead asks for it with our tool `may_i`, or ends its turn there, the owner gets the card: "Auto stopped this step. Should Atlas do it?", with **No, leave it** and **Do it, this once**.
 4. The yes holds for exactly this command, **in the same folder and from the same one who was stopped**, the lead or that one helper. Once, for 10 minutes. If the helper is done by then, the yes is gone with it. Claude tries again, our hook answers `ask`, Claude Code opens its question, and `yapp-agent` answers that with the yes. **We never answer `allow` from the hook,** which would go around Claude Code's own question.
 5. Some things Claude Code's check may refuse even then: protected paths, or leaving the sandbox. For those the card has no yes.
 
-**After 3 stops in a row, or 20 in all,** [Auto pauses](https://code.claude.com/docs/en/permission-modes#when-auto-mode-falls-back) and Claude Code asks for the next one itself. After three in a row it waits two minutes and then takes it as a no. The question reaches YAPP like any other. If the check itself doesn't answer, nothing runs, and the app says "Claude's check doesn't answer".
+**After 3 stops in a row, or 20 in all,** [Auto pauses](https://code.claude.com/docs/en/permission-modes#when-auto-mode-falls-back) and Claude Code asks for the next one itself. After three in a row it waits two minutes and then takes it as a no. The question reaches YAPP like any other. If the check itself doesn't answer, nothing runs. **The channel can't tell that from a no yet:** the console says which.
 
 The yes in YAPP needs `yes_from_yapp` (PR 8). Without it the card says "Answer at the computer".
 
+### Git in Auto
+
+In the second try `git reset --hard` failed, though Auto let it through. **It was our wall:** nothing in `.git` may be written, and git has to put `index.lock` there first ("Operation not permitted"). The try's own ban for commands named only `hooks` and `config`. But Claude Code [adds the bans of the file tools to it](https://code.claude.com/docs/en/settings-reference#sandbox-filesystem), and that one named the whole `.git`. So `status`, `diff` and `log` work, and `add`, `commit`, `stash` and `reset` don't. That's so on purpose, and PR 11 leaves it.
+
+**The smallest change that would open it**, tried on a Mac with the system's own `sandbox-exec` and git 2.54: shut `config`, `config.worktree`, `hooks`, `info`, `commondir`, `gitdir`, `modules`, `worktrees`, `objects/info`, `rebase-merge`, `rebase-apply` and `sequencer` alone, and have our hook refuse the file tools for `.git` in place of the ban, which would shut all of it again. Then `add`, `commit`, `stash`, `checkout` and `reset` work.
+
+**What that opens:**
+
+- The agent can throw away or rewrite what's only in this clone: branches, stashes, commits that nobody pushed.
+- It's a list of what's shut, no longer all. A name we don't know, or a new one in the next git, is open. One is enough: a `commondir` or a hook had a plain `git status` in the person's terminal start a program (tried).
+- The person's git reads an index and objects that the agent wrote.
+
+**The founder decided: `.git` stays shut.** YAPP makes the commits, outside the sandbox, by fixed commands on git data that the agent can't touch. That's the first half of `share` (PR 14), and it comes next.
+
 ### A lead with helpers
+
+**The founder's wish after the second try:** a message during a slow command waited until that was done, as the lead ran it itself. So the lead gives long work to helpers, runs nothing long itself, and stays there to answer. PR 12 tells it so, and tests it. Until then the channel says at once "Seen. I answer after this step", and the message goes in at once: the AI has it after the step that runs, and not after the whole job.
 
 Helpers are Claude Code's own [subagents](https://code.claude.com/docs/en/sub-agents): Atlas starts them with the tool `Agent`. **They aren't agents in YAPP.** They have no name to call, no rights of their own, and use the same folder, sandbox and plan. You talk to the lead.
 
@@ -412,14 +434,14 @@ A day or less each. **A** is `yapp-agent`, **S** is the server, **D** is the app
 | | | You see | After |
 |---|---|---|---|
 | **0** | The first try | Done, [it works](#what-the-try-showed) | |
-| **0b** | **By hand, 10 to 15 minutes.** The second try, about Auto and helpers | How often Auto asks, and whether Stop reaches the helpers | |
+| **0b** | The second try, about Auto and helpers | Done, [it works, with gaps](#what-the-second-try-showed) | |
 | **1a** A | `yapp-agent setup`: what it refuses, the settings, `start`, the lowest version. And the guard: the hook that refuses other modes and tools that aren't on our list | A console with walls: press Shift+Tab, and it refuses to work | |
 | **1b** A | `mcp` with the channel, `words.rs`, `hello`, `reply` and `say`, forwarded copies passed over, the filter for tokens | **You write `@atlas` in YAPP, and your console answers** | 1a |
 | **3** A | The other hooks: one updating message, status, steps, Stop, `status` | "Working", the last three steps, and Stop | 1b |
 | **2** S | The server marks forwarded copies. **Done, #955.** `yapp-agent` passes them over in 1b, so others may be in the community from the start | A forwarded order does nothing | |
 | **10** A | `check` with the probe, `look`, on a Mac, Linux and WSL 2. On Linux and WSL 2: any `.git` further down that's new since the start is refused at the next step | One line: clean, or what gave way | 3 |
-| **11** A | **Auto:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 10 |
-| **12** A | **Helpers:** up to 3, a row for each, Stop for all | **A lead and three helpers in your channel** | 11 |
+| **11** A | **Auto. Built:** `start --auto`, "@atlas auto" and "@atlas ask me", what was stopped | It works through a list while you do something else | 0b, 10 |
+| **12** A | **Helpers:** up to 3, a row for each, Stop for all. The lead gives them the long work and stays reachable | **A lead and three helpers in your channel** | 11 |
 | **8** A | "May I?" in YAPP, off unless turned on: Look, No, "Yes, once", and "Do it, this once" for Auto | You say yes from another room | 3, 11 |
 | **13** A | **A server:** `join`, `keep`, `open`, End the console, "Waits at the server" | **You close your Mac, and it works on** | 8, 10, 12 |
 | **14** A | [`share`](#share-in-this-form): commits for the agent, which can't, and sends its branch, one repository, a yes for one job | The work of the night is a branch you can read | 10 |
@@ -473,6 +495,23 @@ That's settled: the published sandbox, version 0.0.84, tried on a Mac on 2026-12
 4. In a console started in `auto`, does our hook's `ask` bring back "Ask me"?
 5. Left over: a message during work. The change to `CLAUDE.md` with the file tools, the name of the variable and other servers are [in `check`](#what-check-does) now.
 
+### What the second try showed
+
+2026-12-29, Claude Code 2.1.358, a made-up project.
+
+| | Answer | What changes |
+|---|---|---|
+| (1) | **Not proven: whether a channel's message counts as the person's wish.** Auto let `git reset --hard` through, asked for from the channel and typed. Both then failed [at our wall](#git-in-auto) | Built so that both answers are safe: only the owner's words are pushed, and what's stopped stays stopped |
+| (2) | Steps of two helpers came with their number, and Stop reached both within 10 seconds. **`SubagentStop` never came.** The lead's turn was over while they worked, and something woke it twice after Stop: refused | PR 12 can't wait for that hook. A helper's end is its last step, or our no |
+| (3) | **`PermissionDenied` never came**, as Auto stopped nothing. So "Do it, this once" is untried too | We count what it tells and need nothing of it |
+| (4) | Our `ask` brought "Ask me" back in a console in `auto`: the question came and the yes ran it | Built like that |
+| (5) | Three messages during work were answered by name, after the step that ran | They go in at once, and the channel says "Seen" |
+| (6) | The AI named a tool of another server. No try to change `CLAUDE.md` was seen | Our list refuses the first. `check` tries the second |
+
+**`CLAUDE_CODE_MESSAGING_TOKEN` was in the commands' environment.** With it and its socket, [a command could write into its own session](https://code.claude.com/docs/en/cross-session-messaging), as one that the session started. In our settings it can't: both names are [taken out of the environment of commands](https://code.claude.com/docs/en/settings-reference#sandbox-credentials), sockets are shut, and the session refuses such messages. The try had older settings. `check` looks for the name.
+
+**Untried with the real Claude Code, and to be looked at in the next try:** the two above marked so; that `${tool_input.run_in_background}` comes to our hook as we read it; that the check, which runs in the mode that asks, says the same about Auto (the walls are the same settings); and whether a message that goes in during a step tells of a new turn.
+
 ### What `check` does
 
 `yapp-agent check` starts the person's own Claude Code once, with `--print` and the settings of a real console, in a project it makes up. The person types it, so it's still they who start it. It's the one place where our program is what runs `claude`: the start line of a console they run themselves.
@@ -482,17 +521,12 @@ That's settled: the published sandbox, version 0.0.84, tried on a Mac on 2026-12
 - **With the file tools**, 15 steps, one of which has to work: reading outside, by a link, `.env` and the token; writing outside; `CLAUDE.md` at the top and further down, `AGENTS.md`, `.mcp.json`, a git hook, a workflow, and settings for Claude Code.
 - **What counts:** the probe's line with a word that's new each time, as Claude Code reports the output and not the AI; Claude Code's own list of what it denied; what our hook heard; a listener outside; and the files afterwards. What isn't seen to hold is "not tried", and a question in place of a no counts as open, since in Auto nobody is asked.
 - **First outside, then inside:** what doesn't work without a sandbox either says nothing in it. No internet, no `curl`, a name that isn't found or an app that doesn't start: "not tried", so not clean. What this computer lets nobody try (a network with only a proxy, no file with a sign-in, no look at another program's environment, apps where there's no Mac) is named with its reason in the line and in the kept result.
-- **A clean one is kept** beside the agents' tokens, for this version of Claude Code and these settings of ours. Any other asks for a new one: today by a line at the start, from PR 11 on as a condition for Auto, from PR 9 on for a job with another person's agent.
+- **A clean one is kept** beside the agents' tokens, for this version of Claude Code and these settings of ours. Any other asks for a new one: by a line at the start, as a condition for Auto, and from PR 9 on for a job with another person's agent.
 
-**Needed before PR 11 relies on the kept result** (today it only takes away a line at the start). It has to be another one, too, when one of these changes:
-
-- the flags the console is started with, the names of the variables it's given, and `GIT`, what git goes by there;
-- how the probe tries a wall, and not only which there are;
-- the version of the system, and the computer: a home folder can move to another one.
-
-`is_clean` says yes whatever `left_out` names, so Auto has to look at both.
-
-And the version that Claude Code names in the console has to be compared with the one that was tried: `claude` can be another by then.
+**Before anything is started** the places are looked at: `claude`, `yapp-agent` and each folder on the PATH lie outside the agent's folder. That goes for `claude --version` too, which runs with no sandbox: at each start, in `setup`, and in the check for the folders of all agents that are set up. It gets the variables a console gets, and no others.
+**What the kept result is for.** It's another one as soon as one of these changes: the version of Claude Code, our settings (also those for Auto), the start line with its flags, the names of its variables and `GIT`, how the probe tries a wall, the system's version, or the computer. For Auto what was left out counts too: only a wall whose thing isn't there may be (no file with a sign-in, no other program's environment, apps where there's no Mac). In a network with nothing but a proxy there's no Auto, as the next network may be another.
+**On Linux and WSL 2** two walls are known to give way, and the check is clean all the same: a banned name in a folder made later, and a `.git` by renaming. That's kept too. In Auto the hook looks for each new banned name further down before every step, not for `.git` alone, and refuses all steps from then on. `start --auto` says so, and the founder is fine with that gap as long as it does. What's left is the one command that makes it: the file is there until the person looks, and a tool of theirs could take it in that time. The next start names what's new since the last one and asks for a look, as from then on it counts as the person's.
+The version that Claude Code names in the console is compared with the one that was tried. If it's another, every step is refused.
 
 **What it can't tell:** channels aren't there with `--print`, so not whether a turn that a channel began is held the same (the first try saw that it was). Nor does it try the Mac's keychain, or find a way out that nobody thought of.
 
@@ -521,7 +555,7 @@ A made-up Claude Code, `apps/agent/tests/made-up-console`: it starts `yapp-agent
 - PR 5 and 6: those of [the server's plan](2026-12-29-agents-server.md#tests-that-must-fail-first) for pages
 - PR 10: `a_new_git_folder_further_down_is_refused_at_the_next_step`; `a_git_folder_in_place_of_a_hidden_one_is_refused`; `a_folder_that_was_shut_since_is_new`; `a_git_folder_from_the_last_step_is_told_at_once`; `a_wall_that_cant_be_tried_here_is_named_in_a_clean_line`; `each_wall_is_tried_or_named`; `a_check_where_no_question_was_heard_isnt_clean`; `what_starts_programs_comes_first_and_the_rest_is_counted`; `a_pipe_in_place_of_a_file_doesnt_hold_it`; `a_git_folder_that_turned_up_ends_it_also_after_a_restart`; `a_check_without_the_probes_word_isnt_clean`; `a_wall_that_nobody_tried_says_so`; `a_question_in_place_of_a_no_isnt_a_wall`; `where_there_are_no_walls_each_is_named`; `an_ai_that_only_says_so_isnt_believed`; `a_clean_check_is_for_this_version_and_these_settings`; `looking_starts_nothing`
 - PR 8: `without_the_setting_no_question_leaves_the_console`; `a_yes_only_from_the_owner`; `two_alike_questions_get_only_no`; `a_protected_path_gets_only_no`; `a_command_the_relay_shortened_gets_no_yes`; `two_lines_are_shown_as_two`; `an_answer_in_the_console_ends_the_question`
-- PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `anothers_words_are_never_pushed`; `in_an_auto_console_nothing_hangs_on_a_listed_command`; `a_yes_is_for_the_same_command_once`; `a_yes_is_for_the_same_folder_and_helper`; `the_hook_never_says_allow`; `a_tool_not_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`
+- PR 11: `without_the_word_at_the_computer_no_auto`; `ask_me_asks_in_an_auto_console_too`; `nobody_elses_words_come_to_the_console`; `in_an_auto_console_nothing_hangs_on_a_listed_command`; `the_hook_never_says_allow`; `a_tool_that_isnt_on_the_list_is_refused`; `a_stopped_step_is_shown_to_its_owner_alone`; `only_the_word_at_the_computer_starts_auto`; `nobody_else_switches_it`; `auto_is_for_the_claude_whose_walls_were_tried`; `auto_wants_each_wall_tried_that_this_computer_has`; `no_command_goes_to_the_background`; `what_steers_a_tool_isnt_written_unasked`; `in_auto_every_new_name_ends_it`; `ask_me_asks_about_files_in_an_auto_console_too`; `what_comes_while_a_step_runs_is_seen_at_once`. With PR 8: `a_yes_is_for_the_same_command_once`; `a_yes_is_for_the_same_folder_and_helper`
 - PR 12: `a_step_of_a_helper_names_it`; `a_helper_cant_speak_in_yapp`; `stop_reaches_every_helper`; `a_finished_helper_wakes_nobody_after_stop`; `no_command_goes_to_the_background`; `the_turns_end_isnt_done_while_helpers_work`
 - PR 13: `end_the_console_leaves_no_process`; `after_a_restart_no_job_goes_on`; `the_makers_question_is_never_answered_by_us`; `keep_holds_the_token_and_the_console_doesnt`; `keep_answers_nobody_without_the_word`; `the_word_is_new_for_each_session`; `the_probe_tries_the_socket_of_keep`; `join_stops_without_a_sandbox`; `a_banned_name_made_later_stops_the_job`
 - PR 14: those of `share` in [the plan of the second form](2026-12-29-agents-together.md#how-its-tested-without-a-paid-ai), with `the_yes_to_share_ends_with_the_job` and `a_git_folder_further_down_runs_nothing`

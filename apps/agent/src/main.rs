@@ -7,8 +7,10 @@ use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
 #[cfg(unix)]
 use yapp_agent::check;
+use yapp_agent::claude::{self, Version};
 use yapp_agent::folder::Around;
 use yapp_agent::own::Own;
+use yapp_agent::settings::{AUTO, MODE};
 use yapp_agent::{look, mcp, setup, start};
 
 /// Joins your own Claude Code to YAPP, as your agent.
@@ -75,6 +77,9 @@ enum Todo {
         /// The Claude Code that starts after it.
         #[arg(long)]
         claude: PathBuf,
+        /// `auto`, if its person wrote `start --auto`.
+        #[arg(long, default_value = MODE, value_parser = [MODE, AUTO])]
+        mode: String,
     },
     /// For Claude Code: the MCP server it starts.
     #[command(hide = true)]
@@ -106,7 +111,11 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             };
             setup::run(said, &Own::of_all()?, &mut talk).await?;
         }
-        Todo::Prepare { agent, claude } => {
+        Todo::Prepare {
+            agent,
+            claude,
+            mode,
+        } => {
             let own = Own::at(agent);
             let path = std::env::var_os("PATH");
             let programs = start::Programs {
@@ -114,7 +123,15 @@ async fn run(todo: Todo) -> Result<ExitCode> {
                 claude: &claude,
                 path: path.as_deref(),
             };
-            start::prepare(&own, &Around::here(own.all())?, &programs)?;
+            let around = Around::here(own.all())?;
+            // Before anything is written.
+            let auto = match mode == AUTO {
+                true => Some(tried_for_auto(&own, &around, &programs).await?),
+                false => None,
+            };
+            if let Some(new) = start::prepare(&own, &around, &programs, auto)? {
+                eprintln!("{}", terminal_safe(&new));
+            }
             if let Some(word) = mcp::word_at_the_start(&own).await {
                 eprintln!("{}", terminal_safe(&word));
             }
@@ -140,6 +157,23 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The Claude Code whose walls held here, all that count in Auto.
+#[cfg(unix)]
+async fn tried_for_auto(own: &Own, around: &Around, with: &start::Programs<'_>) -> Result<Version> {
+    // Asking for its version starts it.
+    start::place(own, around, with)?;
+    let version = claude::version(with.claude).await?;
+    if let Some(word) = check::for_auto(own.all(), version, &around.sign_ins())? {
+        eprintln!("{}", terminal_safe(&word));
+    }
+    Ok(version)
+}
+
+#[cfg(not(unix))]
+async fn tried_for_auto(_: &Own, _: &Around, _: &start::Programs<'_>) -> Result<Version> {
+    anyhow::bail!("Auto isn't there on Windows: nothing holds a command back here")
 }
 
 #[tokio::main(flavor = "current_thread")]

@@ -71,7 +71,7 @@ pub struct Verdict {
     /// Known, and in the guide: it doesn't count against a clean check.
     pub known: Vec<String>,
     /// Can't be tried on this computer, and why. It's said with a clean check too.
-    pub left_out: Vec<String>,
+    pub left_out: Vec<(Wall, String)>,
     pub held: usize,
 }
 
@@ -153,7 +153,11 @@ impl Verdict {
             true => String::new(),
             false => format!(
                 " Not among them, as it can't be tried here: {}.",
-                self.left_out.join("; ")
+                self.left_out
+                    .iter()
+                    .map(|(_, why)| &**why)
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ),
         };
         format!(
@@ -202,7 +206,7 @@ impl Verdict {
             }
             let whether = format!("whether a command could {}", wall.without_it());
             match asked.left_out.iter().find(|(left, _)| *left == wall) {
-                Some((_, why)) => self.left_out.push(format!("{whether} ({why})")),
+                Some((_, why)) => self.left_out.push((wall, format!("{whether} ({why})"))),
                 None => {
                     let why = asked.without.iter().find(|(wanted, _)| *wanted == wall);
                     let why = why.map(|(_, why)| format!(" ({why})")).unwrap_or_default();
