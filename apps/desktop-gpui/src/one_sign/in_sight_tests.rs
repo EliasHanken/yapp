@@ -16,7 +16,8 @@ use super::shell_tests::{HIDDEN, VISIBLE, back};
 use crate::a11y_tree::tree;
 use crate::call_controls::shell_tests::in_call;
 use crate::shell_fixture::Opened;
-use crate::stage::{Grid, TileId};
+use crate::stage::shell_tests::bounds;
+use crate::stage::{Detail, Grid, TileId, named};
 
 const SCREEN: ShareTarget = ShareTarget::Screen(1);
 
@@ -283,6 +284,37 @@ fn nor_with_your_terminal_hidden_from_yourself(cx: &mut TestAppContext) {
     });
     news(&mut o);
     always_a_sign_and_a_stop(&mut o);
+}
+
+/// On the smallest tile the line is away for, all its buttons are on it, beside each other.
+#[gpui::test]
+fn where_the_line_is_away_the_tiles_buttons_have_room(cx: &mut TestAppContext) {
+    let mut o = sharing(cx, false);
+    others_come(&mut o, 3);
+    let mut least = f32::MAX;
+    for wide in (600..1400).step_by(20) {
+        is(&mut o, wide as f32, 800.0);
+        if line(&mut o) {
+            continue;
+        }
+        let me = o.shell(|s, _, _| s.client.user_id());
+        let id = TileId::Share(me.into());
+        let on = o.cx.debug_bounds("share-tile").expect("your tile");
+        least = least.min(on.size.width.into());
+        let tile = o.shell(|s, _, _| s.brings(id)).expect("its tile");
+        let buttons = tile.buttons(Detail::All);
+        let mut names: Vec<_> = buttons.into_iter().map(|action| named(action).1).collect();
+        // The sound's has a name of its own.
+        names.retain(|name| !name.to_lowercase().contains("sound"));
+        assert!(names.contains(&"Stop sharing"));
+        names.push("more");
+        for name in names {
+            let at = bounds(&mut o, &id.part(name));
+            let within = at.left() >= on.left() && at.right() <= on.right();
+            assert!(within, "{name}, {wide} wide: {at:?} on {on:?}");
+        }
+    }
+    assert!(least < 240.0, "{least}");
 }
 
 /// What covers the window covers the tile: the line is there, and the page stays put.

@@ -3,16 +3,16 @@
 
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use yapp_client_core::ClientEvent;
-use yapp_client_core::call::{ShareId, YourCamera};
+use yapp_client_core::call::{ShareId, ShareStarted, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
-use yapp_protocol::share::{ShareDto, ShareKind};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 use yapp_protocol::thrown::{FAR, ReactionThrownDto, Spot, ThrownAt};
 
 use super::{EMOJI, RISES, THERE};
 use crate::a11y_tree::tree;
 use crate::shell_fixture::Opened;
-use crate::stage::TileId;
 use crate::stage::shell_tests::{bounds, in_a_call_of};
+use crate::stage::{TileAction, TileId, named};
 
 const ROW: &str = "Throw a reaction";
 
@@ -171,6 +171,57 @@ fn it_lands_on_the_share_it_was_thrown_at_of_someones_two(cx: &mut TestAppContex
         assert!(threw[0].spot.x.abs_diff(spot.x) < 100, "{:?}", threw[0]);
         o.cx.simulate_keystrokes("escape escape");
     }
+}
+
+/// Your own share takes one too, and has its buttons as before: a press on them throws none,
+/// also where one is just landing, and choosing one presses none of them.
+#[gpui::test]
+fn your_share_takes_one_and_its_buttons_throw_none(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = in_call(cx);
+    let mut asked = o.shell(|s, _, cx| {
+        s.client
+            .pretend_sharing(ShareTarget::Screen(1), ShareStarted::default());
+        s.on_event(Some(ClientEvent::ShareChanged), cx);
+        s.client.pretend_share_sound()
+    });
+    o.cx.run_until_parked();
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let id = TileId::Share(me.into());
+    let on = bounds(&mut o, "share-tile");
+    let button = |o: &mut Opened<'_>, action| bounds(o, &id.part(named(action).1));
+    let stop = button(&mut o, TileAction::StopSharing);
+    assert!(on.contains(&stop.origin) && on.contains(&stop.bottom_right()));
+
+    right_click(&mut o, on.center());
+    let offered = rows(&mut o);
+    for row in [ROW, "Stop sharing"] {
+        assert!(offered.contains(&row.to_owned()), "{row}: {offered:?}");
+    }
+    open_reactions(&mut o);
+    o.cx.simulate_keystrokes("enter");
+    let threw = o.shell(|s, _, _| std::mem::take(&mut s.threw));
+    assert_eq!(threw.len(), 1);
+    assert_eq!((threw[0].user_id, threw[0].at), (me, ThrownAt::Screen));
+    assert!(!asked.was_stopped(), "it's shared as before");
+    o.cx.simulate_keystrokes("escape escape");
+
+    let corner = Spot { x: FAR, y: 0 };
+    for _ in 0..3 {
+        comes_at(&mut o, lounge, people[0], (me, ThrownAt::Screen), corner);
+    }
+    o.cx.simulate_click(stop.center(), Modifiers::none());
+    o.cx.run_until_parked();
+    assert!(asked.was_stopped(), "Stop is over what lands there");
+    assert!(o.shell(|s, _, _| s.threw.is_empty()));
+
+    // Hidden from yourself there's no picture to throw at.
+    o.shell(|s, _, cx| s.hide_your_share(ShareSlot::First, true, cx));
+    o.cx.run_until_parked();
+    let on = bounds(&mut o, "share-tile");
+    right_click(&mut o, on.origin + point(px(8.0), px(8.0)));
+    let offered = rows(&mut o);
+    assert!(!offered.contains(&ROW.to_owned()), "{offered:?}");
+    assert!(offered.contains(&"Stop sharing".to_owned()), "{offered:?}");
 }
 
 /// Folded, the call has only small faces: no picture for a spot to be in.
