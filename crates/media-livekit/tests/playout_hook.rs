@@ -16,7 +16,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
-use livekit::webrtc::native::playout_processing::{OnlyProcessed, PlayoutProcessor};
+use livekit::webrtc::native::playout_processing::{OnlyProcessed, PlayoutProcessor, frames_mixed};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::webrtc::prelude::*;
 use peers::{T, received};
@@ -165,10 +165,13 @@ async fn a_tracks_processor_stays_on_it_when_playout_starts_again() {
     // A mix under way may still end.
     tokio::time::sleep(Duration::from_millis(100)).await;
     seen.lock().unwrap().clear();
+    let mixed = frames_mixed();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(seen.lock().unwrap().is_empty(), "nothing is played");
+    assert_eq!(frames_mixed(), mixed, "which the count says too");
     assert!(factory.init_playout() && factory.start_playout());
     let share = tone_share(&a_second_of(&seen).await, 440.0);
+    assert!(frames_mixed() >= mixed + 100, "a second of it");
     assert!(
         share > 0.9,
         "the same voice, through the same processor: {share}"
@@ -245,4 +248,21 @@ fn lets_go_while_looked_up(factory: &PeerConnectionFactory, receiver: &RtpReceiv
         peer.add_track(sent.into(), &["sent"]).unwrap();
     });
     peer.close();
+}
+
+/// How a device that couldn't be opened is told from one that isn't in use: this factory has
+/// no microphone.
+#[test]
+fn what_was_asked_for_is_known_until_its_stopped_though_it_doesnt_run() {
+    let factory = PeerConnectionFactory::default();
+    let asked = || (factory.adm_playout_asked(), factory.adm_recording_asked());
+    assert_eq!(asked(), (false, false));
+    factory.init_recording();
+    assert!(!factory.recording_is_initialized());
+    assert_eq!(asked(), (false, true));
+    factory.init_playout();
+    assert_eq!(asked(), (true, true));
+    factory.stop_recording();
+    factory.stop_playout();
+    assert_eq!(asked(), (false, false));
 }
