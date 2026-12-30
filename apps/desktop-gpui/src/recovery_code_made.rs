@@ -21,7 +21,9 @@ fn did_you_ask(made: OffsetDateTime, now: OffsetDateTime, tz: &TimeZone) -> Ask 
         detail: format!(
             "Whoever runs this server made it {}, to let you back in without your password. \
              If you asked, there's nothing to do. If not, change your password now, which ends \
-             the code, and tell them somebody else asked.",
+             the code, and tell them somebody else asked.\n\n\
+             Don't know your password? Sign out and use one of your own recovery codes under \
+             \"Forgot password?\", which ends it too, or tell whoever runs the server.",
             since(made, now, tz)
         ),
         action: "Change my password",
@@ -60,6 +62,15 @@ mod tests {
         let ask = did_you_ask(now - time::Duration::hours(10), now, &TimeZone::UTC);
         for said in ["runs this server", "yesterday", "change your password"] {
             assert!(ask.detail.contains(said), "{said}: {}", ask.detail);
+        }
+        // Nor does everyone know the password that ends it.
+        let (_, unknown) = ask.detail.split_once("Don't know your password?").unwrap();
+        for said in [
+            "your own recovery codes",
+            "Forgot password?",
+            "tell whoever runs",
+        ] {
+            assert!(unknown.contains(said), "{said}: {unknown}");
         }
     }
 
