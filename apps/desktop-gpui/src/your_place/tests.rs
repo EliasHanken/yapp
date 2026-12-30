@@ -1,6 +1,7 @@
 //! Your place in the window: the way to it and out of it, what's in its sidebar, and what the
 //! keys and a screen reader find there.
 
+mod apart;
 mod went;
 
 use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, px, size};
@@ -190,7 +191,7 @@ fn a_page_or_channel_of_a_community_leaves_it(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.open_friends(window, cx));
     assert!(!in_your_place(&mut o), "Friends, from a community");
     o.shell(|s, _, cx| s.go_and_read(directs[0], cx));
-    assert!(!in_your_place(&mut o), "a conversation, from a community");
+    assert!(in_your_place(&mut o), "a conversation, from a community");
 }
 
 #[gpui::test]
@@ -277,6 +278,8 @@ fn the_picture_says_who_you_are_and_how_much_waits(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContext) {
+    // Threads are read on a thread of their own, which may be done at any time.
+    cx.executor().allow_parking();
     let (mut o, _) = home(cx, &names(["Mira"]));
     let client = o.shell(|s, _, _| s.client.clone());
     client.pretend_thread_follows();
@@ -287,7 +290,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     assert_eq!(
         rows,
         [
-            &format!("{name}, Offline, your profile and status"),
+            &format!("{name}, Connecting…, your profile and status"),
             "Sidebar, shown",
             &format!("Search ({})", shortcut::spoken("mod-k")),
             "For you, open",
@@ -302,7 +305,6 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     assert_eq!(listed(&mut o), ["Mira"]);
     let settings = at(&mut o, "your-settings");
     assert!(settings.bottom() > px(880.0), "{settings:?}");
-    assert!(!drawn(&mut o, "user-bar"), "no second you");
 
     for (row, kind) in [
         ("your-search", ModalKind::Search),
@@ -405,13 +407,6 @@ fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) 
         rows.filter_map(|n| n.label.clone())
             .collect::<Vec<String>>()
     };
-    let in_community = pin(&mut o);
-    assert!(
-        !in_community.iter().any(|row| row.contains("Pin")),
-        "nothing's pinned there: {in_community:?}"
-    );
-    o.press("escape");
-
     o.press(THERE);
     let rows = pin(&mut o);
     assert_eq!(rows[0], "Pin conversation");
@@ -622,7 +617,7 @@ fn your_picture_leads_out_of_the_settings_and_asks_first_if_something_is_lost(
 }
 
 #[gpui::test]
-fn a_waiting_update_shows_there_as_it_does_on_the_gear(cx: &mut TestAppContext) {
+fn a_waiting_update_shows_there(cx: &mut TestAppContext) {
     use crate::updates::testing::{ready, say, start};
     cx.update(start);
     let (mut o, _) = home(cx, &[]);
@@ -655,13 +650,14 @@ fn your_place_says_when_there_is_no_connection(cx: &mut TestAppContext) {
     let name = o.shell(|s, _, _| s.client.user().display_name);
     let row = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).buttons_in("Your place")[0].clone();
     let without = row(&mut o);
-    assert!(drawn(&mut o, "your-connection"), "{without}");
+    assert!(drawn(&mut o, "under-your-name"), "{without}");
     assert_ne!(without, format!("{name}, your profile and status"));
     o.shell(|s, _, cx| {
         s.client.pretend_online();
+        s.connection = yapp_client_core::ConnectionState::Online;
         cx.notify();
     });
-    assert!(!drawn(&mut o, "your-connection"));
+    assert!(!drawn(&mut o, "under-your-name"));
     // Only now is it known.
     a11y_tree::tree(o.cx).labelled("Friends, nobody online");
     assert_eq!(row(&mut o), format!("{name}, your profile and status"));

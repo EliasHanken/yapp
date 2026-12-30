@@ -72,7 +72,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 - Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
-  pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+  pictures 18 (sidebar rows), 24 (Details), 28 (messages, the call's box).
 - The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
@@ -81,6 +81,13 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
   That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
   and All messages unfolds the rest 50 at a time.
+- A community's sidebar has only the community's things: its rows, channels and rooms, and Run
+  at its foot for those who help with that. Friends, messages and what's yours are in your place.
+- Your call is one box at the foot of every sidebar (`call_box.rs`). While the call isn't on
+  screen, the box also has who's in it and the screen you watched, and its name leads back. In
+  the call's own community the faces are left out: they're listed at the room.
+- The channel's name in the header is never cut for a button's sake: with less room the buttons
+  go into its ⋯ menu first (`channel_header.rs`).
 - Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
   (168 in a window under 760), with the way back on top and your call at its foot; the page is
   a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a
@@ -224,8 +231,8 @@ mockup's colour keeps its other jobs:
 │      │ search     │ virtualized message list          │  ⌘I)        │
 │ ws1  │ channels   │  grouped by author + 5 min        │ members     │
 │ ws2  │            │  day separators                   │             │
-│ +    │ status     ├──────────────────────────────────┤             │
-│      │ profile    │ composer (delivery state visible) │             │
+│ +    │ your call  ├──────────────────────────────────┤             │
+│      │ Run        │ composer (delivery state visible) │             │
 └──────┴────────────┴──────────────────────────────────┴─────────────┘
           ⌘K / Ctrl+K: everything in the app: places, people, actions, settings, messages
 ```
@@ -292,7 +299,7 @@ mockup's colour keeps its other jobs:
   are a number. Join opens a microphone, so it goes by `ui::steady` and only ever to the
   room its button showed. Rows move as people come and go; the keys stay with the person
   they were on. A row's buttons show under the pointer or with the keys, but Wave back
-  always does. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
+  and ⋯, which has all of them, always do. A wave makes no sound and no notification, waits an hour for its answer, and isn't passed on to someone who set Do
   Not Disturb. Calling and ending a friendship are in the ⋯ menu.
 - Where the caret goes: a click on a channel or conversation puts it in the message box
   there; a click on a button leaves it where it was (`ui::focus::reachable`). Someone going

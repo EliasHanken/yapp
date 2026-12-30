@@ -257,7 +257,8 @@ fn what_hung_in_it_closes_with_it(cx: &mut TestAppContext) {
     assert!(writing(&mut o));
 
     o.press(HIDE);
-    click(&mut o, "user-bar");
+    click(&mut o, "your-picture");
+    click(&mut o, "your-name");
     assert!(o.shell(|s, _, cx| s.is_open(Layer::ProfileCard, cx)));
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);
@@ -332,6 +333,10 @@ fn whats_unread_stays_in_the_rail_and_the_button_tells_of_the_rest(cx: &mut Test
         s.reload_workspaces();
         cx.notify();
     });
+    // It's not in this sidebar: your picture says so, and the button while you're there.
+    assert!(o.cx.debug_bounds("new-in-the-sidebar").is_none());
+    assert!(o.cx.debug_bounds("your-dot").is_some());
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
     assert!(o.cx.debug_bounds("new-in-the-sidebar").is_some());
     let tree = a11y_tree::tree(o.cx);
     let says = tree.labelled("Sidebar, hidden").description.clone();
@@ -533,7 +538,7 @@ fn a_long_name_leaves_the_button_its_place(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn your_card_opens_in_sight_while_your_bar_is_away(cx: &mut TestAppContext) {
+fn your_card_opens_in_sight_while_the_sidebar_is_away(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press(HIDE);
     o.shell(|s, window, cx| s.write_status(window, cx));
@@ -542,10 +547,7 @@ fn your_card_opens_in_sight_while_your_bar_is_away(cx: &mut TestAppContext) {
         card.left() >= px(56.0) && card.bottom() <= px(700.0),
         "{card:?}"
     );
-    assert!(
-        card.top() > px(100.0),
-        "at the foot of the window: {card:?}"
-    );
+    assert!(card.top() < px(100.0), "beside your picture: {card:?}");
 }
 
 /// Its message box is covered: what you type next isn't for it.
@@ -572,12 +574,12 @@ fn another_workspace_by_its_keys_leaves_the_covered_box_alone(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_button_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
+fn your_picture_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press(HIDE);
     let mira = person("Mira");
     let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
-    let dot = |o: &mut Opened<'_>| o.cx.debug_bounds("new-in-the-sidebar").is_some();
+    let dot = |o: &mut Opened<'_>| o.cx.debug_bounds("your-dot").is_some();
     assert!(!dot(&mut o));
 
     let lists = serde_json::from_value(serde_json::json!({

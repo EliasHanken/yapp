@@ -24,13 +24,12 @@ pub(crate) use page::{
     ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
@@ -38,13 +37,10 @@ use yapp_protocol::http::MessageDto;
 
 use crate::docs::DocsPage;
 use crate::escape::topmost;
-use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
-use crate::ui::pill;
-use crate::ui::row::Row;
 use crate::ui::way_back::back_to;
 
 const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
@@ -61,9 +57,38 @@ pub(crate) struct Activity {
     open: Option<OpenActivity>,
     /// How many rows are new, for the sidebar.
     pub(crate) number: u32,
+    /// What the number has of the rest; none until the list is here.
+    counts: Option<Counts>,
     /// The messages listed, by where they are: a channel whose set changed counts its
     /// mentions of you again.
     listed: HashSet<(ChannelId, MessageId)>,
+}
+
+/// What the number says already, for telling what it doesn't.
+struct Counts {
+    /// How many messages of each channel it counts, one by one.
+    messages: HashMap<ChannelId, u32>,
+    /// Something is new in the list without being counted: sent silently, or in a thread
+    /// somebody else began.
+    leaves_some: bool,
+}
+
+impl Counts {
+    fn of(inbox: &Inbox) -> Counts {
+        let mut messages = HashMap::new();
+        for row in inbox.new.iter().filter(|row| row.count > 0) {
+            if let InboxAbout::Message(item) = &row.about
+                && item.message.seq.is_some()
+            {
+                *messages.entry(item.message.channel_id).or_default() += 1;
+            }
+        }
+        let mut new = inbox.new.iter().chain(&inbox.also_new);
+        Counts {
+            messages,
+            leaves_some: new.any(|row| row.count == 0),
+        }
+    }
 }
 
 /// The For you page, and the shell's ear on it.
@@ -84,14 +109,6 @@ enum Stand {
     Beside(InboxKey),
     /// Put aside while you look at what you opened from it.
     Aside,
-}
-
-/// What a screen reader says for the sidebar's row.
-fn row_label(number: u32) -> String {
-    match number {
-        0 => FOR_YOU.to_owned(),
-        n => format!("{FOR_YOU}, {n} new"),
-    }
 }
 
 /// What the toast says once `rows` are finished.
@@ -144,6 +161,17 @@ impl Shell {
             .map(|open| &open.page)
     }
 
+    /// Whether messages, requests, threads or reminders wait for you beyond what the number
+    /// says; none while there's no list to go by. A conversation with one person is a row of
+    /// it, a group only where you're mentioned.
+    pub(crate) fn more_than_the_number(&self) -> Option<bool> {
+        let counts = self.activity.counts.as_ref()?;
+        let counted = |group| counts.messages.get(group).copied().unwrap_or(0);
+        let groups = self.directs.iter().filter(|d| d.others.len() != 1);
+        let mut unread = groups.filter(|d| !d.muted && d.unread > counted(&d.id));
+        Some(counts.leaves_some || unread.next().is_some())
+    }
+
     /// Put the For you page away.
     pub(crate) fn close_activity(&mut self) {
         self.activity.open = None;
@@ -160,6 +188,7 @@ impl Shell {
             return;
         };
         self.activity.number = inbox.number();
+        self.activity.counts = Some(Counts::of(&inbox));
         let listed = listed_messages(&inbox);
         let before = std::mem::replace(&mut self.activity.listed, listed);
         let changed: HashSet<ChannelId> = (before.symmetric_difference(&self.activity.listed))
@@ -519,30 +548,6 @@ impl Shell {
         if let Some(open) = &self.activity.open {
             open.page.update(cx, |p, cx| p.put_back(keys, cx));
         }
-    }
-
-    /// The sidebar's row that opens the page, with how much is new.
-    pub(crate) fn render_activity_place(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let open = self.activity_open();
-        let number = self.activity.number;
-        let mut row = Row::new("open-activity", FOR_YOU)
-            .lead(icon(
-                Icon::Bell,
-                t.layout.icon,
-                if open { t.colors.text } else { t.colors.muted },
-            ))
-            .selected(open)
-            .strong(number > 0);
-        if let Some(number) = crate::unread::badge(number) {
-            row = row.end(pill::count(number, pill::Count::Unread, &t));
-        }
-        row.build(&t)
-            .role(Role::Button)
-            .aria_label(SharedString::from(row_label(number)))
-            .debug_selector(|| "open-activity".to_owned())
-            .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
-            .into_any_element()
     }
 
     /// The way back to the list, while the page waits for you.

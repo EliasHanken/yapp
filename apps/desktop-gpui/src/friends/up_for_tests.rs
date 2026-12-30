@@ -270,22 +270,31 @@ fn under_all_a_friend_in_a_room_says_which(cx: &mut TestAppContext) {
     assert_eq!(people, ["Mira (@mira), Offline", "Tom (@tom), In lounge"]);
 }
 
+/// On your picture, on the Friends row, and on her row of the page.
 #[gpui::test]
-fn a_wave_waits_in_the_sidebar_and_is_answered_with_one_press(cx: &mut TestAppContext) {
+fn a_wave_waits_until_its_answered(cx: &mut TestAppContext) {
     let (mut o, _, [mira, ..]) = open(cx);
+    o.shell(|s, _, cx| s.close_pages(cx));
     waves(&mut o, mira.id);
     assert_eq!(toast(&mut o).as_deref(), Some("Mira waves at you"));
-    o.shell(|s, _, cx| s.close_pages(cx));
-    let back = o.cx.debug_bounds("wave-back-0").expect("beside Mira");
-    o.shell(|s, _, cx| s.show_toast("Something else", None, cx));
-    o.cx.simulate_click(back.center(), Modifiers::none());
-    // Nothing is connected here, so it says why not, and she still waits.
+    assert!(o.cx.debug_bounds("your-dot").is_some());
+    o.shell(|s, window, cx| s.toggle_search(window, cx));
+    o.shell(|s, window, cx| s.toggle_search(window, cx));
+    // From her menu, wherever that opens. Nothing is connected here, so it says why not, and
+    // she still waits.
+    o.shell(|s, window, cx| s.open_person_menu_at(mira, Default::default(), window, cx));
+    o.cx.run_until_parked();
+    let tree = crate::a11y_tree::tree(o.cx);
+    let rows = tree.with_role("MenuItem").into_iter();
+    let rows: Vec<_> = rows.filter_map(|r| r.label.clone()).collect();
+    assert_eq!(rows[..2], ["Message", "Wave back"]);
+    o.cx.simulate_keystrokes("home down enter");
     let said = |s: &mut crate::shell::Shell| {
         (s.toasts.showing()).is_some_and(|(t, _)| t.starts_with("Couldn't wave at Mira: "))
     };
     assert!(o.until(said), "{:?}", toast(&mut o));
     o.cx.run_until_parked();
-    assert!(o.cx.debug_bounds("wave-back-0").is_some());
+    assert!(o.cx.debug_bounds("your-dot").is_some());
 }
 
 #[gpui::test]

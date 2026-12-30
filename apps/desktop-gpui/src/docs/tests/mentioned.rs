@@ -40,7 +40,7 @@ impl Fx<'_> {
         client.pretend_doc_mentions(mentions);
         self.o.cx.run_until_parked();
         self.shell(|s, _, _| s.window_active = true);
-        self.click("open-activity");
+        self.shell(|s, window, cx| s.open_activity(window, cx));
         assert!(self.row().starts_with("New: Ada mentioned you"));
     }
 
@@ -117,7 +117,7 @@ fn the_page_you_look_at_is_seen_and_the_comment_you_opened(cx: &mut TestAppConte
     f.shell(|s, window, cx| s.open_docs(window, cx));
     assert!(f.written().is_some(), "back in the page");
     assert_eq!(f.number(), 1);
-    f.click("open-activity");
+    f.shell(|s, window, cx| s.open_activity(window, cx));
     f.keys("home enter");
     assert_eq!(f.number(), 0);
 }
@@ -160,7 +160,7 @@ fn what_youre_writing_isnt_lost_to_a_page_opened_from_a_mention(cx: &mut TestApp
     f.sees("Heading", "Be kind");
     // An editor with nothing to lose gives way.
     f.click("docs-edit");
-    f.click("open-activity");
+    f.shell(|s, window, cx| s.open_activity(window, cx));
     f.keys("enter");
     f.sees("Heading", "Be kind");
     assert!(f.has("Button", "Edit"));
@@ -211,13 +211,14 @@ fn a_page_you_lose_takes_its_number_away_while_youre_elsewhere(cx: &mut TestAppC
     f.at_the_mention(None);
     f.shell(|s, _, cx| s.switch_workspace(1, cx));
     f.click("open-docs");
-    let says = |f: &mut Fx, what: &str| f.has("Button", what);
-    assert!(says(&mut f, "For you, 1 new"), "{:#?}", f.named());
+    // On your picture.
+    let says = |f: &mut Fx, what: &str| f.named().iter().any(|n| n.contains(what));
+    assert!(says(&mut f, "1 waiting for you"), "{:#?}", f.named());
     // What comes of the server saying so.
     let client = f.shell(|s, _, _| s.client.clone());
     client.pretend_doc_mentions(Vec::new());
     f.o.cx.run_until_parked();
-    assert!(says(&mut f, "For you"), "{:#?}", f.named());
+    assert!(!says(&mut f, "waiting for you"), "{:#?}", f.named());
     assert!(f.shell(|s, _, _| !s.activity_open()));
 }
 

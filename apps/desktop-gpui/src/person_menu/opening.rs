@@ -34,8 +34,6 @@ pub(crate) enum MenuPlace {
     Window,
     /// The sidebar row of the one-to-one conversation with them.
     Conversation(ChannelId),
-    /// Their row among your friends, in the sidebar.
-    Friend(UserId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
     /// The author's name on a message, or where it would be.
@@ -53,10 +51,9 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_)
-            | MenuPlace::Friend(_)
-            | MenuPlace::VoiceList(_)
-            | MenuPlace::Listening(_) => Some(Part::Sidebar),
+            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
+                Some(Part::Sidebar)
+            }
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
@@ -320,6 +317,7 @@ impl Shell {
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
+            PersonAction::Wave(_) => self.wave_at(user.id, cx),
             PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => {
                 self.leave_settings_then(window, cx, move |this, window, cx| {
@@ -458,9 +456,6 @@ impl Shell {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
-            Some(MenuPlace::Friend(user)) => {
-                !self.friends_in_sidebar().iter().any(|f| f.id == user)
-            }
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
                 let shown = self.workspaces.get(self.ws_ix);
@@ -564,6 +559,7 @@ impl Shell {
         let talk = Talk {
             call: offers_call(&self.client, user),
             join: joins.as_ref().map(|(room, _)| *room),
+            wave: self.wave_to_offer(user.id),
         };
         let mut actions = match target.from_card {
             true => card_more_actions(me, user, blocked, can_mention, friend),

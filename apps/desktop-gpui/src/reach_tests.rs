@@ -808,10 +808,12 @@ fn with_a_status<'a>(cx: &'a mut TestAppContext, text: Option<&str>) -> Opened<'
     o
 }
 
-/// Your card, opened from the bar by keyboard.
+/// Your card, opened from your name by keyboard; `bar` is what that says after it.
 fn open_your_card(o: &mut Opened<'_>, bar: &str) {
     let name = o.shell(|s, _, _| s.client.user().display_name.clone());
-    o.tab_to(&format!("{name}, {bar}. Your profile"));
+    // In a community it's a press more: your picture, then your name.
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
+    o.tab_to(&format!("{name}{bar}, your profile and status"));
     o.press("enter");
     o.cx.run_until_parked();
     assert!(o.shell(|s, _, _| s.profile_card.is_open()));
@@ -840,18 +842,18 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
             },
             1,
         ),
-        ("yours", None, |o| open_your_card(o, "Online"), 1),
+        ("yours", None, |o| open_your_card(o, ""), 1),
         (
             "yours with a status",
             Some("Painting"),
-            |o| open_your_card(o, "Online, Painting"),
+            |o| open_your_card(o, ", Painting"),
             1,
         ),
         (
             "yours while you write",
             Some("Painting"),
             |o| {
-                open_your_card(o, "Online, Painting");
+                open_your_card(o, ", Painting");
                 o.tab_to("Painting. Change your status");
                 o.press("enter");
             },
@@ -861,7 +863,7 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
             "yours with the icons",
             Some("Painting"),
             |o| {
-                open_your_card(o, "Online, Painting");
+                open_your_card(o, ", Painting");
                 o.tab_to("Painting. Change your status");
                 o.press("enter");
                 o.tab_to("Choose an icon");
@@ -886,9 +888,9 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
         let tree = a11y_tree::tree(o.cx);
         let back = match name {
             "someone's" => is_writing(&mut o),
-            // On the bar, where you pressed yourself.
+            // On your name, where you pressed.
             _ => (focused(&tree).and_then(|n| n.label.as_ref()))
-                .is_some_and(|label| label.ends_with(". Your profile")),
+                .is_some_and(|label| label.ends_with(", your profile and status")),
         };
         if !back {
             wrong.push(format!("{name}: the keys aren't back where they were"));
@@ -902,7 +904,7 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_icons_are_one_stop_and_walked_by_arrows(cx: &mut TestAppContext) {
     let mut o = with_a_status(cx, None);
-    open_your_card(&mut o, "Online");
+    open_your_card(&mut o, "");
     o.tab_to("What are you up to?");
     o.press("enter");
     o.tab_to("Choose an icon");
@@ -935,7 +937,7 @@ fn the_icons_are_one_stop_and_walked_by_arrows(cx: &mut TestAppContext) {
 /// The bar under the channels, in a call: Tab reaches all that can be pressed on it, each by
 /// its name, and goes on.
 #[gpui::test]
-fn everything_on_your_bar_is_reached_and_left(cx: &mut TestAppContext) {
+fn your_picture_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
     let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
     home.channels[1].medium = ChannelMedium::Voice;
     let lounge = home.channels[1].id;
@@ -951,9 +953,9 @@ fn everything_on_your_bar_is_reached_and_left(cx: &mut TestAppContext) {
         cx.notify();
         me.display_name.clone()
     });
-    let you = format!("{name}, Online. Your profile");
+    let you = format!("Your place, {name}, online");
     let passed = round(o.cx);
-    for wanted in ["Mute", "Deafen", "Leave voice", &you, "Settings"] {
+    for wanted in ["Mute", "Deafen", "Leave voice", &you] {
         assert!(
             passed.iter().any(|name| name == wanted),
             "{wanted}: {passed:#?}"

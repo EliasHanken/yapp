@@ -70,7 +70,7 @@ fn a_row_you_read_keeps_its_words_whoever_hears_of_it_first(cx: &mut TestAppCont
 }
 
 /// Wait until client-core lists `rows` new ones, and tell the shell.
-fn listed(o: &mut Opened<'_>, rows: usize) {
+pub(super) fn listed(o: &mut Opened<'_>, rows: usize) {
     counted(o, rows);
     tell(o, ClientEvent::InboxChanged);
 }
@@ -84,7 +84,7 @@ fn counted(o: &mut Opened<'_>, rows: usize) {
     assert!(o.until(new), "{rows} listed");
 }
 
-fn tell(o: &mut Opened<'_>, event: ClientEvent) {
+pub(super) fn tell(o: &mut Opened<'_>, event: ClientEvent) {
     o.shell(|s, _, cx| {
         s.on_event(Some(event), cx);
         cx.notify();

@@ -15,7 +15,6 @@ use gpui::{
 };
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::YourCamera;
-use yapp_client_core::waves::Wave;
 
 use crate::icons::Icon;
 use crate::profile_card::Opener;
@@ -253,10 +252,7 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        if [Opener::ProfileBar, Opener::YourName]
-            .into_iter()
-            .any(|opener| self.profile_card.opened_by(opener))
-        {
+        if self.profile_card.opened_by(Opener::YourName) {
             self.card_gives_way(window, cx);
         }
         // They give their keys back to what they hung from, which goes now.
@@ -342,17 +338,13 @@ impl Shell {
         }
     }
 
-    /// Whether something waits that only the sidebar says: a conversation, a request, replies
-    /// in a thread you follow, a reminder, a friend who waves or a new version. What For you
-    /// counts is on your picture in the rail.
+    /// Whether something waits that only the sidebar says: in a community a new version, and in
+    /// your place what its rows have a dot for. What else is new there is on your picture.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
-        self.directs.iter().any(|d| d.unread > 0 && !d.muted)
-            || self.requests_waiting() + self.friend_requests_waiting() > 0
-            || (self.offers_follows() && self.followed.threads_with_unread() > 0)
-            || (self.offers_reminders() && self.reminders_due() > 0)
-            || (self.friends_in_sidebar().iter())
-                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
-            || crate::updates::dot(cx)
+        match self.in_your_place() {
+            true => self.waits_without_number(cx),
+            false => crate::updates::says_so(cx),
+        }
     }
 
     /// `page`, which has a header of its own, with the button in a column at its left. The line

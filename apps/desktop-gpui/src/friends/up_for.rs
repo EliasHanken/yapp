@@ -190,6 +190,22 @@ impl Shell {
         }
     }
 
+    /// Where you stand with waves with `user`, if they're a friend you may wave at now, as on
+    /// the Friends page: not at who's in a room, where you can join them, and one more waits
+    /// until they answer.
+    pub(crate) fn wave_to_offer(&self, user: UserId) -> Option<Wave> {
+        let client = &self.client;
+        let friend = (self.friend_lists.friends.iter()).any(|f| f.user.id == user);
+        let wave = client.wave_with(user);
+        let may = match wave {
+            Wave::Theirs => true,
+            Wave::Yours => false,
+            Wave::None => client.voice_channel_of(user).is_none(),
+        };
+        (friend && may && client.server_has_waves() && may_wave(client.status_of(user), wave))
+            .then_some(wave)
+    }
+
     /// Wave at the friend `user`, or answer theirs.
     pub(crate) fn wave_at(&mut self, user: UserId, cx: &mut Context<Self>) {
         // It rests until they answer.
