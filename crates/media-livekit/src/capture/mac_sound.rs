@@ -23,6 +23,7 @@ use objc2_screen_capture_kit::{
 use yapp_client_core::call::CaptureEnd;
 
 use super::mac::{StreamDelegate, begin};
+use super::mac_running;
 use super::sound::{CHANNELS, SoundOut, SoundSource};
 use super::{Capture, CaptureError};
 use crate::headless::SAMPLE_RATE;
@@ -62,12 +63,26 @@ fn config() -> Retained<SCStreamConfiguration> {
 
 impl SoundSource for FilterSound {
     fn start(&self, out: SoundOut) -> Result<Capture, CaptureError> {
-        let config = config();
         // SAFETY: a plain getter. The rule that can't break: no sound rather than our own.
-        if !unsafe { config.excludesCurrentProcessAudio() } {
+        if !unsafe { config().excludesCurrentProcessAudio() } {
             let why = "this app's own sound can't be left out";
             return Err(CaptureError::Failed(why.into()));
         }
+        let (filter, ended) = (FilterSound(self.0.clone()), out.clone());
+        mac_running::run(
+            move || filter.stream(&config(), &out),
+            move |why| ended.ended(why),
+        )
+    }
+}
+
+impl FilterSound {
+    /// A stream of it as `config` says, into `out`.
+    fn stream(
+        &self,
+        config: &SCStreamConfiguration,
+        out: &SoundOut,
+    ) -> Result<mac_running::Stream, CaptureError> {
         let for_delegate = out.clone();
         let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
         // SAFETY: standard ScreenCaptureKit set-up with valid objects, as for the picture.
@@ -75,10 +90,10 @@ impl SoundSource for FilterSound {
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &self.0,
-                &config,
+                config,
                 Some(ProtocolObject::from_ref(&*delegate)),
             );
-            let output = SoundOutput::new(out);
+            let output = SoundOutput::new(out.clone());
             let queue = DispatchQueue::new("dev.yapp.share.sound", None);
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
@@ -88,12 +103,14 @@ impl SoundSource for FilterSound {
                 )
                 .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
             begin(&stream)?;
-            Ok(Capture::new(Running {
+            let address = Retained::as_ptr(&stream) as usize;
+            let running = Running {
                 stream,
                 _output: output,
-                _delegate: delegate,
+                delegate,
                 _queue: queue,
-            }))
+            };
+            Ok((address, Capture::new(running)))
         }
     }
 }
@@ -102,7 +119,7 @@ impl SoundSource for FilterSound {
 struct Running {
     stream: Retained<SCStream>,
     _output: Retained<SoundOutput>,
-    _delegate: Retained<StreamDelegate>,
+    delegate: Retained<StreamDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
 }
 
@@ -112,6 +129,7 @@ unsafe impl Send for Running {}
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.delegate.let_go();
         // SAFETY: stopping a stream we started; no completion handler.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }

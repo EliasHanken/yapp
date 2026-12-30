@@ -9,8 +9,8 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
-use super::ANOTHER;
 use super::shell_tests::{can_share, catch_up, share_is};
+use super::{ANOTHER, Another, PICKING};
 use crate::a11y_tree::tree;
 use crate::lifecycle::PutAway;
 use crate::palette::Command;
@@ -57,7 +57,7 @@ fn another_is_offered_beside_the_first_where_the_server_knows_two(cx: &mut TestA
         o.shell(|s, _, cx| {
             let me = s.client.user_id();
             let tile = s.brings(TileId::Share(me.into()));
-            let in_menu = tile.is_some_and(|tile| tile.another);
+            let in_menu = tile.is_some_and(|tile| tile.another == Some(Another::Offered));
             let here = s.here(&[], cx).may_share_another;
             assert_eq!(in_menu, here, "the tile and the search say the same");
             here
@@ -75,6 +75,61 @@ fn another_is_offered_beside_the_first_where_the_server_knows_two(cx: &mut TestA
     let picker = tree(o.cx);
     assert!(picker.has("Dialog", "Share another screen or window"));
     assert_eq!(ANOTHER, "Share another screen or window…");
+}
+
+/// Nobody has to know of the right-click.
+#[gpui::test]
+fn the_first_has_a_button_for_another_small_and_large(cx: &mut TestAppContext) {
+    let (mut o, _call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, SCREEN);
+    o.cx.run_until_parked();
+    assert!(!tree(o.cx).has("Button", ANOTHER), "an older server");
+    o.shell(|s, _, cx| {
+        s.client.pretend_server_lets_two_share(true);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert!(tree(o.cx).has("Button", ANOTHER));
+    does(&mut o, ShareSlot::First, TileAction::Large);
+    let large = tree(o.cx);
+    assert!(large.has("Button", ANOTHER) && large.has("Button", "Stop sharing"));
+}
+
+#[gpui::test]
+fn one_being_picked_has_a_place_of_its_own_that_says_so_until_you_cancel(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
+    let picks = ScreenShare::Starting(ShareTarget::SystemPicker);
+    share_is(&mut o, picks.clone());
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("share-tile").is_none(), "not alone");
+
+    share_is(&mut o, SCREEN);
+    o.shell(|s, _, _| {
+        let none = Default::default();
+        s.client.pretend_share_in(ShareSlot::Second, picks, none)
+    });
+    o.run_jobs();
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("share-tile").is_some());
+    assert!(o.cx.debug_bounds("second-share-tile").is_some());
+    let drawn = tree(o.cx);
+    let place = format!("Your second share. {PICKING}");
+    assert!(drawn.has("Group", &place));
+    assert!(!drawn.has("Button", ANOTHER), "one at a time");
+    o.shell(|s, _, _| {
+        let me = s.client.user_id();
+        let first = s.brings(TileId::Share(me.into())).expect("a tile");
+        assert_eq!(first.another, Some(Another::Picking));
+        let rows: Vec<_> = first.rows().into_iter().flatten().collect();
+        assert!(rows.contains(&TileAction::ShareAnother), "its row stays");
+    });
+
+    does(&mut o, ShareSlot::Second, TileAction::CallOff);
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [SCREEN, STOPPED]);
+    assert!(o.cx.debug_bounds("second-share-tile").is_none());
+    assert!(tree(o.cx).has("Button", ANOTHER));
 }
 
 #[gpui::test]

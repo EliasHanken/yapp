@@ -16,6 +16,7 @@
 //! a sharing process to about 8 frames a second after ~28 s.
 #![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ use yapp_client_core::call::{
 };
 
 use super::mac_programs;
+use super::mac_running;
 use super::mac_sound::FilterSound;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
@@ -171,6 +173,7 @@ struct Picked(Retained<SCContentFilter>);
 // SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on any
 // thread.
 unsafe impl Send for Picked {}
+unsafe impl Sync for Picked {}
 
 /// The system picker's answer.
 enum Answer {
@@ -192,29 +195,35 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
     let (tx, rx) = mpsc::channel();
     run_on_main(move |_| {
         OBSERVER.with(|observer| {
+            let is_new = observer.get().is_none();
             let observer = observer.get_or_init(PickerObserver::new);
-            let observe = observer.waiting().ask(tx);
+            let opens = observer.waiting().ask(tx);
             // SAFETY: the shared picker and a fresh configuration, used as documented, on
             // the main thread; the observer lives in `OBSERVER` for good.
             unsafe {
                 let picker = SCContentSharingPicker::sharedPicker();
-                if observe {
+                if is_new {
+                    // For good: macOS may mean a share that runs whenever it likes.
+                    picker.addObserver(ProtocolObject::from_ref(&**observer));
+                }
+                if opens {
                     let config =
                         SCContentSharingPickerConfiguration::<objc2::runtime::AnyObject>::new();
                     config.setAllowedPickerModes(
                         SCContentSharingPickerMode::SingleWindow
                             | SCContentSharingPickerMode::SingleDisplay,
                     );
+                    // What a share shows is changed in YAPP, never from the menu bar.
+                    config.setAllowsChangingSelectedContent(false);
                     picker.setDefaultConfiguration(&config);
-                    picker.addObserver(ProtocolObject::from_ref(&**observer));
                     picker.setActive(true);
                 }
                 picker.present();
             }
         });
     });
-    // Called off or given up, the picker stays open (macOS can't close it), and the
-    // observer on it until it answers: that answer finds nobody waiting and is thrown
+    // Called off or given up, the picker stays open (macOS can't close it), and active
+    // until it answers: that answer finds nobody waiting and is thrown
     // away (`Waiting`), so it never starts a share.
     let answer = answer_unless_called_off(&rx, wanted, PICK_WAIT);
     drop(rx);
@@ -327,7 +336,11 @@ fn picked_window(filter: &SCContentFilter) -> Option<u32> {
         if filter.style() != SCShareableContentStyle::Window || !at_least(15, 2) {
             return None;
         }
-        filter.includedWindows().firstObject().map(|w| w.windowID())
+        let windows = filter.includedWindows();
+        tracing::info!(windows = windows.count(), "a window was picked");
+        // Not a guess: with more than one it may be another that's shown.
+        (windows.count() == 1).then_some(())?;
+        windows.firstObject().map(|w| w.windowID())
     }
 }
 
@@ -366,7 +379,7 @@ fn app_of(filter: &SCContentFilter) -> Option<String> {
 /// Who waits for the system's picker, kept on the main thread. macOS gives an app no way
 /// to close the picker (`SCContentSharingPicker` has `present` and `active`, nothing
 /// to dismiss it; `setActive(false)` leaves it on screen), so a share called off while
-/// it is open leaves it there: the observer stays until the picker answers or is
+/// it is open leaves it there: it stays active until it answers or is
 /// cancelled, and that answer is thrown away. A share asked for meanwhile takes over
 /// the open picker.
 #[derive(Debug)]
@@ -374,46 +387,41 @@ struct Waiting<T> {
     /// The share waiting for the answer; `None` once answered, or called off (then the
     /// receiver is gone and a send fails).
     waiter: Option<mpsc::Sender<T>>,
-    /// Whether our observer is on the picker.
-    observing: bool,
+    /// Whether the picker is open, and so active.
+    open: bool,
 }
 
 impl<T> Default for Waiting<T> {
     fn default() -> Self {
         Waiting {
             waiter: None,
-            observing: false,
+            open: false,
         }
     }
 }
 
 impl<T> Waiting<T> {
-    /// A share waits for the picker's answer at `waiter`. Returns whether the observer
-    /// has to be put on the picker (it isn't on it yet).
+    /// A share waits for the picker's answer at `waiter`. Returns whether the picker wasn't
+    /// open yet.
     fn ask(&mut self, waiter: mpsc::Sender<T>) -> bool {
         self.waiter = Some(waiter);
-        !std::mem::replace(&mut self.observing, true)
+        !std::mem::replace(&mut self.open, true)
     }
 
     /// The picker answered (or was cancelled): to the share waiting, if it still is.
-    /// Returns whether it was waiting; an answer nobody waits for is thrown away. One about a
-    /// share that `runs` already (changed from the menu bar) is for no one: the share waiting
-    /// goes on waiting for its own.
-    fn answer(&mut self, answer: T, runs: bool) -> bool {
-        if runs {
-            return false;
-        }
+    /// Returns whether it was waiting; an answer nobody waits for is thrown away. It's the
+    /// waiting one's also if macOS names a share that runs already: it says no more after that.
+    fn answer(&mut self, answer: T) -> bool {
         self.waiter
             .take()
             .is_some_and(|waiter| waiter.send(answer).is_ok())
     }
 
-    /// Whether to take the observer off the picker now: once answered, and no share
-    /// asked again since.
+    /// Whether the picker is done with now: once answered, and no share asked again since.
     fn let_go(&mut self) -> bool {
-        let now = self.observing && self.waiter.is_none();
+        let now = self.open && self.waiter.is_none();
         if now {
-            self.observing = false;
+            self.open = false;
         }
         now
     }
@@ -429,7 +437,7 @@ thread_local! {
         const { std::cell::OnceCell::new() };
 }
 
-/// Take the observer off the picker, if it has answered and no share asked since.
+/// Done with the picker, if it has answered and no share asked since.
 /// Main thread only.
 fn let_go_of_picker() {
     OBSERVER.with(|observer| {
@@ -437,12 +445,8 @@ fn let_go_of_picker() {
             return;
         };
         if observer.waiting().let_go() {
-            // SAFETY: the shared picker on the main thread, and an observer added to it.
-            unsafe {
-                let picker = SCContentSharingPicker::sharedPicker();
-                picker.removeObserver(ProtocolObject::from_ref(&**observer));
-                picker.setActive(false);
-            }
+            // SAFETY: the shared picker on the main thread.
+            unsafe { SCContentSharingPicker::sharedPicker().setActive(false) };
         }
     });
 }
@@ -458,7 +462,7 @@ define_class!(
     unsafe impl SCContentSharingPickerObserver for PickerObserver {
         #[unsafe(method(contentSharingPicker:didCancelForStream:))]
         fn did_cancel(&self, _picker: &SCContentSharingPicker, stream: Option<&SCStream>) {
-            self.answer(Answer::Cancelled, stream.is_some());
+            self.answer(Answer::Cancelled, stream);
         }
 
         #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
@@ -468,14 +472,18 @@ define_class!(
             filter: &SCContentFilter,
             stream: Option<&SCStream>,
         ) {
-            self.answer(Answer::Picked(Picked(filter.retain())), stream.is_some());
+            self.answer(Answer::Picked(Picked(filter.retain())), stream);
+            if let Some(stream) = stream {
+                // It would show what was picked for another, or what nobody picked in YAPP.
+                mac_running::put_back(std::ptr::from_ref(stream) as usize);
+            }
         }
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
         fn did_fail(&self, error: &NSError) {
             self.answer(
                 Answer::Failed(error.localizedDescription().to_string()),
-                false,
+                None,
             );
         }
     }
@@ -497,19 +505,15 @@ impl PickerObserver {
             .unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The picker's answer, to the share waiting if one still is; then, once the picker
-    /// is done telling its observers, off it. Nothing of one about a share that `runs`
-    /// already.
-    fn answer(&self, answer: Answer, runs: bool) {
-        if !self.waiting().answer(answer, runs) {
-            tracing::debug!(
-                runs,
-                "the system's picker answered another share than the one waiting"
-            );
-        }
-        if runs {
-            return;
-        }
+    /// The picker's answer, to the share waiting if one still is, whichever stream it names;
+    /// then the picker is done with.
+    fn answer(&self, answer: Answer, named: Option<&SCStream>) {
+        let waited = self.waiting().answer(answer);
+        tracing::info!(
+            waited,
+            runs = named.is_some(),
+            "the system's picker answered"
+        );
         DispatchQueue::main().exec_async(let_go_of_picker);
     }
 }
@@ -695,48 +699,62 @@ impl OpenSource for Opened {
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let size = fit_within(self.size, out.size());
-        // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
-        unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(size.width as usize);
-            config.setHeight(size.height as usize);
-            config.setScalesToFit(true);
-            config.setPreservesAspectRatio(true);
-            config.setMinimumFrameInterval(CMTime::new(1, out.fps().cast_signed()));
-            config.setPixelFormat(NV12_FULL_RANGE);
-            config.setQueueDepth(QUEUE_DEPTH);
-            config.setShowsCursor(true);
-            config.setIgnoreShadowsSingleWindow(true);
+        let (filter, ended, watched) = (Picked(self.filter), out.clone(), out.clone());
+        let capture = mac_running::run(
+            move || picture_of(&filter, size, &out),
+            move |why| ended.ended(why),
+        )?;
+        let gone = self.window.map(|id| watch_window(id, watched));
+        Ok(Capture::new((capture, gone)))
+    }
+}
 
-            let for_delegate = out.clone();
-            let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
-            let out_for_watch = out.clone();
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                &self.filter,
-                &config,
-                Some(ProtocolObject::from_ref(&*delegate)),
-            );
-            let output = StreamOutput::new(out);
-            let queue = DispatchQueue::new("dev.yapp.share.capture", None);
-            stream
-                .addStreamOutput_type_sampleHandlerQueue_error(
-                    ProtocolObject::from_ref(&*output),
-                    SCStreamOutputType::Screen,
-                    Some(&queue),
-                )
-                .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
+/// A stream of what `filter` holds, at that `size`, into `out`.
+fn picture_of(
+    Picked(filter): &Picked,
+    size: FrameSize,
+    out: &FrameOut,
+) -> Result<mac_running::Stream, CaptureError> {
+    // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(size.width as usize);
+        config.setHeight(size.height as usize);
+        config.setScalesToFit(true);
+        config.setPreservesAspectRatio(true);
+        config.setMinimumFrameInterval(CMTime::new(1, out.fps().cast_signed()));
+        config.setPixelFormat(NV12_FULL_RANGE);
+        config.setQueueDepth(QUEUE_DEPTH);
+        config.setShowsCursor(true);
+        config.setIgnoreShadowsSingleWindow(true);
 
-            begin(&stream)?;
-            let _gone = self.window.map(|id| watch_window(id, out_for_watch));
-            Ok(Capture::new(Running {
-                stream,
-                _output: output,
-                _delegate: delegate,
-                _queue: queue,
-                _gone,
-            }))
-        }
+        let for_delegate = out.clone();
+        let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
+        let stream = SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            filter,
+            &config,
+            Some(ProtocolObject::from_ref(&*delegate)),
+        );
+        let output = StreamOutput::new(out.clone());
+        let queue = DispatchQueue::new("dev.yapp.share.capture", None);
+        stream
+            .addStreamOutput_type_sampleHandlerQueue_error(
+                ProtocolObject::from_ref(&*output),
+                SCStreamOutputType::Screen,
+                Some(&queue),
+            )
+            .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
+
+        begin(&stream)?;
+        let address = Retained::as_ptr(&stream) as usize;
+        let running = Running {
+            stream,
+            _output: output,
+            delegate,
+            _queue: queue,
+        };
+        Ok((address, Capture::new(running)))
     }
 }
 
@@ -765,10 +783,8 @@ pub(super) fn begin(stream: &SCStream) -> Result<(), CaptureError> {
 struct Running {
     stream: Retained<SCStream>,
     _output: Retained<StreamOutput>,
-    _delegate: Retained<StreamDelegate>,
+    delegate: Retained<StreamDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
-    /// Stops watching for the window to close, when dropped.
-    _gone: Option<mpsc::Sender<()>>,
 }
 
 // SAFETY: SCStream is thread safe (it is driven from its own queues); the output and
@@ -778,6 +794,7 @@ unsafe impl Send for Running {}
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.delegate.let_go();
         // SAFETY: stopping a stream we started; no completion handler.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }
@@ -830,6 +847,8 @@ impl StreamOutput {
 }
 
 pub struct DelegateIvars {
+    /// We stop it ourselves, and what it shows may go on in another.
+    let_go: AtomicBool,
     ended: Box<dyn Fn(CaptureEnd) + Send + Sync>,
 }
 
@@ -854,7 +873,9 @@ define_class!(
             } else {
                 CaptureEnd::Failed(error.localizedDescription().to_string())
             };
-            (self.ivars().ended)(why);
+            if !self.ivars().let_go.load(Ordering::SeqCst) {
+                (self.ivars().ended)(why);
+            }
         }
     }
 );
@@ -863,9 +884,17 @@ impl StreamDelegate {
     /// `ended` hears why, if the stream stops by itself.
     pub(super) fn new(ended: impl Fn(CaptureEnd) + Send + Sync + 'static) -> Retained<Self> {
         let ended = Box::new(ended);
-        let this = Self::alloc().set_ivars(DelegateIvars { ended });
+        let this = Self::alloc().set_ivars(DelegateIvars {
+            let_go: AtomicBool::new(false),
+            ended,
+        });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Nothing is said of the stream from here on.
+    pub(super) fn let_go(&self) {
+        self.ivars().let_go.store(true, Ordering::SeqCst);
     }
 }
 
@@ -957,15 +986,15 @@ mod tests {
     }
 
     #[test]
-    fn the_pickers_answer_goes_to_the_share_waiting_and_then_the_observer_lets_go() {
+    fn the_pickers_answer_goes_to_the_share_waiting_and_then_the_picker_is_done_with() {
         let mut waiting = Waiting::default();
         let (tx, rx) = mpsc::channel();
-        assert!(waiting.ask(tx), "the observer goes on the picker");
+        assert!(waiting.ask(tx), "the picker opens");
         assert!(!waiting.let_go(), "not before the answer");
-        assert!(waiting.answer(1, false));
+        assert!(waiting.answer(1));
         assert_eq!(rx.try_recv(), Ok(1));
-        assert!(!waiting.answer(2, false), "only the first answer counts");
-        assert!(waiting.let_go(), "answered: off the picker");
+        assert!(!waiting.answer(2), "only the first answer counts");
+        assert!(waiting.let_go(), "answered: done with it");
         assert!(!waiting.let_go(), "once");
     }
 
@@ -975,9 +1004,9 @@ mod tests {
         let (tx, rx) = mpsc::channel::<u32>();
         assert!(waiting.ask(tx));
         drop(rx); // Called off: the share stopped waiting, the picker is still open.
-        assert!(!waiting.let_go(), "kept on the picker until it answers");
+        assert!(!waiting.let_go(), "active until it answers");
         assert!(
-            !waiting.answer(1, false),
+            !waiting.answer(1),
             "nobody waits: thrown away, no share starts"
         );
         assert!(waiting.let_go());
@@ -990,26 +1019,14 @@ mod tests {
         assert!(waiting.ask(old));
         drop(gone);
         let (tx, rx) = mpsc::channel();
-        assert!(!waiting.ask(tx), "the observer is on the picker already");
-        assert!(waiting.answer(7, false));
+        assert!(!waiting.ask(tx), "it is open already");
+        assert!(waiting.answer(7));
         assert_eq!(rx.try_recv(), Ok(7));
 
-        // Asked again between an answer and letting go: the observer stays.
+        // Asked again between an answer and letting go: it stays active.
         let (tx, _rx) = mpsc::channel();
         assert!(!waiting.ask(tx));
         assert!(!waiting.let_go(), "a share waits again");
-    }
-
-    #[test]
-    fn a_change_of_the_share_that_runs_isnt_taken_for_the_one_being_picked() {
-        let mut waiting = Waiting::default();
-        let (tx, rx) = mpsc::channel();
-        assert!(waiting.ask(tx));
-        assert!(!waiting.answer(1, true), "about the first share");
-        assert!(rx.try_recv().is_err());
-        assert!(!waiting.let_go(), "the second is still being picked");
-        assert!(waiting.answer(2, false));
-        assert_eq!(rx.try_recv(), Ok(2));
     }
 
     #[test]

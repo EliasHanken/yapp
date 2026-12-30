@@ -119,9 +119,10 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             shell.client.pretend_server_lets_two_share(true);
             shell.your_share_changed();
         }
-        let second = match call.share && call.second {
-            true => ScreenShare::On(ShareTarget::Window(1)),
-            false => ScreenShare::Off,
+        let second = match (call.share && call.second, call.picking) {
+            (true, false) => ScreenShare::On(ShareTarget::Window(1)),
+            (true, true) => ScreenShare::Starting(ShareTarget::SystemPicker),
+            (false, _) => ScreenShare::Off,
         };
         (shell.client).pretend_share_in(ShareSlot::Second, second, ShareStarted::default());
         if call.theirs && !call.share {
@@ -149,7 +150,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 let me = client.user_id();
                 client.pretend_share_frame(me, desktop());
                 shell.share_frame_came(me.into(), cx);
-                if call.second {
+                if call.second && !call.picking {
                     let second = ShareId::new(me, ShareSlot::Second);
                     client.pretend_share_frame(second, notes());
                     shell.share_frame_came(second, cx);

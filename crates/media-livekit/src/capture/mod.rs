@@ -41,6 +41,8 @@ mod mac_microphone;
 #[cfg(any(target_os = "macos", test))]
 mod mac_programs;
 #[cfg(target_os = "macos")]
+mod mac_running;
+#[cfg(target_os = "macos")]
 mod mac_sound;
 #[cfg(target_os = "macos")]
 mod mac_still;

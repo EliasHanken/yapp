@@ -15,10 +15,11 @@ use super::tile_menu::{MenuOf, named};
 use super::{Detail, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::pop_out::Target;
+use crate::share::PICKING;
 use crate::shell::Shell;
 use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button};
+use crate::ui::button::{danger_button, primary_button, secondary_button};
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
@@ -99,12 +100,13 @@ impl Shell {
                     kind: Kind::Share,
                     name: self.share_title(share),
                     shown: match (self.popped_out(out), share.blocked) {
+                        _ if share.picking => Shown::Picking,
                         (true, _) => Shown::Out,
                         (_, true) => Shown::Blocked,
                         _ => shown(large, share.watching),
                     },
                     pops_out: self.can_pop_out(out),
-                    another: share.yours && self.may_share_another(),
+                    another: (share.yours).then(|| self.another_share()).flatten(),
                     sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.
@@ -184,6 +186,7 @@ impl Shell {
         let drawn = match tile.shown {
             Shown::Out => return self.render_place_of(&tile, size, cx),
             Shown::Hidden => self.render_grey(&tile, size, cx),
+            Shown::Picking => self.render_picking(&tile, size, cx),
             _ => self.render_shown(&tile, size, cx),
         };
         self.with_tile_menu(drawn, &tile, cx).into_any_element()
@@ -432,6 +435,55 @@ impl Shell {
             )
             .children(menu)
             .into_any_element()
+    }
+
+    /// The place of yours while you pick what it is: where to do that, and Cancel.
+    fn render_picking(
+        &self,
+        tile: &Brings,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = tile.id;
+        let has = GreyTile::in_tile(size);
+        let words = has.name.then(|| {
+            div()
+                .max_w_full()
+                .text_size(px(t.size.caption))
+                .text_color(c.text)
+                .child(PICKING)
+        });
+        let cancel = (has.buttons > 0).then(|| {
+            secondary_button(id.part("cancel"), "Cancel", &t)
+                .tab_stop(self.stage_look.is_stop(id))
+                .flex_none()
+                .px(px(11.0))
+                .py(px(3.0))
+                .text_size(px(t.size.caption))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tile_does(id, TileAction::CallOff, window, cx)
+                }))
+        });
+        keeps_focus(self.stage_look.with_keys(self.frame(id, size), id))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("{}. {PICKING}", tile.name)))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(1))
+            .p(px(6.0))
+            .bg(c.hover)
+            .border_dashed()
+            .text_center()
+            .children(has.icon.then(|| icon(Icon::Share, 22.0, c.muted)))
+            .children(words)
+            .children(cancel)
     }
 
     /// Yours while you've hidden it from yourself: grey, in its place, saying that others
