@@ -47,6 +47,7 @@ mod listening;
 mod microphone;
 mod noise;
 mod only_sound;
+mod own_pictures;
 mod own_share_sound;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
@@ -103,12 +104,13 @@ pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, sign
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
-    CameraEffectFallback, CameraLook,
+    CameraEffectFallback, CameraLook, EffectSettings,
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 use only_sound::OnlySoundAsk;
 pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
+pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
@@ -829,6 +831,8 @@ struct CallsInner {
     camera_settings: Option<CameraSettings>,
     /// Your camera effect once read or set; `None` until then.
     effect_choice: Option<CameraEffect>,
+    /// What goes with it once read or set; `None` until then.
+    effect_settings: Option<EffectSettings>,
     /// Moves with every choice and import of a background ([`effects::revision`]).
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
-use yapp_client_core::call::CameraHold;
+use yapp_client_core::call::{BlurStrength, CameraHold};
 
 use super::masks::Segmenter;
 use super::model::{MASK_H, MASK_W};
@@ -116,7 +116,7 @@ fn camera_frame_of(n: u32, width: usize, height: usize) -> (I420, I420Buffer) {
 }
 
 fn strong() -> CameraLook {
-    CameraLook::Blur(BlurStrength::Strong)
+    CameraLook::Blur(BlurStrength::STRONG)
 }
 
 fn picture() -> Arc<BackgroundPicture> {
@@ -329,9 +329,17 @@ fn switching_effects_never_passes_through_the_room() {
     ));
 
     // Back to blur: no mask from before None is used; fully blurred until a new one.
-    looks.set(CameraLook::Blur(BlurStrength::Light));
+    looks.set(CameraLook::Blur(BlurStrength::LIGHT));
     let (frame, out) = sent(&mut effects, 4, start + 4 * FRAME);
-    assert_eq!(out, fully(&frame, &Background::Blur { radius: LIGHT }));
+    assert_eq!(
+        out,
+        fully(
+            &frame,
+            &Background::Blur {
+                radius: radius(BlurStrength::LIGHT)
+            }
+        )
+    );
 }
 
 /// A camera that changes its picture's shape: the outline of the last one would lie
@@ -595,8 +603,8 @@ mod through_the_stage {
         let rgb = backgrounds_like_picture();
         [
             ("none", CameraLook::None),
-            ("light blur", CameraLook::Blur(BlurStrength::Light)),
-            ("strong blur", CameraLook::Blur(BlurStrength::Strong)),
+            ("light blur", CameraLook::Blur(BlurStrength::LIGHT)),
+            ("strong blur", CameraLook::Blur(BlurStrength::STRONG)),
             ("image", CameraLook::Image(rgb)),
         ]
     }

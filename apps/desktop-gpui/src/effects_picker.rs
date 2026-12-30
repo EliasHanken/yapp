@@ -14,7 +14,8 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
-    BackgroundPicture, BuiltinBackground, CameraEffect, background_thumbnail,
+    BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect, PictureId,
+    background_thumbnail,
 };
 
 use crate::errors::sentence;
@@ -30,31 +31,33 @@ const ART_HEIGHT: f32 = ART_WIDTH * 9.0 / 16.0;
 /// The same in pixels, on a screen with two a point.
 const ART_PIXELS: (u32, u32) = (ART_WIDTH as u32 * 2, (ART_HEIGHT * 2.0) as u32);
 
+/// The blurs offered, and the one picture of your own there's room for here.
+pub(crate) const LIGHT_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::LIGHT);
+pub(crate) const STRONG_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::STRONG);
+const YOUR_IMAGE: CameraEffect = CameraEffect::YourPicture(PictureId::FIRST);
+
 /// What a choice is called under its picture, and to a screen reader.
 fn names(effect: CameraEffect) -> (&'static str, &'static str) {
     match effect {
         CameraEffect::None => ("No effect", "No effect"),
-        CameraEffect::LightBlur => ("Light blur", "Light blur"),
-        CameraEffect::StrongBlur => ("Strong blur", "Strong blur"),
+        LIGHT_BLUR => ("Light blur", "Light blur"),
+        STRONG_BLUR => ("Strong blur", "Strong blur"),
+        CameraEffect::Blur(_) => ("Blur", "Blur"),
         CameraEffect::Background(BuiltinBackground::Dusk) => ("Dusk", "Background: Dusk"),
         CameraEffect::Background(BuiltinBackground::Mist) => ("Mist", "Background: Mist"),
         CameraEffect::Background(BuiltinBackground::Meadow) => ("Meadow", "Background: Meadow"),
         CameraEffect::Background(BuiltinBackground::Ember) => ("Ember", "Background: Ember"),
-        CameraEffect::YourImage => ("Your image", "Background: your image"),
+        CameraEffect::YourPicture(_) => ("Your image", "Background: your image"),
     }
 }
 
 /// Every choice, in order; your image once there is one.
 fn choices(your_image: bool) -> Vec<CameraEffect> {
-    [
-        CameraEffect::None,
-        CameraEffect::LightBlur,
-        CameraEffect::StrongBlur,
-    ]
-    .into_iter()
-    .chain(BuiltinBackground::ALL.map(CameraEffect::Background))
-    .chain(your_image.then_some(CameraEffect::YourImage))
-    .collect()
+    [CameraEffect::None, LIGHT_BLUR, STRONG_BLUR]
+        .into_iter()
+        .chain(BuiltinBackground::ALL.map(CameraEffect::Background))
+        .chain(your_image.then_some(YOUR_IMAGE))
+        .collect()
 }
 
 /// Our backgrounds, small, drawn once a run.
@@ -124,8 +127,11 @@ impl EffectsPicker {
     fn load_yours(&self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let (width, height) = ART_PIXELS;
-        let job =
-            (self.rt).spawn(async move { client.your_background_thumbnail(width, height).await });
+        let job = (self.rt).spawn(async move {
+            client
+                .camera_picture_thumbnail(PictureId::FIRST, width, height)
+                .await
+        });
         cx.spawn(async move |this, cx| {
             let yours = job.await.ok().flatten().and_then(|picture| art(&picture));
             let _ = this.update(cx, |this, cx| {
@@ -191,8 +197,8 @@ impl EffectsPicker {
         let (name, said) = names(effect);
         let picture = match effect {
             CameraEffect::Background(builtin) => builtin_art(builtin),
-            CameraEffect::YourImage => self.yours.clone(),
-            CameraEffect::None | CameraEffect::LightBlur | CameraEffect::StrongBlur => None,
+            CameraEffect::YourPicture(_) => self.yours.clone(),
+            CameraEffect::None | CameraEffect::Blur(_) => None,
         };
         let art = match picture {
             Some(picture) => img(picture)
@@ -244,7 +250,7 @@ fn room(effect: CameraEffect, t: &Theme) -> AnyElement {
     let c = t.colors;
     let seen = match effect {
         CameraEffect::None => 1.0,
-        CameraEffect::LightBlur => 0.35,
+        LIGHT_BLUR => 0.35,
         _ => 0.0,
     };
     let shape = |left: f32, top: f32, width: f32, height: f32| {
@@ -291,7 +297,7 @@ impl Render for EffectsPicker {
         let t = self.theme;
         let now = self.client.camera_effect();
         // Chosen but not read yet, or gone: it still shows as the choice.
-        let your_image = self.yours.is_some() || now == CameraEffect::YourImage;
+        let your_image = self.yours.is_some() || now == YOUR_IMAGE;
         let rows: Vec<_> = choices(your_image)
             .into_iter()
             .map(|effect| self.render_choice(effect, effect == now, cx))
@@ -380,7 +386,7 @@ mod tests {
                 "Background: Ember",
             ]
         );
-        assert_eq!(open.client.camera_effect(), CameraEffect::StrongBlur);
+        assert_eq!(open.client.camera_effect(), STRONG_BLUR);
         let meadow = CameraEffect::Background(BuiltinBackground::Meadow);
         open.picker.update(open.cx, |p, cx| p.choose(meadow, cx));
         assert_eq!(open.client.camera_effect(), meadow);
@@ -396,7 +402,7 @@ mod tests {
         assert!(run_jobs_until(&open.rt, open.cx, |cx| {
             open.picker.update(cx, |p, _| p.yours.is_some())
         }));
-        assert_eq!(open.client.camera_effect(), CameraEffect::YourImage);
+        assert_eq!(open.client.camera_effect(), YOUR_IMAGE);
         let offered = offered(open.cx);
         assert_eq!(
             offered.last().map(String::as_str),
@@ -413,7 +419,7 @@ mod tests {
         assert!(run_jobs_until(&open.rt, open.cx, |cx| {
             open.picker.update(cx, |p, _| p.problem.is_some())
         }));
-        assert_eq!(open.client.camera_effect(), CameraEffect::StrongBlur);
+        assert_eq!(open.client.camera_effect(), STRONG_BLUR);
         let tree = a11y_tree::tree(open.cx);
         let said = tree.one("Alert").label.clone().unwrap();
         assert!(said.starts_with("That isn't a picture"), "{said}");

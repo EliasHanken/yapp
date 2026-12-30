@@ -13,6 +13,8 @@
 //! [`Compositor::fully`] is the background alone: what goes out without a fresh mask.
 //! I420 throughout. Plain Rust, one thread, nothing allocated per frame.
 
+use yapp_client_core::call::BlurStrength;
+
 use super::blur::BlurredRoom;
 use super::carry::Carrier;
 use super::frame::I420;
@@ -30,9 +32,13 @@ pub(crate) enum Background<'a> {
     Image(&'a I420),
 }
 
-/// Light and strong blur, as box radii at quarter size.
-pub(crate) const LIGHT: usize = 3;
+/// Strong blur, as a box radius at quarter size.
 pub(crate) const STRONG: usize = 10;
+
+/// `strength` as a box radius at quarter size: 3 for light, [`STRONG`], 20 at the most.
+pub(crate) fn radius(strength: BlurStrength) -> usize {
+    usize::from(strength.get()).div_ceil(5)
+}
 
 /// `radius` (given for 720 lines) for a frame of `lines`, never less than its share.
 fn scaled(radius: usize, lines: usize) -> usize {
@@ -304,7 +310,10 @@ mod tests {
 
     #[test]
     fn a_blur_is_as_strong_at_every_size_sent() {
-        for radius in [LIGHT, STRONG] {
+        let light = radius(BlurStrength::LIGHT);
+        let most = radius(BlurStrength::MOST);
+        assert_eq!((light, radius(BlurStrength::STRONG), most), (3, STRONG, 20));
+        for radius in [light, STRONG, most] {
             let (large, small) = (bars_left(1280, 720, radius), bars_left(640, 352, radius));
             assert!(
                 large.abs_diff(small) <= 24,
@@ -313,7 +322,7 @@ mod tests {
         }
         // Strong leaves next to nothing of bars that a light blur still shows.
         assert!(bars_left(1280, 720, STRONG) <= 60);
-        assert!(bars_left(1280, 720, LIGHT) >= 100);
+        assert!(bars_left(1280, 720, light) >= 100);
     }
 
     #[test]

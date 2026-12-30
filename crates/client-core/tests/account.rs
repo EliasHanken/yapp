@@ -9,6 +9,7 @@ use std::sync::Arc;
 use sqlx::PgPool;
 use support::{Env, PW};
 use yapp_client_core::cache::Timeline;
+use yapp_client_core::call::MOST_PICTURES;
 use yapp_client_core::known_servers::KnownServers;
 use yapp_client_core::{ClientConfig, ClientError, ClientHandle, LeftHere, TokenStore};
 
@@ -437,8 +438,13 @@ async fn no_camera_background_is_kept_after_signing_out(pool: PgPool) {
     let alice = alice_at(config()).await;
     alice.import_camera_background(&picture).await.unwrap();
     assert!(its_file(&config(), &alice, BACKGROUND).exists());
+    for _ in 1..MOST_PICTURES {
+        alice.add_camera_picture(&picture).await.unwrap();
+    }
+    assert_eq!(alice.camera_pictures().await.len(), MOST_PICTURES);
     alice.clone().logout().await.unwrap();
     alice.import_camera_background(&picture).await.unwrap_err();
+    alice.add_camera_picture(&picture).await.unwrap_err();
     assert_eq!(files_left(&config()), [""; 0]);
 }
 
