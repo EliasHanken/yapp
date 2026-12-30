@@ -64,6 +64,8 @@ pub(crate) struct Sidebar {
     was: Sits,
     /// The button's keys, wherever it is.
     button: FocusHandle,
+    /// The keys of "Run …" at its foot, which are there again after that page.
+    pub(crate) run: FocusHandle,
     /// Holds everything in the sidebar.
     around: FocusHandle,
 }
@@ -75,6 +77,7 @@ impl Sidebar {
             went: false,
             was: Sits::Beside,
             button: cx.focus_handle().tab_stop(true),
+            run: cx.focus_handle().tab_stop(true),
             around: cx.focus_handle(),
         }
     }

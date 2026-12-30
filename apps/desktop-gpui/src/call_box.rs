@@ -80,6 +80,7 @@ impl Shell {
             .role(Role::Button)
             .aria_label(SharedString::from(says))
             .debug_selector(|| "run-community".into())
+            .track_focus(&self.sidebar.run)
             .on_click(cx.listener(move |this, _, window, cx| this.run_from_first(ix, window, cx)));
         Some(
             div()

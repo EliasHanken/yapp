@@ -1,6 +1,8 @@
 //! The page that runs a community, in the place the settings have too: the same ways back, one
 //! of the two at a time, and nothing left of it once it isn't yours to run.
 
+mod places;
+
 use gpui::{TestAppContext, px, size};
 use yapp_client_core::IncomingCall;
 use yapp_client_core::call::YourCamera;
@@ -104,7 +106,7 @@ fn it_has_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx);
     let sidebar = at(&mut o, "channels");
     run(&mut o, RunPage::Roles);
-    for gone in ["channels", "channel-title", "modal-scrim", "user-bar"] {
+    for gone in ["channels", "channel-title", "modal-scrim", "run-community"] {
         assert!(!drawn(&mut o, gone), "{gone}");
     }
     let page = at(&mut o, "run");
