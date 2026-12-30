@@ -2346,6 +2346,7 @@ fn call_types() {
         &ServerFrame::CallRung {
             channel_id: dm,
             user_id: UserId::from_uuid(uid(2)),
+            rest_s: 60,
         },
     );
     check("rate_limit_rings", &RateLimitKind::Rings);

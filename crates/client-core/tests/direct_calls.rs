@@ -369,7 +369,7 @@ async fn an_outage_forgets_who_declined_and_a_renewal_doesnt(pool: PgPool) {
 fn no_rests() -> yapp_server::app::Config {
     yapp_server::app::Config {
         ring_rests: yapp_server::calls::RingRests {
-            unanswered: Duration::ZERO,
+            unanswered: [Duration::ZERO; 3],
             declined: Duration::ZERO,
         },
         ..support::server_config()

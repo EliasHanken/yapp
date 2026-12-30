@@ -399,6 +399,9 @@ pub enum ServerFrame {
     CallRung {
         channel_id: ChannelId,
         user_id: UserId,
+        /// How long they're left in peace once this ring is over, in seconds, if nobody
+        /// answers it.
+        rest_s: u64,
     },
     /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
     /// [`crate::direct_calls`]): the other person just took their seat, and the server's
