@@ -22,7 +22,12 @@ pub const ASKS: &str = "PermissionRequest";
 pub const HELLO: &str = "hello";
 pub const REPLY: &str = "reply";
 pub const SAY: &str = "say";
-pub const OURS: [&str; 3] = [HELLO, REPLY, SAY];
+/// And those for the pages in Docs that its person let it into.
+pub const READ_PAGE: &str = "read_page";
+pub const EDIT_PAGE: &str = "edit_page";
+pub const TAKE_TASK: &str = "take_task";
+pub const PAGES: [&str; 3] = [READ_PAGE, EDIT_PAGE, TAKE_TASK];
+pub const OURS: [&str; 6] = [HELLO, REPLY, SAY, READ_PAGE, EDIT_PAGE, TAKE_TASK];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
@@ -57,7 +62,7 @@ const NO_LEAVING: &str = "Cd";
 /// What's never written, at any depth: it steers tools later, outside the sandbox. Of `.git`
 /// nothing at all: whoever writes any of it can have the person's next `git status` start a
 /// program. So the agent doesn't commit.
-const NO_FOLDERS: [&str; 12] = [
+pub const NO_FOLDERS: [&str; 12] = [
     ".git",
     ".github",
     ".claude",
@@ -71,7 +76,7 @@ const NO_FOLDERS: [&str; 12] = [
     ".windsurf",
     ".husky",
 ];
-const NO_FILES: [&str; 8] = [
+pub const NO_FILES: [&str; 8] = [
     ".gitmodules",
     ".mcp.json",
     "CLAUDE.md",
@@ -336,7 +341,12 @@ pub fn ours(tool: &str) -> String {
 
 /// `mcp.json`: Claude Code starts `program`, which is us, for the agent in `own`.
 pub fn servers(program: &Path, own: &Path) -> Result<Value> {
-    let args = ["mcp", "--agent", text(own)?];
+    servers_with(program, "mcp", own)
+}
+
+/// The same, with another `part` of us.
+pub fn servers_with(program: &Path, part: &str, own: &Path) -> Result<Value> {
+    let args = [part, "--agent", text(own)?];
     Ok(json!({ "mcpServers": { SERVER: {
         "command": text(program)?,
         "args": args,

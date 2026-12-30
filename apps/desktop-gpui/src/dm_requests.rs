@@ -12,6 +12,7 @@
 mod friend_rows;
 mod keys;
 mod page;
+mod sent_rows;
 
 pub(crate) use keys::{KEY_CONTEXT, Next, Open, Previous, READING};
 pub(crate) use page::{RequestsEvent, RequestsPage};
@@ -44,7 +45,7 @@ pub(crate) fn names(request: &DmRequestDto, me: UserId) -> String {
 }
 
 /// `names` joined for a sentence: "A", "A and B", "A, B and C".
-fn and_list(names: Vec<&str>) -> String {
+pub(crate) fn and_list(names: Vec<&str>) -> String {
     match names.as_slice() {
         [] => "Nobody".to_owned(),
         [one] => (*one).to_owned(),
@@ -199,6 +200,10 @@ impl Shell {
         if let Some(open) = &self.requests {
             open.page.update(cx, |p, cx| p.refresh(cx));
         }
+        if let Some(open) = &self.friends {
+            let waiting = self.requests_waiting;
+            (open.page).update(cx, |p, cx| p.set_message_requests(waiting, cx));
+        }
     }
 
     /// Show the requests page in the main area, or bring it back to its list.
@@ -243,6 +248,8 @@ impl Shell {
             // You've gone on since: it's only listed.
             RequestsEvent::Accepted(_) => self.reload_workspaces(),
             RequestsEvent::Failed(_) => {}
+            RequestsEvent::AddFriend => self.add_friend(window, cx),
+            RequestsEvent::Friends { tab, keys } => self.open_friends_on(*tab, *keys, window, cx),
             RequestsEvent::Confirm(confirmation) => self.ask(confirmation.clone(), window, cx),
             RequestsEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
             RequestsEvent::ChooseWho => {
@@ -292,7 +299,7 @@ impl Shell {
         let had_keys = (self.requests.as_ref())
             .is_some_and(|open| open.page.read(cx).focus.contains_focused(window, cx));
         self.reload_workspaces();
-        // Back to Activity still goes there, if you came from it.
+        // Back to For you still goes there, if you came from it.
         self.keeping_activity(cx, |this, cx| this.select_channel(channel, cx));
         // Ready to answer, unless you're writing somewhere else by now.
         if had_keys {

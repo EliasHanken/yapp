@@ -1,7 +1,7 @@
-//! A new version, said over your bar at the bottom of the sidebar: which one, and the
+//! A new version, said at the foot of every sidebar, over your call: which one, and the
 //! button that gets it. In a call or a share that's a restart for when it ends. What comes of
 //! the button is said here too (`restarting.rs`).
-//! It can be put away until YAPP starts again; the dot on Settings stays, and Settings ›
+//! It can be put away until YAPP starts again; the dots on your picture and on Settings stay, and Settings ›
 //! About and updates has the same button.
 
 use gpui::{

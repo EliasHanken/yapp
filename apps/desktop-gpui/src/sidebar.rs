@@ -15,7 +15,6 @@ use gpui::{
 };
 use yapp_client_core::VoiceInput;
 use yapp_client_core::call::YourCamera;
-use yapp_client_core::waves::Wave;
 
 use crate::icons::Icon;
 use crate::profile_card::Opener;
@@ -33,6 +32,8 @@ actions!(yapp_sidebar, [ToggleSidebar]);
 
 /// The narrowest window with room for it beside the page, which then has 468.
 pub(crate) const BESIDE_FROM: f32 = 760.0;
+/// The lowest window with room for your call under the settings' list, which then has 217.
+const CALL_UNDER_LIST_FROM: f32 = 480.0;
 /// How wide the button's place is, left of a page that has a header of its own.
 const BUTTONS_PLACE: f32 = 36.0;
 
@@ -115,6 +116,14 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
+        // The settings' list is there instead, also with the sidebar hidden.
+        if self.settings_page().is_some() {
+            return match self.sidebar_fits() {
+                // In a low window the list needs the room your call would have.
+                true if self.window_is.height >= CALL_UNDER_LIST_FROM => Sits::Beside,
+                _ => Sits::Away,
+            };
+        }
         match (&self.sidebar.over, self.sidebar_fits()) {
             (_, true) if !self.left_at.sidebar_hidden => Sits::Beside,
             (Some(_), _) => Sits::Over,
@@ -152,6 +161,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // From a low window's settings it's beside the page again.
+        if self.sidebar_is() == Sits::Beside {
+            return;
+        }
         self.close_menus();
         self.sidebar.over = Some(Over {
             since: time(),
@@ -194,7 +207,8 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
+        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
+        if chose || own_place || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
@@ -224,7 +238,11 @@ impl Shell {
         }
     }
 
-    fn close_what_hangs_in_the_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_what_hangs_in_the_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_menus();
         self.channel_list.dismiss_menu();
         let of_the_name = |menu: &crate::workspace_menu::MenuFor| menu.from == Hangs::Name;
@@ -234,7 +252,7 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        if self.profile_card.opened_by(Opener::ProfileBar) {
+        if self.profile_card.opened_by(Opener::YourName) {
             self.card_gives_way(window, cx);
         }
         // They give their keys back to what they hung from, which goes now.
@@ -320,17 +338,13 @@ impl Shell {
         }
     }
 
-    /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
-    /// replies in a thread you follow, a reminder, a friend who waves or a new version.
+    /// Whether something waits that only the sidebar says: in a community a new version, and in
+    /// your place what its rows have a dot for. What else is new there is on your picture.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
-        self.directs.iter().any(|d| d.unread > 0 && !d.muted)
-            || self.activity.number > 0
-            || self.requests_waiting() + self.friend_requests_waiting() > 0
-            || (self.offers_follows() && self.followed.threads_with_unread() > 0)
-            || (self.offers_reminders() && self.reminders_due() > 0)
-            || (self.friends_in_sidebar().iter())
-                .any(|friend| self.client.wave_with(friend.id) == Wave::Theirs)
-            || crate::updates::dot(cx)
+        match self.in_your_place() {
+            true => self.waits_without_number(cx),
+            false => crate::updates::says_so(cx),
+        }
     }
 
     /// `page`, which has a header of its own, with the button in a column at its left. The line
@@ -498,9 +512,11 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.lay_sidebar_over(keys, window, cx)
+                        this.leave_settings_then(window, cx, move |this, window, cx| {
+                            this.lay_sidebar_over(keys, window, cx)
+                        })
                     }
-                    false => this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
+                    false => this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                         this.select_channel(channel, cx)
                     }),
                 },

@@ -1,5 +1,7 @@
 //! The questions the confirm dialog asks: each names who or what, and says what happens.
 
+use yapp_domain::DOC_BIN_DAYS;
+
 use super::Ask;
 
 /// The longest bit of a message quoted in "Delete this message?".
@@ -68,9 +70,10 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
     }
 }
 
-pub fn remove_from_channel(name: &str, channel: &str) -> Ask {
+/// `username` too: someone else there may have the same name.
+pub fn remove_from_channel(name: &str, username: &str, channel: &str) -> Ask {
     Ask {
-        title: format!("Remove {name} from #{channel}?"),
+        title: format!("Remove {name} (@{username}) from #{channel}?"),
         detail: format!(
             "{name} can no longer read or write in this private channel. Someone in it can \
              add them again."
@@ -96,7 +99,9 @@ pub fn delete_doc(title: &str, kind: &str, inside: usize, workspace: &str) -> As
     };
     Ask {
         title: format!("Delete {title}?"),
-        detail: format!("Everyone in {workspace} loses {what}. You can undo it right after."),
+        detail: format!(
+            "Everyone in {workspace} loses {what}. It stays in the bin for {DOC_BIN_DAYS} days."
+        ),
         action: "Delete",
     }
 }
@@ -681,11 +686,8 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
-        assert!(
-            remove_from_channel("Markus", "secret")
-                .title
-                .contains("#secret")
-        );
+        let removes = remove_from_channel("Markus", "markus2", "secret").title;
+        assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));
         assert!(block("Markus").detail.contains("still hear you"));
         assert!(leave_workspace("Gamers").title.contains("Gamers"));

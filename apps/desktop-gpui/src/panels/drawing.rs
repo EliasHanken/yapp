@@ -204,9 +204,14 @@ impl Shell {
     /// The + in the header of a channel without panels, which has no tabs to hold it. Not
     /// before it's known that there are none, so it doesn't come and go.
     pub(crate) fn render_add_first_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let here = self.channel?;
-        let none = self.panels.lists.get(&here).is_some_and(Vec::is_empty);
-        (none && self.manages_panels(here)).then(|| self.render_add_panel(cx).into_any_element())
+        (self.offers_first_panel()).then(|| self.render_add_panel(cx).into_any_element())
+    }
+
+    pub(crate) fn offers_first_panel(&self) -> bool {
+        self.channel.is_some_and(|here| {
+            let none = self.panels.lists.get(&here).is_some_and(Vec::is_empty);
+            none && self.manages_panels(here)
+        })
     }
 
     fn render_add_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -243,7 +248,7 @@ impl Shell {
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self) -> f32 {
         let room = match f32::from(self.panels.room.get()) {
-            0.0 => self.room_beside_the_sidebar(),
+            0.0 => self.room_of_the_channel(),
             room => room,
         };
         room.min(self.page_width()) - 2.0 * f32::from(Theme::space(4))

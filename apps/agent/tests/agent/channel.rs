@@ -7,20 +7,21 @@ use crate::made_up_console::{Console, words};
 use crate::setup::Env;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use yapp_agent::folder::gits_below;
 use yapp_agent::own::Own;
 use yapp_domain::ClientMessageId;
 
 const NOW: &str = "2.1.358";
 
 /// Atlas, set up and with its console open.
-struct Team {
-    env: Env,
-    own: Own,
-    console: Option<Console>,
+pub struct Team {
+    pub env: Env,
+    pub own: Own,
+    pub console: Option<Console>,
 }
 
 impl Team {
-    async fn new(pool: &PgPool) -> Team {
+    pub async fn new(pool: &PgPool) -> Team {
         let env = Env::new(pool).await;
         let out = env.setup(&env.home.shop(), "yes\n").await;
         assert!(out.status.success(), "{}", words(&out));
@@ -34,7 +35,7 @@ impl Team {
         team
     }
 
-    async fn open(&mut self) {
+    pub async fn open(&mut self) {
         let home = &self.env.home;
         let out = home.prepare(&self.own);
         assert!(out.status.success(), "{}", words(&out));
@@ -44,7 +45,7 @@ impl Team {
     }
 
     /// Claude Code starts `yapp-agent` anew, with the console still open.
-    async fn again(&mut self) {
+    pub async fn again(&mut self) {
         self.console = None;
         let home = &self.env.home;
         self.console = Some(Console::open(home, &self.own, &home.shop(), NOW));
@@ -52,7 +53,7 @@ impl Team {
     }
 
     /// Do it with the console, while the server goes on.
-    async fn with<T: Send + 'static>(
+    pub async fn with<T: Send + 'static>(
         &mut self,
         todo: impl FnOnce(&mut Console) -> T + Send + 'static,
     ) -> T {
@@ -72,7 +73,7 @@ impl Team {
         done
     }
 
-    async fn write(&self, by: &str, body: &str, reply_to: Option<&str>) -> Value {
+    pub async fn write(&self, by: &str, body: &str, reply_to: Option<&str>) -> Value {
         let mut message = json!({ "client_message_id": ClientMessageId::new(), "body": body });
         if let Some(id) = reply_to {
             message["reply_to"] = id.into();
@@ -82,7 +83,7 @@ impl Team {
     }
 
     /// What `who` said last in the channel, once it isn't `not`.
-    async fn last(&self, pool: &PgPool, not: &str) -> (String, String, Option<String>) {
+    pub async fn last(&self, pool: &PgPool, not: &str) -> (String, String, Option<String>) {
         for _ in 0..200 {
             let last: (String, String, String, Option<String>) = sqlx::query_as(
                 "SELECT m.id::text, u.username, m.body, m.reply_to::text FROM messages m \
@@ -103,7 +104,7 @@ impl Team {
 
     /// The message about the work on `order`, or about a Stop, once it has `part` in it, and
     /// whether it changed since it came.
-    async fn shows(&self, pool: &PgPool, order: &str, part: &str) -> (String, bool) {
+    pub async fn shows(&self, pool: &PgPool, order: &str, part: &str) -> (String, bool) {
         let mut last = Vec::new();
         for _ in 0..200 {
             last = sqlx::query_as(
@@ -130,7 +131,7 @@ impl Team {
     }
 
     /// The first order, with the hello before it. What the AI is given.
-    async fn first_order(&mut self, body: &str) -> Value {
+    pub async fn first_order(&mut self, body: &str) -> Value {
         self.write(&self.env.session, body, None).await;
         self.with(|console| {
             let hello = console.push();
@@ -476,4 +477,53 @@ async fn a_console_in_another_mode_says_so_in_the_channel(pool: PgPool) {
         .await;
     let told = team.last(&pool, order).await.1;
     assert!(told.contains("in another mode"), "{told}");
+}
+
+/// The last step of a turn made it, so no other comes that would be refused.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    // As on Linux, where the sandbox can't keep a command from making one.
+    team.console = None;
+    let gits = gits_below(&team.env.home.shop(), None).unwrap();
+    fs::write(team.own.gits(), serde_json::to_string(&gits).unwrap()).unwrap();
+    fs::remove_file(team.own.read_up_to()).unwrap();
+    team.again().await;
+    let git = team.env.home.shop().join("docs/.git");
+    let named = |said: &Value| {
+        let said = said["systemMessage"].as_str().unwrap_or_default();
+        assert!(said.contains("docs/.git is new"), "{said}");
+    };
+
+    // After a command.
+    let order = "@atlas make the docs";
+    team.first_order(order).await;
+    let there = git.clone();
+    let said = team.with(move |console| {
+        console.step("Bash", "default").unwrap();
+        assert_eq!(console.tells("PostToolUse", "Bash"), json!({}));
+        console.step("Bash", "default").unwrap();
+        fs::create_dir_all(there).unwrap();
+        console.tells("PostToolUse", "Bash")
+    });
+    named(&said.await);
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("A new git folder turned up"), "{told}");
+
+    // And at the end of a turn, if it came after that.
+    fs::remove_dir(&git).unwrap();
+    team.with(|console| console.tells("Stop", "")).await;
+    let order = "@atlas once more";
+    team.write(&team.env.session, order, None).await;
+    let said = team.with(move |console| {
+        console.push();
+        console.tells("UserPromptSubmit", "");
+        console.step("Read", "default").unwrap();
+        fs::create_dir_all(git).unwrap();
+        assert_eq!(console.tells("PostToolUse", "Read"), json!({}));
+        console.tells("Stop", "")
+    });
+    named(&said.await);
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("A new git folder turned up"), "{told}");
 }

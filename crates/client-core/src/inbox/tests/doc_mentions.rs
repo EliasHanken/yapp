@@ -247,6 +247,37 @@ async fn whats_finished_without_a_connection_is_kept_and_sent_later() {
     assert_eq!(d.new_rows(), keys[..1]);
 }
 
+/// What couldn't be written is told as not done, so none of it may be.
+#[tokio::test]
+async fn what_the_disk_refuses_leaves_the_mentions_in_docs_as_they_were() {
+    let d = mentioned().await;
+    let (c, sh) = (d.client(), &d.client().shared);
+    sh.inbox.on.store(true, Ordering::Relaxed);
+    let held = item(message(d.f.channel, &d.f.bob, 3));
+    let said = InboxKey::Message(held.message.id);
+    (sh.cache.replace_inbox(vec![held], Default::default(), 0))
+        .await
+        .unwrap();
+    sh.hold_doc_mentions(d.docs.mentions.lock().unwrap().clone());
+    let [two, one] = d.keys();
+    let both = [said, two];
+    let disk = rusqlite::Connection::open(d.f._dir.path().join("c.sqlite3")).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON inbox_changes
+                  BEGIN SELECT raise(ABORT, 'full'); END";
+
+    disk.execute_batch(refuse).unwrap();
+    assert!(c.set_inbox_rows_done(&both, true).await.is_err());
+    assert_eq!(d.new_rows(), [said, two, one]);
+
+    disk.execute_batch("DROP TRIGGER refuse").unwrap();
+    c.set_inbox_rows_done(&both, true).await.unwrap();
+    assert_eq!(d.new_rows(), [one]);
+
+    disk.execute_batch(refuse).unwrap();
+    assert!(c.set_inbox_rows_done(&both, false).await.is_err());
+    assert_eq!(d.new_rows(), [one], "Undo too is all or nothing");
+}
+
 #[tokio::test]
 async fn a_mention_in_a_doc_the_server_wont_finish_is_back_and_said() {
     let d = mentioned().await;

@@ -203,8 +203,9 @@ Before you turn it on:
   read comments. Until then, whoever may change a page takes bad words out by
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
-- **Someone's own data:** the export of an account has no pages or comments in it, and "delete my
-  messages" with an account leaves both. They stay under "Deleted account", as messages do that
+- **Someone's own data:** the export of an account has the pages they wrote in and their comments, as
+  far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
+  with an account leaves pages and comments. They stay under "Deleted account", as messages do that
   somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
   the bin, each with up to 250 old versions, and pictures in pages are files as those in messages
@@ -344,6 +345,27 @@ rtc:
   pli_throttle:
     low_quality: 100ms
 ```
+
+And let LiveKit tell the app server who comes into a room. When somebody may send less than
+before (a time-out, say), the app server already looks once a second for those who come back
+with an older pass. Told by LiveKit, it looks at once. Without this everything works as
+before.
+
+```yaml
+webhook:
+  api_key: ...                                   # the same as YAPP_MEDIA_API_KEY
+  urls:
+    - http://127.0.0.1:7171/v1/media/events      # where LiveKit reaches the app server
+  filter_params:
+    include_events:
+      - participant_joined
+```
+
+The messages are signed with that key's secret, and the app server believes no others. They
+aren't for the internet: where both servers run on one machine, have your proxy answer 404 to
+`/v1/media/events`, as `deployment/hetzner/Caddyfile` does. If LiveKit runs on another machine,
+let only its address reach that path, over TLS. LiveKit doesn't start with a webhook whose key
+it doesn't know.
 
 ### YAPP's own bots (optional)
 

@@ -21,6 +21,7 @@ pub(crate) mod access;
 pub(crate) mod agents;
 pub(crate) mod bin;
 pub(crate) mod comments;
+pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
 pub(crate) mod pictures;
@@ -141,6 +142,23 @@ async fn summaries(
     let mut docs: Vec<DocSummaryDto> = rows.into_iter().map(DocSummaryDto::from).collect();
     versions::name_authors(db, &mut docs, since).await?;
     Ok(docs)
+}
+
+/// What there is to know of each of `docs` but its text, in no order. Those that are gone are
+/// left out.
+async fn without_text(
+    db: &mut PgConnection,
+    docs: &[Uuid],
+) -> Result<Vec<DocSummaryDto>, AppError> {
+    let rows: Vec<DocRow> = sqlx::query_as(concat!(
+        doc_columns!(),
+        from_docs!("true"),
+        "WHERE d.id = ANY($1) AND v.version = d.version",
+    ))
+    .bind(docs)
+    .fetch_all(&mut *db)
+    .await?;
+    summaries(db, rows).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -478,6 +496,7 @@ pub async fn move_to(
     let seen = live::Seen::after(state, &mut tx, view.workspace, changed).await?;
     tx.commit().await?;
     seen.take_hold(state);
+    mentions::tell_who_sees_others(state, &view, &view.whole(doc)).await;
     Ok(())
 }
 
@@ -524,12 +543,11 @@ pub async fn delete(
         let action = AuditAction::DocDeleted;
         record_doc(&mut tx, view.workspace, actor, action, &title, gone).await?;
     }
-    let mentioned = mentions::told_in(&mut tx, view.workspace, &ids).await?;
     bin::put_in(&mut tx, actor, (&view, doc), &ids).await?;
     let seen = live::Seen::after(state, &mut tx, view.workspace, moved_up).await?;
     tx.commit().await?;
     seen.take_hold(state);
-    mentions::announce(state, &mentioned);
+    mentions::tell_who_sees_others(state, &view, &view.whole(doc)).await;
     Ok(())
 }
 

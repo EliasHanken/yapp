@@ -522,7 +522,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_WRITE),
+        Some(&yapp_protocol::version::TERMINAL_WATCHING),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -547,6 +547,7 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::CALLS_AGAIN, "calls.again.v1");
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
@@ -2027,6 +2028,17 @@ fn terminal_types() {
 }
 
 #[test]
+fn watching_a_terminal_names_its_person_in_the_body() {
+    use yapp_protocol::terminal::{RemoveWatcherRequest, WatchTerminalRequest};
+    use yapp_protocol::version::{TERMINAL_WATCHING, app_features};
+    let user_id = UserId::from_uuid(uid(1));
+    check("watch_terminal_request", &WatchTerminalRequest { user_id });
+    check("remove_watcher_request", &RemoveWatcherRequest { user_id });
+    assert_eq!(TERMINAL_WATCHING, "terminal.watching.v1");
+    assert!(app_features().contains(&TERMINAL_WATCHING));
+}
+
+#[test]
 fn voice_rate_limit() {
     check("rate_limit_voice", &RateLimitKind::Voice);
 }
@@ -2329,6 +2341,14 @@ fn call_types() {
             user_id: UserId::from_uuid(uid(2)),
         },
     );
+    check(
+        "frame_call_rung",
+        &ServerFrame::CallRung {
+            channel_id: dm,
+            user_id: UserId::from_uuid(uid(2)),
+        },
+    );
+    check("rate_limit_rings", &RateLimitKind::Rings);
     let record = CallRecordDto {
         started_at: datetime!(2026-12-15 09:00:00 UTC),
         ended_at: datetime!(2026-12-15 09:12:30 UTC),
@@ -4290,6 +4310,7 @@ fn golden_docs() {
             docs: vec![DocInBinDto {
                 doc: folder.clone(),
                 inside: 2,
+                place_gone: true,
                 deleted_at: datetime!(2026-12-27 11:00:00 UTC),
                 deleted_by: Some(user()),
             }],
@@ -4354,6 +4375,7 @@ fn golden_docs() {
             AuditAction::DocMoved,
             AuditAction::DocAccessChanged,
             AuditAction::DocRestored,
+            AuditAction::DocCommentDeleted,
         ],
     );
     assert!(serde_json::from_str::<SaveDocRequest>(r#"{"title":"a","text":""}"#).is_err());

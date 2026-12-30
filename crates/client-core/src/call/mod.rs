@@ -36,6 +36,7 @@ mod camera_preview;
 mod camera_settings;
 mod chat_place;
 pub(crate) mod company;
+mod cut_off;
 mod delay;
 mod devices;
 mod direct;
@@ -46,6 +47,7 @@ mod listening;
 mod microphone;
 mod noise;
 mod only_sound;
+mod own_pictures;
 mod own_share_sound;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
@@ -102,12 +104,13 @@ pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, sign
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
-    CameraEffectFallback, CameraLook,
+    CameraEffectFallback, CameraLook, EffectSettings,
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 use only_sound::OnlySoundAsk;
 pub use only_sound::{OnlySound, OnlySoundNews, OnlySoundSupport, ProgramSound, Unheard};
+pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
@@ -545,6 +548,9 @@ pub enum CallEvent {
     /// The others speaking now, by the media server's name for them. Not you: see
     /// [`CallEvent::YouSpeaking`].
     Speakers(Vec<HeardSpeaker>),
+    /// How the others' connections to the media server are, by its word: all of them, as that
+    /// changes. It comes some seconds late.
+    Connections(Vec<HeardConnection>),
     /// Whether you are speaking, measured on this device as you speak (the media
     /// server's word on it comes too late for your own ring): how loud, from 0 (silent)
     /// to 1 (loudest), or `None` when you aren't. Sent when it changes. Never `Some`
@@ -605,6 +611,14 @@ pub struct HeardSpeaker {
     pub identity: String,
     /// How loud, from 0 (silent) to 1 (loudest).
     pub level: f32,
+}
+
+/// How someone's connection is, as the engine names them: for our rooms the identity is a
+/// user id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardConnection {
+    pub identity: String,
+    pub quality: CallQuality,
 }
 
 /// Where an engine reports a call's events. Cheap to clone; sending after the call is
@@ -817,6 +831,8 @@ struct CallsInner {
     camera_settings: Option<CameraSettings>,
     /// Your camera effect once read or set; `None` until then.
     effect_choice: Option<CameraEffect>,
+    /// What goes with it once read or set; `None` until then.
+    effect_settings: Option<EffectSettings>,
     /// Moves with every choice and import of a background ([`effects::revision`]).
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.

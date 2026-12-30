@@ -1,8 +1,8 @@
 //! Reduced motion (M1.5 slice 4): animated images and emoji play unless the system asks
-//! for less motion. GPUI pauses animated images while `reduce_motion` is set, and while
-//! the window isn't active; images scrolled out of view aren't drawn at all. GPUI
-//! doesn't read the system setting itself, so this does: at start, and again when the
-//! window becomes active (at most once a minute).
+//! for less motion. They rest while `reduce_motion` is set, while the window isn't active
+//! and while they're out of sight (`moving_picture.rs`). GPUI doesn't read the system
+//! setting itself, so this does: at start, and again when the window becomes active (at
+//! most once a minute).
 
 use std::process::Command;
 use std::time::{Duration, Instant};

@@ -27,6 +27,7 @@ mod bench;
 mod blocking;
 mod bridge;
 mod call_bar;
+mod call_box;
 mod call_button;
 mod call_controls;
 mod call_delay;
@@ -46,6 +47,7 @@ mod channel_access;
 mod channel_editor;
 mod channel_events;
 mod channel_gone;
+mod channel_header;
 mod channel_menu;
 mod channel_sections;
 mod codes_step;
@@ -148,6 +150,7 @@ mod message_row;
 mod mic_test;
 mod motion;
 mod moved;
+mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
@@ -155,6 +158,7 @@ mod notice;
 mod notifications;
 mod number_link;
 mod offline_banner;
+mod older_yapp;
 mod one_at_a_time;
 mod one_sign;
 mod only_sound;
@@ -210,6 +214,7 @@ mod selection_bar;
 mod send_menu;
 mod servers;
 mod settings;
+mod settings_page;
 mod share;
 mod share_picker;
 mod share_sound;
@@ -224,6 +229,7 @@ mod small_moves;
 mod soundboard;
 mod sounds;
 mod stage;
+mod startup;
 mod status;
 mod status_sentence;
 mod staying;
@@ -255,7 +261,6 @@ mod unread;
 mod unsent;
 mod update_notice;
 mod updates;
-mod user_card;
 mod video_message;
 mod views;
 mod voice;
@@ -271,8 +276,9 @@ mod workspace_apps;
 mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
+mod your_place;
 
-use gpui::{App, AppContext as _, px, size};
+use gpui::{App, AppContext as _, WindowOptions, px, size};
 
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
@@ -376,6 +382,7 @@ pub fn run() {
         }
         screen_lock::watch(cx);
         staying::start(cx);
+        startup::install(cx);
         if let bridge::Source::Live { servers } = &source {
             terminal_door::open(servers.data_dir().to_owned(), cx);
         }
@@ -385,10 +392,15 @@ pub fn run() {
             games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
+        // Started by Windows, it goes straight to its icon, if it can come back from there.
+        let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
         let inside = size(px(1200.0), px(800.0));
         let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
-            lifecycle::window_options(display_id, bounds),
+            WindowOptions {
+                show: shows,
+                ..lifecycle::window_options(display_id, bounds)
+            },
             move |window, cx| {
                 lifecycle::manage(window, cx);
                 lifecycle::settle(window, inside, cx);
@@ -401,7 +413,9 @@ pub fn run() {
             }
         })
         .detach();
-        cx.activate(true);
+        if shows {
+            cx.activate(true);
+        }
     });
     drop(rt);
 }
@@ -428,7 +442,9 @@ fn install_quick_capture(cx: &mut App) {
     let stills = platform_stills();
     #[cfg(target_os = "macos")]
     let (float, cover) = (quick_capture::mac::float, quick_capture::mac::cover);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let (float, cover) = (quick_capture::windows::float, quick_capture::windows::cover);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let (float, cover) = (|_: &gpui::Window| None, |_: &gpui::Window| None);
     if let Some(stills) = stills {
         let keys = yapp_global_keys::platform();

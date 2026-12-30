@@ -1604,6 +1604,9 @@ pub enum AuditAction {
     AgentLetIn,
     /// An agent was taken out of a page: the same.
     AgentTakenOut,
+    /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
+    /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
+    DocCommentDeleted,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1730,6 +1733,9 @@ pub enum RateLimitKind {
     /// Sitting down at a game in a channel (`games.together.v1`). Getting up is never
     /// limited.
     Games,
+    /// Ringing someone again whom the call rang a moment ago, or who declined it
+    /// (`calls.again.v1`): it's how they are left in peace, whoever asks.
+    Rings,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
