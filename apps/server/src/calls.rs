@@ -27,9 +27,9 @@ pub const RING_TIMEOUT: Duration = yapp_protocol::calls::RINGS_FOR;
 /// How long someone isn't rung again by a call after a ring of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RingRests {
-    /// Nobody answered, or they were in the call and left: counted from when the ring ended,
-    /// or from their leaving.
-    pub unanswered: Duration,
+    /// Nobody answered the first ring, the second in a row, or any after it: counted from
+    /// when the ring ended. The first of these also once they were in the call and left.
+    pub unanswered: [Duration; 3],
     /// They declined.
     pub declined: Duration,
 }
@@ -181,7 +181,7 @@ pub async fn ring_again(
     if !matches!(still.await, Ok(Some(true))) {
         state.hub.ring_timed_out(channel, id);
     }
-    state.hub.announce_ring_again(by, user, channel, id);
+    state.hub.announce_ring_again(by, user, channel, id, rests);
     give_up_later(state, channel, id);
     Ok(())
 }
