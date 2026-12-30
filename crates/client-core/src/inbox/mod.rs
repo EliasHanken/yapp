@@ -311,11 +311,12 @@ impl ClientHandle {
                 _ => {}
             }
         }
-        if !docs.is_empty() {
-            self.shared.change_doc_mentions(&docs, done)?;
-        }
+        // Messages first, as that waits for the disk and may fail: the list never shows half.
         if !messages.is_empty() {
             self.set_inbox_done(&messages, done).await?;
+        }
+        if !docs.is_empty() {
+            self.shared.change_doc_mentions(&docs, done)?;
         }
         Ok(())
     }

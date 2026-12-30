@@ -56,6 +56,7 @@ use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
 use crate::ui::empty_state::empty_state;
 use crate::ui::in_view;
+use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
@@ -437,6 +438,10 @@ pub struct Shell {
     pub(crate) ahead: crate::ahead::Ahead,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
+    /// Who the details panel lists, the apps, and what they scroll in.
+    pub(crate) details_people: Rc<People>,
+    pub(crate) details_apps: Rc<People>,
+    pub(crate) details_scroll: ScrollHandle,
     /// How long each Join has shown there.
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
@@ -488,6 +493,8 @@ pub struct Shell {
     pub(crate) answer_cards_held: bool,
     /// Redraws when the next answer card fades (see `app_components.rs`).
     pub(crate) answer_card_fade: Option<Task<()>>,
+    /// Redraws when what shows of a use of an app changes by itself.
+    pub(crate) interactions_redraw: Option<Task<()>>,
     /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
     pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
     /// The panels bots keep in the open channel, and the one that's open.
@@ -741,6 +748,7 @@ impl Shell {
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let yours = crate::your_place::YourPlace::new(&client, fixture);
         let has_doc_copies = client.doc_copies().is_ok_and(|copies| !copies.is_empty());
+        let details_scroll = ScrollHandle::default();
         let mut shell = Shell {
             theme,
             rt,
@@ -866,6 +874,7 @@ impl Shell {
             open_select: None,
             answer_cards_held: false,
             answer_card_fade: None,
+            interactions_redraw: None,
             custom_emoji: Default::default(),
             known_stickers: Default::default(),
             new_after: None,
@@ -889,6 +898,9 @@ impl Shell {
             channel_members: Default::default(),
             ahead: Default::default(),
             going_on: Default::default(),
+            details_people: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
+            details_apps: Rc::new(People::new(details_scroll.clone(), Room::Narrow, cx)),
+            details_scroll,
             details_joins: HashMap::new(),
             member_roles: Default::default(),
             kept_out_here: Default::default(),
@@ -1366,6 +1378,7 @@ impl Shell {
             // An answer card may have come: it fades by itself.
             Some(ClientEvent::InteractionsChanged { channel_id }) => {
                 self.fade_answer_cards(cx);
+                self.redraw_when_interactions_change(cx);
                 self.press_goes_on(channel_id, cx);
             }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
@@ -2031,8 +2044,10 @@ impl Shell {
         }
     }
 
-    /// Take the open modal away without closing it, for [`Self::bring_modal_back`].
-    pub(crate) fn put_modal_aside(&mut self) -> Option<Modal> {
+    /// Take the open modal away without closing it, for [`Self::bring_modal_back`]. Out of
+    /// your sight it keeps no camera on.
+    pub(crate) fn put_modal_aside(&mut self, cx: &mut Context<Self>) -> Option<Modal> {
+        self.end_camera_previews(cx);
         self.modal.take()
     }
 
@@ -2065,7 +2080,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
         let keys = window.focused(cx);
-        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        let from = (self.put_modal_aside(cx)).map(|modal| LeftOpen { modal, keys });
         open(self, window, cx);
         match (&mut self.modal, from) {
             (Some(opened), from) => opened.from = from.map(Box::new),
@@ -2272,6 +2287,7 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::Restart(press) => this.restart_pressed(*press, window, cx),
+                SettingsEvent::YourCamera => this.open_camera_dialog(window, cx),
                 SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),

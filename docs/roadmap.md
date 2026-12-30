@@ -89,6 +89,7 @@ What's left of these comes with the games below.
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
+| [#515](https://github.com/EliasHanken/yapp/issues/515) | **YAPP stays with you on Windows**: close the window, and it goes on as an icon by the clock. It can start with Windows, if you choose so | In the issue |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 

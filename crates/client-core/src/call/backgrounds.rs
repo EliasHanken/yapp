@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -23,6 +23,13 @@ pub const MAX_BACKGROUND_BYTES: u64 = 20 * 1024 * 1024;
 /// The largest side of a picture imported, in pixels.
 pub const MAX_BACKGROUND_SIDE: u32 = 8192;
 
+/// The most memory a picture's pixels may take: the largest side twice, in four bytes a
+/// pixel, and some to work in.
+const DECODED_BYTES: u64 = 300 * 1024 * 1024;
+/// The same for what comes before them in the file, which is at most as large as the file
+/// unless it's packed.
+const OPENED_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Why a picture can't be your background.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BackgroundError {
@@ -30,24 +37,55 @@ pub enum BackgroundError {
     TooBig,
     #[error("that picture is over 8192 pixels on a side")]
     TooManyPixels,
-    #[error("that isn't a picture YAPP can read: {0}")]
-    Unreadable(String),
-    #[error("couldn't keep the background: {0}")]
-    NotKept(String),
+    #[error("that picture takes too much memory to open. Try a smaller one")]
+    TooMuchMemory,
+    #[error("YAPP can't read this kind of picture. Try a JPEG or PNG")]
+    OtherKind,
+    /// Cut short, or not what its checksums say.
+    #[error("that picture is damaged")]
+    Damaged,
+    #[error("that file isn't there any more")]
+    Gone,
+    #[error("YAPP couldn't open that file")]
+    NotOpened,
+    #[error("you have six pictures already: remove one first")]
+    TooMany,
+    #[error("YAPP couldn't keep that picture. Check that there's room on your disk")]
+    NotKept,
 }
 
-/// Where your background is kept: beside the account's cache, as its attachments are.
-pub(crate) fn yours_path(cache_path: &Path) -> PathBuf {
-    let stem = cache_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    cache_path.with_file_name(format!("{stem}-camera-background.png"))
+// What the system and the decoder say of it is for the log.
+impl BackgroundError {
+    fn of_file(error: &std::io::Error) -> Self {
+        tracing::info!(%error, "couldn't read a background");
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::Gone,
+            _ => Self::NotOpened,
+        }
+    }
+
+    fn of_picture(error: &image::ImageError) -> Self {
+        tracing::info!(%error, "a background isn't a picture that can be used");
+        match error {
+            image::ImageError::Unsupported(_) => Self::OtherKind,
+            image::ImageError::Limits(_) => Self::TooMuchMemory,
+            _ => Self::Damaged,
+        }
+    }
+
+    pub(super) fn not_kept(error: &dyn std::fmt::Display) -> Self {
+        tracing::warn!(%error, "couldn't keep a background");
+        Self::NotKept
+    }
 }
 
 /// The picture at `from`, made ready to [`keep`].
 pub(crate) fn import(from: &Path) -> Result<Vec<u8>, BackgroundError> {
-    let unreadable = |e: std::io::Error| BackgroundError::Unreadable(e.to_string());
+    let unreadable = |e: std::io::Error| BackgroundError::of_file(&e);
+    // Asked of its path: Windows opens no folder.
+    if fs::metadata(from).map_err(unreadable)?.is_dir() {
+        return Err(BackgroundError::OtherKind);
+    }
     let file = fs::File::open(from).map_err(unreadable)?;
     if file.metadata().map_err(unreadable)?.len() > MAX_BACKGROUND_BYTES {
         return Err(BackgroundError::TooBig);
@@ -61,38 +99,46 @@ pub(crate) fn import(from: &Path) -> Result<Vec<u8>, BackgroundError> {
     let mut png = Vec::new();
     DynamicImage::ImageRgb8(picture)
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|e| BackgroundError::NotKept(e.to_string()))?;
+        .map_err(|e| BackgroundError::not_kept(&e))?;
     Ok(png)
 }
 
 /// A file's bytes as a 1280×720 picture, cropped to fill.
 fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
-    let unreadable = |e: image::ImageError| BackgroundError::Unreadable(e.to_string());
+    let unreadable = |e: image::ImageError| BackgroundError::of_picture(&e);
     if bytes.len() as u64 > MAX_BACKGROUND_BYTES {
         return Err(BackgroundError::TooBig);
     }
-    let reader = || {
-        ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e| BackgroundError::Unreadable(e.to_string()))
-    };
-    let (width, height) = reader()?.into_dimensions().map_err(unreadable)?;
+    let mut decoder = open(bytes).map_err(unreadable)?;
+    let (width, height) = decoder.dimensions();
     if width > MAX_BACKGROUND_SIDE || height > MAX_BACKGROUND_SIDE {
         return Err(BackgroundError::TooManyPixels);
     }
-    let mut reader = reader()?;
+    if decoder.total_bytes() > DECODED_BYTES {
+        return Err(BackgroundError::TooMuchMemory);
+    }
     if yapp_picture_size::measure(bytes) == Err(NotShown::Damaged) {
-        return Err(BackgroundError::Unreadable("it's damaged".into()));
+        return Err(BackgroundError::Damaged);
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_BACKGROUND_SIDE);
     limits.max_image_height = Some(MAX_BACKGROUND_SIDE);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(unreadable)?;
+    limits.max_alloc = Some(DECODED_BYTES);
+    decoder.set_limits(limits).map_err(unreadable)?;
     let orientation = decoder.orientation().map_err(unreadable)?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
     picture.apply_orientation(orientation);
     Ok(fill(&picture, BACKGROUND_SIZE).to_rgb8())
+}
+
+/// `bytes` opened, its pixels not read yet. A PNG's colour profile is unpacked here, and one
+/// that gets larger than [`OPENED_BYTES`] is left out: we don't use it.
+fn open(bytes: &[u8]) -> image::ImageResult<impl ImageDecoder> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(OPENED_BYTES);
+    reader.limits(limits);
+    reader.into_decoder()
 }
 
 /// `picture` cropped from its middle to the shape of `size`, then scaled to it. Cropped
@@ -137,12 +183,11 @@ pub(crate) fn thumbnail(path: &Path, size: (u32, u32)) -> Option<BackgroundPictu
 
 /// Your kept background.
 pub(crate) fn load(path: &Path) -> Result<BackgroundPicture, BackgroundError> {
-    let bytes = fs::read(path).map_err(|e| BackgroundError::Unreadable(e.to_string()))?;
+    let bytes = fs::read(path).map_err(|e| BackgroundError::of_file(&e))?;
     // Ours, but read like any file: the same checks.
     let picture = prepare(&bytes)?;
     let (w, h) = picture.dimensions();
-    BackgroundPicture::new(w, h, picture.into_raw())
-        .ok_or_else(|| BackgroundError::Unreadable("empty".into()))
+    BackgroundPicture::new(w, h, picture.into_raw()).ok_or(BackgroundError::Damaged)
 }
 
 /// A small picture of `builtin`, `width`×`height`, for choosing it by.
@@ -369,11 +414,20 @@ mod tests {
     fn a_damaged_picture_is_refused() {
         use yapp_picture_notes::Kind;
         use yapp_picture_notes::samples::{cut_off, plain};
-        let damaged = BackgroundError::Unreadable("it's damaged".into());
         for kind in [Kind::WebP, Kind::Gif] {
-            assert_eq!(prepare(&cut_off(kind)), Err(damaged.clone()));
+            assert_eq!(prepare(&cut_off(kind)), Err(BackgroundError::Damaged));
             assert!(prepare(plain(kind)).is_ok(), "{kind:?}");
         }
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let whole = encoded(400, 400, format);
+            let header = prepare(&whole[..20]);
+            assert_eq!(header, Err(BackgroundError::Damaged), "{format:?}");
+        }
+        let mut png = encoded(400, 400, ImageFormat::Png);
+        let middle = png.len() / 2;
+        assert_eq!(prepare(&png[..middle]), Err(BackgroundError::Damaged));
+        png[middle] ^= 0xff;
+        assert_eq!(prepare(&png), Err(BackgroundError::Damaged), "a checksum");
     }
 
     #[test]
@@ -389,16 +443,52 @@ mod tests {
         );
     }
 
+    /// A small file can hold a colour profile that unpacks to gigabytes.
+    #[test]
+    fn a_colour_profile_that_unpacks_to_too_much_is_left_out() {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        let with_profile = |size: usize| {
+            let mut bytes = Vec::new();
+            let mut encoder = PngEncoder::new(&mut bytes);
+            encoder.set_icc_profile(vec![0; size]).unwrap();
+            let encoded = encoder.write_image(&[90; 4 * 4 * 3], 4, 4, ExtendedColorType::Rgb8);
+            encoded.unwrap();
+            bytes
+        };
+        let small = with_profile(500);
+        assert!(open(&small).unwrap().icc_profile().unwrap().is_some());
+        let packed = with_profile(OPENED_BYTES as usize + 1);
+        assert!(packed.len() < 1024 * 1024, "{} bytes", packed.len());
+        assert_eq!(open(&packed).unwrap().icc_profile().unwrap(), None);
+        assert!(prepare(&packed).is_ok(), "the picture itself is fine");
+    }
+
+    #[test]
+    fn a_picture_that_takes_too_much_memory_is_refused_before_it_is_decoded() {
+        use yapp_picture_notes::samples::png_chunk;
+        // Two bytes a colour, 8192 by 8192: half a gigabyte, says its header.
+        let side = MAX_BACKGROUND_SIDE.to_be_bytes();
+        let header = [&side[..], &side, &[16, 6, 0, 0, 0]].concat();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(png_chunk(b"IHDR", &header));
+        bytes.extend(png_chunk(b"IDAT", &[]));
+        bytes.extend(png_chunk(b"IEND", &[]));
+        assert_eq!(prepare(&bytes), Err(BackgroundError::TooMuchMemory));
+    }
+
     #[test]
     fn something_that_is_not_a_picture_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("notes.txt");
-        fs::write(&from, b"not a picture at all").unwrap();
-        assert!(matches!(import(&from), Err(BackgroundError::Unreadable(_))));
-        assert!(matches!(
-            import(&dir.path().join("gone.png")),
-            Err(BackgroundError::Unreadable(_))
-        ));
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+        for bytes in [&b"not a picture at all"[..], heic, b""] {
+            let from = dir.path().join("notes.png");
+            fs::write(&from, bytes).unwrap();
+            assert_eq!(import(&from), Err(BackgroundError::OtherKind));
+        }
+        assert_eq!(import(dir.path()), Err(BackgroundError::OtherKind));
+        let gone = import(&dir.path().join("gone.png"));
+        assert_eq!(gone, Err(BackgroundError::Gone));
     }
 
     #[test]
@@ -426,11 +516,21 @@ mod tests {
         assert_eq!(fill(&thin, BACKGROUND_SIZE).width(), 1280);
     }
 
+    /// Where it was taken, with what, and whatever else its file says.
     #[test]
-    fn your_background_is_kept_beside_the_cache() {
-        assert_eq!(
-            yours_path(Path::new("/data/instances/ab/u1.sqlite3")),
-            Path::new("/data/instances/ab/u1-camera-background.png")
-        );
+    fn nothing_a_picture_says_about_itself_is_kept() {
+        use yapp_picture_notes::Kind;
+        use yapp_picture_notes::samples::{PLACE, PROFILE, with_notes};
+        let dir = tempfile::tempdir().unwrap();
+        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+        for kind in [Kind::Jpeg, Kind::Png, Kind::WebP, Kind::Gif] {
+            let from = dir.path().join("taken");
+            let theirs = with_notes(kind);
+            assert!(has(&theirs, PLACE.as_bytes()), "{kind:?}");
+            fs::write(&from, theirs).unwrap();
+            let kept = import(&from).unwrap();
+            assert!(!has(&kept, PLACE.as_bytes()), "{kind:?}");
+            assert!(!has(&kept, PROFILE) && !has(&kept, b"eXIf"), "{kind:?}");
+        }
     }
 }

@@ -94,7 +94,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Games inside YAPP, beside the chat | Yes, on macOS 27, if your server has games | Not yet; they have their own window | Not yet; you see who plays |
 | Chess between two people | Built, played in two windows on one Mac; needs macOS 15 or newer | Built, not tried on a real PC yet; it comes with games there | Not yet; you see who plays |
 | Docs | Yes, tried in the app on one Mac, not much used yet | Built, not tried on a real PC yet | Built, not tried on a real desktop |
-| Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
+| Staying on after you close the window | Yes | Yes, tried on two Windows 11 PCs | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
 The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a

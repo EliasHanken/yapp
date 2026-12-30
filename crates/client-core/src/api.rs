@@ -1261,6 +1261,16 @@ impl Api {
         self.send(Method::POST, &path).await
     }
 
+    /// Ring `user` again in the conversation's call that you're in.
+    pub(crate) async fn ring_again(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/channels/{channel}/call/ring/{user}");
+        self.send(Method::POST, &path).await
+    }
+
     pub(crate) async fn rate_limit_hits(&self) -> Result<Vec<RateLimitHitDto>, ApiError> {
         let r: RateLimitHitsResponse = self.get_json("/v1/admin/rate-limits").await?;
         Ok(r.hits)
@@ -1448,6 +1458,15 @@ impl Api {
             .json()
             .await
             .map_err(transport)
+    }
+
+    pub(crate) async fn interaction_outcome(
+        &self,
+        channel: ChannelId,
+        id: yapp_domain::InteractionId,
+    ) -> Result<yapp_protocol::interactions::InteractionOutcome, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/interactions/{id}"))
+            .await
     }
 
     pub(crate) async fn channel_members(

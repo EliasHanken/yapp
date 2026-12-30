@@ -20,6 +20,10 @@ pub const DIRECTORY: &str = "directory.v1";
 /// `call.ringing`, `call.ring_ended`, `call.declined` (added later; apps that don't know
 /// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
+/// Ringing one person of a call again: `POST /v1/channels/{id}/call/ring/{user_id}` and the
+/// `call.rung` frame ([`crate::calls`]). An app offers it only on a server with it; an older
+/// app is rung as by any call, and ignores the frame.
+pub const CALLS_AGAIN: &str = "calls.again.v1";
 
 /// Screen sharing (M2b): `sources` in media passes, `sharing` in voice states, and
 /// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
@@ -348,6 +352,13 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// What became of your use of an app ([`crate::interactions::InteractionOutcome`]): `GET
+/// /v1/channels/{id}/interactions/{interaction_id}`. An app that was offline when the bot
+/// answered asks there, and gets an answer that was only for its person too, for a few minutes.
+/// A server without it has no such route, and there an answer sent meanwhile is lost; an app
+/// without it never asks.
+pub const ANSWER_KEPT: &str = "answer.kept.v1";
+
 /// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
 /// server without it refuses a page that has them.
 pub const LINES: &str = "lines.v1";
@@ -500,6 +511,7 @@ pub const FEATURES: &[&str] = &[
     GAMES,
     PANELS,
     ANSWER_LATER,
+    ANSWER_KEPT,
     APPS_MAKE,
     GAMES_TOGETHER,
     LINES,
@@ -517,6 +529,7 @@ pub const FEATURES: &[&str] = &[
     DOCS_PICTURES,
     DOCS_LIVE,
     DOCS_COMMENTS,
+    CALLS_AGAIN,
     AGENTS,
     AGENTS_WRITE,
     TERMINAL_WATCHING,

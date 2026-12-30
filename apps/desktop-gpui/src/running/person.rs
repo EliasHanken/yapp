@@ -16,10 +16,34 @@ use crate::person_menu::{
     PersonAction, Places, Talk, person_actions, person_menu, with_channel, with_roles,
 };
 use crate::person_roles::offers_roles;
+use crate::popover::pressed_at;
 use crate::report_sheet::ReportSubject;
 use crate::ui::menu::MenuEvent;
 
 impl RunPanel {
+    /// Call as the page is about to be drawn: the menu closes after it if its row wasn't, as
+    /// it's scrolled far out of sight or whoever it was for has gone.
+    pub(super) fn close_person_menu_unless_drawn(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.person_menu.target().is_none() {
+            return;
+        }
+        self.person_menu.to_be_drawn();
+        cx.defer_in(window, |this, window, cx| {
+            if !this.person_menu.close_unseen(window, cx) {
+                return;
+            }
+            // What had the keys before may have gone as well.
+            if !this.frame.page.contains_focused(window, cx) && !this.keys_in_a_list(window) {
+                window.focus(&this.frame.page, cx);
+            }
+            cx.notify();
+        });
+    }
+
     /// The row's ⋯ button was pressed: open `member`'s menu under it, or close it if it
     /// was already open there.
     pub(super) fn person_button_clicked(
@@ -31,6 +55,20 @@ impl RunPanel {
     ) {
         self.person_menu
             .button_clicked(member.clone(), click, window, cx);
+        self.load_kept_out(cx);
+        cx.notify();
+    }
+
+    /// `member`'s row was pressed: their menu where it was, or none if it was open.
+    pub(super) fn person_pressed(
+        &mut self,
+        member: &MemberDto,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (at, pressed) = (click.position(), pressed_at(click));
+        (self.person_menu).button_clicked_at(member.clone(), at, pressed, window, cx);
         self.load_kept_out(cx);
         cx.notify();
     }
@@ -113,9 +151,10 @@ impl RunPanel {
                 }
             }
             // Not offered in the panel: its rows have no composer, and their names aren't in a text.
-            // Joining them, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
+            // Joining them, ringing them again, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::Join(_)
+            | PersonAction::RingAgain(_)
             | PersonAction::Wave(_)
             | PersonAction::Aside(_)
             | PersonAction::Mention

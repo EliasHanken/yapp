@@ -346,6 +346,27 @@ rtc:
     low_quality: 100ms
 ```
 
+And let LiveKit tell the app server who comes into a room. When somebody may send less than
+before (a time-out, say), the app server already looks once a second for those who come back
+with an older pass. Told by LiveKit, it looks at once. Without this everything works as
+before.
+
+```yaml
+webhook:
+  api_key: ...                                   # the same as YAPP_MEDIA_API_KEY
+  urls:
+    - http://127.0.0.1:7171/v1/media/events      # where LiveKit reaches the app server
+  filter_params:
+    include_events:
+      - participant_joined
+```
+
+The messages are signed with that key's secret, and the app server believes no others. They
+aren't for the internet: where both servers run on one machine, have your proxy answer 404 to
+`/v1/media/events`, as `deployment/hetzner/Caddyfile` does. If LiveKit runs on another machine,
+let only its address reach that path, over TLS. LiveKit doesn't start with a webhook whose key
+it doesn't know.
+
 ### YAPP's own bots (optional)
 
 YAPP comes with a few bots of its own, which a workspace's admin adds with one click. They

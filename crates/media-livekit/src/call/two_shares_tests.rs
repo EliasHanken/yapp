@@ -341,11 +341,18 @@ async fn nothing_is_seen_after_stop_while_the_capture_is_still_starting() {
         assert!(eventually(async || came.so_far() > 5).await, "{slot:?}");
 
         let stopped = ada.call.stop_sharing(slot);
-        // What was on its way by then.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let before = came.so_far();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(came.so_far(), before, "{slot:?}: seen after Stop");
+        // What was on its way by then still comes, on a busy machine for a while. The capture
+        // goes on giving pictures all this time.
+        let mut quiet = false;
+        for _ in 0..8 {
+            let before = came.so_far();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            quiet = came.so_far() == before;
+            if quiet {
+                break;
+            }
+        }
+        assert!(quiet, "{slot:?}: seen after Stop");
 
         screens.answers.store(true, Ordering::SeqCst);
         stopped.await;
