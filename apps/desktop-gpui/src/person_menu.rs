@@ -22,11 +22,12 @@ pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 use gpui::SharedString;
 use yapp_client_core::call::{PersonVolume, ShareVolume};
 use yapp_client_core::friends::FriendState;
+use yapp_client_core::waves::Wave;
 use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::aside::AsideAction;
-use crate::friends::FriendAction;
+use crate::friends::{FriendAction, wave_word};
 use crate::icons::Icon;
 use crate::listen_together;
 use crate::only_sound;
@@ -61,6 +62,8 @@ pub enum PersonAction {
     Call,
     /// Join them in the voice room they're in.
     Join(ChannelId),
+    /// Wave at a friend, or back (`friends/up_for.rs`).
+    Wave(Wave),
     /// Talk aside to them in your call, or no longer (`aside.rs`).
     Aside(AsideAction),
     /// Put `@username` in the composer you're writing in.
@@ -123,6 +126,8 @@ pub struct Talk {
     pub call: bool,
     /// The voice room they're in, if you may join them there.
     pub join: Option<ChannelId>,
+    /// Where you two stand with waves, if you may wave at them now.
+    pub wave: Option<Wave>,
 }
 
 impl Talk {
@@ -130,7 +135,8 @@ impl Talk {
     fn actions(self) -> impl Iterator<Item = PersonAction> {
         let call = self.call.then_some(PersonAction::Call);
         let join = self.join.map(PersonAction::Join);
-        [Some(PersonAction::Message), call, join]
+        let wave = self.wave.map(PersonAction::Wave);
+        [Some(PersonAction::Message), wave, call, join]
             .into_iter()
             .flatten()
     }
@@ -367,6 +373,7 @@ fn group(action: PersonAction) -> Group {
         PersonAction::Message
         | PersonAction::Call
         | PersonAction::Join(_)
+        | PersonAction::Wave(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
         PersonAction::Tile(_)
@@ -391,6 +398,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::Wave(wave) => (Icon::Emoji, wave_word(wave)),
         PersonAction::Tile(tile) => return tile_item(tile, PersonAction::Tile),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
         PersonAction::PutBack => place_menu::PUT_BACK,
@@ -698,7 +706,11 @@ mod tests {
             (true, Some(room), vec![Message, Call, Join(room)]),
             (false, Some(room), vec![Message, Join(room)]),
         ] {
-            let all = everyday(Talk { call, join });
+            let all = everyday(Talk {
+                call,
+                join,
+                wave: None,
+            });
             assert_eq!(all, [&first[..], &person[..]].concat());
             // The card has all of those itself.
             let more = card_more_actions(me, &markus.user, false, true, None);
@@ -713,6 +725,7 @@ mod tests {
             Talk {
                 call: true,
                 join: Some(room),
+                wave: None,
             },
         );
         assert_eq!(own, [ViewProfile, CopyUsername]);
@@ -720,6 +733,7 @@ mod tests {
         let call = Talk {
             call: true,
             join: None,
+            wave: None,
         };
         let people = person_actions(me, standing, &markus, false, false, None, call);
         assert_eq!(people, [Message, Call, ViewProfile, CopyUsername, Block]);

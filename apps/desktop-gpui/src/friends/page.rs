@@ -496,14 +496,16 @@ impl FriendsPage {
     }
 
     /// The buttons at the end of a row: with the pointer or the keys there (`all`) every one,
-    /// else only the answer to a wave. Those with the keys on their row are Tab stops.
+    /// else the answer to a wave, and ⋯, which has the others: for a finger, and for a screen
+    /// reader that reads on without moving the keys. Those with the keys on their row are Tab
+    /// stops.
     fn render_buttons(
         &self,
         (n, ix): (usize, usize),
         user: &UserDto,
         (all, keyed): (bool, bool),
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<gpui::Div>> {
+    ) -> Stateful<gpui::Div> {
         let (t, id, name) = (&self.theme, user.id, shown_name(user));
         let list = &self.people[n];
         let held = |button: Stateful<gpui::Div>, does| match keyed {
@@ -523,7 +525,7 @@ impl FriendsPage {
                 }));
             held(button, Does::Message)
         });
-        let more = all.then(|| {
+        let more = {
             let (user, under) = (user.clone(), UnderButton::default());
             let button = icon_button("friend-more", Icon::More, "More", t)
                 .aria_label(SharedString::from(format!("More for {name}")))
@@ -535,35 +537,26 @@ impl FriendsPage {
                     cx.emit(FriendsEvent::More(user.clone(), under.at(), click.clone()))
                 }));
             held(button, Does::More)
-        });
-        if wave.is_none() && !all {
-            return None;
-        }
+        };
         let leave = |step: Option<Step>| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.leave_button(n, step, window, cx)
             }
         };
         let (back, up, down) = (leave(None), leave(Some(Step::Up)), leave(Some(Step::Down)));
-        Some(
-            div()
-                .id("friend-buttons")
-                .key_context(crate::panels::BUTTON_CONTEXT)
-                .on_action(
-                    cx.listener(move |this, _: &grid::Left, window, cx| back(this, window, cx)),
-                )
-                .on_action(cx.listener(move |this, _: &grid::Up, window, cx| up(this, window, cx)))
-                .on_action(
-                    cx.listener(move |this, _: &grid::Down, window, cx| down(this, window, cx)),
-                )
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .children(wave)
-                .children(message)
-                .children(more),
-        )
+        div()
+            .id("friend-buttons")
+            .key_context(crate::panels::BUTTON_CONTEXT)
+            .on_action(cx.listener(move |this, _: &grid::Left, window, cx| back(this, window, cx)))
+            .on_action(cx.listener(move |this, _: &grid::Up, window, cx| up(this, window, cx)))
+            .on_action(cx.listener(move |this, _: &grid::Down, window, cx| down(this, window, cx)))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .children(wave)
+            .children(message)
+            .child(more)
     }
 
     /// From a button to its row, and on by `step`.
@@ -724,7 +717,7 @@ impl FriendsPage {
             })
             .child(div().flex_none().child(picture))
             .child(words)
-            .children(buttons);
+            .child(buttons);
         as_one(row)
     }
 

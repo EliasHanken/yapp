@@ -1,6 +1,6 @@
 //! Updates in the desktop app (beta slice 3, step 6; ADR-0018): the updater runs for the
 //! whole app (not per account), Settings › About and updates shows its state with the
-//! channel and "Check now", and a version that waits for you says so over your bar
+//! channel and "Check now", and a version that waits for you says so at the foot of the sidebar
 //! (`update_notice.rs`) and as a quiet dot on the settings button.
 //! "Restart to update" never interrupts a call or a share, and keeps your drafts
 //! (`restarting.rs`).
@@ -448,7 +448,7 @@ impl Updates {
         matches!(self.status, Downloading(_) | ReadyToRestart(_)).then(|| self.line().text)
     }
 
-    /// The version to tell of over your bar: the one that waits, unless you put it away.
+    /// The version to tell of at the foot of the sidebar: the one that waits, unless you put it away.
     pub fn notice(&self) -> Option<&Waiting> {
         let put_away = self.put_away.as_ref();
         self.waiting().filter(|w| Some(*w) != put_away)
@@ -707,6 +707,11 @@ pub(crate) fn quiet_dot(t: &Theme) -> gpui::Div {
 /// Whether the settings button wears the quiet dot now.
 pub(crate) fn dot(cx: &App) -> bool {
     updates(cx).is_some_and(|u| u.read(cx).waiting().is_some())
+}
+
+/// Whether every sidebar says so too (`update_notice.rs`): you haven't put that away.
+pub(crate) fn says_so(cx: &App) -> bool {
+    updates(cx).is_some_and(|u| u.read(cx).notice().is_some())
 }
 
 /// Whether a version is in place and you haven't asked for the restart yet.

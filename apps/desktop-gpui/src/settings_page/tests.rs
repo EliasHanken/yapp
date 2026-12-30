@@ -86,7 +86,7 @@ fn they_have_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
     let sidebar = at(&mut o, "channels");
     o.press(SETTINGS);
     assert!(are_open(&mut o));
-    for gone in ["channels", "channel-title", "modal-scrim", "user-bar"] {
+    for gone in ["channels", "channel-title", "modal-scrim"] {
         assert!(!drawn(&mut o, gone), "{gone}");
     }
     let settings = at(&mut o, "settings");
