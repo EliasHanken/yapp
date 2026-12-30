@@ -226,6 +226,19 @@ fn where_the_walls_held_its_clean_and_leaves_nothing_but_that() {
     assert!(out.status.success(), "{}", words(&out));
     assert!(last_line(&out).starts_with("CLEAN"), "{}", words(&out));
     left_nothing(&home);
+    // It's what Auto asks for, started the same way. But there's nothing but a proxy here, so the
+    // way around it wasn't tried.
+    let atlas = home.atlas();
+    let prepare = |mode: &str, proxy: &str| {
+        let mut run = home.terminal(OURS);
+        run.env("HTTPS_PROXY", proxy)
+            .args(["prepare", "--mode", mode, "--agent"]);
+        run.arg(atlas.path()).arg("--claude");
+        words(&run.arg(home.path.join("bin/claude")).output().unwrap())
+    };
+    let proxy = "http://127.0.0.1:9";
+    assert!(prepare("auto", "").contains("needs a clean check"));
+    assert!(prepare("auto", proxy).contains("around the sandbox's proxy"));
     // What this computer can't try is said, and kept.
     let kept = fs::read_to_string(home.agents().join("checked.json")).unwrap();
     let is_mac = cfg!(target_os = "macos");
@@ -248,11 +261,10 @@ fn where_the_walls_held_its_clean_and_leaves_nothing_but_that() {
     assert!(!env.contains("GITHUB_TOKEN") && env.contains("GIT_CONFIG_COUNT=2"));
 
     // Now a console starts without the note, until its Claude Code is another one.
-    let atlas = home.atlas();
     let note = "nobody tried yet whether the walls";
-    assert!(!words(&home.prepare(&atlas)).contains(note));
+    assert!(!prepare("default", proxy).contains(note));
     home.claude_is("2.1.359 (Claude Code)");
-    assert!(words(&home.prepare(&atlas)).contains(note));
+    assert!(prepare("default", proxy).contains(note));
 }
 
 /// The probe is worth nothing if it can't tell an open wall: here all of them are.

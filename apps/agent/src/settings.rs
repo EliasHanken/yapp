@@ -9,12 +9,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
 
+use crate::list;
+
 /// What we're called in `mcp.json`. Our tools are `mcp__yapp__…` by it.
 pub const SERVER: &str = "yapp";
 /// The tool for Claude Code's own hooks.
 pub const HOOK: &str = "hook";
 /// What we call the second hook of a step, which tells its file.
 pub const FILE: &str = "File";
+/// And the one that tells of a command: whether it's for the background, and in Auto what it is.
+pub const COMMAND: &str = "Command";
+/// What Claude Code puts in here for our hook: whether a command is for the background.
+pub const BACKGROUND: &str = "${tool_input.run_in_background}";
+/// Claude Code's hook for a step that Auto stopped.
+pub const STOPPED: &str = "PermissionDenied";
 /// Claude Code's hook for a console that's about to ask its person.
 pub const ASKS: &str = "PermissionRequest";
 /// Our tools for the AI: to show that the hook is there, to answer an order, and to say
@@ -31,8 +39,14 @@ pub const OURS: [&str; 6] = [HELLO, REPLY, SAY, READ_PAGE, EDIT_PAGE, TAKE_TASK]
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
-/// Where Claude asks its person, and the only mode the guard lets through.
+/// Where Claude asks its person: the only mode the guard lets through, but for [`AUTO`].
 pub const MODE: &str = "default";
+/// Where a second AI looks at each command in the person's place. Only in a console that its
+/// person started for it.
+pub const AUTO: &str = "auto";
+/// What a person is asked about in Auto too. **No wall:** a command written another way goes by
+/// it. What holds is that there's no sign-in to push with and no network.
+const ASK_IN_AUTO: [&str; 3] = ["Bash(git push)", "Bash(git push *)", "Bash(gh *)"];
 /// How long the hook may take, in seconds. After it the step is refused.
 const HOOK_SECONDS: u32 = 10;
 
@@ -287,13 +301,75 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
         },
         // A command left running in the background would outlive a Stop, and nobody would see it.
         "env": { "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1" },
-        "hooks": hooks(secret),
+        "hooks": hooks(secret, false),
     }))
 }
 
+/// The same settings for a console in Auto. All the rest in them, each wall too, stays as it was
+/// tried.
+pub fn for_auto(mut settings: Value, secret: &str) -> Value {
+    if let Some(all) = settings.as_object_mut() {
+        all.remove("disableAutoMode");
+    }
+    settings["permissions"]["defaultMode"] = AUTO.into();
+    settings["permissions"]["ask"] = json!(ASK_IN_AUTO);
+    // A command on the owner's list is looked at too.
+    settings["autoMode"] = json!({ "classifyAllShell": true });
+    settings["hooks"] = hooks(secret, true);
+    settings
+}
+
+/// Names without a dot that [Claude Code protects](https://code.claude.com/docs/en/permission-modes#protected-paths).
+const STEER: [&str; 7] = [
+    "lefthook.yml",
+    "lefthook.yaml",
+    "bunfig.toml",
+    "gradle-wrapper.properties",
+    "maven-wrapper.properties",
+    "pyrightconfig.json",
+    "remote-settings.json",
+];
+
+/// Whether a file at `path` in the project may steer a tool. A console started in "Ask me" asks
+/// before it's written, and in Auto Claude Code decides that alone. Every name with a dot in front
+/// counts, more than Claude Code's own list: that can grow without us. So does one that isn't plain
+/// ASCII.
+pub fn may_steer(path: &Path) -> bool {
+    path.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy();
+        // A disk may take one letter for another, and only a Mac's knows which.
+        !part.is_ascii()
+            || part.starts_with('.')
+            || STEER.iter().any(|name| part.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Whether `command` is on the owner's list, by the strict rule: the words of an entry exactly,
+/// and where it ends in `*`, more plain words. A full path or another folder's in those asks, and
+/// so does a flag that names other settings.
+pub fn is_listed(command: &str, runs: &[String]) -> bool {
+    let sets = |word: &str| {
+        word.starts_with('/')
+            || word.contains("=/")
+            || word.contains("..")
+            || word.starts_with("--config")
+    };
+    runs.iter().any(|entry| match entry.strip_suffix(" *") {
+        Some(named) => command.strip_prefix(named).is_some_and(|more| {
+            more.is_empty()
+                || more.strip_prefix(' ').is_some_and(|more| {
+                    // The same signs as an entry, and no star.
+                    list::check(more).is_ok() && !more.contains('*') && !more.split(' ').any(sets)
+                })
+        }),
+        None => command == entry,
+    })
+}
+
 /// What Claude Code asks and tells us as it works. Of a step we hear the tool, and a file's path.
-/// Never the command, what's in a file, or what came out.
-fn hooks(secret: &str) -> Value {
+/// Never what's in a file, or what came out. The command only in Auto, where our hook asks about it
+/// and not Claude Code.
+fn hooks(secret: &str, auto: bool) -> Value {
     let hook = |event: &str, more: &[(&str, &str)]| {
         let mut input = json!({ "secret": secret, "event": event });
         for (name, value) in more {
@@ -316,12 +392,22 @@ fn hooks(secret: &str) -> Value {
     let id = ("id", "${tool_use_id}");
     // By itself: what a path that isn't there turns into, the docs don't say, and the hook
     // above has to work for a command too.
-    let file = hook(FILE, &[id, ("file", "${tool_input.file_path}")]);
+    let mut file = hook(FILE, &[id, ("file", "${tool_input.file_path}")]);
+    let background = ("background", BACKGROUND);
+    let mut command = hook(COMMAND, &[id, background]);
+    command["onFailure"] = "block".into();
+    if auto {
+        command["input"]["command"] = "${tool_input.command}".into();
+        // Here this one asks too, so without its answer nothing is written.
+        file["input"]["tool"] = "${tool_name}".into();
+        file["onFailure"] = "block".into();
+    }
     let always = |hook: Value| json!([{ "hooks": [hook] }]);
-    json!({
+    let mut all = json!({
         "PreToolUse": [
             { "matcher": "*", "hooks": [asks] },
             { "matcher": "Read|Edit|Write", "hooks": [file] },
+            { "matcher": "Bash", "hooks": [command] },
         ],
         "PermissionRequest": always(hook(ASKS, &[("tool", "${tool_name}")])),
         "PostToolUse": always(hook("PostToolUse", &[id])),
@@ -331,7 +417,12 @@ fn hooks(secret: &str) -> Value {
         "Stop": always(hook("Stop", &[])),
         "StopFailure": always(hook("StopFailure", &[("error", "${error}")])),
         "Interrupt": always(hook("Interrupt", &[])),
-    })
+    });
+    if auto {
+        // Its reason stays out: we've words of our own for it.
+        all[STOPPED] = always(hook(STOPPED, &[id]));
+    }
+    all
 }
 
 /// What Claude Code calls our `tool`.
@@ -383,6 +474,36 @@ mod tests {
         let written = shop(&Below::Anywhere);
         let pretty = serde_json::to_string_pretty(&written).unwrap();
         assert_eq!(written, like_this, "{pretty}");
+    }
+
+    /// Taken back what's named here, it's the same as without.
+    #[test]
+    fn auto_opens_no_wall() {
+        let asks = shop(&Below::Anywhere);
+        let mut auto = for_auto(asks.clone(), "s3cret");
+        assert_eq!(auto["autoMode"], json!({ "classifyAllShell": true }));
+        assert_eq!(auto["permissions"]["defaultMode"], "auto");
+        let ask = strings(&auto["permissions"]["ask"]).join(" ");
+        assert!(ask.contains("git push") && ask.contains("gh *"), "{ask}");
+        let tells = &auto["hooks"]["PermissionDenied"][0]["hooks"][0]["input"];
+        assert!(!tells.to_string().contains("reason"), "{tells}");
+        let command = &mut auto["hooks"]["PreToolUse"][2]["hooks"][0]["input"];
+        assert_eq!(command["command"], "${tool_input.command}");
+        command.as_object_mut().unwrap().remove("command");
+        let file = &mut auto["hooks"]["PreToolUse"][1]["hooks"][0];
+        assert_eq!(file["input"]["tool"], "${tool_name}");
+        assert_eq!(file["onFailure"], "block");
+        file["input"].as_object_mut().unwrap().remove("tool");
+        file.as_object_mut().unwrap().remove("onFailure");
+        auto["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PermissionDenied");
+        auto.as_object_mut().unwrap().remove("autoMode");
+        auto["disableAutoMode"] = "disable".into();
+        auto["permissions"]["defaultMode"] = "default".into();
+        auto["permissions"].as_object_mut().unwrap().remove("ask");
+        assert_eq!(auto, asks);
     }
 
     #[test]

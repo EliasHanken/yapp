@@ -97,16 +97,20 @@ pub async fn run(
     let around = Around::here(agents)?;
     let path = std::env::var_os("PATH").context("This terminal has no PATH.")?;
     let claude = claude::find(&path)?;
-    let version = claude::version(&claude).await?;
-    version.check()?;
 
     let folder = said.folder.map(|folder| folder.display().to_string());
     let folder = talk.or_ask(folder, "Which folder shall it work in?")?;
     let folder = folder::check(Path::new(&folder), &around)?;
     let ours = start::ours()?;
-    folder::is_outside(&ours, &folder)?;
-    folder::is_outside(&claude, &folder)?;
-    folder::path_is_outside(&path, &folder)?;
+    let programs = start::Programs {
+        ours: &ours,
+        claude: &claude,
+        path: Some(&path),
+    };
+    programs.are_outside(&folder)?;
+    programs.are_outside_all(agents)?;
+    let version = claude::version(&claude).await?;
+    version.check()?;
 
     let server = talk.or_ask(said.server, "Which YAPP server?")?;
     let server = yapp_server_address::read_with_path(&server)?;
@@ -164,7 +168,9 @@ pub async fn run(
     if talk.ask("Type yes to set it up:")?.to_lowercase() != "yes" {
         bail!("Nothing was set up.");
     }
-    agent.write(&own, &around, &ours)?;
+    if let Some(new) = agent.write(&own, &around, &ours)? {
+        talk.say(&new)?;
+    }
     talk.say(&format!(
         "Done. Open it in a terminal with this line:\n\n{}\n\nIt has the token now, in {}. \
          Delete {}.",
@@ -289,7 +295,8 @@ impl Agent {
         told
     }
 
-    fn write(&self, own: &Own, around: &Around, ours: &Path) -> Result<()> {
+    /// What's new in the folder, in words, if it was set up before.
+    fn write(&self, own: &Own, around: &Around, ours: &Path) -> Result<Option<String>> {
         own.make()?;
         // Not under a console that's open.
         drop(own.hold()?);
@@ -312,7 +319,7 @@ impl Agent {
             claude: &self.claude,
             path: path.as_deref(),
         };
-        start::prepare(own, around, &programs)
+        start::prepare(own, around, &programs, None)
             .map_err(|e| anyhow!("It's written, but can't start: {e:#}"))
     }
 }

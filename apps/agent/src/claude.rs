@@ -19,6 +19,8 @@ pub struct Version(u32, u32, u32);
 /// An older one passes over some of our settings without a word. The last that came with this
 /// one hides sign-ins such as `~/.ssh` from commands.
 pub const LOWEST: Version = Version(2, 1, 341);
+/// For Auto, which needs this one from February 2027 on.
+pub const LOWEST_FOR_AUTO: Version = Version(2, 1, 345);
 
 impl Version {
     /// From `2.1.358`, or what `claude --version` says: `2.1.358 (Claude Code)`.
@@ -35,6 +37,17 @@ impl Version {
             bail!(
                 "This needs Claude Code {LOWEST} or newer, and here is {self}. An older one \
                  passes over some of the walls without a word. Run: claude update"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether it can work in Auto.
+    pub fn check_for_auto(self) -> Result<()> {
+        if self < LOWEST_FOR_AUTO {
+            bail!(
+                "Auto needs Claude Code {LOWEST_FOR_AUTO} or newer, and here is {self}. Run: \
+                 claude update"
             );
         }
         Ok(())
@@ -69,10 +82,14 @@ fn runs(file: &Path) -> bool {
     file.is_file()
 }
 
-/// Which version `claude` is.
+/// Which version `claude` is. **This starts it, outside every wall.** So whoever asks has looked
+/// first that no agent can change it, or what it's started by.
 pub async fn version(claude: &Path) -> Result<Version> {
     let asked = Command::new(claude)
         .arg("--version")
+        // What a console gets of the terminal's, and nothing else.
+        .env_clear()
+        .envs(crate::start::names().filter_map(|name| Some((name, std::env::var_os(name)?))))
         // Not in the project, which could have settings for it.
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
