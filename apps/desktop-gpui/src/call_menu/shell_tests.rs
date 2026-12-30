@@ -9,8 +9,8 @@ use yapp_client_core::NoiseSuppression;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CameraEffect, DeviceConnection,
-    PretendCall, ShareStarted, ShareTarget, YourCamera,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, DeviceConnection, PretendCall,
+    ShareStarted, ShareTarget, YourCamera,
 };
 
 use crate::a11y_tree::tree;
@@ -20,6 +20,7 @@ use crate::call_controls::shell_tests::{focused, in_call, to_the_bar};
 use crate::call_controls::shell_tests::{seated, terminal_is};
 use crate::camera::{self, testing::Offered};
 use crate::camera_view::shell_tests::OneCamera;
+use crate::effects_picker::LIGHT_BLUR;
 use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
 use crate::palette::Command;
@@ -153,7 +154,7 @@ fn the_camera_has_its_effects_and_picking_one_turns_nothing_on(cx: &mut TestAppC
     assert_eq!(ticked(&mut o, "Strong blur"), Some(true), "as at first");
     // Preview, then the effects from the last.
     o.cx.simulate_keystrokes("end up up enter");
-    assert_eq!(client.camera_effect(), CameraEffect::LightBlur);
+    assert_eq!(client.camera_effect(), LIGHT_BLUR);
     o.cx.run_until_parked();
     assert_eq!(ticked(&mut o, "Light blur"), Some(true));
     assert!(!call.catch_up(), "still off");

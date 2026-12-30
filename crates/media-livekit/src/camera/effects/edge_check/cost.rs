@@ -65,8 +65,8 @@ fn measure_camera_cost() {
     let rgb = (0..1280 * 720).flat_map(|i| [(i % 1280 / 5) as u8, 90, 160]);
     let picture = BackgroundPicture::new(1280, 720, rgb.collect()).expect("a picture");
     for (name, look) in [
-        ("light blur", CameraLook::Blur(BlurStrength::Light)),
-        ("strong blur", CameraLook::Blur(BlurStrength::Strong)),
+        ("light blur", CameraLook::Blur(BlurStrength::LIGHT)),
+        ("strong blur", CameraLook::Blur(BlurStrength::STRONG)),
         ("a picture", CameraLook::Image(Arc::new(picture))),
     ] {
         if !name.contains(&only) {

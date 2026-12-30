@@ -36,11 +36,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::VideoBuffer;
-use yapp_client_core::call::{BackgroundPicture, BlurStrength, CameraEffectFallback, CameraLook};
+use yapp_client_core::call::{BackgroundPicture, CameraEffectFallback, CameraLook};
 
 use super::FPS;
 use crate::capture::preview::next_due_every;
-use compositor::{Background, Compositor, LIGHT, STRONG, model_input};
+use compositor::{Background, Compositor, STRONG, model_input, radius};
 pub(crate) use frame::I420;
 use ladder::{FRESH, Ladder, STEPS};
 use masks::{MakeSegmenter, Mask, MaskThread, Of};
@@ -241,8 +241,9 @@ impl Effects {
         self.seen = Some(seen);
         self.look = match look {
             CameraLook::None => Look::None,
-            CameraLook::Blur(BlurStrength::Light) => Look::Blur { radius: LIGHT },
-            CameraLook::Blur(BlurStrength::Strong) => Look::Blur { radius: STRONG },
+            CameraLook::Blur(strength) => Look::Blur {
+                radius: radius(strength),
+            },
             CameraLook::Image(picture) => Look::Image(picture),
         };
         self.image = None;
