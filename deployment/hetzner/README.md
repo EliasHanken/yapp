@@ -418,6 +418,11 @@ database. The team's data must go in **before** that, while the database is stil
   clean too, and the journal names it. **Read the run's log on GitHub first.** Only if it failed through a mistake of the
   trial's own, now mended, or GitHub broke it off: `… games-word.py explained <number>`, with the number from the journal
   or from the run's address. That leaves out all of the run, what went wrong in it too, so write in ADR-0021's plan why.
+  For a run that was cut off by the time limit, the log has to show all of this: every finished attack ends with "0 wrong, 0 not
+  known"; the one that was cut has no line with `WRONG` or `?`; the time limit is the only error; and the attacks went at
+  their usual pace, with no hang where it was cut. **Never start an explained run again:** it stays left out for good, with
+  whatever comes of it later. Starting a run again that once lacked a result, broke off or didn't end costs two more
+  days, even if it's clean this time. Start a new one instead.
   "More runs than can be read" in the journal, time after time: find out who starts them; removing
   `/var/lib/yapp-games/results.json` then counts anew from nothing. A server set up before this gets its place once: `sudo
   /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).

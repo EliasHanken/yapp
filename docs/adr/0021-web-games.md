@@ -120,7 +120,8 @@ A web view's version (its first number, as 159) **has held** once all of this is
 2. **A run that isn't clean starts the twenty anew, and then it takes two days at least.** Unless its cause is found, was
    in the trial and not in the window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
 3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
-   app on Windows is such a change.
+   app on Windows is such a change. After an unclean run, a new number needs the cause found, not only a new number: our
+   server starts a new number without the two days, and can't see why there is one.
 
 And for as long as a system has games:
 
@@ -167,6 +168,10 @@ something starts it on a branch, where it says nothing. One waits for the other:
 when a third is started, and that one counts as cancelled too. A run's branch is only a name in GitHub's list, and a tag
 can be called `main` as well, with any workflow in it. So for each run by hand our server also asks which commit
 the branch `main` had at that moment. Any other counts as not clean.
+
+**Started again.** A run that was read already is watched again from then on: it has twelve hours to end, from when it was started
+again. If it's deleted, breaks off or lacks a result, that is unclean at that time, also if the same run lacked something
+before. One that is started again and deleted between two looks of our server, an hour apart, is still missed.
 
 If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
 of its own for the last word it heard, so in the worst case it takes two weeks.

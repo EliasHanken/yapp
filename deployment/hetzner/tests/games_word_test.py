@@ -143,6 +143,7 @@ class Hub:
         self.runs.append({"id": run, "run_number": run, "event": "schedule", "head_branch": "main", "status": "completed",
                           "head_sha": self.newest(when(at - HOUR)),
                           "run_attempt": attempt, "path": ".github/workflows/game-window-views.yml", "updated_at": when(at), "created_at": when(at - HOUR),
+                          "run_started_at": when(at - HOUR),
                           "repository": ours, "head_repository": ours, **other})
         self.runs.sort(key=lambda r: -r["run_number"])
         kept = self.artifacts.setdefault(run, [])
@@ -326,6 +327,47 @@ class Whole(unittest.TestCase):
         self.turn()
         self.hub.runs = [run for run in self.hub.runs if run["id"] != 6]
         self.hub.by_hand(7)
+        self.turn()
+        self.assertEqual(self.turn(), {})
+
+    def clean_until(self, hours):
+        """Run 1 is there already; clean ones by hand every six hours after it."""
+        for n in range(1, hours // 6 + 1):
+            self.hub.by_hand(1 + n, at=NOW + n * 6 * HOUR)
+
+    def test_a_result_lost_again_takes_two_days_again(self):
+        lost = [name for name in names() if "_stable_windows-latest" not in name]
+        self.hub.by_hand(1, lost)
+        self.clean_until(48)
+        self.assertEqual(self.turn(NOW + 50 * HOUR), {"1": [159]})
+        self.hub.by_hand(1, lost, attempt=2, at=NOW + 51 * HOUR)
+        self.assertEqual(self.turn(NOW + 52 * HOUR), {})
+        self.assertEqual([one["at"] for one in self.results() if games.is_gap(one)], [NOW + 51 * HOUR])
+
+    def test_one_that_never_ended_and_then_breaks_off_takes_two_days_again(self):
+        self.hub.by_hand(1, [], jobs=[], status="in_progress")
+        self.assertEqual(self.turn(NOW + 12 * HOUR), {})
+        self.clean_until(72)
+        self.assertEqual(self.turn(NOW + 72 * HOUR), {"1": [159]}, "once is enough while it goes on")
+        self.hub.by_hand(1, [], jobs=[], at=NOW + 73 * HOUR, conclusion="cancelled")
+        self.assertEqual(self.turn(NOW + 74 * HOUR), {})
+
+    def test_one_started_again_that_never_ends_isnt_clean(self):
+        self.hub.two_days()
+        self.assertEqual(self.turn(), {"1": [159]})
+        again = {"attempt": 2, "status": "in_progress", "created_at": when(NOW - 49 * HOUR)}
+        self.hub.add(1, [], at=NOW + 2 * HOUR, jobs=[], **again)
+        # From when it was started again, not from when it first was.
+        self.assertEqual(self.turn(NOW + 2 * HOUR), {"1": [159]})
+        self.assertEqual(self.turn(NOW + 13 * HOUR), {"1": [159]})
+        self.assertEqual(self.turn(NOW + 14 * HOUR), {})
+
+    def test_one_started_again_and_then_deleted_isnt_clean(self):
+        self.hub.two_days()
+        self.assertEqual(self.turn(), {"1": [159]})
+        self.hub.add(2, [], attempt=2, status="in_progress", jobs=[])
+        self.assertEqual(self.turn(), {"1": [159]})
+        self.hub.runs = [run for run in self.hub.runs if run["id"] != 2]
         self.turn()
         self.assertEqual(self.turn(), {})
 

@@ -211,6 +211,11 @@ def is_ours(run):
             and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY)
 
 
+def is_new(state, run):
+    """Whether it was started, or started again, since it was last read."""
+    return state["again"].get(run["id"], 0) < run["run_attempt"]
+
+
 def was_main(run, ask):
     """Whether a run is about what `main` was as it was started. The clock always takes that. By
     hand somebody can start a tag as well, and one named "main" looks just like the branch in
@@ -262,8 +267,11 @@ def take_in(state, run, ask):
 
 
 def gap(state, run, at, why):
-    if any(is_gap(one) and one["run"] == run for one in state["results"]):
+    """One for each run, at the last time something of it was missing: a run can be started again."""
+    before = [one for one in state["results"] if is_gap(one) and one["run"] == run]
+    if any(one["at"] >= at for one in before):
         return
+    state["results"] = [one for one in state["results"] if one not in before]
     state["results"].append({"run": run, "at": at, "missing": why})
     print(f"run {run} counts as not clean: {why}. Read its log on GitHub, if there is one, before anything else.", file=sys.stderr)
 
@@ -287,6 +295,10 @@ def look(state, ask, now):
         raise ValueError("more runs than can be read")
     if not there:
         return
+    # Read already and started again: from then on it has to end, like a new one.
+    for number, run in there.items():
+        if number <= state["upto"] and is_evidence(run) and is_ours(run) and run["status"] != "completed" and is_new(state, run):
+            state["open"].setdefault(number, "runs")
     first = state["upto"] + 1 if state["upto"] else min(there)
     numbers = sorted({*state["open"], *range(first, max(there) + 1)})
     reads = [n for n in numbers if n in there and is_evidence(there[n]) and there[n]["status"] == "completed"]
@@ -308,8 +320,10 @@ def look(state, ask, now):
             gap(state, run["id"], when(run["updated_at"]), "it isn't one of main's")
         elif run["status"] != "completed":
             why = "runs"
-            if now - when(run["created_at"]) > LONGEST:
-                gap(state, run["id"], int(now), "it doesn't end")
+            # This time, if it was started again.
+            until = when(run["run_started_at"]) + LONGEST
+            if now > until:
+                gap(state, run["id"], until, "it doesn't end")
         elif may_ask >= cost(run):
             may_ask -= cost(run)
             take_in(state, run, ask)
@@ -324,8 +338,7 @@ def look(state, ask, now):
         state["upto"] = max(state["upto"], number)
     # Started again after it was read, or new under an old number: that only adds to what is known.
     for run in there.values():
-        if (is_evidence(run) and is_ours(run) and run["status"] == "completed"
-                and state["again"].get(run["id"], 0) < run["run_attempt"] and may_ask >= cost(run)):
+        if (is_evidence(run) and is_ours(run) and run["status"] == "completed" and is_new(state, run) and may_ask >= cost(run)):
             may_ask -= cost(run)
             take_in(state, run, ask)
     state["behind"] = False
