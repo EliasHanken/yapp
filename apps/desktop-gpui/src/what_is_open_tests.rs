@@ -82,12 +82,13 @@ fn and_which_page(cx: &mut TestAppContext) {
     let client = o.shell(|s, _, _| s.client.clone());
     client.pretend_server_has(true, true);
     client.pretend_events(Some(Vec::new()), &[]);
+    client.pretend_docs(true);
     o.rt.block_on(client.pretend_inbox(Some(Vec::new())))
         .expect("an empty list kept");
     // Without friends the requests have a row of their own.
     o.shell(|s, _, _| s.requests_waiting = 2);
     type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    let pages: [(&str, Page); 4] = [
+    let pages: [(&str, Page); 5] = [
         ("For you, open", |s, window, cx| {
             s.open_your_place(window, cx)
         }),
@@ -99,6 +100,7 @@ fn and_which_page(cx: &mut TestAppContext) {
             s.open_friends(window, cx)
         }),
         ("Events, open", |s, window, cx| s.open_events(window, cx)),
+        ("Docs, open", |s, window, cx| s.open_docs(window, cx)),
     ];
     for (says, open) in pages {
         o.shell(open);
