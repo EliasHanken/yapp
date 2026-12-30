@@ -8,8 +8,7 @@
 # It deletes nothing unless a whole backup from the last 3 days is there, checksums and all:
 # if the nightly one breaks without anybody noticing, the last good one must not go. A folder
 # with anything in it that isn't backup.sh's, or whose name begins with a dot, stays and is
-# named. It goes by when db.dump was
-# written, so copy backups with their times (rsync -a).
+# named. It goes by when db.dump was written, so copy backups with their times (rsync -a).
 set -euo pipefail
 shopt -s nullglob dotglob
 

@@ -30,6 +30,8 @@ def archives(listed):
     for a in found:
         if not re.fullmatch("[0-9a-f]{64}", a["id"]):
             sys.exit("an archive's id isn't one")
+    if len({a["id"] for a in found}) != len(found):
+        sys.exit("two archives have the same id, which Borg never does: the server may have been broken into")
     return listed["repository"]["id"], sorted(found, key=lambda a: a["time"])
 
 

@@ -167,6 +167,12 @@ odd "a new one whose time isn't the one in its name" "its time isn't the one in 
 odd "one made up later, dated back" "it wasn't there at the last clearing" 'add(30, minutes=1000)'
 odd "another repository" "this isn't the repository" 'r["repository"]["id"] = "r2"'
 odd "a name that only starts like ours" "not a nightly one" 'add(3, "yapp-2031-02-02T0315-x")'
+# Borg never gives two archives one id.
+settled
+change 'add(0, minutes=5); r["archives"][-1]["id"] = r["archives"][-9]["id"]'
+said=$(echo "prune anyway" | ./prune-backups.sh "$scratch/admin" 2>&1) || true
+expect "one archive's id on another: not even prune anyway goes on" "list" "$(ran)"
+expect_has "and it says why" "two archives have the same id" "$said"
 # Stopped half-way, what was to go is still there: that isn't news.
 settled
 FAKE_EXIT_borg=0 CHECK_FAILS=yes prune >/dev/null || true
