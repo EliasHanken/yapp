@@ -10,7 +10,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
 use support::{Env, eventually};
-use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_client_core::{ClientHandle, ConnectionState, InboxKey};
 use yapp_domain::ChannelId;
 
 const T: Duration = support::PATIENCE;
@@ -187,4 +187,32 @@ async fn offline_a_mute_isnt_shown_and_says_why(pool: PgPool) {
     assert_eq!(muted(&bob, env.s.a_general), Some(false));
     mutes.await.unwrap_err();
     assert_eq!(muted(&bob, env.s.a_general), Some(false));
+}
+
+/// A muted conversation isn't in For you, so its row goes and comes back with the mute.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_muted_conversation_leaves_for_you_on_the_click_and_is_back_if_its_refused(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (proxy, bob) = bob_behind_a_proxy(&env).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let dm = alice.open_direct(&[env.s.bob]).await.unwrap();
+    alice.send_message(dm, "lunch?").await.unwrap();
+    let row = InboxKey::Conversation(dm);
+    let listed = || bob.inbox().new.iter().any(|r| r.key() == row);
+    assert!(eventually(T, || async { listed() }).await, "it's unread");
+    // The server can't keep a mute.
+    let broken = sqlx::query("ALTER TABLE channel_mutes RENAME TO lost");
+    broken.execute(&env.pool).await.unwrap();
+    proxy.hold_answers(Some(MUTE));
+    let mutes = bob.set_muted(dm, true);
+    let release = async {
+        let gone = eventually(T, || async { !listed() }).await;
+        proxy.hold_answers(None);
+        gone
+    };
+    let (refused, gone) = tokio::join!(mutes, release);
+    refused.unwrap_err();
+    assert!(gone, "before the server answered");
+    assert!(eventually(T, || async { listed() }).await, "it went back");
 }

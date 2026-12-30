@@ -106,7 +106,8 @@ impl Look {
     /// `event` happened. Everything that changes a source says so with one.
     pub(super) fn note(&mut self, event: &ClientEvent) {
         match event {
-            ClientEvent::ChannelsChanged => self.directory = true,
+            // A muted conversation isn't listed.
+            ClientEvent::ChannelsChanged | ClientEvent::MutesChanged => self.directory = true,
             ClientEvent::MessagesChanged { channel_id }
             | ClientEvent::ReadChanged { channel_id, .. } => {
                 self.channels.insert(*channel_id);
