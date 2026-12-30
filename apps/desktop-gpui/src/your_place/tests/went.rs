@@ -12,6 +12,15 @@ const GONE: &str = "No longer needs you";
 /// For you beside your conversation with Mira, who wrote "are you there?", which you've read:
 /// the row is over, with its words. Ola's is under it.
 fn read_beside(cx: &mut TestAppContext) -> (Opened<'_>, Vec<ChannelId>, Vec<UserDto>) {
+    let (mut o, there, people) = beside_mira(cx);
+    tell(&mut o, ClientEvent::InboxChanged);
+    assert_eq!(rows_saying(&mut o, "are you there?"), 2);
+    assert_eq!(rows_saying(&mut o, GONE), 0);
+    (o, there, people)
+}
+
+/// The same, before the list has heard that you've read it.
+fn beside_mira(cx: &mut TestAppContext) -> (Opened<'_>, Vec<ChannelId>, Vec<UserDto>) {
     let people = names(["Mira", "Ola"]);
     let (mut o, there) = home(cx, &people);
     o.cx.simulate_resize(size(px(1280.0), px(900.0)));
@@ -26,21 +35,53 @@ fn read_beside(cx: &mut TestAppContext) -> (Opened<'_>, Vec<ChannelId>, Vec<User
     assert_eq!(o.shell(|s, _, _| s.channel), Some(there[0]));
     let read = |s: &mut Shell| s.client.unread(there[0]).is_ok_and(|n| n == 0);
     assert!(o.until(read), "you see it");
-    listed(&mut o, 1);
-    assert_eq!(rows_saying(&mut o, "are you there?"), 2);
-    assert_eq!(rows_saying(&mut o, GONE), 0);
+    counted(&mut o, 1);
     (o, there, people)
+}
+
+/// The list hears that you've read it before the conversations do: what they count is from
+/// before, and says nothing of why the row went.
+#[gpui::test]
+fn a_row_you_read_keeps_its_words_whoever_hears_of_it_first(cx: &mut TestAppContext) {
+    let (mut o, there, _) = beside_mira(cx);
+    let unread = |s: &mut Shell| {
+        s.directs
+            .iter()
+            .find(|d| d.id == there[0])
+            .map(|d| d.unread)
+    };
+    o.shell(|s, _, cx| {
+        let mut old = s.directs.iter_mut().filter(|d| d.id == there[0]);
+        old.next().expect("Mira's").unread = 1;
+        s.on_event(Some(ClientEvent::InboxChanged), cx);
+        cx.notify();
+    });
+    assert_eq!(rows_saying(&mut o, "are you there?"), 2);
+    let channel_id = there[0];
+    tell(
+        &mut o,
+        ClientEvent::ReadChanged {
+            channel_id,
+            marked_unread: false,
+        },
+    );
+    assert_eq!(o.shell(|s, _, _| unread(s)), Some(0));
+    assert_eq!(rows_saying(&mut o, "are you there?"), 2);
 }
 
 /// Wait until client-core lists `rows` new ones, and tell the shell.
 fn listed(o: &mut Opened<'_>, rows: usize) {
+    counted(o, rows);
+    tell(o, ClientEvent::InboxChanged);
+}
+
+fn counted(o: &mut Opened<'_>, rows: usize) {
     let new = |s: &mut Shell| {
         s.client
             .inbox_if_ready()
             .is_some_and(|i| i.new.len() == rows)
     };
     assert!(o.until(new), "{rows} listed");
-    tell(o, ClientEvent::InboxChanged);
 }
 
 fn tell(o: &mut Opened<'_>, event: ClientEvent) {

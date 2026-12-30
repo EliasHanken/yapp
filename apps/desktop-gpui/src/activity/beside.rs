@@ -132,10 +132,9 @@ impl Shell {
                 ..
             } => {
                 let latest = latest.as_ref().and_then(|m| m.id);
-                known(*channel)
-                    && !blocked(with.id)
-                    && self.unread_of(*channel) == 0
-                    && latest.is_none_or(held)
+                // From the cache, as the list is: the sidebar's own count may be from before.
+                let read = matches!(self.client.unread(*channel), Ok(0));
+                known(*channel) && !blocked(with.id) && read && latest.is_none_or(held)
             }
             InboxAbout::Thread { about, .. } => {
                 let place = row.place.as_ref().is_some_and(|p| known(p.channel));

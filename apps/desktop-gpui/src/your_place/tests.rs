@@ -289,7 +289,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
         [
             &format!("{name}, Offline, your profile and status"),
             "Sidebar, shown",
-            "Search (Command K)",
+            &format!("Search ({})", shortcut::spoken("mod-k")),
             "For you, open",
             "Friends",
             "Threads",
