@@ -49,6 +49,7 @@ async fn an_export_is_never_whole_in_memory(pool: sqlx::PgPool) {
             dir: dir.path().to_owned(),
             ..ExportConfig::default()
         },
+        docs: true,
         ..Config::default()
     };
     let c = Ctx::with_config(pool, config).await;
@@ -73,6 +74,23 @@ async fn an_export_is_never_whole_in_memory(pool: sqlx::PgPool) {
     .execute(&c.pool)
     .await
     .unwrap();
+
+    // 38 MiB of pages in one workspace, and 36 MiB of comments on them.
+    for sql in [
+        "INSERT INTO workspace_docs (id, workspace_id) \
+         SELECT gen_random_uuid(), m.workspace_id FROM memberships m, generate_series(1, 900) \
+         WHERE m.user_id = $1",
+        "INSERT INTO workspace_doc_versions (doc_id, version, title, body, changed_by) \
+         SELECT id, 1, 'Plan', repeat(md5(id::text), 1400), $1 FROM workspace_docs",
+        "INSERT INTO workspace_doc_authors (doc_id, version, user_id) \
+         SELECT id, 1, $1 FROM workspace_docs",
+        "INSERT INTO doc_comments (id, doc_id, author_id, text) \
+         SELECT gen_random_uuid(), id, $1, repeat(md5(id::text), 60) \
+         FROM workspace_docs, generate_series(1, 22)",
+    ] {
+        let sql = sqlx::query(sql).bind(c.s.bob.as_uuid());
+        assert!(sql.execute(&c.pool).await.unwrap().rows_affected() >= 900);
+    }
 
     let before = NOW.load(Relaxed);
     PEAK.store(before, Relaxed);
@@ -103,4 +121,11 @@ async fn an_export_is_never_whole_in_memory(pool: sqlx::PgPool) {
     // Asking checked a password, which alone takes 19 MiB.
     let most = PEAK.load(Relaxed) - before;
     assert!(most < 32 * MIB, "{} MiB at once", most / MIB);
+    let mut files = std::fs::read_dir(dir.path()).unwrap();
+    let file = std::fs::File::open(files.next().unwrap().unwrap().path()).unwrap();
+    let zip = zip::ZipArchive::new(file).unwrap();
+    let pages = zip
+        .file_names_raw()
+        .filter(|name| name.starts_with(b"docs/"));
+    assert_eq!(pages.count(), 900, "every page is in it");
 }

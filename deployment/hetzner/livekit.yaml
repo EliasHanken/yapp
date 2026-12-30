@@ -38,3 +38,13 @@ token_revocation:
 audio:
   update_interval: 100
   smooth_intervals: 1
+# Who came into a room, told to the YAPP server beside this one, which then looks at once
+# whether they came by a pass that says too much (docs/self-hosting.md, T170). Signed with the
+# key that LIVEKIT_WEBHOOK_API_KEY names in /etc/livekit/keys.env: LiveKit doesn't start
+# without that.
+webhook:
+  urls:
+    - http://127.0.0.1:7171/v1/media/events
+  filter_params:
+    include_events:
+      - participant_joined

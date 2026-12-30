@@ -143,7 +143,7 @@ fn it_takes_no_keys_from_what_you_write(cx: &mut TestAppContext) {
 /// All of `name` is in the window, and it has some width to be read in.
 fn readable(o: &mut Opened<'_>, name: &'static str) -> Bounds<Pixels> {
     let bounds = o.cx.debug_bounds(name).expect(name);
-    let bar = o.cx.debug_bounds("user-bar").expect("your bar");
+    let bar = o.cx.debug_bounds("your-call").expect("your bar");
     assert!(bar.top() >= px(0.0) && bar.bottom() <= px(400.0));
     assert!(bounds.left() >= bar.left() && bounds.right() <= bar.right());
     assert!(bounds.top() >= bar.top() && bounds.bottom() <= bar.bottom());

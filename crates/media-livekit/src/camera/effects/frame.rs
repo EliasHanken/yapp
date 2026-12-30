@@ -43,6 +43,14 @@ impl I420 {
         }
     }
 
+    pub(crate) fn plane_mut(&mut self, p: usize) -> &mut [u8] {
+        match p {
+            0 => &mut self.y,
+            1 => &mut self.u,
+            _ => &mut self.v,
+        }
+    }
+
     /// `buffer`, scaled down to fit `max` if it's bigger, cropped to multiples of 8, into
     /// `self` (resized as needed). False for a picture too small to work on.
     pub(crate) fn copy_from(&mut self, buffer: &dyn VideoBuffer, max: (u32, u32)) -> bool {

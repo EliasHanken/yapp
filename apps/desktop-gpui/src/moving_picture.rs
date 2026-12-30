@@ -60,6 +60,17 @@ fn with_frames(
     picture.filter(|picture| picture.frame_count() > 1)
 }
 
+/// How long frame `ix` of `picture` stays. One that says 10 ms or less stays for 100, as in
+/// Chrome, Firefox and Safari, for a GIF and a WebP alike: whoever made it set no speed, or
+/// never saw it at that one.
+pub(crate) fn stays(picture: &RenderImage, ix: usize) -> Duration {
+    let says = Duration::from(picture.delay(ix));
+    match says <= Duration::from_millis(10) {
+        true => Duration::from_millis(100),
+        false => says,
+    }
+}
+
 /// So far behind that it goes on from here: the computer slept, or the app stood still.
 const FAR_BEHIND: Duration = Duration::from_secs(1);
 
@@ -77,7 +88,7 @@ struct Turn {
 impl Turn {
     /// Go to the next frame if this one's time is over. When the one it's at then ends.
     fn go_on(&mut self, picture: &RenderImage, now: Instant) -> Instant {
-        let lasts = |frame| Duration::from(picture.delay(frame));
+        let lasts = |frame| stays(picture, frame);
         let Some(since) = self.since else {
             self.since = Some(now);
             return now + lasts(self.frame);

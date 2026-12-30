@@ -27,10 +27,10 @@ commands, and know nothing about the wire protocol or storage.
   this computer uses it (threat model T9). This prevents account mixing and keeps
   multi-instance support simple. `yapp-cli` has a folder of its own, `yapp-cli` beside
   `yapp`: with one for both, signing out of one deleted what the other kept.
-- **Schema migrations** use `PRAGMA user_version` plus forward-only embedded SQL. An
-  incompatible cache is deleted and rebuilt from the server. The cache is a cache, not a
-  source of truth, except for unsent outbox rows. Those are exported to a sidecar JSON
-  before a rebuild.
+- **Schema migrations** use `PRAGMA user_version` plus forward-only embedded SQL. A
+  cache with a higher version is a newer YAPP's: it's refused before anything is written, and
+  the app says that it's the older one (#912). No released cache is deleted and rebuilt: it holds
+  what the server doesn't have, such as unsent messages, drafts and this device's settings.
 - **What was last seen of people** (#835) is kept in one table, `remembered`, by kind and
   place, so a screen can draw it before the server answers. It's replaced by each answer,
   forgotten by triggers with what it came from, and never says what someone may do.

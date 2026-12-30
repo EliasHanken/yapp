@@ -4,7 +4,8 @@
 
 use crate::{Combination, Modifiers};
 
-/// A key's place on the keyboard (macOS's virtual key codes).
+/// A key's place on the keyboard, by the system's number for it: macOS's or Windows'
+/// virtual key codes.
 pub type Place = u16;
 
 /// What each key types, alone and with Shift.
@@ -14,7 +15,8 @@ pub struct Layout {
     shifted: Vec<(Place, String)>,
 }
 
-/// Keys that are in the same place on every keyboard, by GPUI's names.
+/// Keys that are in the same place on every keyboard, by GPUI's names; Windows' numbers
+/// for them are in [`windows_fixed`].
 const FIXED: [(&str, Place); 28] = [
     ("space", 49),
     ("enter", 36),
@@ -46,8 +48,8 @@ const FIXED: [(&str, Place); 28] = [
     ("f15", 113),
 ];
 
-/// The American keyboard, for when the system says nothing: each key's place, what it
-/// types, and with Shift.
+/// The American keyboard, for when the system says nothing: each key's place (Windows'
+/// is [`windows_place`]), what it types, and with Shift.
 const US: [(Place, char, char); 47] = [
     (0, 'a', 'A'),
     (1, 's', 'S'),
@@ -99,12 +101,14 @@ const US: [(Place, char, char); 47] = [
 ];
 
 impl Layout {
-    /// What `types` says each key types, alone and (`true`) with Shift; the American
-    /// keyboard if it says nothing at all.
-    pub fn from_keys(types: impl Fn(Place, bool) -> Option<String>) -> Layout {
+    /// What `types` says the key in each of `places` types, alone and (`true`) with
+    /// Shift; the American keyboard if it says nothing at all.
+    pub fn from_keys(
+        places: impl Iterator<Item = Place> + Clone,
+        types: impl Fn(Place, bool) -> Option<String>,
+    ) -> Layout {
         let read = |shift| {
-            // Every place with a character on it, the number pad left out.
-            (0..=50)
+            (places.clone())
                 .filter_map(|place| Some((place, types(place, shift)?)))
                 .filter(|(_, typed)| !typed.trim().is_empty())
                 .collect::<Vec<_>>()
@@ -121,9 +125,13 @@ impl Layout {
 
     /// The American keyboard.
     pub fn us() -> Layout {
+        let place = |key: &(Place, char, char)| match cfg!(windows) {
+            true => windows_place(key.1),
+            false => key.0,
+        };
         let side = |pick: fn(&(Place, char, char)) -> char| {
             US.iter()
-                .map(|key| (key.0, pick(key).to_string()))
+                .map(|key| (place(key), pick(key).to_string()))
                 .collect()
         };
         Layout {
@@ -134,7 +142,10 @@ impl Layout {
 
     /// Where the key named `key` is.
     pub fn place(&self, key: &str) -> Option<Place> {
-        let fixed = FIXED.iter().find(|(name, _)| *name == key).map(|f| f.1);
+        let fixed = match cfg!(windows) {
+            true => windows_fixed(key),
+            false => FIXED.iter().find(|(name, _)| *name == key).map(|f| f.1),
+        };
         fixed.or_else(|| find(&self.plain, key))
     }
 
@@ -171,6 +182,49 @@ impl Layout {
     }
 }
 
+/// Where Windows has the key that types `plain` on an American keyboard: letters and
+/// digits go by their own characters, the others by numbers of Windows'.
+fn windows_place(plain: char) -> Place {
+    match plain {
+        ';' => 0xBA,
+        '=' => 0xBB,
+        ',' => 0xBC,
+        '-' => 0xBD,
+        '.' => 0xBE,
+        '/' => 0xBF,
+        '`' => 0xC0,
+        '[' => 0xDB,
+        '\\' => 0xDC,
+        ']' => 0xDD,
+        '\'' => 0xDE,
+        _ => plain.to_ascii_uppercase() as Place,
+    }
+}
+
+/// [`FIXED`], as Windows has them.
+fn windows_fixed(key: &str) -> Option<Place> {
+    Some(match key {
+        "backspace" => 0x08,
+        "tab" => 0x09,
+        "enter" => 0x0D,
+        "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "delete" => 0x2E,
+        // F1 to F24, one after the other.
+        _ => {
+            let number: Place = key.strip_prefix('f')?.parse().ok()?;
+            return (1..=24).contains(&number).then_some(0x6F + number);
+        }
+    })
+}
+
 fn find(side: &[(Place, String)], key: &str) -> Option<Place> {
     side.iter()
         .find(|(_, typed)| typed.eq_ignore_ascii_case(key))
@@ -190,7 +244,7 @@ mod tests {
 
     /// A few keys of a layout: place, alone, with Shift.
     fn layout(keys: &'static [(Place, &'static str, &'static str)]) -> Layout {
-        Layout::from_keys(|place, shift| {
+        Layout::from_keys(0..=50, |place, shift| {
             let key = keys.iter().find(|k| k.0 == place)?;
             Some(if shift { key.2 } else { key.1 }.to_owned())
         })
@@ -202,7 +256,7 @@ mod tests {
         for (layout, reported) in [(Layout::us(), "@"), (norwegian, "\"")] {
             let pressed = layout.pressed(CMD, reported).unwrap();
             assert_eq!(pressed.to_string(), "cmd-shift-2");
-            assert_eq!(layout.place_of(&pressed), Some(19));
+            assert_eq!(layout.place_of(&pressed), layout.place("2"));
         }
     }
 
@@ -230,6 +284,39 @@ mod tests {
 
     #[test]
     fn a_silent_system_means_the_american_keyboard() {
-        assert_eq!(Layout::from_keys(|_, _| None), Layout::us());
+        assert_eq!(Layout::from_keys(0..=50, |_, _| None), Layout::us());
+    }
+
+    /// As Windows' own list has them (learn.microsoft.com, "Virtual-Key Codes").
+    #[test]
+    fn windows_has_keys_by_numbers_of_its_own() {
+        let typed = [
+            ('a', 0x41),
+            ('z', 0x5A),
+            ('0', 0x30),
+            ('2', 0x32),
+            (';', 0xBA),
+            ('-', 0xBD),
+            ('`', 0xC0),
+            ('\'', 0xDE),
+        ];
+        for (typed, place) in typed {
+            assert_eq!(windows_place(typed), place, "{typed}");
+        }
+        let named = [("space", 0x20), ("left", 0x25), ("f1", 0x70), ("f24", 0x87)];
+        for (key, place) in named {
+            assert_eq!(windows_fixed(key), Some(place), "{key}");
+        }
+        for key in ["f", "f0", "f25", "2", "escape"] {
+            assert_eq!(windows_fixed(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn no_two_keys_of_the_american_keyboard_share_a_place_on_windows() {
+        let mut places: Vec<_> = US.iter().map(|key| windows_place(key.1)).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), US.len());
     }
 }

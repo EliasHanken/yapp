@@ -2,17 +2,18 @@
 //! the feature is answered as on an unknown route.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::{TerminalId, UserId};
-use yapp_protocol::terminal::TerminalShareDto;
+use yapp_protocol::terminal::{RemoveWatcherRequest, TerminalShareDto, WatchTerminalRequest};
 
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
-use crate::http::parse_id;
+use crate::http::{json_error, parse_id};
 
 /// The app speaks `terminal.v1`.
 fn known_to(features: ClientFeatures) -> Result<(), AppError> {
@@ -64,8 +65,51 @@ pub async fn stop(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /v1/voice/terminal/{user}/watch`.
+/// `PUT /v1/voice/terminal/watching`.
 pub async fn watch(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<WatchTerminalRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    known_to(features)?;
+    let Json(req) = body.map_err(json_error)?;
+    super::watch(&state, session.user.id, session.session_id, req.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/terminal/watching`.
+pub async fn unwatch(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<WatchTerminalRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    known_to(features)?;
+    let Json(req) = body.map_err(json_error)?;
+    let hub = &state.hub;
+    hub.unwatch_terminal(session.user.id, session.session_id, req.user_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/terminal/watchers`.
+pub async fn remove_watcher(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<RemoveWatcherRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    known_to(features)?;
+    let Json(req) = body.map_err(json_error)?;
+    super::remove_watcher(&state, session.user.id, session.session_id, req.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Apps from before `terminal.watching.v1` name the person in the address. These go once no
+// supported app needs them.
+
+/// `PUT /v1/voice/terminal/{user}/watch`.
+pub async fn watch_by_address(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
@@ -78,7 +122,7 @@ pub async fn watch(
 }
 
 /// `DELETE /v1/voice/terminal/{user}/watch`.
-pub async fn unwatch(
+pub async fn unwatch_by_address(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
@@ -92,7 +136,7 @@ pub async fn unwatch(
 }
 
 /// `DELETE /v1/voice/terminal/watchers/{user}`.
-pub async fn remove_watcher(
+pub async fn remove_watcher_by_address(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,

@@ -102,6 +102,10 @@
 		header /games/* Cache-Control "no-cache"
 		file_server
 	}
+	# Only LiveKit sends anything here, from this machine and past this proxy (T170).
+	handle /v1/media/events {
+		respond 404
+	}
 	handle {
 		reverse_proxy 127.0.0.1:7171
 	}
