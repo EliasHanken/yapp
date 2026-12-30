@@ -104,8 +104,12 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
     while not YappIsGone do
       if SuppressibleMsgBox('YAPP is still open. Quit it, then press Retry.', mbError,
         MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
         Abort;
+    { There if starting with Windows was chosen (apps/desktop-gpui/src/startup/windows.rs). }
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'YAPP');
+  end;
 end;

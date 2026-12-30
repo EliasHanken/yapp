@@ -11,11 +11,12 @@ use yapp_client_core::{ClientError, ClientHandle, NotificationPrefs, StayPrefs};
 use yapp_domain::ChannelId;
 
 use super::check::Check;
-use super::find::{ROOM_BELLS, STAYS};
+use super::find::{ROOM_BELLS, STARTS, STAYS};
 use super::{SettingsPanel, choice_card, helper_text, preview_frame, section};
 use crate::errors;
 use crate::form;
 use crate::notifications::text;
+use crate::startup::{self, Starts};
 use crate::staying;
 use crate::theme::Theme;
 use crate::ui::problem::problem;
@@ -250,6 +251,37 @@ impl SettingsPanel {
         })
     }
 
+    pub(super) fn choose_to_start(&mut self, on: bool, cx: &mut Context<Self>) {
+        let done = startup::choose(on, cx);
+        self.notifications_result =
+            (done.err()).map(|e| format!("Couldn't change what starts with Windows: {e}"));
+        cx.notify();
+    }
+
+    /// Whether YAPP starts with Windows; nothing where it can't. What was turned off in
+    /// Windows' own settings can only be turned on there.
+    fn start_check(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let starts = startup::starts(cx)?;
+        let detail = match starts {
+            Starts::OffInWindows => {
+                "You turned this off in Windows. Turn YAPP on in Windows Settings → Apps → \
+                 Startup to have it back."
+            }
+            Starts::Yes | Starts::No => {
+                "It starts as an icon by the clock, without opening its window. If YAPP doesn't \
+                 keep running there, its window opens."
+            }
+        };
+        let check = Check {
+            id: "start-with-windows",
+            label: STARTS,
+            detail,
+            checked: starts == Starts::Yes,
+            enabled: starts != Starts::OffInWindows,
+        };
+        Some(self.check_row(check, |this, on, cx| this.choose_to_start(on, cx), cx))
+    }
+
     pub(super) fn render_notifications(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -324,10 +356,11 @@ impl SettingsPanel {
                     .text_color(c.muted)
                     .child(system_note()),
             )
-            .children(
-                self.stay_check(cx)
-                    .map(|check| choice_card(&t).child(check)),
-            )
+            .children({
+                let (stay, start) = (self.stay_check(cx), self.start_check(cx));
+                let any = stay.is_some() || start.is_some();
+                any.then(|| choice_card(&t).gap(px(2.0)).children(stay).children(start))
+            })
             .children(
                 self.notifications_result
                     .clone()
