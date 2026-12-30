@@ -11,7 +11,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
-use yapp_domain::{ChannelId, Seq};
+use yapp_domain::{ChannelId, MessageId, PollOptionId, Seq};
 use yapp_protocol::gateway::{ClientFrame, Hello, MAX_FRAME_BYTES, ServerFrame, close};
 use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
@@ -20,11 +20,12 @@ use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
     AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_AGAIN, CALLS_DIRECT,
     CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
-    DOCS_LIVE, DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
-    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    DOCS_LIVE, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
+    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS,
+    WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -113,6 +114,8 @@ pub(crate) struct Shared {
     pub(crate) looks: crate::look::Looks,
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
+    /// What you and your friends are doing.
+    pub(crate) doings: crate::doing::Doings,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Which channel has which repository on GitHub.
     pub(crate) repositories: crate::channel_repository::Repositories,
@@ -270,7 +273,7 @@ pub(crate) struct Shared {
     /// Interactions waiting for bots' answers, and answers only you see.
     pub(crate) interactions: crate::interactions::Interactions,
     /// Your votes on their way (#161), shown before the server answers.
-    pub(crate) polls: crate::polls::Pending,
+    pub(crate) polls: crate::at_once::AtOnce<MessageId, Vec<PollOptionId>>,
     /// What's coming in the channels you read.
     pub(crate) channel_events: crate::channel_events::ChannelEvents,
     /// Keeps an older workspace list from replacing a newer one.
@@ -293,6 +296,7 @@ impl Shared {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
             if s != ConnectionState::Online {
+                crate::doing::disconnected(self);
                 LiveLines::disconnected(self);
                 LiveDocs::disconnected(self);
                 // Your shares go on as the same ones if the server restarted.
@@ -862,6 +866,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            crate::doing::connected(sh, ready.features.iter().any(|f| f == DOING));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
             crate::call::company::connected(sh, |feature| {
@@ -1057,6 +1062,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 sh.presence.set_my_sentence(status_text);
             }
             sh.presence_changed();
+            crate::doing::presence_chosen(sh);
         }
         // The server closes with RESYNC_REQUIRED next, having forgotten this connection;
         // the new one resumes from cursors.
@@ -1278,6 +1284,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::DmRequestsChanged => crate::dm_requests::changed(sh),
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::FriendWaved { from } => crate::waves::came(sh, from),
+        ServerFrame::FriendDoing(now) => crate::doing::received(sh, now),
         ServerFrame::RemindersChanged => {
             fetch_until_held(
                 sh,
@@ -1340,9 +1347,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::CallRung {
             channel_id,
             user_id,
+            rest_s,
         } => {
             crate::voice::learn_unknown(sh, [user_id]);
-            crate::declines::rung_again(sh, channel_id, user_id, Instant::now());
+            let rest = crate::ring_again::rest(rest_s);
+            crate::declines::rung_again(sh, channel_id, user_id, Instant::now(), rest);
         }
         ServerFrame::CallDirect { channel_id, direct } => {
             sh.calls.direct_said(channel_id, direct);

@@ -9,20 +9,29 @@
 //! mask is carried along with the person from the frame it was made of ([`carry`]) and
 //! fitted to the picture's own edges ([`matte`]).
 //!
+//! **On a Mac with macOS 12 or later** Apple's outline finds the person ([`apple`]), for
+//! every picture, and a picture waits a moment for its own; our model takes over when
+//! Apple's is late or fails, and gives way again when it's back ([`finder`]). Everything
+//! after that is the same for both.
+//!
 //! **Never unblurred.** Only [`CameraLook::None`], chosen by the person, sends frames
 //! as captured. Otherwise a frame goes out composited with a mask made from a frame at
 //! most [`ladder::FRESH`] (250 ms) older, or else *fully* blurred (an image background:
 //! the image alone): before the first mask, after the frame's size changed, when masks
 //! come late, when the segmenter is stuck, failed or panicked, after giving up, and right
-//! after switching from None. So the room is never sent without the effect, whatever the
-//! mask thread does; the tests in `tests.rs` check that against slow, stuck, panicking
-//! and silent segmenters.
+//! after switching from None, and after a Mac slept. On the way from one finder to
+//! the other the last mask goes on, by the same rule. So the room is never sent without
+//! the effect, whatever the mask thread does; the tests in `tests.rs` check that against
+//! slow, stuck, panicking and silent segmenters.
 
+#[cfg(target_os = "macos")]
+mod apple;
 mod blur;
 mod carry;
 mod compositor;
 #[cfg(test)]
 mod edge_check;
+mod finder;
 mod frame;
 mod ladder;
 pub(crate) mod masks;
@@ -40,7 +49,8 @@ use yapp_client_core::call::{BackgroundPicture, CameraEffectFallback, CameraLook
 
 use super::FPS;
 use crate::capture::preview::next_due_every;
-use compositor::{Background, Compositor, STRONG, model_input, radius};
+use compositor::{Background, Compositor, STRONG, radius};
+use finder::{By, Finder, OWN};
 pub(crate) use frame::I420;
 use ladder::{FRESH, Ladder, STEPS};
 use masks::{MakeSegmenter, Mask, MaskThread, Of};
@@ -71,10 +81,42 @@ impl Looks {
 /// Says why the effect isn't running as chosen (`None`: it is again), when that changes.
 pub(crate) type Tell = Arc<dyn Fn(Option<CameraEffectFallback>) + Send + Sync>;
 
-/// The published model, loaded on the mask thread.
-pub(crate) fn selfie() -> MakeSegmenter {
-    Arc::new(|| Ok(Box::new(Selfie::load()?)))
+/// What can find the person in a picture. Cheap to clone; nothing is loaded before an effect
+/// needs it.
+#[derive(Clone)]
+pub(crate) struct Finders {
+    ours: MakeSegmenter,
+    /// The system's own, asked first where there is one.
+    system: Option<MakeSegmenter>,
 }
+
+/// Those of this computer.
+pub(crate) fn finders() -> Finders {
+    Finders {
+        #[cfg(target_os = "macos")]
+        system: apple::outline(),
+        ..selfie()
+    }
+}
+
+/// The published model alone, loaded on the mask thread.
+pub(crate) fn selfie() -> Finders {
+    Finders {
+        ours: Arc::new(|| Ok(Box::new(Selfie::load()?))),
+        system: None,
+    }
+}
+
+/// How long a Mac has slept: `Instant` stands still meanwhile. It does on Linux too, where
+/// nothing says so here: there is no camera there yet.
+#[cfg(target_os = "macos")]
+use apple::asleep;
+#[cfg(not(target_os = "macos"))]
+fn asleep() -> Duration {
+    Duration::ZERO
+}
+/// Asleep for longer than this, whoever is in the picture may sit elsewhere.
+const NAP: Duration = Duration::from_millis(50);
 
 /// What became of a frame.
 pub(crate) enum Applied<'a> {
@@ -92,6 +134,15 @@ enum Look {
     Image(Arc<BackgroundPicture>),
 }
 
+/// What asking for a mask of a frame came to.
+#[derive(Default)]
+struct Asked {
+    /// It was asked for, and is still to come.
+    asked: bool,
+    /// The newest mask is of this very frame.
+    own: bool,
+}
+
 /// One camera's effect: its mask thread, compositor, buffers and fallback state. Lives
 /// in the camera's stage, used from the camera's thread.
 pub(crate) struct Effects {
@@ -99,19 +150,28 @@ pub(crate) struct Effects {
     /// The look's number when last read.
     seen: Option<u64>,
     look: Look,
-    make: MakeSegmenter,
+    finders: Finders,
+    /// Which of them it is now, and the thread it works on.
+    finder: Finder,
     masks: Option<MaskThread>,
+    /// The system's, on the side, while it's ours.
+    trial: Option<MaskThread>,
     /// The newest mask taken from the thread.
     mask: Option<Mask>,
     /// The size frames are captured and worked on at, and how often that changed: what a
     /// mask must have been made of to be used.
     sizes: [(usize, usize); 2],
     framing: u64,
+    /// How long the last frame waited for its own mask.
+    waited: Duration,
     /// When the mask thread may next be handed a picture.
     next_input: Option<Instant>,
     ladder: Ladder,
-    /// How long it is since a moment: tests say so themselves.
+    /// How long it is since a moment, and how long the computer has slept so far: tests say
+    /// so themselves.
     took: fn(Instant) -> Duration,
+    asleep: fn() -> Duration,
+    slept: Duration,
     compositor: Option<Compositor>,
     /// The background picture at the frame's size.
     image: Option<I420>,
@@ -122,19 +182,24 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
-    /// Follows `looks`; masks come from segmenters `make` makes.
-    pub(crate) fn new(looks: Looks, make: MakeSegmenter, tell: Tell) -> Self {
+    /// Follows `looks`; masks come from `finders`.
+    pub(crate) fn new(looks: Looks, finders: Finders, tell: Tell) -> Self {
         Effects {
             looks,
             seen: None,
             look: Look::None,
-            make,
+            finder: Finder::new(finders.system.is_some()),
+            finders,
             masks: None,
+            trial: None,
             mask: None,
             sizes: [(0, 0); 2],
             framing: 0,
+            waited: Duration::ZERO,
             next_input: None,
             took: |from| from.elapsed(),
+            asleep,
+            slept: asleep(),
             ladder: Ladder::default(),
             compositor: None,
             image: None,
@@ -158,7 +223,9 @@ impl Effects {
         self.follow_look();
         if matches!(self.look, Look::None) {
             self.masks = None;
+            self.trial = None;
             self.mask = None;
+            self.finder = Finder::new(self.finders.system.is_some());
             self.say(None);
             return Applied::AsCaptured;
         }
@@ -167,45 +234,32 @@ impl Effects {
             self.masks = None;
             self.mask = None;
         }
-        if let Some(why) = self.masks.as_ref().and_then(MaskThread::broken) {
-            tracing::debug!(%why, "camera effect: fully blurred until tried again");
-            self.masks = None;
-            self.mask = None;
-            self.ladder.failed(now);
-        }
-        let step = self.ladder.step();
-        let max = step.unwrap_or(STEPS[STEPS.len() - 1]).max;
+        let max = self.ladder.step().unwrap_or(STEPS[STEPS.len() - 1]).max;
         let began = Instant::now();
         if !self.frame.copy_from(buffer, max) {
             return Applied::Nothing;
         }
         self.fit((buffer.width() as usize, buffer.height() as usize));
-        let mut asked = false;
-        if let Some(step) = step {
-            let make = &self.make;
-            let masks = self
-                .masks
-                .get_or_insert_with(|| MaskThread::start(make.clone()));
-            let idle = masks.idle();
-            // Taken before the next one is asked for, so none is lost or mixed up.
-            if let Some(mask) = masks.take()
-                && mask.of.framing == self.framing
-            {
-                self.mask = Some(mask);
-            }
-            if idle && mask_due(&mut self.next_input, now, step.every) {
-                let framing = self.framing;
-                masks.offer(Of { at: now, framing }, |input| {
-                    model_input(&self.frame, input);
-                });
-                asked = true;
-            }
-        }
-        let fresh = match (&self.mask, step) {
-            (Some(mask), Some(_)) => now.saturating_duration_since(mask.of.at) <= FRESH,
-            _ => false,
+        self.wake_up();
+        self.waited = Duration::ZERO;
+        let mut seen = match self.finder.by() {
+            By::Own | By::Beside => self.ask_the_system(now),
+            By::Ours => Asked::default(),
         };
-        self.ladder.note(now, !fresh);
+        // Also right after the system's was given up.
+        if self.finder.by() == By::Ours {
+            self.try_the_system(now);
+        }
+        if self.finder.by() == By::Ours {
+            seen.asked = self.ask_ours(now);
+        }
+        let fresh = self
+            .mask
+            .as_ref()
+            .is_some_and(|mask| now.saturating_duration_since(mask.of.at) <= FRESH)
+            && (self.finder.by() != By::Ours || self.ladder.step().is_some());
+        let ours_late = !fresh && self.finder.by() == By::Ours;
+        self.ladder.note(now, ours_late);
         self.say(self.ladder.fallback());
 
         let background = match &self.look {
@@ -220,17 +274,151 @@ impl Effects {
             return Applied::Nothing;
         };
         match &self.mask {
+            Some(mask) if fresh && seen.own => {
+                compositor.composite_own(&self.frame, &mask.outline, &background, &mut self.out)
+            }
             Some(mask) if fresh => {
-                compositor.composite(&self.frame, &mask.pixels, &background, &mut self.out)
+                compositor.composite(&self.frame, &mask.outline, &background, &mut self.out)
             }
             _ => compositor.fully(&self.frame, &background, &mut self.out),
         }
-        if asked {
+        if seen.asked {
             // After the mask in hand was used, which is of the frame asked about before.
             compositor.asked();
         }
-        self.ladder.spent((self.took)(began));
+        // Waiting is no work: a smaller picture wouldn't shorten it.
+        let worked = (self.took)(began).saturating_sub(self.waited);
+        self.ladder.spent(worked);
         Applied::Made(&self.out)
+    }
+
+    /// Asks our model for a mask of this frame, if one is due. Whether it was asked.
+    fn ask_ours(&mut self, now: Instant) -> bool {
+        if let Some(why) = self.masks.as_ref().and_then(MaskThread::broken) {
+            tracing::debug!(%why, "camera effect: fully blurred until tried again");
+            self.masks = None;
+            self.mask = None;
+            self.ladder.failed(now);
+        }
+        let Some(step) = self.ladder.step() else {
+            return false;
+        };
+        let masks = self
+            .masks
+            .get_or_insert_with(|| MaskThread::start(self.finders.ours.clone()));
+        let idle = masks.idle();
+        // Taken before the next one is asked for, so none is lost or mixed up.
+        if let Some(mask) = masks.take()
+            && mask.of.framing == self.framing
+        {
+            self.mask = Some(mask);
+        }
+        let asked = idle && mask_due(&mut self.next_input, now, step.every);
+        if asked {
+            let framing = self.framing;
+            masks.offer(Of { at: now, framing }, &self.frame);
+        }
+        asked
+    }
+
+    /// Asks the system for the outline of this frame, unless it's still at another, and
+    /// waits a moment for it if that's likely to be worth it.
+    fn ask_the_system(&mut self, now: Instant) -> Asked {
+        let mut seen = Asked::default();
+        let Some(make) = &self.finders.system else {
+            self.finder.failed(now);
+            return seen;
+        };
+        let masks = self.masks.get_or_insert_with(|| {
+            self.finder.began(now);
+            MaskThread::start(make.clone())
+        });
+        let idle = masks.idle();
+        let mut newest = masks.take();
+        if let Some(mask) = &newest {
+            self.finder.made(now, mask.took);
+        }
+        if idle {
+            let framing = self.framing;
+            masks.offer(Of { at: now, framing }, &self.frame);
+            seen.asked = true;
+            if self.finder.waits() {
+                let from = Instant::now();
+                masks.wait(OWN);
+                self.waited = from.elapsed();
+                if let Some(mask) = masks.take() {
+                    self.finder.made(now, mask.took);
+                    newest = Some(mask);
+                    (seen.own, seen.asked) = (true, false);
+                }
+            }
+        }
+        if let Some(mask) = newest
+            && mask.of.framing == self.framing
+        {
+            self.mask = Some(mask);
+        }
+        if let Some(why) = masks.broken() {
+            tracing::debug!(%why, "camera effect: the system's outline failed, ours takes over");
+            self.finder.failed(now);
+        } else if let Some(long) = masks.waiting(now) {
+            self.finder.unanswered(now, long);
+        }
+        if self.finder.by() == By::Ours {
+            // The mask in hand goes on until ours comes, or until it's too old.
+            self.masks = None;
+            self.next_input = None;
+            seen.asked = false;
+        }
+        seen
+    }
+
+    /// While it's ours: has the system make an outline on the side now and then, which
+    /// nobody sees, and goes back to it once those are quick.
+    fn try_the_system(&mut self, now: Instant) {
+        if let Some(trial) = &self.trial {
+            let took = match (trial.take(), trial.waiting(now)) {
+                (Some(mask), _) => Some(Some(mask.took)),
+                (None, Some(long)) if self.finder.try_failed(long) => Some(None),
+                _ => trial.broken().map(|_| None),
+            };
+            if let Some(took) = took {
+                if self.finder.tried(now, took) {
+                    self.masks = self.trial.take();
+                    self.ladder = Ladder::default();
+                    return;
+                }
+                if !self.finder.trying() {
+                    self.trial = None;
+                }
+            }
+        }
+        let Some(make) = &self.finders.system else {
+            return;
+        };
+        if self.trial.as_ref().is_none_or(MaskThread::idle) && self.finder.trial_due(now) {
+            let framing = self.framing;
+            self.trial
+                .get_or_insert_with(|| MaskThread::start(make.clone()))
+                .offer(Of { at: now, framing }, &self.frame);
+        }
+    }
+
+    /// No mask from before a Mac slept is used: `Instant` stood still, so it would pass for a
+    /// fresh one.
+    fn wake_up(&mut self) {
+        let slept = (self.asleep)();
+        if slept.saturating_sub(self.slept) > NAP {
+            self.reframe();
+        }
+        self.slept = slept;
+    }
+
+    /// The masks there are, and the one being made, fit no frame from here on.
+    fn reframe(&mut self) {
+        self.framing += 1;
+        self.mask = None;
+        self.next_input = None;
     }
 
     /// Takes up a new look, if there is one.
@@ -259,9 +447,7 @@ impl Effects {
         let size = (self.frame.width, self.frame.height);
         if self.sizes != [captured, size] {
             self.sizes = [captured, size];
-            self.framing += 1;
-            self.mask = None;
-            self.next_input = None;
+            self.reframe();
         }
         if self.compositor.as_ref().map(Compositor::size) != Some(size) {
             self.compositor = Some(Compositor::new(size.0, size.1));

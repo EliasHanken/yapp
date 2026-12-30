@@ -1,9 +1,11 @@
 //! The mask thread: the segmenter runs here, never on the camera's thread, which never
-//! waits for it (camera plan, "Effects → The pipeline").
+//! waits for it (camera plan, "Effects → The pipeline"), but for a moment where the system
+//! finds the person ([`MaskThread::wait`]).
 //!
 //! One input slot, no queue: the camera hands a picture over only while the thread is
 //! idle, and a newer one replaces one not yet taken. The newest mask waits to be taken.
-//! The thread runs at normal priority, below noise suppression's raised one: voice wins.
+//! The thread runs at normal priority (a Mac's own outline a little above, `apple.rs`), below
+//! noise suppression's raised one: voice wins.
 //! A segmenter that fails to load, errs or panics breaks the thread, which says so and
 //! ends ([`MaskThread::broken`]); one that never returns is just never fresh, which the
 //! caller notices by the age of the newest mask. Dropping a [`MaskThread`] never waits
@@ -12,14 +14,29 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::model::{MASK_H, MASK_W};
+use super::frame::I420;
 
-/// What turns the model's input (`MASK_W`×`MASK_H` RGB in 0..1) into a person mask
-/// (0 = background, 255 = person).
+/// How much of each pixel is person (0 = background, 255 = person), at the size whoever
+/// found them says: it covers the whole frame, whatever its shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outline {
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) pixels: Vec<u8>,
+}
+
+impl Outline {
+    pub(crate) fn new(w: usize, h: usize, pixels: Vec<u8>) -> Self {
+        assert_eq!(pixels.len(), w * h);
+        Outline { w, h, pixels }
+    }
+}
+
+/// What finds the person in a frame.
 pub(crate) trait Segmenter: Send {
-    fn segment(&mut self, input: &[f32], mask: &mut [u8]) -> Result<(), String>;
+    fn segment(&mut self, frame: &I420, of: Of) -> Result<Outline, String>;
 }
 
 /// Makes a segmenter, on the mask thread.
@@ -36,18 +53,24 @@ pub(crate) struct Of {
 
 /// A mask, and the frame it was made from.
 pub(crate) struct Mask {
-    pub(crate) pixels: Vec<u8>,
+    pub(crate) outline: Outline,
     pub(crate) of: Of,
+    /// How long it took, from when the frame was handed over.
+    pub(crate) took: Duration,
 }
 
 #[derive(Default)]
 struct Slots {
     /// The newest picture handed over and not yet taken, and its frame.
-    input: Option<(Vec<f32>, Of)>,
+    input: Option<(I420, Of)>,
     /// The last input it's done with, to be filled again.
-    spare: Vec<f32>,
+    spare: Option<I420>,
     /// The thread is making a mask.
     busy: bool,
+    /// When the picture it holds or works on was handed over.
+    since: Option<Instant>,
+    /// When that one was captured.
+    captured: Option<Instant>,
     /// The newest mask, not yet taken.
     mask: Option<Mask>,
     /// Why the thread ended, if it did by itself.
@@ -60,6 +83,8 @@ struct Slots {
 struct Shared {
     slots: Mutex<Slots>,
     wake: Condvar,
+    /// A mask is there, or never will be.
+    made: Condvar,
 }
 
 impl Shared {
@@ -93,14 +118,29 @@ impl MaskThread {
         !slots.busy && slots.input.is_none() && slots.broken.is_none()
     }
 
-    /// Hand over a picture of the frame `of`, which `fill` puts into the model's input; it
-    /// replaces one not yet taken.
-    pub(crate) fn offer(&self, of: Of, fill: impl FnOnce(&mut [f32])) {
-        let mut input = std::mem::take(&mut self.shared.lock().spare);
-        input.resize(MASK_W * MASK_H * 3, 0.0);
-        fill(&mut input);
-        self.shared.lock().input = Some((input, of));
+    /// Hand over the frame `of`; it replaces one not yet taken.
+    pub(crate) fn offer(&self, of: Of, frame: &I420) {
+        let spare = self.shared.lock().spare.take();
+        let mut input = spare.unwrap_or_else(|| I420::new(0, 0));
+        input.clone_from(frame);
+        let mut slots = self.shared.lock();
+        slots.captured = Some(of.at);
+        slots.input = Some((input, of));
+        slots.since = Some(Instant::now());
         self.shared.wake.notify_one();
+    }
+
+    /// Waits for the mask of what was handed over last, `most` at the longest.
+    pub(crate) fn wait(&self, most: Duration) {
+        let slots = self.shared.lock();
+        let waits = |slots: &mut Slots| slots.since.is_some() && slots.broken.is_none();
+        drop(self.shared.made.wait_timeout_while(slots, most, waits));
+    }
+
+    /// How long before the picture captured `now` the one was that still has no mask.
+    pub(crate) fn waiting(&self, now: Instant) -> Option<Duration> {
+        let captured = self.shared.lock().captured;
+        captured.map(|at| now.saturating_duration_since(at))
     }
 
     /// The newest mask, if one came since last asked.
@@ -134,7 +174,6 @@ fn run(shared: &Shared, make: &MakeSegmenter) {
         Ok(segmenter) => segmenter,
         Err(e) => return break_with(shared, format!("the segmenter didn't load: {e}")),
     };
-    let mut mask = vec![0u8; MASK_W * MASK_H];
     loop {
         let (input, of) = {
             let mut slots = shared.lock();
@@ -149,18 +188,21 @@ fn run(shared: &Shared, make: &MakeSegmenter) {
                 slots = shared.wake.wait(slots).unwrap_or_else(|p| p.into_inner());
             }
         };
-        let ran = panic::catch_unwind(AssertUnwindSafe(|| segmenter.segment(&input, &mut mask)))
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| segmenter.segment(&input, of)))
             .unwrap_or_else(|_| Err("it panicked".into()));
-        if let Err(e) = ran {
-            return break_with(shared, format!("the segmenter failed: {e}"));
-        }
+        let outline = match ran {
+            Ok(outline) => outline,
+            Err(e) => return break_with(shared, format!("the segmenter failed: {e}")),
+        };
         let mut slots = shared.lock();
         slots.busy = false;
-        slots.spare = input;
-        slots.mask = Some(Mask {
-            pixels: mask.clone(),
-            of,
-        });
+        let took = slots.since.map_or(Duration::ZERO, |since| since.elapsed());
+        if slots.input.is_none() {
+            (slots.since, slots.captured) = (None, None);
+        }
+        slots.spare = Some(input);
+        slots.mask = Some(Mask { outline, of, took });
+        shared.made.notify_all();
     }
 }
 
@@ -169,4 +211,5 @@ fn break_with(shared: &Shared, why: String) {
     let mut slots = shared.lock();
     slots.busy = false;
     slots.broken = Some(why);
+    shared.made.notify_all();
 }
