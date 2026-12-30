@@ -295,6 +295,21 @@ numbered tiles, so a wrong crop is obvious.
 - **`YAPP_TEST_SCREEN`** puts drawn pictures in place of the screen in debug builds
   (docs/running.md).
 
+### Windows (slice 2)
+
+- **The shortcut:** the thread that takes the keys starts with the first shortcut and stays
+  until YAPP ends. A new one each time could be refused the very keys the last one was
+  still giving back. If YAPP is stopped, Windows gives them back itself.
+- **A press is told on that thread**, not the main one, so the port says "any thread" now:
+  the talk key ([#722](https://github.com/EliasHanken/yapp/issues/722)) must hear it while
+  the window is busy.
+- **Ctrl and Shift are the only pair left**, as Ctrl+Alt and the Windows key are refused.
+  Settings says just that there, without ⌘.
+- **Keys go by what they type**, asked of Windows the way GPUI asks, so a Norwegian
+  keyboard's Ø can be picked, and its Shift+2, which types ", is still 2.
+- **No automated test takes a key.** Two, marked `#[ignore]`, take Ctrl+Alt+Shift with F23
+  and F24 for a moment on a real computer: `cargo test -p yapp-global-keys -- --ignored`.
+
 [rhk]: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
 [gs]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html
 [ps]: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html
