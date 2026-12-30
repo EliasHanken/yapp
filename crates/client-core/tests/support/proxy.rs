@@ -23,6 +23,8 @@ struct State {
     holding_gateway: tokio::sync::watch::Sender<bool>,
     /// While set, answers to requests with this text wait, and nothing else does.
     holding_answers: tokio::sync::watch::Sender<Option<String>>,
+    /// While set, requests with this text wait, before the server hears of them.
+    holding_requests: tokio::sync::watch::Sender<Option<String>>,
     accepting: AtomicBool,
     /// How often the connections there were have been forgotten.
     forgotten: tokio::sync::watch::Sender<u64>,
@@ -62,6 +64,7 @@ impl FaultProxy {
             holding_downstream: tokio::sync::watch::Sender::new(false),
             holding_gateway: tokio::sync::watch::Sender::new(false),
             holding_answers: tokio::sync::watch::Sender::new(None),
+            holding_requests: tokio::sync::watch::Sender::new(None),
             accepting: AtomicBool::new(true),
             forgotten: tokio::sync::watch::Sender::new(0),
             conns: Mutex::new(Vec::new()),
@@ -190,6 +193,13 @@ impl FaultProxy {
             .send_replace(text.map(str::to_owned));
     }
 
+    /// Likewise the requests themselves: the server doesn't hear of them until then.
+    pub fn hold_requests(&self, text: Option<&str>) {
+        self.state
+            .holding_requests
+            .send_replace(text.map(str::to_owned));
+    }
+
     /// Forward client→server but discard server→client bytes while true.
     pub fn set_blackhole_downstream(&self, on: bool) {
         self.state.blackhole_downstream.store(on, Ordering::SeqCst);
@@ -223,6 +233,11 @@ async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) 
             answer_waits.store(waits, Ordering::SeqCst);
             if has(&buf[..n], "Upgrade: websocket") {
                 is_gateway.store(true, Ordering::SeqCst);
+            }
+            let mut held = st.holding_requests.subscribe();
+            let goes = |text: &Option<String>| text.as_ref().is_none_or(|t| !has(&buf[..n], t));
+            if held.wait_for(goes).await.is_err() {
+                return;
             }
             if sw.write_all(&buf[..n]).await.is_err() {
                 return;
