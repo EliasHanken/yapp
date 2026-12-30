@@ -34,7 +34,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::{follow, in_view};
-use crate::ui::problem::{alert, not_yet, problem};
+use crate::ui::problem::{alert, problem, too_long};
 use crate::ui::say;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
@@ -112,7 +112,7 @@ pub(super) fn room_left(long: usize, t: &Theme) -> Option<AnyElement> {
         Some(left) => div()
             .child(format!("{left} characters left."))
             .into_any_element(),
-        None => not_yet(
+        None => too_long(
             format!("Too long by {} characters.", long - MAX_DOC_CHARS),
             t,
         )
@@ -715,4 +715,40 @@ pub(super) fn read_with(
     let reader = Reader::new(text);
     pictures.show(doc, reader.pictures(), cx);
     reader
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Render, TestAppContext};
+
+    use super::*;
+    use crate::a11y_tree;
+
+    /// A page of so many characters.
+    struct Page(usize);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().children(room_left(self.0, &Theme::load(false)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_too_long_is_said_once_and_not_at_each_key(cx: &mut TestAppContext) {
+        let (page, cx) = cx.add_window_view(|_, _| Page(MAX_DOC_CHARS));
+        assert!(a11y_tree::tree(cx).said().is_empty(), "it fits");
+        let mut said = Vec::new();
+        for over in [1, 2, 30] {
+            page.update(cx, |page, cx| {
+                page.0 = MAX_DOC_CHARS + over;
+                cx.notify();
+            });
+            let tree = a11y_tree::tree(cx);
+            tree.labelled(&format!("Too long by {over} characters."));
+            let now = tree.said().into_iter();
+            said.push(now.map(|(_, w)| w.to_owned()).collect::<Vec<_>>());
+        }
+        assert_eq!(said[0].len(), 1, "{said:?}");
+        assert!(said.iter().all(|now| *now == said[0]), "{said:?}");
+    }
 }

@@ -5,6 +5,7 @@
 //! - [`problem`]: what you asked for failed.
 //! - [`outcome`]: how it went, one or the other.
 //! - [`not_yet`]: what's still wrong with what you're typing.
+//! - [`too_long`]: that it's too long, with how much, which changes at each key.
 
 use std::panic::Location;
 
@@ -53,6 +54,20 @@ pub fn not_yet(why: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
         .child(why)
 }
 
+/// What you're typing is too long, by as much as `how_much` says. Said once, as it begins:
+/// the count is there for whoever goes to it, and isn't said again at each key.
+#[track_caller]
+pub fn too_long(how_much: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let how_much = how_much.into();
+    let count = div()
+        .id("too-long-by")
+        .role(Role::Label)
+        .aria_label(how_much.clone());
+    say::politely(made_here(Role::Status), "Too long")
+        .text_color(t.colors.danger)
+        .child(say::quiet(count).child(how_much))
+}
+
 #[track_caller]
 fn made_here(role: Role) -> Stateful<Div> {
     div()
@@ -79,6 +94,7 @@ mod tests {
                 .child(outcome(Ok("Saved."), &t))
                 .child(outcome(Err("Not saved."), &t))
                 .child(not_yet("Too short.", &t))
+                .child(too_long("5 characters too long", &t))
         }
     }
 
@@ -95,7 +111,9 @@ mod tests {
             ("Polite", "Saved."),
             ("Assertive", "Not saved."),
             ("Polite", "Too short."),
+            ("Polite", "Too long"),
         ];
+        assert!(tree.has("Label", "5 characters too long"), "without a word");
         assert_eq!(tree.said().len(), said.len());
         assert!(
             said.iter().all(|s| tree.said().contains(s)),
