@@ -3,6 +3,27 @@
 **Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.10 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
 Code read on main at 9cff7e22a. Sizes (S, M, L) are guesses.
 
+> **Where this plan and [ADR-0016's amendment of 2026-12-28](../adr/0016-extensions.md#amendment-2026-12-28-a-bot-asks-a-person-says-yes) differ,
+> the ADR counts.** The text below stays as it was approved. What the ADR marks **(new)** is the founder's to decide. It says instead:
+>
+> | Section here | What the ADR says |
+> |---|---|
+> | 1, 2, 6: "Lena started it with /order" | "After Lena used /order". The server knows that Lena used it, not that the ask came of it. One use counts for one ask |
+> | 2: hidden characters are refused in the exact text | In every line of the bot's, and so is what draws nothing by itself |
+> | 4: the fingerprint covers everything a person reads | Not people's names, as they change: their ids. The server doesn't put it in the message |
+> | 4: `until > now()` | The clock at that moment (`clock_timestamp()`), so an answer that waited for a lock doesn't count after the end |
+> | 4: a lost reply can be asked for again with the same `run` | For one minute, and never after a result |
+> | 4: a yes is good for an hour | At the take it's asked again whether whoever said yes still may. If not, it's void. A new token for the bot ends its asks too |
+> | 4: a restored backup voids what's open | Admins also wait 24 hours again before they can answer |
+> | 6: the same `client_ask_id` gives the same ask | Only if everything in it is the same. Otherwise it's refused |
+> | 6: the bot gets `ask.answered` | With yes or no and the line, not with who said it |
+> | 6: the log has who, the app, the action and the fingerprint | And not the ask's id, or a short text could be guessed |
+> | 6: when your account goes, your answers are "someone who left" | The card says "Deleted account", and the lines you wrote go |
+> | 6: an older app shows the title | One fixed sentence, without a word of the bot's |
+> | 8: an update that changes an action goes back to admins in slice 4 | In slice 1. Asks end when the scope or their action is gone, or the bot has another name |
+>
+> It adds that a bot can't delete a card that was answered, and that [an agent never gets to ask this way](../adr/0016-extensions.md#what-a-bot-may-ask-and-where).
+
 **In short.** A bot shows one exact thing it wants to do. Someone allowed to says Yes or No. A Yes counts once, for exactly
 what was shown, and not after its time. Then everyone sees who said it and what the bot reports.
 
@@ -32,6 +53,8 @@ each line is. A plain button on a card or panel stays, for harmless things.
  ╎ Owners and admins can answer.       [     No     ]  [ Yes, send it ]   ╎  YAPP's words
  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘
 ```
+
+*The second line is now "After Lena used /order" ([ADR-0016](../adr/0016-extensions.md#who-learns-what)).*
 
 Someone who can't answer sees the same card, with "Waiting for an owner or admin" in place of the buttons. Afterwards it folds
 to one line and its story; **Show the card** opens the whole text again:
@@ -182,7 +205,7 @@ bot.on_yes("order", |yes| async move {       // taken already: runs at most once
 
 | | |
 |---|---|
-| Old app, new server | A message whose text the server writes: "Shopkeeper asks for a yes: Send this order? Update YAPP to see it and answer." It can't answer |
+| Old app, new server | A message whose text the server writes: "Shopkeeper asks for a yes: Send this order? Update YAPP to see it and answer." It can't answer. *Now without the title: "Asks for a yes. Update YAPP to see it and answer." ([ADR-0016](../adr/0016-extensions.md#who-learns-what))* |
 | New bot, old server | `features` in `GET /v1/bot/me` lacks `asks.v1`: the kit gives an error that says so, and **never does the thing without a yes** |
 | A newer kind of ask in an older app | The fingerprint covers a format number. An app that doesn't know it shows "Needs a newer YAPP", without buttons |
 
@@ -212,7 +235,7 @@ apps; window tests of every state at 560 and 1280, light and dark. **On screen:*
 | **1** | The wire, the server, the card in the chat with its keys and right-click, the bot kit, and one small example bot. Owner and admins, one yes | **A bot can ask, and someone can say yes** | L |
 | **2** | Activity, the notification, and the card above the bot's panel | People hear of it | M |
 | **3** | `yapp-panel` and the Python example can ask, and **Northside's shop sends its order** | Anyone's AI can build with it | M |
-| **4** | Who may do what: roles for each action, one or two people, password to loosen. An update that changes an action goes back to admins and ends its asks | Teams without only admins | L |
+| **4** | Who may do what: roles for each action, one or two people, password to loosen. An update that changes an action goes back to admins and ends its asks *(now in slice 1, and not every such update ends them: [ADR-0016](../adr/0016-extensions.md#what-a-bot-may-ask-and-where))* | Teams without only admins | L |
 | **5** | What happened, as a list for each app, and Stop everything | The approved step is whole | M |
 
 If 1 gets too long, the server goes first by itself. **Look after slice 3:** if every yes comes within a second, rethink before 4.
