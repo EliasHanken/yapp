@@ -104,3 +104,29 @@ async fn a_closed_doc_is_gone_for_the_others(pool: PgPool) {
     let theirs = bob.doc_access(plans).await;
     assert!(matches!(theirs, Err(ClientError::NotFound)), "{theirs:?}");
 }
+
+/// `docs.search.v1`.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn words_are_found_in_the_pages_you_see(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    for c in [&alice, &bob] {
+        let up = eventually(support::PATIENCE, || async {
+            c.connection() == ConnectionState::Online
+        });
+        assert!(up.await);
+        assert!(c.server_has_doc_search());
+    }
+    let ws = env.s.ws_a;
+    let text = "Blåbær & fløte\n\nBring **both**.";
+    let page = alice.new_doc(ws, None, "Food", text).await.unwrap();
+    let page = page.summary.id;
+    let found = bob.search_docs(ws, "both fløt").await.unwrap();
+    assert_eq!((found.hits.len(), found.has_more), (1, false));
+    assert_eq!((found.hits[0].doc_id, found.hits[0].at), (page, 9));
+    let refused = bob.search_docs(ws, "a").await;
+    assert!(
+        matches!(refused, Err(ClientError::Refused(_))),
+        "{refused:?}"
+    );
+}

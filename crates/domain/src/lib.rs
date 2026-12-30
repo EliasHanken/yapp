@@ -33,6 +33,7 @@ mod repository;
 mod role_look;
 mod rooms;
 mod scheduling;
+mod search_words;
 mod section;
 mod sound;
 mod spelling;
@@ -123,6 +124,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use search_words::{FoundWord, MIN_SEARCH_WORD_CHARS, SearchWords, search_words};
 pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
 pub use spelling::closest;

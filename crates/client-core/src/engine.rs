@@ -20,8 +20,8 @@ use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
     AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_AGAIN, CALLS_DIRECT,
     CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
-    DOCS_LIVE, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES,
-    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
+    GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
     OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
     ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW,
     TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES,
@@ -195,6 +195,8 @@ pub(crate) struct Shared {
     pub(crate) server_live_docs: std::sync::atomic::AtomicBool,
     /// And comments on them (`docs.comments.v1`).
     pub(crate) server_doc_comments: std::sync::atomic::AtomicBool,
+    /// Whether it finds words in their text (`docs.search.v1`).
+    pub(crate) server_doc_search: std::sync::atomic::AtomicBool,
     /// Whether it has two-step sign-in (`two_factor.v1`).
     pub(crate) server_two_factor: std::sync::atomic::AtomicBool,
     /// Whether docs may have pictures (`docs.pictures.v1`).
@@ -736,6 +738,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_docs.store(
                 ready.features.iter().any(|f| f == DOCS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_doc_search.store(
+                ready.features.iter().any(|f| f == DOCS_SEARCH),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_access.store(

@@ -44,6 +44,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | **What the app knows and does**, whatever it looks like | `crates/client-core/src/`: `engine.rs` keeps in touch with the server, `cache/` is the SQLite copy, `composer/` is what's suggested while you type |
 | Joining a call, devices, volumes | `crates/client-core/src/call/` for the rules, `crates/media-livekit/` for the sound and pictures |
 | **What the server allows and stores** | `apps/server/src/`: one module for each feature. `authz.rs` says who may do what, `messaging.rs` stores messages, `gateway.rs` and `hub.rs` send news to everyone connected |
+| Docs | `apps/server/src/docs/`: `tree.rs` and `access.rs` say who sees which, `live/` is typing together, `search.rs` finds words in their text. In the app `apps/desktop-gpui/src/docs/`, with the list in `page/overview/` |
 | The database | a new file in `apps/server/migrations/`, never a change to an old one |
 | **What the app and the server say to each other** | `crates/protocol/`; read [ADR-0007](adr/0007-wire-protocol.md) first |
 | A bot of ours | `crates/official-bots/` |

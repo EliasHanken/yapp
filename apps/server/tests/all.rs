@@ -49,6 +49,7 @@ mod docs_comments;
 mod docs_crowd;
 mod docs_everyone;
 mod docs_live;
+mod docs_search;
 mod docs_tree;
 mod doing;
 mod editing;

@@ -31,6 +31,7 @@ pub mod dm_requests;
 pub mod docs;
 pub mod docs_comments;
 pub mod docs_live;
+pub mod docs_search;
 pub mod doing;
 pub mod events;
 pub mod forum;

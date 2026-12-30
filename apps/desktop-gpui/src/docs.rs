@@ -20,6 +20,7 @@ mod changes;
 mod comments;
 mod editor;
 mod find;
+mod found;
 mod here;
 mod in_place;
 mod markdown;

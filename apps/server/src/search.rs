@@ -5,7 +5,7 @@
 //! gateway, inside the query itself: there is no separate list to fall out of date.
 
 use sqlx::PgPool;
-use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId, search_words};
 use yapp_protocol::http::MessageDto;
 
 use crate::ai_tokens::AiTokenCaller;
@@ -77,11 +77,7 @@ pub fn terms(input: &str) -> Result<Vec<String>, AppError> {
             "a search is at most {MAX_QUERY_CHARS} characters"
         )));
     }
-    let terms: Vec<String> = input
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| word.chars().count() >= 2)
-        .map(str::to_lowercase)
-        .collect();
+    let terms = search_words(input);
     if terms.is_empty() {
         return Err(AppError::InvalidRequest(
             "type at least one word of two letters or more".into(),
@@ -173,7 +169,7 @@ pub async fn search(
 }
 
 /// A search cancelled by [`STATEMENT_TIMEOUT`] is the searcher's to narrow, not a fault.
-fn timed_out(e: sqlx::Error) -> AppError {
+pub(crate) fn timed_out(e: sqlx::Error) -> AppError {
     match ran_out(&e) {
         true => {
             AppError::InvalidRequest("that search matches too much: add more of the words".into())
