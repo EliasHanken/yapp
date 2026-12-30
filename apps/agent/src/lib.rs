@@ -7,7 +7,8 @@
 //! that Claude Code's hook calls ([`mcp`]). What's said in YAPP comes in over [`yapp`],
 //! [`words`] says whose of it is an order, and the [`channel`] brings those to the AI and its
 //! answers back, with a [`board`] that shows its [`steps`] and holds it back after a Stop.
-//! The [`pages`] are what it reads and changes in Docs.
+//! The [`pages`] are what it reads and changes in Docs. With another agent of the same owner, once
+//! [`together`] joined the two, it has a [`talk`]: questions and answers, six at a time.
 //!
 //! Whether the walls hold on this computer, `check` tries. What the agent left that could start
 //! a program for its person, [`look`] lists.
@@ -26,13 +27,17 @@ pub mod folder;
 pub mod guard;
 pub mod list;
 pub mod look;
+pub mod marks;
 pub mod mcp;
 pub mod own;
 pub mod pages;
+pub mod said;
 pub mod settings;
 pub mod setup;
 pub mod start;
 pub mod steps;
+pub mod talk;
+pub mod together;
 pub mod tokens;
 pub mod words;
 pub mod yapp;

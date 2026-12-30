@@ -14,8 +14,8 @@ use gpui::{
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_EVENT, CREATE_POLL, EDIT_LAST, GIF,
-    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST, SEND_LATER,
-    SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
+    GO_TO_MESSAGES, INSERT_EMOJI, KeyNames, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST,
+    SEND_LATER, SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -292,8 +292,12 @@ impl Shell {
     /// The palette's sources: `offered`, in a channel its apps' commands, and the rest of
     /// the app.
     fn actions_registry<'a>(&'a self, offered: &'a [Builtin], here: &'a Here) -> Registry<'a> {
+        let names = KeyNames {
+            shown: shortcut::label,
+            spoken: shortcut::spoken,
+        };
         let mut registry = (Registry::new().limit(MOST))
-            .with(Builtins::new(offered))
+            .with(Builtins::new(offered, names))
             .with(AppWide { here });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));
@@ -1073,6 +1077,40 @@ mod tests {
                 assert_eq!(had, has, "{what}, {key}: the keys stay");
             }
         }
+    }
+
+    /// #868: "⌘E edits" is no help on a keyboard without ⌘. A screen reader gets the key in
+    /// words.
+    #[gpui::test]
+    fn going_to_the_messages_names_this_systems_key_for_editing(cx: &mut TestAppContext) {
+        let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+        let ann = shell_fixture::person("Ann");
+        let said = shell_fixture::message(home.channels[0].id, 1, &ann, "Lunch?");
+        let mut o = shell_fixture::open(cx, vec![home], vec![said]);
+        o.bring_to_front();
+        let found = RefCell::new(Vec::new());
+        shortcut::testing::with_both_names(&mut o, |o| {
+            o.cx.simulate_keystrokes("cmd-j");
+            o.cx.simulate_input("go to the messages");
+            let tree = crate::a11y_tree::tree(o.cx);
+            let row = tree.with_role("ListBoxOption")[0].label.clone();
+            let shown = o.shell(|s, _, _| {
+                let open = s.actions.as_ref().expect("open");
+                let registry = s.actions_registry(&open.offered, &open.here);
+                let here = s.action_context(open.target).expect("a message box");
+                open.model.preview(&registry, &here).expect("one is lit")
+            });
+            for text in [row.expect("a name"), shown.body] {
+                let edits = text.split(", ").find(|part| part.ends_with(" edits"));
+                found.borrow_mut().push(edits.map(str::to_owned));
+            }
+            o.shell(|s, window, cx| s.close_actions(window, cx));
+        });
+        let found = found.into_inner();
+        let found: Vec<_> = found.iter().flatten().collect();
+        let mac = ["Command E edits", "⌘E edits"];
+        let others = ["Control E edits", "Ctrl+E edits"];
+        assert_eq!(found, [mac, others].concat());
     }
 
     type Hide = fn(&mut Shell, &mut Window, &mut Context<Shell>);
