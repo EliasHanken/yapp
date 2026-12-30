@@ -106,7 +106,8 @@ starred". Editing stickers: Enter asks to delete the one you're on.
    check rows and Settings tabs show only the hover colour, about 1.1:1.
 4. **Little is announced.** AccessKit speaks only nodes with `live` set, and GPUI doesn't set it. `ui/say.rs` does,
    through `.a11y_synthetic_children(|b| b.parent_node().set_live(..))`, for errors, toasts, the notices of a call, the
-   offline line, and what comes to the open channel (#866). Still silent: replies in a thread, posts of a forum, mute,
+   offline line, and what comes to the open channel (#866; when that's quiet is in
+   [notifications.md](../design/notifications.md#read-out-by-a-screen-reader)). Still silent: replies in a thread, posts of a forum, mute,
    and someone joining your call. macOS also needs a value on the node, not only a label
    (`accesskit_macos event.rs:236-299`).
    The lit row under a search field is silent too: ⌘K, the pickers and Find in Docs keep the keys in the
@@ -149,7 +150,9 @@ high-contrast signal, and no tooltip on focus. On macOS a screen reader can't se
 6. Single letters work only while a list has the keys, never while typing (WCAG 2.1.4).
 7. Every pressable thing has a role and a name that says whose: "Unban Bo", not "Unban".
 8. What changes by itself and matters is said once, politely: errors, a toast, mute, someone joining your call, a
-   message in the open channel (at most one line every few seconds). Nothing else.
+   message in the open channel (at most one line every few seconds, and fewer while it goes on; never under Do not
+   disturb, in a muted channel, or in a call unless you chose so). Words with a number that changes are said as they
+   begin, not each time. Nothing else.
 9. A new key goes in the key table, with a check on Norwegian, US and German layouts. Never a key the system, a screen
    reader or a game in YAPP uses. No ⌥ + digit, no AltGr. Windows and Linux never get a second Ctrl twin on macOS.
 10. Held down, only what moves or writes goes on (the table says which). What acts is done once a press, and what a
