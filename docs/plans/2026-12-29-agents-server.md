@@ -161,7 +161,7 @@ Built (`agents.pages.v1`), for the page of a job. `docs::agents::making::make`, 
 - `POST /v1/bot/docs` `{request_id, parent, title, text}`, answered with the page. `parent` is a page the agent may change (`agent_may_change`): never the top, never a folder. The page has no setting of
   its own, so whoever sees `parent` sees it, and nobody else.
 - **It's the owner's** (`made_by`), written by the agent (`changed_by`, the log). So it counts among what one person may make, however many agents they have, and they may delete it.
-- `request_id` is kept with the page (`made_by_request`). Sent again, it's answered with the page there is; if that's gone, `409`.
+- `request_id` is kept with the page (`made_by_request`). Sent again, it's answered with the page there is; if that's in the bin, `409`.
 - The workspace is locked before the agent's token and places, as where an agent is let in; then everything is asked again.
 - `POST /v1/bot/docs/{id}/pictures`, the file as the body: as for people, but asked with `agent_may_change` and `Writer::hold`, before the file is taken in and in the transaction that keeps it.
 - 20 pages a day, their text among the 200 KB; 40 pictures a day, 5 MB each.

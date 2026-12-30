@@ -203,8 +203,8 @@ Before you turn it on:
   read comments. Until then, whoever may change a page takes bad words out by
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
-- **Someone's own data:** the export of an account has the pages they wrote in and their comments, as
-  far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
+- **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
   with an account leaves pages and comments. They stay under "Deleted account", as messages do that
   somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in

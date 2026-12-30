@@ -253,8 +253,9 @@ curl -X POST "$SERVER/v1/bot/docs/$PAGE/pictures" -H "Authorization: Bearer $TOK
 - The new page is seen by whoever sees the one it's in, and the agent can't change that. It's yours:
   it counts among the docs you made, and you can delete it. In History it's by the agent.
 - `request_id` works as above: sent again, it's the page that was made. If somebody deleted that
-  meanwhile, it's `409`, and no other is made.
-- 20 pages a day, and their text counts among the 200 KB.
+  meanwhile, it's `409`, and no other is made while it's in the bin.
+- 20 pages a day, and their text counts among the 200 KB. Asking again after a lost answer uses up
+  one of the 20 too.
 - A picture is the file itself, a PNG, JPEG, GIF or WebP of 5 MB at most, 40 a day. The answer has its
   `id`, and it shows where the page says `![what it shows](yapp:ID)`. One that the page doesn't name
   goes after a day.
