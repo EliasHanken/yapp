@@ -117,16 +117,27 @@ fn preview(t: &Theme) -> impl IntoElement + use<> {
         }))
 }
 
+/// `drawn` with the tile's own corners where it's at the tile's left or right end: GPUI clips
+/// children to a rectangle, not to round corners.
+fn in_the_corners(drawn: Div, [left, right]: [bool; 2], t: &Theme) -> Div {
+    // Inside the 1 px border.
+    let round = px(t.radius.md - 1.0);
+    drawn
+        .when(left, |d| d.rounded_l(round))
+        .when(right, |d| d.rounded_r(round))
+}
+
 /// A small drawing of the app in a theme's colours, half and half for System.
 fn tile_art(choice: Appearance, t: &Theme) -> Div {
-    let half = |dark: bool| {
+    let half = |dark: bool, [left, right]: [bool; 2]| {
         let c = Theme::load(dark).colors;
-        div()
+        let sidebar = div().w(px(18.0)).h_full().bg(c.sidebar);
+        in_the_corners(div(), [left, right], t)
             .flex_1()
             .h_full()
             .flex()
             .bg(c.bg)
-            .child(div().w(px(18.0)).h_full().bg(c.sidebar))
+            .child(in_the_corners(sidebar, [left, false], t))
             .child(
                 div()
                     .flex_1()
@@ -140,6 +151,7 @@ fn tile_art(choice: Appearance, t: &Theme) -> Div {
             )
     };
     let [left, right] = tile_halves(choice);
+    let alike = left == right;
     div()
         .h(px(56.0))
         .w_full()
@@ -148,8 +160,8 @@ fn tile_art(choice: Appearance, t: &Theme) -> Div {
         .border_color(t.colors.line)
         .overflow_hidden()
         .flex()
-        .child(half(left))
-        .when(left != right, |d| d.child(half(right)))
+        .child(half(left, [true, alike]))
+        .when(!alike, |d| d.child(half(right, [false, true])))
 }
 
 impl SettingsPanel {
@@ -337,5 +349,26 @@ mod tests {
         assert_eq!(tile_halves(Appearance::Light), [false, false]);
         assert_eq!(tile_halves(Appearance::Dark), [true, true]);
         assert_eq!(tile_halves(Appearance::System), [false, true]);
+    }
+
+    #[test]
+    fn whats_at_a_tiles_end_has_its_round_corners_itself() {
+        let t = Theme::load(false);
+        let round = Some(px(t.radius.md - 1.0).into());
+        for ends in [[true, true], [true, false], [false, true], [false, false]] {
+            let mut drawn = in_the_corners(div(), ends, &t);
+            let corners = &drawn.style().corner_radii;
+            let [left, right] = ends.map(|at_the_end| round.filter(|_| at_the_end));
+            assert_eq!(
+                [corners.top_left, corners.bottom_left],
+                [left; 2],
+                "{ends:?}"
+            );
+            assert_eq!(
+                [corners.top_right, corners.bottom_right],
+                [right; 2],
+                "{ends:?}"
+            );
+        }
     }
 }

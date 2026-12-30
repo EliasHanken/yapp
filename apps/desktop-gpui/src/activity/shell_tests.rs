@@ -1,6 +1,8 @@
-//! Activity inside the shell, for an offline client whose cache has a channel with
+//! For you inside the shell, for an offline client whose cache has a channel with
 //! messages: the sidebar's row, finishing and Undo, opening a row and coming Back, and
-//! what each place shows with and without Activity on the server.
+//! what each place shows with and without For you on the server.
+
+mod beside;
 
 use std::rc::Rc;
 
@@ -9,7 +11,9 @@ use gpui::{
     VisualTestContext,
 };
 use yapp_client_core::{ClientEvent, InboxKey};
-use yapp_domain::{ChannelId, DocCommentId, DocId, DocMentionId, MessageId, Role, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelMedium, DocCommentId, DocId, DocMentionId, MessageId, Role, WorkspaceId,
+};
 use yapp_protocol::docs_comments::DocMentionDto;
 use yapp_protocol::http::{MessageDto, WorkspaceDto};
 use yapp_protocol::inbox::{InboxItemDto, InboxKind};
@@ -61,7 +65,7 @@ fn mentions(channel: ChannelId) -> Vec<MessageDto> {
     vec![one, two, in_thread]
 }
 
-/// The shell in general. `has`: the server has Activity, and lists the three mentions.
+/// The shell in general. `has`: the server has For you, and lists the three mentions.
 fn open(cx: &mut TestAppContext, has: bool) -> Opened<'_> {
     let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
     let messages = mentions(acme.channels[1].id);
@@ -193,6 +197,12 @@ impl Opened<'_> {
         self.read(|s| s.client.unread(design).unwrap())
     }
 
+    /// As its keys do.
+    fn open_for_you(&mut self) {
+        self.shell(|s, window, cx| s.open_activity(window, cx));
+        self.settle();
+    }
+
     fn press(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.settle();
@@ -239,6 +249,16 @@ impl Opened<'_> {
         a11y_tree::tree(self.cx)
     }
 
+    /// How much your picture says waits for you.
+    fn waiting(&mut self) -> u32 {
+        let tree = self.tree();
+        let mut names = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        let named = names.find(|name| name.starts_with("Your place, "));
+        let said = named.expect("your picture").rsplit(", ").next();
+        let number = said.and_then(|said| said.strip_suffix(" waiting for you"));
+        number.map_or(0, |n| n.parse().expect("a number"))
+    }
+
     fn has(&mut self, label: &str) -> bool {
         let tree = self.tree();
         tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
@@ -281,17 +301,22 @@ impl Opened<'_> {
 #[gpui::test]
 fn the_sidebar_says_how_much_is_new_in_place_of_your_mentions(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    assert_eq!(o.tree().labelled("Activity, 4 new").role, "Button");
+    assert_eq!(o.waiting(), 4);
+    o.open_for_you();
+    assert_eq!(o.tree().labelled("For you, open, 4 new").role, "Button");
     assert!(!o.has("Your mentions"));
     o.server_lists(Some(Vec::new()));
-    assert!(o.has("Activity, 1 new"), "Ola's request");
+    assert!(o.has("For you, open, 1 new"), "Ola's request");
+    assert_eq!(o.waiting(), 1);
 }
 
 #[gpui::test]
 fn without_activity_on_the_server_all_is_as_it_was(cx: &mut TestAppContext) {
     let mut o = open(cx, false);
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
     assert!(o.has("Your mentions"));
-    assert!(!o.has("Activity"));
+    assert!(!o.has("For you"));
+    o.press("cmd-1");
     let shell = o.shell.clone();
     (o.cx).update(|window, cx| shell.update(cx, |s, cx| s.open_activity(window, cx)));
     assert!(!o.read(|s| s.page_open()), "nothing to open");
@@ -309,7 +334,7 @@ fn a_tile_has_its_plain_dot_where_activity_has_the_number(cx: &mut TestAppContex
 #[gpui::test]
 fn done_takes_the_red_count_along_and_undo_puts_both_back(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.click("open-activity");
+    o.open_for_you();
     assert!(o.read(|s| s.page_open()));
     assert_eq!(o.rows(), 3);
     assert!(
@@ -322,7 +347,7 @@ fn done_takes_the_red_count_along_and_undo_puts_both_back(cx: &mut TestAppContex
     assert!(o.on().ends_with("@offline one"), "the next one");
     assert_eq!(o.red(), 1);
     assert_eq!(o.toast().as_deref(), Some("Done"));
-    assert!(o.has("Activity, 3 new"));
+    assert!(o.has("For you, open, 3 new"));
 
     o.press("cmd-z");
     assert_eq!(o.rows(), 3);
@@ -335,7 +360,7 @@ fn a_row_opens_at_its_message_and_back_returns_to_it(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let (general, design) = (o.general, o.design);
     assert_eq!(o.channel(), Some(general));
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down enter");
     assert_eq!(o.channel(), Some(design));
     assert!(!o.read(|s| s.page_open()), "the channel is on screen");
@@ -367,19 +392,19 @@ fn a_row_opens_at_its_message_and_back_returns_to_it(cx: &mut TestAppContext) {
 fn a_reply_in_a_thread_opens_the_thread(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let (design, root) = (o.design, o.messages[0].id);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("enter");
     assert_eq!(o.channel(), Some(design));
     let thread: Option<MessageId> = o.read(|s| s.thread.as_ref().map(|t| t.root));
     assert_eq!(thread, Some(root));
-    o.click("back-to-activity");
+    o.click("beside-close");
     assert!(o.on().contains("in the thread"));
 }
 
 #[gpui::test]
 fn a_request_opens_its_page_with_the_way_back_over_it(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("end");
     assert!(o.on().contains("Ola wants to be friends"));
     o.press("e");
@@ -410,13 +435,13 @@ fn a_request_opens_its_page_with_the_way_back_over_it(cx: &mut TestAppContext) {
 fn choosing_a_channel_yourself_puts_activity_away(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let general = o.general;
-    o.click("open-activity");
+    o.open_for_you();
     o.press("enter");
-    assert!(o.has("Back to Activity"));
+    assert!(o.has("design, in Acme"));
     let shell = o.shell.clone();
     o.cx.update(|_, cx| shell.update(cx, |s, cx| s.select_channel(general, cx)));
     o.settle();
-    assert!(!o.has("Back to Activity"));
+    assert!(!o.has("Back to For you") && !o.has("What needs you"));
     o.press("cmd-[");
     assert!(!o.read(|s| s.page_open()));
 }
@@ -424,7 +449,7 @@ fn choosing_a_channel_yourself_puts_activity_away(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("e");
     assert_eq!(o.rows(), 2);
     o.wait_for_toast();
@@ -444,7 +469,7 @@ fn what_the_server_refused_is_back_and_said(cx: &mut TestAppContext) {
         "the keys stay where you have them"
     );
     let toast = o.toast().unwrap();
-    assert!(toast.contains("back in Activity"), "{toast}");
+    assert!(toast.contains("back in For you"), "{toast}");
 }
 
 /// Mira's two mentions of you in docs of `workspace`: in a page an hour and a half ago, older
@@ -470,12 +495,12 @@ fn in_docs(workspace: WorkspaceId) -> [DocMentionDto; 2] {
 #[gpui::test]
 fn mentions_in_docs_are_counted_and_listed_among_the_others(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    assert!(o.has("Activity, 4 new"));
+    assert_eq!(o.waiting(), 4);
     let client = o.read(|s| s.client.clone());
     client.pretend_doc_mentions(in_docs(o.acme.id).into());
     o.settle();
-    assert!(o.has("Activity, 6 new"));
-    o.click("open-activity");
+    assert_eq!(o.waiting(), 6);
+    o.open_for_you();
     assert_eq!(o.rows(), 5);
     assert!(
         o.on()
@@ -486,7 +511,7 @@ fn mentions_in_docs_are_counted_and_listed_among_the_others(cx: &mut TestAppCont
     // The page is another one now, or you lost it.
     client.pretend_doc_mentions(Vec::new());
     o.settle();
-    assert!(o.has("Activity, 4 new"));
+    assert!(o.has("For you, open, 4 new"));
 }
 
 #[gpui::test]
@@ -496,18 +521,18 @@ fn a_mention_in_a_doc_is_done_undone_and_refused_as_one_in_a_message(cx: &mut Te
     let mentions = in_docs(o.acme.id);
     let key = InboxKey::DocMention(mentions[0].id);
     client.pretend_doc_mentions(mentions.into());
-    o.click("open-activity");
+    o.open_for_you();
     o.press("e");
     o.wait_for_toast();
     assert_eq!((o.rows(), o.toast().as_deref()), (4, Some("Done")));
-    assert!(o.has("Activity, 5 new"));
+    assert!(o.has("For you, open, 5 new"));
     o.press("cmd-z");
     assert_eq!(o.rows(), 5);
     assert!(
         o.on().ends_with("@offline which one?"),
         "back, and the keys on it"
     );
-    assert!(o.has("Activity, 6 new"));
+    assert!(o.has("For you, open, 6 new"));
 
     o.press("e");
     assert_eq!(o.rows(), 4);
@@ -516,7 +541,7 @@ fn a_mention_in_a_doc_is_done_undone_and_refused_as_one_in_a_message(cx: &mut Te
         .unwrap();
     o.shell(|s, _, cx| s.activity_refused(&[key], true, cx));
     assert_eq!(o.rows(), 5);
-    assert!(o.toast().unwrap().contains("back in Activity"));
+    assert!(o.toast().unwrap().contains("back in For you"));
 }
 
 #[gpui::test]
@@ -529,7 +554,7 @@ fn done_with_all_seen_finishes_mentions_in_docs_too_and_so_does_undo(cx: &mut Te
     let design = o.design;
     o.rt.block_on(client.mark_read(design)).unwrap();
     o.settle();
-    o.click("open-activity");
+    o.open_for_you();
     assert_eq!(o.rows(), 5);
     let new = client.inbox().new.len();
     let seen = client.inbox().seen.len();
@@ -547,21 +572,22 @@ fn done_with_all_seen_finishes_mentions_in_docs_too_and_so_does_undo(cx: &mut Te
 #[gpui::test]
 fn the_page_goes_with_the_feature(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.click("open-activity");
+    o.open_for_you();
     o.server_lists(None);
     assert!(!o.read(|s| s.page_open()));
-    assert!(o.has("Your mentions"));
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
+    assert!(!o.has("For you") && o.has("Your mentions"));
 }
 
 #[gpui::test]
 fn one_page_at_a_time(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let shell = o.shell.clone();
-    o.click("open-activity");
+    o.open_for_you();
     (o.cx).update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
     o.settle();
     assert!(o.read(|s| s.requests_open() && !s.activity_open()));
-    o.click("open-activity");
+    o.click("for-you");
     assert!(o.read(|s| !s.requests_open() && s.activity_open()));
 }
 
@@ -569,7 +595,7 @@ fn one_page_at_a_time(cx: &mut TestAppContext) {
 fn the_channel_under_the_page_isnt_read(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
     let design = o.design;
-    o.click("open-activity");
+    o.open_for_you();
     o.read(|s| assert_eq!(s.notice_situation().open, None));
     assert!(o.read(|s| s.unread_of(design)) > 0);
 }
@@ -578,7 +604,7 @@ fn the_channel_under_the_page_isnt_read(cx: &mut TestAppContext) {
 fn opening_one_mention_leaves_the_others_unread(cx: &mut TestAppContext) {
     let mut o = open_long(cx, 20, 1..=90);
     assert_eq!(o.red(), 3);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down down");
     assert!(o.on().contains("message 21"), "the oldest");
     o.press("enter");
@@ -599,7 +625,7 @@ fn opening_the_newest_leaves_older_ones_unread_in_a_channel_you_never_read(
     cx: &mut TestAppContext,
 ) {
     let mut o = open_long(cx, 0, 1..=90);
-    o.click("open-activity");
+    o.open_for_you();
     assert!(o.on().contains("message 90"));
     o.press("enter");
     o.wait();
@@ -611,7 +637,7 @@ fn opening_the_newest_leaves_older_ones_unread_in_a_channel_you_never_read(
 #[gpui::test]
 fn opening_one_thats_not_here_yet_reads_nothing_meanwhile(cx: &mut TestAppContext) {
     let mut o = open_long(cx, 0, 50..=90);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down down enter");
     o.wait();
     assert_eq!(o.channel(), Some(o.design));
@@ -624,7 +650,7 @@ fn the_page_and_its_keys_stay_when_the_channel_under_it_goes(cx: &mut TestAppCon
     o.shell(|s, _, _| s.window_active = true);
     let general = o.general;
     assert_eq!(o.channel(), Some(general));
-    o.click("open-activity");
+    o.open_for_you();
     o.press("down");
     let unread = o.unread();
 
@@ -648,7 +674,7 @@ fn the_page_stays_when_the_first_channels_come(cx: &mut TestAppContext) {
         (s.gone, s.window_active) = (None, true);
     });
     assert_eq!(o.channel(), None);
-    o.click("open-activity");
+    o.open_for_you();
     o.press("end");
     assert!(o.on().contains("Ola wants to be friends"));
     o.server_has(vec![acme]);
@@ -660,7 +686,9 @@ fn the_page_stays_when_the_first_channels_come(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    o.click("open-activity");
+    // Where there's room for both, the list is there still (`your_place/tests/went.rs`).
+    (o.cx).simulate_resize(gpui::size(gpui::px(900.0), gpui::px(800.0)));
+    o.open_for_you();
     o.press("down enter");
     let design = o.design;
     assert_eq!(o.channel(), Some(design));
@@ -670,4 +698,57 @@ fn a_channel_that_goes_after_you_opened_it_leaves_the_way_back(cx: &mut TestAppC
     assert!(o.read(|s| s.gone.is_some()));
     o.click("back-to-activity");
     assert!(o.read(|s| s.activity_open()));
+}
+
+/// A forum with one of its threads open from the list has its posts behind that: they aren't
+/// read until you see them.
+#[gpui::test]
+fn a_forum_isnt_read_by_opening_one_of_its_threads(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("home enter");
+    assert!(o.read(|s| s.thread.is_some()));
+    o.wait();
+    assert_eq!(o.unread(), 2);
+    // Its thread closed, the posts are there.
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+#[gpui::test]
+fn a_forum_is_read_by_opening_one_of_its_posts(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("down enter");
+    assert!(o.read(|s| s.thread.is_none() && s.channel == Some(s.workspaces[0].channels[1].id)));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+#[gpui::test]
+fn a_forum_is_read_with_its_posts_beside_the_thread(cx: &mut TestAppContext) {
+    let mut o = with_a_forum(cx);
+    o.press("home enter");
+    o.wait();
+    assert_eq!(o.unread(), 2);
+    o.click("beside-whole");
+    assert!(o.read(|s| s.thread.is_some() && !s.thread_covers_the_chat()));
+    o.wait();
+    assert_eq!(o.unread(), 0);
+}
+
+/// For you, wide, with two mentions in the forum #design: one in a thread, one in a post.
+fn with_a_forum(cx: &mut TestAppContext) -> Opened<'_> {
+    let mut acme = workspace("Acme", Role::Member, &["general", "design"]);
+    let messages = mentions(acme.channels[1].id);
+    acme.channels[1].latest_seq = seq(2);
+    acme.channels[1].medium = ChannelMedium::Forum;
+    let listed = listing(&messages);
+    let mut o = open_with(cx, acme, messages.clone(), messages, Some(listed));
+    (o.cx).simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    o.shell(|s, _, cx| {
+        s.window_active = true;
+        cx.notify();
+    });
+    o.open_for_you();
+    o
 }

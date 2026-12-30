@@ -1,7 +1,7 @@
 //! Your call while you look at something else.
 
 use gpui::{Modifiers, TestAppContext, px, size};
-use yapp_client_core::call::{Picture, ShareFrame};
+use yapp_client_core::call::{CallState, Picture, ShareFrame};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
@@ -87,7 +87,7 @@ fn the_call_comes_with_you_and_a_press_goes_back(cx: &mut TestAppContext) {
     let at = call.o.cx.debug_bounds("live-call").expect("a card");
     let tree = a11y_tree::tree(call.o.cx);
     assert!(tree.has("Button", "Back to the call in lounge, 2 in it"));
-    // Anywhere on it that isn't a control.
+    // On the faces and the picture too.
     let edge = at.origin + gpui::point(px(3.0), at.size.height / 2.0);
     call.o.cx.simulate_click(edge, Modifiers::default());
     assert_eq!(
@@ -130,6 +130,39 @@ fn the_keyboard_goes_back_to_the_call(cx: &mut TestAppContext) {
     assert_eq!(call.o.shell(|s, _, _| s.channel), Some(lounge));
 }
 
+/// The first line is about the trouble then, so another has the room's name.
+#[gpui::test]
+fn a_call_in_trouble_still_says_which_room(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::NoDevices);
+        cx.notify();
+    });
+    assert!(call.shows("voice-bar-room"));
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Connected);
+        cx.notify();
+    });
+    assert!(!call.shows("voice-bar-room"), "the first line is its name");
+}
+
+/// Its people are listed at the room, so the box doesn't have them again.
+#[gpui::test]
+fn in_the_calls_own_community_the_box_has_no_faces(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    assert!(call.shows("live-call"));
+    call.o.shell(|s, _, cx| s.switch_workspace(0, cx));
+    let general = call.o.shell(|s, _, _| s.workspaces[0].channels[0].id);
+    call.o.shell(|s, _, cx| s.select_channel(general, cx));
+    assert!(!call.shows("live-call"));
+    let tree = a11y_tree::tree(call.o.cx);
+    assert!(tree.has("Button", "Back to the call in lounge, 2 in it"));
+    // But the screen you watch.
+    assert!(call.picture());
+    call.o.cx.run_until_parked();
+    assert!(call.shows("live-call-picture"));
+}
+
 #[gpui::test]
 fn no_card_without_a_call_on_this_device(cx: &mut TestAppContext) {
     let home = workspace("Home", Role::Member, &["general", "plans"]);
@@ -139,17 +172,18 @@ fn no_card_without_a_call_on_this_device(cx: &mut TestAppContext) {
 
 /// Friends covers the call's room, so the call is somewhere else then too.
 #[gpui::test]
-fn a_page_over_the_calls_room_leaves_the_card(cx: &mut TestAppContext) {
+fn a_page_over_the_calls_room_leaves_the_way_back(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     let lounge = call.lounge;
     call.o.shell(|s, _, cx| s.select_channel(lounge, cx));
-    assert!(!call.shows("live-call"));
+    let back = "Back to the call in lounge, 2 in it";
+    assert!(!a11y_tree::tree(call.o.cx).has("Button", back));
     call.o.shell(|s, window, cx| {
         s.client.pretend_server_has(true, true);
         s.friends_shown = true;
         s.open_friends(window, cx);
     });
-    assert!(call.shows("live-call"));
+    assert!(a11y_tree::tree(call.o.cx).has("Button", back));
 }
 
 #[gpui::test]

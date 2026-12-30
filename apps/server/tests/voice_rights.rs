@@ -242,6 +242,10 @@ async fn lifting_it_gives_the_right_back_and_opens_nothing(pool: PgPool) {
     assert!(!call.c.seat(call.room, bob).unwrap().self_mute);
 }
 
+/// In so many seconds a time-out ends by itself here: later than a busy machine needs to show that
+/// it began.
+const ENDS_IN: f64 = 5.0;
+
 /// Bob is timed out until `seconds` from now, however that came about, and the server
 /// looks at him again as after any change.
 async fn timed_out_for(call: &Call, seconds: f64) {
@@ -261,7 +265,7 @@ async fn timed_out_for(call: &Call, seconds: f64) {
 #[sqlx::test(migrations = "./migrations")]
 async fn it_comes_back_when_the_time_out_ends_on_its_own(pool: PgPool) {
     let call = Call::start(pool, NEVER).await;
-    timed_out_for(&call, 1.0).await;
+    timed_out_for(&call, ENDS_IN).await;
     assert!(call.bob_is_silenced().await);
 
     let let_go = eventually(|| call.bob_may_send().is_none()).await;
@@ -291,9 +295,13 @@ async fn unreadable<T>(call: &Call, during: impl Future<Output = T>) -> T {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_time_out_that_ends_while_the_database_fails_ends_no_call(pool: PgPool) {
     let call = Call::start(pool, NEVER).await;
-    timed_out_for(&call, 1.0).await;
+    timed_out_for(&call, ENDS_IN).await;
     assert!(call.bob_is_silenced().await);
-    unreadable(&call, tokio::time::sleep(Duration::from_millis(2500))).await;
+    unreadable(
+        &call,
+        tokio::time::sleep(Duration::from_secs_f64(ENDS_IN + 1.5)),
+    )
+    .await;
     assert!(call.c.seat(call.room, call.bob_id()).is_some(), "he stays");
     let let_go = eventually(|| call.bob_may_send().is_none()).await;
     assert!(let_go, "and may speak once it's read");

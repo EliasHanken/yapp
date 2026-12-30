@@ -8,7 +8,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::task::AbortHandle;
 use url::Url;
 
-use super::super::SignedIn;
+use super::super::{SignedIn, TooOld};
 use super::*;
 use crate::a11y_tree;
 use crate::form::testing::offline_client;
@@ -199,6 +199,25 @@ fn a_failure_is_said_beside_the_password(cx: &mut TestAppContext) {
     p.on(|f, window, cx| f.passkey_answered(Err(why.clone()), window, cx));
     assert!(p.on(|f, _, _| f.mode == Mode::SignIn && f.error.as_ref() == Some(&why)));
     assert!(a11y_tree::tree(p.cx).has("PasswordInput", "Password"));
+    drop(waiting);
+}
+
+#[gpui::test]
+fn a_passkey_that_worked_in_an_older_yapp_isnt_blamed(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    let older = Rc::new(Cell::new(false));
+    let seen = older.clone();
+    let form = p.form.clone();
+    let _sub = (p.cx).update(|_, cx| cx.subscribe(&form, move |_, _: &TooOld, _| seen.set(true)));
+    let waiting = p.open_browser();
+    p.on(|f, window, cx| {
+        let newer = async { Err(ClientError::IncompatibleCache { version: 99 }) };
+        let finishing = f.rt.spawn(newer);
+        f.wait_for_passkey(finishing, server(), window, cx);
+    });
+    let said = older.clone();
+    assert!(crate::form::testing::run_jobs_until(&p.rt, p.cx, |_| said.get()));
+    assert!(p.on(|f, _, _| f.error.is_none() && f.in_browser.is_none()));
     drop(waiting);
 }
 

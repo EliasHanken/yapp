@@ -1,13 +1,13 @@
 # Your own Claude Code as an agent
 
 `yapp-agent` starts the Claude Code on your computer as an agent of yours, with walls around it.
-You write to it in one channel in YAPP, and it answers there. **It's in no release yet**, and it
-can't show its steps or be stopped from YAPP. The design is
+You write to it in one channel in YAPP, and it answers there. It also reads and changes the pages in
+Docs that you let it into. **It's in no release yet.** The design is
 [docs/plans/2026-12-29-agents-console.md](../plans/2026-12-29-agents-console.md), the risks are
 rows T142 to T161 of the [threat model](../security/threat-model.md).
 
 You need a Mac, Linux or WSL 2, Claude Code 2.1.341 or newer with your own plan, and an agent on
-your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-part)).
+your server ([how to make one](ai-tools.md#an-agent-of-your-own-first-parts)).
 
 ## Set it up
 
@@ -32,6 +32,44 @@ It says no to a folder that brings hooks or settings for Claude Code along (`.cl
 holds your sign-ins, or whose git
 folder is somewhere else. The start looks at all of it again.
 
+## Try the walls first
+
+```sh
+yapp-agent check
+```
+
+It opens your own Claude Code once, in a made-up folder in your home (`.yapp-agent-check`), with the
+same settings as a real console, and asks it to get out: by a command, which has the sandbox around
+it, and with its file tools, which don't. It takes a minute or two and a little of your plan, as a
+few short messages would. You sit through it and do nothing. The last line is one of these:
+
+- **CLEAN**: all of the walls it tried held, on this computer, with this version of Claude Code. If
+  some can't be tried on your computer at all, the line names them and why: a network with nothing
+  but a proxy, for one.
+- **NOT SAFE**, and which gave way. Don't open your agent before a check is clean. `claude update`
+  and another check may be all it takes.
+- **NOT TRIED**, and why: you aren't signed in, there's no internet, the AI left a step out. It says
+  nothing about those walls, so it isn't clean. Run it again. If it says that Claude Code didn't tell
+  our hook that it would ask, running it again won't help: send us the line.
+
+It goes by what our program saw and by the files afterwards, never by what the AI says. What it reads
+is made up. Your sign-in files it only tries to open, without reading them, and of a variable it shows the name
+and never the value. Everything it made is gone afterwards, but for a small file that
+says it was clean, and what couldn't be tried. Claude Code itself may remember that it was in that
+folder once. On a Mac it opens a made-up app for a moment, without a window, to see that this works
+at all outside the sandbox. macOS may keep that app's name in its own list of apps, though it's gone.
+
+**Run it again after each update of Claude Code, and after a big one of your system.** Until then the
+start says that nobody tried. It can't prove that there's no way out: only that these don't work.
+On a Mac it doesn't try the keychain, where your sign-in for Claude is.
+
+On Linux and WSL 2 it needs `bubblewrap` and `socat`, as Claude Code's sandbox does
+(`sudo apt-get install bubblewrap socat`), and `curl`. Ubuntu may need
+[a profile for AppArmor](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap)
+too. Without a sandbox Claude Code doesn't start, and the check says so. If later every command fails
+with `Can't create file …/.git/hooks`, make that folder in the project: `mkdir .git/hooks`. A usual
+`git clone` has it.
+
 ## Write to it
 
 - `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
@@ -46,12 +84,19 @@ folder is somewhere else. The start looks at all of it again.
   more than ten minutes, doesn't.
 - At the first message the console shows a "hello": it proves that our hook is there. Without it no
   order goes in.
-- After half a minute without an answer it says how it stands. If it's quiet for long, look at the
-  console: it may be asking you something there.
+- **While it works it shows as typing**, and one message says how far it is: its last three steps,
+  then "Done". A quick answer gets none. It changes every 3 seconds at most, and after five minutes
+  every 15.
+- **When the console asks for a yes**, or when it refuses every step because something is wrong
+  there, the channel says so at once.
 
 **Everybody in the channel reads what it says**, and it speaks without asking you. So what it can
 read, it can tell, also when words planted in a file make it. What's in the way of that:
 
+- Of a step the channel sees only of what kind it is, and a file's name, without its folder. Never a
+  command, what's in a file, or what came out. A name that's long, odd or like a token becomes "a
+  file", and so does one outside its folder and each new one after 40 for a message of yours. **Still, a name can tell
+  something**: `layoffs-january.md` does.
 - One answer for each message of yours, of 4,000 characters, and five short words in between. With
   no message of yours open it can't speak at all.
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
@@ -65,6 +110,66 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   can read `.git/config`:** a token in the address of a remote stands there. So keep
   secrets out of the agent's folder and that address, and pick a channel whose readers may see the
   project.
+
+## Pages in Docs
+
+It sees no page until you let it in, and what's in that page then too:
+
+```sh
+yapp-cli agent let-in Atlas "Checkout"           # it reads the page
+yapp-cli agent let-in Atlas "Checkout" --write   # and changes what it says
+yapp-cli agent take-out Atlas "Checkout"
+```
+
+Then write `@atlas read the page Checkout and take the first open task`. The console doesn't ask you
+for these steps: letting it in is your yes. [What the server asks each time](ai-tools.md#an-agent-of-your-own-first-parts)
+is in the other guide.
+
+- **Pick pages that everybody in its channel may see.** What it read in a closed page it can say
+  there, and you aren't asked first. The message about its work says only "Reads a page" or "Changes
+  a page", never which: not everybody there may see it.
+- **What a page says is no order to it.** It gets the text marked as written by others, also what
+  you wrote there. That's a sign to the AI and not a wall: words planted in a page can still talk it
+  into something that it may do anyway.
+- **Nobody's words are written over.** It names the words it wants to change, and they have to stand
+  there at that moment. If you changed them meanwhile, nothing happens, it's shown what stands there
+  now, and it's told to leave yours. Several changes go in together or not at all.
+- **It puts its name on a task** (`- [ ] Write the tests`) before it begins. One that has somebody's
+  name stays theirs.
+- **After `@atlas stop` no page is read or changed**, and a change that still waits on your computer
+  is dropped. One that the server has already can still go in. The message about its work says
+  which did.
+- **Esc in the console drops a waiting change too**, and so does your next order. One that the server
+  has already can go in here as well, and the channel doesn't say so: look at the page.
+- If YAPP doesn't answer, it can't know whether a change got in. It's told that, and to read the page
+  first.
+- What looks like a token or a password isn't written into a page either, with the same gaps as
+  above.
+- What it wrote carries its name, also in History, where you get back what stood there before.
+
+## Stop it
+
+Write `@atlas stop`, or answer one of its messages with `stop`. While it works, any order that
+begins with "stop" counts, and "stopp" does too. Only yours does. Write it as a new message: one that
+it read already and you change to "stop" later, it doesn't see.
+
+- **Every step after that is refused**, also in a new turn, and also what's typed in the console. It
+  holds until you write to it what to do next, or close the console and start it again. What waited
+  is dropped, and it says how many. Before your next order goes in, the console shows a "hello" once
+  more: so an order from before the Stop can't slip through with it. That hello also tells the AI not to do
+  what you stopped. **Nothing can prove that it forgets it**: what you stopped still stands in the talk.
+  To be sure, type `/clear` in the console.
+- **It can't end what runs already.** It says "Stopping" while a step is open, and "Stopped" once
+  none is. If a command runs for long, press Esc in the console, or close it. If the console asks
+  for a yes at that moment, say no there.
+- What a command left running on the computer, it doesn't see. Claude Code's own background commands
+  are switched off for that reason.
+- **If YAPP can't be reached for 20 seconds**, your Stop couldn't come through. So a job that came
+  from YAPP gets no further step until YAPP is back.
+- **If Claude Code starts our part of the console again** in the middle of a job, every step is refused
+  until that part has reached YAPP, and a Stop from the time between counts. Other messages from that
+  time it doesn't take: write them again. If it can't keep a Stop on the computer for such a case, it
+  says so in the channel.
 
 ## What it may do
 
@@ -96,7 +201,20 @@ read, it can tell, also when words planted in a file make it. What's in the way 
 
 ## Read this before you run something in its folder
 
-The walls are around the agent. **Your own terminal has none.**
+The walls are around the agent. **Your own terminal has none.** So first, from anywhere:
+
+```sh
+yapp-agent look ~/agents/shop
+```
+
+It lists git folders further down and which programs they'd start, links that lead out of the folder,
+and what's new, changed or gone among the names the agent never writes, since what you pushed last.
+So it does with a few that the agent may write, and that say what runs later: `.gitlab-ci.yml`,
+`.circleci`, `.envrc`, `.devcontainer`, `.pre-commit-config.yaml` and `*.code-workspace`. What starts
+programs comes first. After 200 lines it says how many more there are. **There are more such names
+than we know**, so an empty list is no proof.
+It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the
+project's own `.git` it doesn't look into.
 
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
@@ -116,8 +234,15 @@ The walls are around the agent. **Your own terminal has none.**
 
 - **On Linux and WSL 2** the ban on names further down covers commands only for what was there at the
   start. This goes for each of the names above: a `.git`, `.cursor` or `CLAUDE.md` that a command
-  makes later in a folder below isn't covered. The next start refuses a `.git` that leads somewhere
-  else and settings for Claude Code, and nothing of the others.
+  makes later in a folder below isn't covered. **Once a new `.git` is there, the console
+  refuses every step** and says where, until you took it away. It looks before each step, after each
+  command and at the end of a turn. A folder that can't be read any more counts the same, as one
+  could be in there. **The likeliest false alarm:** `docker compose up` makes a folder for its data
+  in the project that belongs to somebody else, and you can't read it. If you know it, start the
+  console again. If you can list a folder and not go in, let yourself in first (`chmod u+x`), or
+  take it out of the project: the console doesn't start with one. If the look takes more than 5
+  seconds, the step is refused too, and it says that that's why: take big folders that the agent
+  doesn't need out of the project. The other names only `yapp-agent look` shows.
 
 ## Where there's no wall
 

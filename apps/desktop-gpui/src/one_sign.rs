@@ -16,7 +16,9 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{OnlySound, ScreenShare, ShareId, ShareTarget, SoundOf, YourTerminal};
+use yapp_client_core::call::{
+    AppInShare, OnlySound, ScreenShare, ShareId, ShareTarget, SoundOf, YourTerminal,
+};
 use yapp_protocol::share::ShareSlot;
 
 use crate::aside::words::listed;
@@ -55,6 +57,50 @@ pub(crate) struct YourScreen<'a> {
     pub watched_by: Option<Watchers>,
     /// Whether the app can close the system's picker (macOS: no).
     pub picker_closes: bool,
+    /// Whether others can see YAPP in it, where there's something to say of that.
+    pub app: Option<AppInShare>,
+}
+
+/// Whether others can see YAPP in what you share. The first of these that goes for one of
+/// your shares goes for all you share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum YappSeen {
+    Yes,
+    /// The desktop's picker on Linux doesn't say whether a whole screen was picked.
+    Maybe,
+    No,
+}
+
+impl YappSeen {
+    fn of(app: AppInShare, target: ShareTarget, os: &str) -> YappSeen {
+        match (app, target) {
+            (AppInShare::LeftOut, _) => YappSeen::No,
+            (AppInShare::Seen, ShareTarget::SystemPicker) if os == "linux" => YappSeen::Maybe,
+            (AppInShare::Seen, _) => YappSeen::Yes,
+        }
+    }
+
+    /// In the line, whole at any width: cut, one could be taken for another.
+    fn short(self) -> &'static str {
+        match self {
+            YappSeen::Yes => "YAPP visible",
+            YappSeen::Maybe => "YAPP may be visible",
+            YappSeen::No => "YAPP hidden",
+        }
+    }
+
+    /// In the menu and for a screen reader, with what that covers.
+    fn whole(self) -> &'static str {
+        match self {
+            YappSeen::Yes => {
+                "Others can see YAPP in what you share, with the chats and names in it."
+            }
+            YappSeen::Maybe => "If you share a whole screen, others can see YAPP on it.",
+            YappSeen::No => {
+                "Others can't see YAPP's own windows. Notifications and game windows still show."
+            }
+        }
+    }
 }
 
 /// The sound you share without a picture, and who listens, where that's known.
@@ -111,6 +157,8 @@ pub(crate) struct Sign {
     pub briefly: Option<String>,
     /// Why the others hear nothing of your sound.
     pub trouble: Option<Trouble>,
+    /// Whether others can see YAPP in what you share.
+    pub yapp: Option<YappSeen>,
     /// Whether others can see something now.
     pub out: bool,
     /// What it's of; of the first, when it's several.
@@ -130,6 +178,13 @@ impl YourScreen<'_> {
             (_, _, Some(SoundOf::App(Some(app)))) => Some(app.clone()),
             (_, _, Some(SoundOf::Computer)) => Some("your screen".to_owned()),
             _ if self.sounds => Some("a window".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn yapp(&self) -> Option<YappSeen> {
+        match *self.share {
+            ScreenShare::On(target) => Some(YappSeen::of(self.app?, target, std::env::consts::OS)),
             _ => None,
         }
     }
@@ -309,6 +364,8 @@ pub(crate) fn sign(
         may_hear,
         briefly: (!briefly.is_empty()).then(|| briefly.join(" ")),
         trouble: Trouble::of(sound.sound),
+        // Of all of them: seen in one, it's seen.
+        yapp: screens.iter().filter_map(YourScreen::yapp).min(),
         out,
         stop,
         ends,
@@ -335,7 +392,9 @@ fn notes(
     let sound = sound.and_then(|sound| sound.note.clone());
     let others = others.into_iter().flatten().map(str::to_owned);
     let trouble = sign.trouble.map(|trouble| trouble.whole().to_owned());
+    let yapp = sign.yapp.map(|seen| seen.whole().to_owned());
     (trouble.into_iter())
+        .chain(yapp)
         .chain(sign.watching.clone())
         .chain(sound)
         .chain(others)
@@ -361,6 +420,7 @@ impl Shell {
             sound: sound.as_ref().map(|sound| &sound.of),
             sounds: support.system_audio,
             picker_closes: support.picker_closes,
+            app: self.client.app_in_share(ShareSlot::First),
             watched_by: self.share_watched_by(me.into()),
         };
         let second = YourScreen {
@@ -372,6 +432,7 @@ impl Shell {
             sounds: false,
             picker_closes: support.picker_closes,
             watched_by: self.share_watched_by(ShareId::new(me, ShareSlot::Second)),
+            app: self.client.app_in_share(ShareSlot::Second),
         };
         let alone = YourSound {
             sound: &self.client.only_sound(),
@@ -444,6 +505,19 @@ impl Shell {
                     .truncate()
                     .text_color(c.warning)
                     .child(trouble.short())
+            }))
+            .children(sign.yapp.map(|seen| {
+                div()
+                    .id("sharing-yapp")
+                    .debug_selector(|| "sharing-yapp".into())
+                    .role(Role::Status)
+                    .aria_label(seen.whole())
+                    .flex_none()
+                    .text_color(match seen {
+                        YappSeen::Yes | YappSeen::Maybe => c.warning,
+                        YappSeen::No => c.soft,
+                    })
+                    .child(seen.short())
             }))
             .children(sign.may_hear.clone().map(|they| {
                 div()
@@ -622,7 +696,9 @@ impl Shell {
             None => c.accent,
         };
         let trouble = sign.trouble.map(|trouble| format!(". {}", trouble.short()));
-        let line = SharedString::from(sign.line + &trouble.unwrap_or_default());
+        let yapp = sign.yapp.map(|seen| format!(". {}", seen.whole()));
+        let line = [Some(sign.line), yapp, trouble].into_iter().flatten();
+        let line = SharedString::from(line.collect::<String>());
         Some(
             div()
                 .id("small-sign")
@@ -674,6 +750,7 @@ mod tests {
             sounds: false,
             picker_closes: true,
             watched_by: None,
+            app: None,
         }
     }
 
@@ -730,6 +807,65 @@ mod tests {
         };
         let silent = only(silent).expect("a sign").line;
         assert_eq!(silent, "Sharing a window in lounge", "a screen has a sound");
+    }
+
+    #[test]
+    fn what_the_line_says_of_yapp_is_short() {
+        let said = [YappSeen::Yes, YappSeen::Maybe, YappSeen::No].map(YappSeen::short);
+        assert_eq!(said, ["YAPP visible", "YAPP may be visible", "YAPP hidden"]);
+    }
+
+    #[test]
+    fn it_says_whether_others_can_see_yapp_once_they_see_anything() {
+        let seen = |share: ScreenShare, app| {
+            let of = YourScreen {
+                app,
+                ..screen(&share)
+            };
+            only(of).and_then(|sign| sign.yapp)
+        };
+        let on = ScreenShare::On(ShareTarget::Screen(1));
+        assert_eq!(
+            seen(on.clone(), Some(AppInShare::Seen)),
+            Some(YappSeen::Yes)
+        );
+        assert_eq!(seen(on, Some(AppInShare::LeftOut)), Some(YappSeen::No));
+        assert_eq!(seen(ScreenShare::On(WINDOW), None), None);
+        let starts = ScreenShare::Starting(ShareTarget::Screen(1));
+        assert_eq!(seen(starts, Some(AppInShare::Seen)), None);
+
+        let of = |app, os| YappSeen::of(app, PICKED, os);
+        assert_eq!(of(AppInShare::Seen, "linux"), YappSeen::Maybe);
+        assert_eq!(of(AppInShare::Seen, "macos"), YappSeen::Yes);
+    }
+
+    #[test]
+    fn yapp_in_only_the_second_of_two_shares_is_seen() {
+        let (one, two) = (
+            ScreenShare::On(ShareTarget::Screen(1)),
+            ScreenShare::On(ShareTarget::Screen(2)),
+        );
+        let both = |first, second| {
+            let first = YourScreen {
+                app: first,
+                ..screen(&one)
+            };
+            let second = YourScreen {
+                slot: ShareSlot::Second,
+                app: second,
+                ..screen(&two)
+            };
+            let (none, off) = (Watchers::default(), &YourTerminal::Off);
+            let both = sign(&[first, second], off, none, &YourSound::NONE, "lounge");
+            both.expect("a sign").yapp
+        };
+        let (seen, left_out) = (Some(AppInShare::Seen), Some(AppInShare::LeftOut));
+        assert_eq!(both(left_out, seen), Some(YappSeen::Yes));
+        assert_eq!(both(seen, left_out), Some(YappSeen::Yes));
+        assert_eq!(both(None, seen), Some(YappSeen::Yes), "beside a window");
+        assert_eq!(both(None, left_out), Some(YappSeen::No));
+        assert_eq!(both(left_out, left_out), Some(YappSeen::No));
+        assert_eq!(both(None, None), None);
     }
 
     #[test]

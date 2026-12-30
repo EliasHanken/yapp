@@ -60,9 +60,10 @@ pub use webhook::{WebhookRequest, WebhookVerifier};
 /// The wire types a bot handles, from `yapp-protocol` (not copies, so they can't drift).
 pub mod types {
     pub use yapp_domain::{
-        AppId, ChannelId, ClientMessageId, DeliveryId, InstallationId, InteractionId, MessageId,
-        UserId, WorkspaceId,
+        AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, InstallationId,
+        InteractionId, MessageId, UserId, WorkspaceId,
     };
+    pub use yapp_protocol::agents::{AgentDocDto, AgentDocResponse, ChangeDocRequest};
     pub use yapp_protocol::apps::BotSelfDto;
     pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
     pub use yapp_protocol::events::{

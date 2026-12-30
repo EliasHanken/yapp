@@ -43,6 +43,10 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    pub(super) fn picks_capture_keys(&self) -> bool {
+        self.capture.picking
+    }
+
     /// Escape while waiting for keys: stop waiting. Whether it was.
     pub(super) fn stop_picking_capture_keys(&mut self, cx: &mut Context<Self>) -> bool {
         self.capture.refused = None;
