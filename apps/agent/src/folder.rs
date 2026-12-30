@@ -480,7 +480,11 @@ pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
 fn leads_into(path: &Path, folder: &Path) -> bool {
     // Its number too, as a disk may take other letters for the same name.
     let itself = fs::symlink_metadata(folder).ok().and_then(|it| number(&it));
-    let mut to_go: Vec<PathBuf> = vec![path.to_owned()];
+    // A short one counts from where we are. If nobody can tell where that is, it may be in there.
+    let Ok(path) = std::path::absolute(path) else {
+        return true;
+    };
+    let mut to_go = vec![path];
     let mut at = PathBuf::new();
     let mut links = 0;
     while let Some(next) = to_go.pop() {
@@ -1020,6 +1024,11 @@ mod tests {
         is_outside(&elsewhere, &shop).unwrap();
         is_outside(&home.at("agents/shop-2/claude"), &shop).unwrap();
         is_outside(Path::new("/not/there"), &shop).unwrap();
+        // A short one, as a person types it, counts from where they are.
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert!(is_outside(Path::new("Cargo.toml"), &here).is_err());
+        assert!(is_outside(Path::new("not-there"), &here).is_err());
+        is_outside(Path::new("Cargo.toml"), &shop).unwrap();
         if cfg!(target_os = "macos") {
             assert!(is_outside(&home.at("agents/SHOP/claude"), &shop).is_err());
         }
