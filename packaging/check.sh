@@ -95,6 +95,8 @@ order = ["cargo build", 'done < "$settings"', "scripts/update-values.sh --team",
          "releases/download/", "look_at_tag needed"]
 assert "--draft=false" in one and [one.index(step) for step in order] == sorted(one.index(step) for step in order), \
     "the tool built, files checked, signed, asked, updates signed, downloads out, manifests out, and only then public"
+fetches = [l.strip() for l in one.splitlines() if "git fetch" in l]
+assert fetches and all('.git" refs/heads/main ||' in l for l in fetches), f"main is fetched by its full name: {fetches}"
 assert "SIGNING_KEY:-$HOME" not in one, "no key file is assumed"
 # The update key goes from its command into the tool, and nowhere else.
 assert '/bin/bash -c "$YAPP_UPDATE_KEY_COMMAND" </dev/null | "$tool" sign --key - "$@"' in open("scripts/publish-update.sh").read()

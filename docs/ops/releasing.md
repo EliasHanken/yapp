@@ -152,9 +152,18 @@ Each vendor fact is either cited or marked *to verify*.
    - The repository variables `YAPP_UPDATE_SOURCE`, `YAPP_UPDATE_KEY` and `YAPP_UPDATE_NEXT_KEY` are no longer read. Delete
      them, so nobody takes them for the real ones (Settings → Secrets and variables → Actions → Variables).
 7. **Settings of the repository**, both yours to turn on, and neither is needed for the script:
-   - **Protect the release tags.** Settings → Rules → Rulesets → New tag ruleset, for `desktop-v*`: tick *Restrict updates*
-     and *Restrict deletions*, and leave *Restrict creations* off, as going public makes the tag. The script checks the tag
-     as it releases; this keeps it where it is after that.
+   - **Protect the release tags.** Settings → Rules → Rulesets → New tag ruleset, two of them for `desktop-v*`, as a bypass
+     counts for a whole ruleset:
+     1. *Restrict creations*, with **only the repository's admin** in the bypass list: going public makes the tag, and that
+        is you, on your Mac.
+     2. *Restrict updates* and *Restrict deletions*, with nobody in the bypass list.
+
+     **Try it with a draft before a real release**, with the first ruleset on and the second not yet: make a draft
+     pre-release `desktop-v0.0.0-try` without files, make it public with `gh release edit desktop-v0.0.0-try --draft=false`,
+     see that the tag is there, and delete both (`gh release delete desktop-v0.0.0-try --cleanup-tag`). Then turn on the
+     second. The workflow makes its draft as `github-actions`, which can't make tags then: a draft has none yet, so that
+     should work (*to verify* with the first real draft). The script checks the tag as it releases; this keeps it where it
+     is after that.
    - **Immutable releases** (Settings → General → Releases; see "Releases that can't change"). Then a public release and
      its tag stay as they are. The price: the script can't make a release a draft again if the look from outside fails, and
      says so. That version then stays as it is, and the next number follows.

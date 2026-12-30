@@ -424,6 +424,11 @@ start; run "$version"; released "from the first step: the commit is on main, and
 start; main_is "$before"
 run "$version"; stopped "the commit isn't on main" "$commit isn't on main"
 [ ! -e "$sim/work/src" ] && [ "$(count '^BUILD')" = 0 ] || bad "it ran code of that commit"
+start; main_is "$before"
+in_src push --quiet "$sim/github.git" "$commit:refs/tags/main"
+run "$version"; stopped "a tag named main is on the commit, and main isn't" "$commit isn't on main"
+[ ! -e "$sim/work/src" ] && [ "$(count '^BUILD')" = 0 ] || bad "it ran code of that commit"
+git -C "$sim/github.git" update-ref -d refs/tags/main
 whole=no
 start; main_is "$before"
 run "$version"; stopped "the commit is no longer on main when it asks" "$commit isn't on main"

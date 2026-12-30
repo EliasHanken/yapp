@@ -63,7 +63,7 @@ work=${YAPP_RELEASE_WORK:-$HOME/.local/state/yapp/releases/$version}
 release() { gh release view "$tag" --repo "$release_repo" --json "$1" --jq "$2"; }
 # Main as it is now, into `main`. The release's commit must be on it: only main is released.
 look_at_main() {
-    git fetch --quiet "https://github.com/$release_repo.git" main || refuse "main can't be fetched from GitHub"
+    git fetch --quiet "https://github.com/$release_repo.git" refs/heads/main || refuse "main can't be fetched from GitHub"
     main=$(git rev-parse FETCH_HEAD)
     git merge-base --is-ancestor "$commit" "$main" || refuse "$commit isn't on main"
 }
