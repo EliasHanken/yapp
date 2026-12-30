@@ -37,9 +37,9 @@ use super::{
     CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
     HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
-    ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, company,
-    delay, devices, effects, even_voices, microphone, noise, person_volume, quieter_shares, share,
-    share_volume, stats, terminals,
+    ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker,
+    app_in_shares, company, delay, devices, effects, even_voices, microphone, noise, person_volume,
+    quieter_shares, share, share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -559,6 +559,11 @@ impl Driver {
                                 self.recent.heard(others);
                             }
                         }
+                        Some(CallEvent::Connections(theirs)) => {
+                            delay::connections(&self.sh, theirs);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::YouSpeaking(level)) => {
                             if let Some(live) = self.live.as_mut() {
                                 // Unheard, you never show, whatever the engine says.
@@ -751,7 +756,9 @@ impl Driver {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
-        let starting = live.call.share(slot, target);
+        let starting = live
+            .call
+            .share(slot, target, app_in_shares::chosen(&self.sh));
         let done = async move {
             tokio::time::timeout(start_timeout(target), starting)
                 .await

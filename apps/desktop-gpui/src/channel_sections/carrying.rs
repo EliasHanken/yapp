@@ -177,7 +177,7 @@ impl Shell {
             // It was a press after all.
             return match carrying.cargo {
                 Cargo::Channel(channel) => {
-                    self.go_by_click(window, cx, |this, cx| this.select_channel(channel, cx))
+                    self.go_by_click(window, cx, move |this, cx| this.select_channel(channel, cx))
                 }
                 Cargo::Section(section) => self.toggle_fold(section, cx),
             };

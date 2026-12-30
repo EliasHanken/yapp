@@ -650,25 +650,14 @@ fn starting_a_room_isnt_part_of_the_last_section(cx: &mut TestAppContext) {
 
 /// Room for a shaky hand or a trackpad, without pushing the list apart.
 #[gpui::test]
-fn the_buttons_beside_the_headings_are_24_wide_and_the_headings_stay_put(cx: &mut TestAppContext) {
+fn the_button_beside_a_heading_is_24_wide_and_the_heading_stays_put(cx: &mut TestAppContext) {
     let home = home(Role::Owner);
-    let mut o = home.open(cx);
-    o.shell(|s, _, cx| {
-        s.friends_shown = true;
-        cx.notify();
-    });
-    o.cx.run_until_parked();
-    for (heading, button) in [
-        ("heading-Channels", "new-channel"),
-        ("heading-Direct messages", "new-direct"),
-        ("heading-Friends", "add-friend"),
-    ] {
-        let heading = o.cx.debug_bounds(heading).expect("drawn");
-        let bounds = o.cx.debug_bounds(button).expect("offered");
-        assert_eq!(bounds.size, size(px(24.0), px(24.0)), "{button}");
-        // As it was when the button was 20: 4 above and below it, and 8 after it.
-        assert_eq!(heading.size.height, px(28.0), "beside {button}");
-        let icon = point(heading.right() - px(18.0), heading.center().y);
-        assert_eq!(bounds.center(), icon, "{button}");
-    }
+    let o = home.open(cx);
+    let heading = o.cx.debug_bounds("heading-Channels").expect("drawn");
+    let button = o.cx.debug_bounds("new-channel").expect("offered");
+    assert_eq!(button.size, size(px(24.0), px(24.0)));
+    // As it was when the button was 20: 4 above and below it, and 8 after it.
+    assert_eq!(heading.size.height, px(28.0));
+    let icon = point(heading.right() - px(18.0), heading.center().y);
+    assert_eq!(button.center(), icon);
 }

@@ -9,13 +9,13 @@ use crate::a11y_tree;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
-/// Everything in the sidebar that says it is open.
+/// Everything in the sidebar that says it is open; the rail has its own.
 fn said_open(o: &mut Opened<'_>) -> Vec<String> {
     let tree = a11y_tree::tree(o.cx);
     let labels = tree.nodes.into_iter().filter_map(|n| n.label);
     let mut open: Vec<_> = labels
         .filter(|l| l.split(", ").any(|part| part == "open"))
-        .filter(|l| !l.starts_with("Workspace "))
+        .filter(|l| !l.starts_with("Workspace ") && !l.starts_with("Your place, "))
         .collect();
     open.sort();
     open
@@ -84,23 +84,27 @@ fn and_which_page(cx: &mut TestAppContext) {
     client.pretend_events(Some(Vec::new()), &[]);
     o.rt.block_on(client.pretend_inbox(Some(Vec::new())))
         .expect("an empty list kept");
-    o.shell(|s, _, cx| {
-        s.show_friends(true, crate::friends::no_lists(), cx);
-        s.requests_waiting = 2;
-    });
+    // Without friends the requests have a row of their own.
+    o.shell(|s, _, _| s.requests_waiting = 2);
     type Page = fn(&mut Shell, &mut Window, &mut Context<Shell>);
     let pages: [(&str, Page); 4] = [
-        ("Activity, open", |s, window, cx| {
-            s.open_activity(window, cx)
+        ("For you, open", |s, window, cx| {
+            s.open_your_place(window, cx)
         }),
         ("Message requests, 2 waiting, open", |s, window, cx| {
             s.open_requests(window, cx)
         }),
-        ("Friends, open", |s, window, cx| s.open_friends(window, cx)),
+        ("Friends, open", |s, window, cx| {
+            s.show_friends(true, crate::friends::no_lists(), cx);
+            s.open_friends(window, cx)
+        }),
         ("Events, open", |s, window, cx| s.open_events(window, cx)),
     ];
     for (says, open) in pages {
         o.shell(open);
-        assert_eq!(said_open(&mut o), [says]);
+        let now = said_open(&mut o);
+        assert!(now.len() == 1 && now[0].starts_with(says), "{now:?}");
+        let twice = a11y_tree::tree(o.cx);
+        assert_eq!(twice.notes_said_twice(), Vec::<&str>::new(), "{says}");
     }
 }

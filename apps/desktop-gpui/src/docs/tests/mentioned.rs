@@ -1,4 +1,4 @@
-//! Opening a page from where it mentions you, in Activity.
+//! Opening a page from where it mentions you, in For you.
 
 use gpui::TestAppContext;
 use time::OffsetDateTime;
@@ -11,7 +11,7 @@ use crate::form::testing::run_jobs_until;
 use crate::shell_fixture::person;
 
 impl Fx<'_> {
-    /// Ada mentioned you in House rules, or in a comment on it, and Activity is open on that.
+    /// Ada mentioned you in House rules, or in a comment on it, and For you is open on that.
     pub(super) fn at_the_mention(&mut self, thread: Option<DocCommentId>) {
         let doc = self.kept.lock().unwrap().docs[0][0].summary.clone();
         self.mentioned_in((doc.workspace_id, doc.id), thread);
@@ -40,11 +40,11 @@ impl Fx<'_> {
         client.pretend_doc_mentions(mentions);
         self.o.cx.run_until_parked();
         self.shell(|s, _, _| s.window_active = true);
-        self.click("open-activity");
+        self.shell(|s, window, cx| s.open_activity(window, cx));
         assert!(self.row().starts_with("New: Ada mentioned you"));
     }
 
-    /// The one row of Activity.
+    /// The one row of For you.
     fn row(&mut self) -> String {
         let tree = a11y_tree::tree(self.o.cx);
         let rows = tree.with_role("ListItem").into_iter();
@@ -72,7 +72,7 @@ fn a_mention_opens_its_page_before_docs_were_ever_listed(cx: &mut TestAppContext
     f.click("back-to-activity");
     assert!(f.shell(|s, _, _| s.activity_open() && !s.docs_open()));
     assert!(f.row().contains("Ada mentioned you"));
-    // Its keys lead back a step at a time, as in an event: the page, the list, Activity.
+    // Its keys lead back a step at a time, as in an event: the page, the list, For you.
     f.keys("enter");
     f.sees("Heading", "Be kind");
     f.keys("cmd-[");
@@ -111,13 +111,13 @@ fn the_page_you_look_at_is_seen_and_the_comment_you_opened(cx: &mut TestAppConte
     );
 
     // One in a comment isn't seen with the page, but where it's opened.
-    f.click("open-docs");
+    f.shell(|s, window, cx| s.open_docs(window, cx));
     let thread = Some(DocCommentId::new());
     f.at_the_mention(thread);
-    f.click("open-docs");
+    f.shell(|s, window, cx| s.open_docs(window, cx));
     assert!(f.written().is_some(), "back in the page");
     assert_eq!(f.number(), 1);
-    f.click("open-activity");
+    f.shell(|s, window, cx| s.open_activity(window, cx));
     f.keys("home enter");
     assert_eq!(f.number(), 0);
 }
@@ -160,7 +160,7 @@ fn what_youre_writing_isnt_lost_to_a_page_opened_from_a_mention(cx: &mut TestApp
     f.sees("Heading", "Be kind");
     // An editor with nothing to lose gives way.
     f.click("docs-edit");
-    f.click("open-activity");
+    f.shell(|s, window, cx| s.open_activity(window, cx));
     f.keys("enter");
     f.sees("Heading", "Be kind");
     assert!(f.has("Button", "Edit"));
@@ -198,11 +198,28 @@ fn a_page_you_lost_says_so_and_its_row_goes(cx: &mut TestAppContext) {
     f.keys("enter");
     f.sees("Button", "Try again");
     f.click("back-to-activity");
-    // The server didn't say so: opening Activity asks.
+    // As if the server hadn't said so: opening For you asks.
     let client = f.shell(|s, _, _| s.client.clone());
     let gone = run_jobs_until(&f.o.rt, f.o.cx, |_| client.inbox().number() == 0);
     assert!(gone, "{:#?}", f.named());
     assert!(!f.named().iter().any(|n| n.contains("Ada mentioned you")));
+}
+
+#[gpui::test]
+fn a_page_you_lose_takes_its_number_away_while_youre_elsewhere(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, false);
+    f.at_the_mention(None);
+    f.shell(|s, _, cx| s.switch_workspace(1, cx));
+    f.click("open-docs");
+    // On your picture.
+    let says = |f: &mut Fx, what: &str| f.named().iter().any(|n| n.contains(what));
+    assert!(says(&mut f, "1 waiting for you"), "{:#?}", f.named());
+    // What comes of the server saying so.
+    let client = f.shell(|s, _, _| s.client.clone());
+    client.pretend_doc_mentions(Vec::new());
+    f.o.cx.run_until_parked();
+    assert!(!says(&mut f, "waiting for you"), "{:#?}", f.named());
+    assert!(f.shell(|s, _, _| !s.activity_open()));
 }
 
 #[gpui::test]

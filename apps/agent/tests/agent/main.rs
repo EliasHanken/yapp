@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod channel;
+mod check;
 mod console;
 mod made_up_console;
+mod pages;
 mod setup;

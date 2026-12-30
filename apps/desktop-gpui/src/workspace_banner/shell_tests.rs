@@ -45,7 +45,8 @@ fn row_of_the_channel(o: &mut Opened) -> gpui::Bounds<Pixels> {
 #[gpui::test]
 fn it_is_under_the_name_over_every_row_and_scrolls_away(cx: &mut TestAppContext) {
     let mut o = with_banners(cx, 1, |_| BannerDto::None);
-    o.cx.simulate_resize(size(px(1000.0), px(400.0)));
+    // So low that the rows don't fit under it.
+    o.cx.simulate_resize(size(px(1000.0), px(200.0)));
     assert_eq!(covers(&mut o, "workspace-banner"), None, "none at first");
     let before = row_of_the_channel(&mut o);
     o.shell(|s, _, cx| {

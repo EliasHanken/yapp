@@ -5,16 +5,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, div, img, prelude::FluentBuilder as _, px,
-};
-use yapp_domain::{ChannelId, Tone, WorkspaceId};
+use gpui::Context;
+use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::http::CustomEmojiDto;
 
-use crate::mention_pills;
 use crate::shell::Shell;
-use crate::tone;
+
+pub(crate) mod in_text;
+#[cfg(test)]
+mod shell_tests;
 
 /// A workspace's custom emoji, by name, with the local copy of each image (once fetched).
 #[derive(Default)]
@@ -159,74 +158,6 @@ impl Shell {
         if self.custom_emoji.changed(workspace) || here {
             self.ensure_custom_emoji(workspace, cx);
         }
-    }
-
-    /// `body` with the open workspace's custom emoji as images, if it has any; `None`
-    /// to show it as plain (selectable) text. A message with a code block always shows
-    /// as text: its block in a box, and nothing in the block an emoji.
-    pub(crate) fn render_body_with_emoji(
-        &self,
-        body: &str,
-        color: gpui::Hsla,
-    ) -> Option<AnyElement> {
-        if !yapp_client_core::format::code_blocks(body).is_empty() {
-            return None;
-        }
-        let set = self.emoji_here()?;
-        let known = |name: &str| set.by_name.contains_key(name);
-        let lines: Vec<Vec<Piece>> = body.lines().map(|l| pieces(l, known)).collect();
-        if !lines.iter().flatten().any(|p| matches!(p, Piece::Emoji(_))) {
-            return None;
-        }
-        let t = self.theme;
-        let me = self.client.username();
-        // Only emoji: show them large, as large as the tone here has it.
-        let only_emoji = lines.iter().flatten().all(|p| {
-            matches!(p, Piece::Emoji(_)) || matches!(p, Piece::Text(s) if s.trim().is_empty())
-        });
-        let tone = self.tone_here();
-        let size = match only_emoji {
-            true => tone::lone_emoji(tone),
-            false => t.size.body * 1.35,
-        };
-        let rows = lines.into_iter().enumerate().map(|(row, line)| {
-            let parts = line
-                .into_iter()
-                .enumerate()
-                .flat_map(|(col, piece)| match piece {
-                    Piece::Emoji(name) => {
-                        let label = SharedString::from(format!(":{name}:"));
-                        // An id lets an animated emoji play (GPUI keeps its frame there).
-                        let id = SharedString::from(format!("emoji-{row}-{col}"));
-                        let element = match set.image(name) {
-                            Some(path) if tone == Tone::Focus => {
-                                img(path).size(px(size)).into_any_element()
-                            }
-                            Some(path) => img(path).id(id).size(px(size)).into_any_element(),
-                            None => div().child(label).into_any_element(),
-                        };
-                        vec![element]
-                    }
-                    Piece::Text(text) => text
-                        .split_whitespace()
-                        .map(|word| mention_pills::word(word, me, &t))
-                        .collect(),
-                });
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(t.size.body * 0.3))
-                .min_h(px(t.size.body * 1.45))
-                .children(parts)
-        });
-        Some(
-            div()
-                .text_color(color)
-                .when(only_emoji, |d| d.py(px(2.0)))
-                .children(rows)
-                .into_any_element(),
-        )
     }
 }
 

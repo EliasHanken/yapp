@@ -1194,6 +1194,10 @@ impl Room {
 #[cfg(all(test, feature = "__lk-e2e-test"))]
 mod lifecycle_tests;
 
+// YAPP: ours, and it needs no server.
+#[cfg(test)]
+mod enabled_tests;
+
 impl RoomSession {
     async fn room_task(
         self: Arc<Self>,

@@ -188,7 +188,7 @@ fn a_message_sent_meanwhile_never_puts_you_on_another(cx: &mut TestAppContext) {
     assert_eq!(said.as_deref(), Some(SENT_ALREADY));
 }
 
-/// With Activity to go back to, but the menu open over it all.
+/// With For you to go back to, but the menu open over it all.
 #[gpui::test]
 fn the_back_key_is_the_open_menus_first(cx: &mut TestAppContext) {
     let mut o = waiting(cx);
@@ -242,14 +242,7 @@ fn going_somewhere_else_closes_the_menus(cx: &mut TestAppContext) {
         o.shell(go);
         assert!(menus(&mut o).is_empty());
         o.shell(|s, _, cx| s.select_channel(general, cx));
-        o.shell(|s, window, cx| {
-            s.channel_keyed(
-                general,
-                crate::channel_menu::opening::Place::Sidebar,
-                window,
-                cx,
-            )
-        });
+        o.shell(|s, window, cx| s.channel_keyed(general, window, cx));
         assert!(o.shell(|s, _, _| s.channel_menu.target().is_some()));
         o.shell(go);
         assert!(o.shell(|s, _, _| s.channel_menu.target().is_none()));

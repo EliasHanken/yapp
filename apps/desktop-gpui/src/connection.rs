@@ -62,8 +62,6 @@ impl Shell {
     /// catches up on is no news, and what isn't told live is fetched.
     pub(crate) fn connection_renewed(&mut self, cx: &mut Context<Self>) {
         self.came_online(cx);
-        self.faces.miss_messages();
-        self.read_who_talked_lately();
         self.notifications_connection(&ConnectionState::Online);
         self.requests_changed(cx);
         self.friends_changed(cx);
@@ -83,14 +81,12 @@ impl Shell {
         }
         self.mind_a_short_drop(&state, cx);
         self.connection = state.clone();
-        self.faces.miss_messages();
         if state == ConnectionState::AuthExpired {
             self.session_ended(cx);
             return;
         }
         if state == ConnectionState::Online {
             self.came_online(cx);
-            self.read_who_talked_lately();
         }
         self.notifications_connection(&state);
         // Whether this server has requests and friends is known once connected.

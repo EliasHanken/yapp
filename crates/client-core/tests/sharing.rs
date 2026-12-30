@@ -28,12 +28,12 @@ use support::{Env, back_online, cut_off, eventually, gone_offline};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
-    ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
-    CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
-    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport, OwnShareSound,
-    PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError, ShareFrame,
-    ShareFrames, ShareId, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
-    ShareSupport, ShareTarget, ShareVolume, SoundOf, TileKind,
+    AppInShare, ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls,
+    CallEnd, CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace,
+    Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OnlySoundSupport,
+    OwnShareSound, PersonVolumes, Picture, PreviewSize, ProgramSound, ScreenShare, ShareError,
+    ShareFrame, ShareFrames, ShareId, SharePicking, ShareSoundState, ShareSource, ShareStarted,
+    ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf, TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -116,6 +116,8 @@ struct Placed {
     /// Each share started, in order, and those started as a second one.
     shared: Vec<ShareTarget>,
     seconds: Vec<ShareTarget>,
+    /// Whether each was to be without this app's own windows.
+    hidden_from: Vec<bool>,
     /// Times sharing was stopped, and a second share.
     stops: u32,
     second_stops: u32,
@@ -311,12 +313,14 @@ impl Call for FakeCall {
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        hide_app: bool,
     ) -> BoxFuture<'static, Result<ShareStarted, CallError>> {
         let refused = self.refuse_shares.load(Ordering::SeqCst);
         let cancelled = self.cancel_shares.load(Ordering::SeqCst);
         let shows_this_app = self.shares_show_us.load(Ordering::SeqCst);
         let sound = self.sound_of.lock().unwrap().clone();
         if !refused && !cancelled {
+            self.with(|c| c.hidden_from.push(hide_app));
             self.with(|c| match slot {
                 ShareSlot::First => c.shared.push(target),
                 ShareSlot::Second => c.seconds.push(target),
@@ -331,6 +335,7 @@ impl Call for FakeCall {
             }
             Ok(ShareStarted {
                 shows_this_app,
+                leaves_app_out: hide_app,
                 may_show_new_windows: false,
                 sound,
             })
@@ -1558,6 +1563,67 @@ async fn a_share_that_captures_this_app_says_so(pool: PgPool) {
         !alice.your_share_shows_this_app(ShareSlot::First),
         "no share, nothing to show"
     );
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_app_is_left_out_of_your_shares_until_you_say_otherwise(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    let screen = ShareTarget::Screen(1);
+    assert!(alice.hides_app_in_shares(), "until you change it");
+    assert_eq!(alice.app_in_your_shares(), None, "nothing is shared");
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+
+    // Whatever is chosen meanwhile, what's said is of the share that is on.
+    alice.set_hides_app_in_shares(false);
+    assert!(!alice.hides_app_in_shares(), "at once");
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::LeftOut));
+    engine.shares_show_us.store(true, Ordering::SeqCst);
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::Seen));
+    alice.set_hides_app_in_shares(true);
+    assert_eq!(
+        alice.app_in_your_shares(),
+        Some(AppInShare::Seen),
+        "it's hidden once a share is without it, not before"
+    );
+
+    // It's to be left out, and the system doesn't do it.
+    alice.share_screen(screen).await.unwrap();
+    assert_eq!(alice.app_in_your_shares(), Some(AppInShare::Seen));
+    assert_eq!(
+        engine.with(0, |c| c.hidden_from.clone()),
+        [true, false, true]
+    );
+    engine.report(0, CallEvent::ShareShowsThisApp(ShareSlot::First, false));
+    let left_out = || async { alice.app_in_your_shares() == Some(AppInShare::LeftOut) };
+    assert!(eventually(T, left_out).await, "a later look did");
+    alice.stop_screen_share().await;
+    assert_eq!(alice.app_in_your_shares(), None);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whether_the_app_is_in_your_shares_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let mut alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    for hides in [false, true] {
+        alice.set_hides_app_in_shares(hides);
+        alice.shutdown().await;
+        alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.hides_app_in_shares(), hides, "another run");
+    }
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -93,6 +93,12 @@ fn source() -> Result<Source, String> {
         Some(mode) => engine.with_screens(mode.screens()),
         None => engine,
     };
+    // The drawn camera, which is there anyway, as it's asked to behave.
+    let camera = std::env::var(crate::dev_camera::VAR).ok();
+    let engine = match crate::dev_camera::mode(camera.as_deref())? {
+        Some(mode) => engine.with_cameras(Arc::new(crate::dev_camera::DevCamera::new(mode))),
+        None => engine,
+    };
     let servers = crate::servers::Servers::new(Some(server), told("YAPP_DATA_DIR")?.into())
         .keeping_sessions_in(TokenStore::File)
         .calling_with(Arc::new(engine));
