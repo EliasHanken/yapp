@@ -146,6 +146,19 @@ async fn a_used_recovery_code_loses_its_address_after_30_days_and_keeps_its_reco
         .await
         .unwrap();
     }
+    // Somebody holds it.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM recovery_codes FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let forgotten = tokio::time::timeout(Duration::from_secs(20), sweep(&pool))
+        .await
+        .expect("it waited for a held row")
+        .unwrap();
+    assert_eq!(forgotten, NOTHING);
+    held.rollback().await.unwrap();
+
     let forgotten = sweep(&pool).await.unwrap();
     assert_eq!(
         forgotten,
