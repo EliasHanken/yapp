@@ -376,6 +376,14 @@ mod tests {
     }
 
     #[test]
+    fn links_with_only_a_comma_between_them_are_all_found() {
+        assert_eq!(
+            pages("https://github.com/acme/app/pull/1,https://github.com/acme/app/pull/2"),
+            ["acme/app/pull/1", "acme/app/pull/2"]
+        );
+    }
+
+    #[test]
     fn at_most_three_and_each_once_whatever_its_case() {
         assert_eq!(
             pages(

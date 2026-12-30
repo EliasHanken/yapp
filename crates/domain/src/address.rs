@@ -14,6 +14,9 @@ use crate::text::is_hidden_char;
 const WEB: [&str; 2] = ["https://", "http://"];
 const WWW: &str = "www.";
 
+/// What the sentence puts after an address, and the quotes around one.
+const MARKS: &str = ".,;:!?'*_~…’‘”“»«›‹";
+
 /// Each address in `text`: its byte range, without the sentence's own marks after it. Not
 /// one that's part of a word or of another address. Whether it's in code is the reader's to
 /// know.
@@ -33,7 +36,7 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
             let begins = starts_web(text, at)?;
             // What was looked at isn't looked at again, also when it's no address: a text full
             // of beginnings costs no more than a plain one.
-            let span = at..web_end(text, at, &closed);
+            let span = at..web_end(text, at, begins, &closed);
             from = span.end.max(at + begins.len());
             let address = &text[span.clone()];
             let whole = address.len() > begins.len() && (begins != WWW || has_a_site(address));
@@ -41,10 +44,14 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
+/// What `text` begins with, if that's a web address.
+fn begins_web(text: &str) -> Option<&'static str> {
+    (WEB.into_iter().chain([WWW])).find(|begins| text.starts_with(begins))
+}
+
 /// What a web address at `at` begins with, if one may start there.
 fn starts_web(text: &str, at: usize) -> Option<&'static str> {
-    let rest = &text[at..];
-    let begins = (WEB.into_iter().chain([WWW])).find(|begins| rest.starts_with(begins))?;
+    let begins = begins_web(&text[at..])?;
     let glued = text[..at].chars().next_back().is_some_and(|c| {
         c.is_alphanumeric() || "/=?&%#@\\".contains(c) || (begins == WWW && ".-".contains(c))
     });
@@ -58,14 +65,19 @@ fn has_a_site(address: &str) -> bool {
     names.clone().count() > 2 && names.into_iter().all(|name| !name.is_empty())
 }
 
-/// Where the web address at `at` ends: before a space or a sign no address has, or a bracket
-/// that isn't closed or opened in it (`…/Rust_(language)` is whole, in brackets of the
-/// sentence's too), and before the marks of the sentence.
-fn web_end(text: &str, at: usize, closed: &HashMap<usize, usize>) -> usize {
-    let mut end = at;
+/// Where the web address at `at`, which starts with `begins`, ends: before a space or a sign no
+/// address has, before a bracket that isn't closed or opened in it (`…/Rust_(language)` is
+/// whole, in brackets of the sentence's too), at a comma before the next address, and before
+/// the marks of the sentence.
+fn web_end(text: &str, at: usize, begins: &str, closed: &HashMap<usize, usize>) -> usize {
+    let mut end = at + begins.len();
+    let mut in_host = true;
     while let Some(c) = text[end..].chars().next() {
+        in_host &= !"/?#".contains(c);
         end = match c {
             _ if ends_an_address(c) => break,
+            ',' if begins_web(&text[end + 1..]).is_some() => break,
+            ',' | '\'' | '’' if in_host => break,
             ')' | ']' | '}' => break,
             '(' | '[' | '{' => match closed.get(&end) {
                 Some(close) => close + 1,
@@ -74,8 +86,7 @@ fn web_end(text: &str, at: usize, closed: &HashMap<usize, usize>) -> usize {
             _ => end + c.len_utf8(),
         };
     }
-    let marks = |c: char| ".,;:!?'*_~…’‘”“»«›‹".contains(c);
-    at + text[at..end].trim_end_matches(marks).len()
+    at + text[at..end].trim_end_matches(|c| MARKS.contains(c)).len()
 }
 
 fn ends_an_address(c: char) -> bool {
@@ -115,34 +126,47 @@ fn mail(text: &str, from: usize, at: usize) -> Option<Range<usize>> {
     let site = site.trim_end_matches(['.', '-']);
     let end = at + 1 + site.len();
 
-    let mut after = text[end..].chars();
-    let next = after.next();
     // `_name@example.com_` is in italics.
-    if next == Some('_') && text[start..].starts_with('_') {
+    if text[end..].starts_with('_') && text[start..].starts_with('_') {
         start += 1;
     }
-    let goes_on = match next {
-        Some(':') => after
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || "/~".contains(c)),
-        Some('_') => after.next().is_some_and(char::is_alphanumeric),
-        Some(c) => c.is_alphanumeric() || "@/\\".contains(c) || is_hidden_char(c),
+    // Markup between the two isn't seen, and a full stop alone is the sentence's.
+    let mut after = text[end..]
+        .trim_start_matches(|c| ".-*_~`[".contains(c))
+        .chars();
+    let goes_on = match after.next() {
+        Some(':') => (after.next()).is_some_and(|c| c.is_alphanumeric() || "/~".contains(c)),
+        Some(c) => reads_on(c),
         None => false,
     };
-    let before = &text[..start];
+    let before = text[..start].trim_end_matches(|c| ".-+*_~`".contains(c));
     let mut back = before.chars().rev();
     let glued = match back.next() {
         Some(':') => !before.ends_with("mailto:"),
         Some('\'') => back.next().is_some_and(char::is_alphanumeric),
-        Some(c) => c.is_alphanumeric() || "!#$%&/=?^@\\".contains(c) || is_hidden_char(c),
+        // The end of `[a](address)` isn't seen either.
+        Some(c) => reads_on(c) || "!#$&=?^)".contains(c),
         None => false,
     };
     let is_mail = start < at && !text[start..].starts_with('.') && is_mail_site(site);
     (is_mail && !glued && !goes_on).then_some(start..end)
 }
 
-/// Whether mail could go to `site`: names between full stops, the last in letters. Not the
-/// `2x.png` of a picture's `icon@2x.png`, nor a version as in `tool@1.2.3`.
+/// Whether a mail address reads on with `c` beside it, so that what was found is only a part:
+/// anything but a space, a mark of the sentence or a plain sign.
+fn reads_on(c: char) -> bool {
+    let is_plain = c.is_ascii() || c.is_whitespace() || MARKS.contains(c);
+    c.is_alphanumeric() || "%@/\\".contains(c) || is_hidden_char(c) || !is_plain
+}
+
+/// Endings of files that are written like a mail address: `icon@2x.png`, `npm@next.js`.
+const FILES: [&str; 15] = [
+    "css", "exe", "gif", "html", "jpeg", "jpg", "js", "json", "pdf", "png", "py", "svg", "ts",
+    "txt", "webp",
+];
+
+/// Whether mail could go to `site`: names between full stops, the last in letters. Not a
+/// file's name, nor a version as in `tool@1.2.3`.
 fn is_mail_site(site: &str) -> bool {
     let Some((names, last)) = site.rsplit_once('.') else {
         return false;
@@ -151,7 +175,7 @@ fn is_mail_site(site: &str) -> bool {
     names.split('.').all(a_name)
         && last.len() > 1
         && last.chars().all(|c| c.is_ascii_alphabetic())
-        && !["1x", "2x", "3x"].contains(&names)
+        && !FILES.iter().any(|file| last.eq_ignore_ascii_case(file))
 }
 
 #[cfg(test)]
@@ -230,6 +254,21 @@ mod tests {
     }
 
     #[test]
+    fn a_comma_or_an_apostrophe_can_end_an_address() {
+        let two = "https://a.example/x,https://b.example/y,www.c.example";
+        assert_eq!(found(two), two.split(',').collect::<Vec<_>>());
+        for text in [
+            "https://a.example's page",
+            "https://a.example’s page",
+            "https://a.example,evil",
+        ] {
+            assert_eq!(found(text), ["https://a.example"], "{text}");
+        }
+        let inside = "https://a.example/it's,so?x=1,2";
+        assert_eq!(found(inside), [inside]);
+    }
+
+    #[test]
     fn whats_only_like_an_address_isnt_one() {
         for text in [
             "@ola",
@@ -252,6 +291,9 @@ mod tests {
             "@ola@social.example",
             "tool@1.2.3",
             "icon@2x.png",
+            "photo@large.PNG",
+            "npm@next.js",
+            "foo@v1.example.py",
             "git@a.example:acme/app",
             "ftp://me@a.example",
             "me:secret@a.example",
@@ -277,7 +319,30 @@ mod tests {
             "me@good.example\u{200b}.evil.example",
             "me@good.example@evil.example",
             "me@good.exampleж",
+            "me@github.co\u{34f}m",
+            "me@github.co\u{fe0f}m",
+            "me@github.co**m**",
+            "me@github.co*m*",
+            "me@github.co_m_",
+            "me@github.co~~m~~",
+            "me@github.co`m`",
+            "me@github.co[m](x)",
+            "me@github.co**\u{34f}m**",
+            "me@bank.co.ук",
+            "me@bank.co-ук",
+            "me@bank.co.**uk**",
+            "me@bank.co․uk",
+            "me@bank.co。uk",
+            "me@bank.co．uk",
+            "me@bank.co‑uk",
+            "me@bank.co%2euk",
             "x\u{200b}me@good.example",
+            "ola\u{34f}nordmann@bank.co",
+            "ola·nordmann@bank.co",
+            "**ola**nordmann@bank.co",
+            "ola-**nordmann@bank.co**",
+            "`ola`nordmann@bank.co",
+            "[ola](x)nordmann@bank.co",
             "åse@good.example",
             "o'neil@good.example",
         ] {

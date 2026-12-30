@@ -311,6 +311,7 @@ fn hides_something(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}'
     ) || c.is_control()
 }
 
@@ -365,7 +366,16 @@ pub fn destination(address: &str) -> Option<Destination> {
 
 /// Whether `c` turns the direction of what comes after it.
 fn turns_direction(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether `c` is in a block of letters written from right to left. Beside them the parts of
+/// an address are drawn in another order, so its path may come first and read as its host.
+fn is_right_to_left(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'
+        | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// What opens for an address as [`address_spans`] finds it: `www.` goes by https, and
@@ -387,22 +397,30 @@ pub fn opens(address: &str) -> bool {
 /// (`a.example`, `https://a.example/x`) it goes to the same host, and it has that host in it
 /// letter for letter, as [`destination`] gives it. So whatever the parser reads as another
 /// than it looks (a lookalike, `。` for a full stop, `%61`, a number for an address) asks,
-/// and so does anything else: other words, another host, hidden characters.
+/// and so does anything else: other words, another host, hidden characters. Letters written
+/// from right to left ask wherever they are, and so does a capital I in the host, which is
+/// drawn like a small L.
 pub fn shows_its_target(text: &str, address: &str) -> bool {
     let Some(goes) = destination(address) else {
         return false;
     };
     let text = text.trim();
+    if text.chars().any(is_right_to_left) {
+        return false;
+    }
     if address.starts_with("mailto:") {
         // More recipients or a prepared text (`?cc=…&body=…`) aren't in the text.
         let named = text.strip_prefix("mailto:").unwrap_or(text);
-        return !address.contains('?') && named.eq_ignore_ascii_case(&goes.host);
+        let site = named.rsplit('@').next().unwrap_or(named);
+        return !address.contains('?')
+            && named.eq_ignore_ascii_case(&goes.host)
+            && !site.contains('I');
     }
     let shown = (WEB.iter())
         .find_map(|scheme| text.strip_prefix(scheme))
         .unwrap_or(text);
     let has_host = (shown.get(..goes.host.len()))
-        .is_some_and(|host| host.eq_ignore_ascii_case(&goes.host))
+        .is_some_and(|host| host.eq_ignore_ascii_case(&goes.host) && !host.contains('I'))
         && !shown[goes.host.len()..].starts_with(|c| !"/?#:".contains(c));
     has_host && destination(&format!("https://{shown}")).is_some_and(|d| d.host == goes.host)
 }
@@ -1195,6 +1213,11 @@ mod tests {
             "me@good.example\u{200b}.evil.example",
             "\u{202e}elpmaxe.live//:sptth https://a.example",
             "\u{2067}https://a.example",
+            "\u{200f}https://evil.example/\u{5be}/https://good.example/login",
+            "\u{200e}https://a.example",
+            "\u{61c}www.a.example",
+            "https://good.example\u{e0041}/x",
+            "me@github.co**m**",
         ] {
             assert_eq!(links(text), [], "{text:?}");
         }
@@ -1533,6 +1556,11 @@ mod tests {
             "https://ｇood.example",
             "https://%67ood.example",
             "https://2130706433/",
+            "https://paypaI.com",
+            "https://evil.example/\u{5be}/https://good.example/login",
+            "https://evil.example/א/good.example",
+            "https://evil.example/\u{627}",
+            "https://evil.example/\u{1e900}",
         ] {
             let address = opened_by(written);
             assert!(opens(&address), "{written}");
@@ -1571,6 +1599,11 @@ mod tests {
         ] {
             assert!(shows_its_target(plain, plain), "{plain} is what it says");
         }
+        for label in ["a.example/א/good.example", "a.example/\u{fb1d}"] {
+            assert!(!shows_its_target(label, "https://a.example"), "{label}");
+        }
+        assert!(shows_its_target("Ida@a.example", "mailto:Ida@a.example"));
+        assert!(!shows_its_target("me@paypaI.com", "mailto:me@paypaI.com"));
         assert!(!shows_its_target("me@а.example", "mailto:me@а.example"));
         assert!(!shows_its_target("me@a。example", "mailto:me@a。example"));
     }
