@@ -303,7 +303,8 @@ pub fn run() {
     if video_message::decoder::decoded() {
         return;
     }
-    logs::start("warn");
+    // And how your camera's effect goes: a line or two for each time it's on.
+    logs::start("warn,yapp_media_livekit::camera::effects=info");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();
