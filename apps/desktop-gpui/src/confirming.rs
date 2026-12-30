@@ -85,16 +85,19 @@ impl Shell {
                 .inset_0()
                 .bg(self.theme.colors.scrim)
                 .flex()
-                .justify_center()
-                .pt(px(160.0))
+                .flex_col()
+                .items_center()
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.answered(Answer::No, window, cx)),
                 )
+                // Lower down where there's room; in a low window its buttons come first.
+                .child(div().h(px(160.0)).flex_shrink(1.0))
                 .child(
                     div()
                         .id("confirm-card")
+                        .flex_shrink_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(confirming.dialog.clone()),
                 )

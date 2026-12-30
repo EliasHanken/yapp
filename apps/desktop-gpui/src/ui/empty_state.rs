@@ -2,15 +2,40 @@
 //! found, couldn't load): an icon, one calm line, and a hint of what to do next.
 //! Centred in the space it's given.
 
-use gpui::{Div, FontWeight, ParentElement as _, SharedString, Stateful, Styled as _, div, px};
+use gpui::{
+    AnyElement, Div, FontWeight, IntoElement as _, ParentElement as _, SharedString, Stateful,
+    Styled as _, div, px,
+};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::note::note;
 
+/// The page. A screen reader finds `hint` in it as a note; the caller names the whole after
+/// `title`.
 pub fn empty_state(
     glyph: Icon,
     title: impl Into<SharedString>,
     hint: Option<SharedString>,
+    t: &Theme,
+) -> Div {
+    with_icon(glyph, title, noted(hint, t), t)
+}
+
+/// The same with `hint` only drawn: for what has the keys, and says all of it in its name.
+pub fn drawn_empty_state(
+    glyph: Icon,
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    t: &Theme,
+) -> Div {
+    with_icon(glyph, title, hint.map(|hint| hint.into_any_element()), t)
+}
+
+fn with_icon(
+    glyph: Icon,
+    title: impl Into<SharedString>,
+    hint: Option<AnyElement>,
     t: &Theme,
 ) -> Div {
     around_words()
@@ -27,7 +52,11 @@ pub fn low_empty_state(
 ) -> Div {
     around_words()
         .p(Theme::space(2))
-        .children(words(title, hint, t))
+        .children(words(title, noted(hint, t), t))
+}
+
+fn noted(hint: Option<SharedString>, t: &Theme) -> Option<AnyElement> {
+    hint.map(|hint| note(hint, t).into_any_element())
 }
 
 fn around_words() -> Div {
@@ -42,7 +71,7 @@ fn around_words() -> Div {
 
 fn words(
     title: impl Into<SharedString>,
-    hint: Option<SharedString>,
+    hint: Option<AnyElement>,
     t: &Theme,
 ) -> impl Iterator<Item = Div> {
     let c = t.colors;

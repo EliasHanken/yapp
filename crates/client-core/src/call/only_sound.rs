@@ -67,8 +67,8 @@ pub enum Unheard {
     OnlyByYou,
     /// The program plays and the computer's sound is on, yet nothing has come so far. Most
     /// likely the person, or whoever runs their computer, doesn't allow this app to record
-    /// sound: macOS doesn't say so, and lets it change in System Settings alone. The program
-    /// may play silence too, so this is a guess.
+    /// sound: macOS doesn't say so, and lets it change in System Settings alone. On Windows it
+    /// was so with a Bluetooth headset. The program may play silence too, so this is a guess.
     NothingComes,
 }
 

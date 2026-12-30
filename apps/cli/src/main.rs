@@ -461,6 +461,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::Waved { .. }
                         | ClientEvent::DoingChanged
                         | ClientEvent::PasskeysChanged
+                        | ClientEvent::RecoveryCodeMade
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)

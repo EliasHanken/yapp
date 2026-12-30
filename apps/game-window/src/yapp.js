@@ -2,7 +2,10 @@
 // every page before the page's own scripts run. What it posts is checked in the window, word
 // by word: whatever a page changes in here, it changes for itself alone.
 (() => {
-  const door = window.webkit?.messageHandlers?.yapp;
+  // On Windows it's put into every frame as well, and a frame has none.
+  if (window !== window.top) return;
+  // The Mac's, or Windows'.
+  const door = window.webkit?.messageHandlers?.yapp ?? window.chrome?.webview;
   if (!door) return;
   // One line of text: the signs between U+007F and U+009F aren't text, and are written out as
   // those below U+0020 already are.

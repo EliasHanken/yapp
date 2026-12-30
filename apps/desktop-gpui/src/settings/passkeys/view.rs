@@ -174,12 +174,7 @@ impl PasskeysSection {
                          passkey.",
                         &t,
                     ))
-                    .child(
-                        helper_text(PASSWORD_STAYS, &t)
-                            .id("password-stays")
-                            .role(Role::Label)
-                            .aria_label(PASSWORD_STAYS),
-                    )
+                    .child(helper_text(PASSWORD_STAYS, &t).id("password-stays"))
                     .child(form::field("Password", &self.password, &t, window, cx))
                     .children(code)
                     .child(self.buttons(("Continue", "Checking…"), "Cancel", false, cx))

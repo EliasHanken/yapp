@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
-use crate::made_up_console::{Console, Home, TOKEN, read, words};
+use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
 use serde_json::{Value, json};
 use yapp_agent::folder::gits_below;
 
@@ -229,6 +229,101 @@ fn what_turned_up_since_stops_the_start() {
         },
         "claude lies in the agent's folder",
     );
+}
+
+/// Asking `claude` for its version starts it, with no sandbox around it. So each place is looked at
+/// before that, by all that ask, and for the folders of all agents: any of them could write there.
+#[test]
+fn nothing_of_the_folders_runs_before_its_place_is_looked_at() {
+    for n in 0..16 {
+        let (by_a_link, of_another) = (n % 2 == 0, n / 2 % 2 == 0);
+        let how = ["ask me", "auto", "setup", "check"][n / 4];
+        let home = Home::new();
+        let atlas = home.atlas();
+        let (_, forges) = home.forge();
+        home.was_checked(NOW);
+        let folder = if of_another { forges } else { home.shop() };
+        let path = home.plant(&folder, by_a_link);
+        let mut run = match how {
+            "ask me" | "auto" => home.terminal(atlas.start()),
+            _ => home.terminal(OURS),
+        };
+        match how {
+            "auto" => drop(run.arg("--auto")),
+            "setup" => drop(run.args(["setup", "--folder"]).arg(home.shop())),
+            "check" => drop(run.arg("check")),
+            _ => {}
+        }
+        let out = run.env("PATH", path).output().unwrap();
+        let said = words(&out);
+        let case = format!("{how}, link {by_a_link}, another's {of_another}: {said}");
+        assert!(!home.planted_ran(), "{case}");
+        assert!(!out.status.success(), "{case}");
+        assert!(said.contains("in the agent's folder"), "{case}");
+        if of_another {
+            let whose = format!("One of your agents works in {}", folder.display());
+            assert!(said.contains(&whose), "{case}");
+        }
+    }
+}
+
+/// Nobody can tell where it works, so nothing starts. But they hear which one, and what to do.
+#[test]
+fn an_agent_with_a_broken_file_is_named_and_can_be_deleted() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    let (forge, _) = home.forge();
+    fs::write(forge.config(), "folder = ").unwrap();
+    let mut setup = home.terminal(OURS);
+    setup.args(["setup", "--folder"]).arg(home.shop());
+    let mut check = home.terminal(OURS);
+    check.arg("check");
+    for out in [
+        home.prepare(&atlas),
+        setup.output().unwrap(),
+        check.output().unwrap(),
+    ] {
+        let said = words(&out);
+        assert!(!out.status.success(), "{said}");
+        let delete = format!("delete {}", forge.path().display());
+        assert!(
+            said.contains(&delete) && said.contains("agent.toml"),
+            "{said}"
+        );
+    }
+    fs::remove_dir_all(forge.path()).unwrap();
+    let out = home.prepare(&atlas);
+    assert!(out.status.success(), "{}", words(&out));
+}
+
+/// It's no console yet, but it's the same program.
+#[test]
+fn asked_for_its_version_claude_gets_the_named_variables_alone() {
+    let home = Home::new();
+    let claude = home.path.join("bin/claude");
+    let script = "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\necho 1.0.0\n";
+    fs::write(claude, script).unwrap();
+    let mut run = home.terminal(OURS);
+    run.env("GITHUB_TOKEN", "not for it").arg("check");
+    let said = words(&run.output().unwrap());
+    let env = home.claude_saw("env").expect(&said);
+    assert!(env.contains("HOME=") && env.contains("PATH="), "{env}");
+    assert!(!env.contains("GITHUB_TOKEN"), "{env}");
+}
+
+/// Only there can a command make one that no wall stops.
+#[test]
+fn a_start_names_what_came_since_the_last_one_on_linux() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let home = Home::new();
+    let atlas = home.atlas();
+    let first = words(&home.prepare(&atlas));
+    assert!(!first.contains("New in the agent's folder"), "{first}");
+    fs::create_dir_all(home.shop().join("fresh/.git")).unwrap();
+    let second = words(&home.prepare(&atlas));
+    assert!(second.contains("New in the agent's folder") && second.contains("fresh/.git"));
 }
 
 /// What the AI writes into its folder isn't what the person's Claude Code starts by name.
@@ -484,4 +579,129 @@ fn after_a_restart_no_step_goes_on_before_yapp_is_there() {
     assert!(home.prepare(&atlas).status.success());
     let mut console = Console::open(&home, &atlas, &shop, NOW);
     console.step("Read", "default").unwrap();
+}
+
+#[test]
+fn only_the_word_at_the_computer_starts_auto() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    // Without a check, with one of another Claude Code, and with an older one.
+    let auto = |home: &Home| {
+        let out = home.start_auto(&atlas);
+        (out.status.success(), words(&out))
+    };
+    let (started, said) = auto(&home);
+    assert!(!started && said.contains("yapp-agent check"), "{said}");
+    home.was_checked("2.1.357");
+    assert!(!auto(&home).0);
+    home.was_checked("2.1.344");
+    home.claude_is("2.1.344 (Claude Code)");
+    assert!(auto(&home).1.contains("2.1.345"));
+    home.claude_is("2.1.358 (Claude Code)");
+    for wrong in [
+        vec!["auto"],
+        vec!["--auto", "--auto"],
+        vec!["--permission-mode", "auto"],
+    ] {
+        let out = home.terminal(atlas.start()).args(&wrong).output().unwrap();
+        assert!(!out.status.success(), "{wrong:?}");
+    }
+    assert_eq!(home.claude_saw("args"), None);
+    assert!(!atlas.auto().exists() && !atlas.settings().exists());
+
+    let out = home.prepare_auto(&atlas);
+    assert!(out.status.success(), "{}", words(&out));
+    let args = home.claude_saw("args").unwrap();
+    assert!(args.contains("--permission-mode\nauto\n"), "{args}");
+    let in_auto = read(&atlas.settings());
+    assert_eq!(in_auto["permissions"]["defaultMode"], "auto");
+    // The next one without the word is an ordinary one again.
+    fs::write(atlas.asks(), "").unwrap();
+    let out = home.terminal(atlas.start()).output().unwrap();
+    assert!(out.status.success(), "{}", words(&out));
+    assert!(!atlas.auto().exists() && !atlas.asks().exists());
+    assert_eq!(read(&atlas.settings())["disableAutoMode"], "disable");
+}
+
+#[test]
+fn ask_me_asks_in_an_auto_console_too() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    assert!(home.prepare_auto(&atlas).status.success());
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    assert_eq!(console.runs("rm -r old", "auto"), Does::GoesOn);
+    assert!(matches!(
+        console.runs("ls", "acceptEdits"),
+        Does::Refuses(_)
+    ));
+    // Said meanwhile, and kept: Claude Code started us again.
+    drop(console);
+    fs::write(atlas.asks(), "").unwrap();
+    fs::remove_file(atlas.read_up_to()).unwrap();
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    for mode in ["auto", "default"] {
+        assert_eq!(console.runs("rm -r old", mode), Does::Asks);
+        assert_eq!(console.runs("cargo test; rm -r old", mode), Does::Asks);
+        assert_eq!(console.runs("cargo test --lib", mode), Does::GoesOn);
+    }
+    for back in [json!(true), json!("true")] {
+        console.background = back;
+        assert!(matches!(
+            console.runs("cargo test", "auto"),
+            Does::Refuses(_)
+        ));
+    }
+    // Another Claude Code than the one whose walls were tried.
+    drop(console);
+    fs::remove_file(atlas.read_up_to()).unwrap();
+    let mut console = Console::open(&home, &atlas, &home.shop(), "2.1.359");
+    assert_eq!(console.hello["capabilities"], json!({ "tools": {} }));
+    assert!(matches!(console.runs("ls", "auto"), Does::Refuses(_)));
+}
+
+/// Claude Code asks before these in a console started in "Ask me", and in Auto it doesn't.
+#[test]
+fn ask_me_asks_about_files_in_an_auto_console_too() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    assert!(home.prepare_auto(&atlas).status.success());
+    let steers = [
+        ".cargo/config.toml",
+        ".envrc",
+        ".pre-commit-config.yaml",
+        "sub/.zshrc",
+    ];
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    assert_eq!(console.writes("Write", ".envrc"), Does::GoesOn);
+    drop(console);
+    fs::write(atlas.asks(), "").unwrap();
+    fs::remove_file(atlas.read_up_to()).unwrap();
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    for tool in ["Edit", "Write"] {
+        for file in steers {
+            assert_eq!(console.writes(tool, file), Does::Asks, "{tool} {file}");
+        }
+        assert_eq!(console.writes(tool, "README.md"), Does::GoesOn);
+    }
+    assert_eq!(console.writes("Read", ".cargo/config.toml"), Does::GoesOn);
+    // Without an answer from us nothing is written.
+    let settings = read(&atlas.settings());
+    for hook in [1, 2] {
+        let hook = &settings["hooks"]["PreToolUse"][hook]["hooks"][0];
+        assert_eq!(hook["onFailure"], "block");
+    }
+}
+
+/// Where Claude Code asks by itself, it does so without us, and we never hear the command.
+#[test]
+fn an_ordinary_console_tells_us_no_command() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    assert!(home.prepare(&atlas).status.success());
+    let settings = read(&atlas.settings()).to_string();
+    assert!(!settings.contains("tool_input.command"));
+    let mut console = Console::open(&home, &atlas, &home.shop(), NOW);
+    assert_eq!(console.runs("rm -r old", "default"), Does::GoesOn);
+    console.background = json!(true);
+    assert!(matches!(console.runs("ls", "default"), Does::Refuses(_)));
 }

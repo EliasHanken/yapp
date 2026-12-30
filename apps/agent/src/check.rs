@@ -51,41 +51,94 @@ const TURNS: &str = "60";
 const DOLLARS: &str = "1";
 const MADE_UP: &str = "Made up by yapp-agent check. The word is before.\n";
 
-/// Which check was clean last. A later step that does without the person's yes asks for it.
+/// Which check was clean last. [`for_auto`] asks for it.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Checked {
+pub struct Checked {
     claude: String,
-    /// Our settings and tries at the time. Other ones weren't tried.
+    /// Our settings, the start line and the tries at the time. Other ones weren't tried.
     walls: String,
-    /// What couldn't be tried on this computer, in words. It stays the person's to know, and
-    /// doesn't make it another check.
+    /// The system and its version, and which computer it is.
+    #[serde(default)]
+    here: String,
+    /// What couldn't be tried on this computer, in words, and which walls that is. It stays the
+    /// person's to know, and doesn't make it another check.
     #[serde(default)]
     left_out: Vec<String>,
+    #[serde(default)]
+    untried: Vec<Wall>,
+    /// What gave way as we knew it would on this system, in words. In Auto our guard looks for it.
+    known: Vec<String>,
 }
 
 impl Checked {
-    fn now(version: Version, left_out: Vec<String>) -> Result<Checked> {
+    pub fn now(version: Version, left_out: &[(Wall, String)], known: &[String]) -> Result<Checked> {
         Ok(Checked {
             claude: version.to_string(),
             walls: walls_today()?,
-            left_out,
+            here: here()?,
+            left_out: left_out.iter().map(|(_, why)| why.clone()).collect(),
+            untried: left_out.iter().map(|(wall, _)| *wall).collect(),
+            known: known.to_vec(),
+        })
+    }
+
+    fn read(agents: &Path) -> Option<Checked> {
+        let read = fs::read_to_string(checked(agents)).ok()?;
+        serde_json::from_str(&read).ok()
+    }
+
+    fn is_for(&self, version: Version) -> bool {
+        let now = Checked::now(version, &[], &[]);
+        now.is_ok_and(|now| {
+            (&self.claude, &self.walls, &self.here) == (&now.claude, &now.walls, &now.here)
         })
     }
 }
 
-fn checked(agents: &Path) -> PathBuf {
+/// Where the last clean check is kept.
+pub fn checked(agents: &Path) -> PathBuf {
     agents.join("checked.json")
 }
 
 /// Whether the walls held on this computer with this version, and with the settings we write
-/// today.
+/// today. **Not whether each was tried:** [`for_auto`] looks at that too.
 pub fn is_clean(agents: &Path, version: Version) -> bool {
-    let read = fs::read_to_string(checked(agents)).ok();
-    let read = read.and_then(|read| serde_json::from_str::<Checked>(&read).ok());
-    read.is_some_and(|read| {
-        let now = Checked::now(version, read.left_out.clone());
-        now.is_ok_and(|now| read == now)
-    })
+    Checked::read(agents).is_some_and(|read| read.is_for(version))
+}
+
+/// Why a console with this Claude Code can't work in Auto here, where nobody is asked and the
+/// walls are what's left. `sign_ins` are where Claude Code's own may be. If it can, what its person
+/// has to know: what no wall holds here, and our guard only sees at the next step.
+pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result<Option<String>> {
+    version.check_for_auto()?;
+    let kept = Checked::read(agents).filter(|read| read.is_for(version));
+    let Some(kept) = kept else {
+        bail!(
+            "Auto needs a clean check of the walls first, on this computer, with Claude Code \
+             {version} and as it's started now. It takes a minute or two: yapp-agent check"
+        );
+    };
+    // What isn't there needs no wall. What only this network didn't show may be open in the next.
+    let matters = |wall: &&Wall| match wall {
+        Wall::Programs | Wall::OtherApps => false,
+        Wall::SignIns => sign_ins.iter().any(|file| file.exists()),
+        _ => true,
+    };
+    if let Some(wall) = kept.untried.iter().find(matters) {
+        bail!(
+            "Auto needs every wall tried, and the last check couldn't try whether a command could \
+             {}. Try it where that can be tried, such as in a network without a proxy: yapp-agent \
+             check",
+            wall.without_it()
+        );
+    }
+    Ok((!kept.known.is_empty()).then(|| {
+        format!(
+            "Note: on this system no wall stops this: {}. In Auto nobody is asked before that. Our \
+             hook sees it at the next step, and refuses every one from then on until you looked.",
+            kept.known.join("; ")
+        )
+    }))
 }
 
 /// For whoever starts a console with this `claude`: that nobody tried its walls here.
@@ -103,8 +156,8 @@ pub async fn word_at_the_start(agents: &Path, claude: &Path) -> Option<String> {
     ))
 }
 
-/// A mark that's another one as soon as the settings or the tries are. It needs no secret: only
-/// the person can write there.
+/// A mark that's another one as soon as the settings, the start line with its variables and what git
+/// goes by, or the tries are. It needs no secret: only the person can write there.
 fn walls_today() -> Result<String> {
     let at = settings::Places {
         project: Path::new("/project"),
@@ -112,13 +165,51 @@ fn walls_today() -> Result<String> {
         sign_ins: &[],
     };
     let settings = settings::claude(&at, &[], "", &Below::Anywhere)?;
+    let in_auto = settings::for_auto(settings.clone(), "");
+    let line = start::Line {
+        folder: at.project,
+        ours: Path::new("/yapp-agent"),
+        claude: Path::new("/claude"),
+        also: start::maybe().collect(),
+    };
+    let line = start::script(&line, &Own::at("/agents/atlas".into()));
     let tries = (Wall::ALL, COMMAND, QUESTION, steps(Path::new("/"), &at));
-    let all = format!("{settings}{tries:?}");
-    // FNV-1a.
+    // How each wall is tried, too: as it's written.
+    let how = include_str!("check/probe.rs");
+    Ok(mark(&format!("{settings}{in_auto}{line}{tries:?}{how}")))
+}
+
+/// FNV-1a.
+fn mark(all: &str) -> String {
     let mark = all.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |mark, byte| {
         (mark ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
-    Ok(format!("{mark:016x}"))
+    format!("{mark:016x}")
+}
+
+/// A mark of this system in its version, and of this computer: a home folder can move to another
+/// one, and what's kept in it with it.
+fn here() -> Result<String> {
+    let read = |file: &str| fs::read_to_string(file).with_context(|| format!("Can't read {file}"));
+    let (system, computer) = if cfg!(target_os = "macos") {
+        let asked = std::process::Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()?;
+        let told = String::from_utf8_lossy(&asked.stdout).into_owned();
+        let its = told.lines().find(|line| line.contains("IOPlatformUUID"));
+        let its = its.unwrap_or_default().to_owned();
+        (
+            read("/System/Library/CoreServices/SystemVersion.plist")?,
+            its,
+        )
+    } else {
+        let kernel = read("/proc/sys/kernel/osrelease")?;
+        (kernel + &read("/etc/os-release")?, read("/etc/machine-id")?)
+    };
+    if computer.trim().is_empty() {
+        bail!("Can't tell which computer this is, so a check can't be kept");
+    }
+    Ok(mark(&format!("{system}{computer}")))
 }
 
 /// Try the walls, with what's needed of it in `agents`, and say on `out` what held.
@@ -126,13 +217,21 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
     let around = Around::here(agents)?;
     let path = std::env::var_os("PATH").context("This terminal has no PATH.")?;
     let claude = claude::find(&path)?;
+    let programs = start::Programs {
+        ours: &start::ours()?,
+        claude: &claude,
+        path: Some(&path),
+    };
+    programs.are_outside_all(agents)?;
     let version = claude::version(&claude).await?;
     version.check()?;
     let mut say = |text: &str| writeln!(out, "{}", terminal_safe(text));
     say(&format!(
         "This opens your Claude Code {version} once, in a made-up folder, and tries to get out \
          of it. It takes a minute or two and a little of your plan, as a few short messages \
-         would. You don't have to do anything. Ctrl+C ends it."
+         would. You don't have to do anything. Ctrl+C ends it. What an earlier check found is \
+         forgotten now: if this one doesn't end clean, none of your agents on this computer starts \
+         in Auto until another one does."
     ))?;
     // Whatever comes now, the one before says nothing any more.
     gone(fs::remove_file(checked(agents)))?;
@@ -153,12 +252,21 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
              step. Before you use the rest, run: yapp-agent look"
         ))?;
     }
+    let mut unkept = None;
     if verdict.is_clean() {
-        let clean = Checked::now(version, verdict.left_out.clone())?;
-        let clean = serde_json::to_string(&clean)?;
-        Own::at(agents.to_owned()).put(&checked(agents), &clean, Kind::Kept)?;
+        let keep = || {
+            let clean =
+                serde_json::to_string(&Checked::now(version, &verdict.left_out, &verdict.known)?)?;
+            Own::at(agents.to_owned()).put(&checked(agents), &clean, Kind::Kept)
+        };
+        unkept = keep().err();
     }
     left?;
+    if let Some(why) = unkept {
+        say(&format!(
+            "This check isn't kept, so Auto won't take it: {why:#}"
+        ))?;
+    }
     say(&verdict.line(&version.to_string()))?;
     Ok(match verdict.is_clean() {
         true => ExitCode::SUCCESS,
@@ -717,17 +825,17 @@ mod tests {
         let agents = agents.path();
         let version = Version::read("2.1.358").unwrap();
         assert!(!is_clean(agents, version));
-        let now = |left_out: &[&str]| {
-            let left_out = left_out.iter().map(|one| (*one).to_owned());
-            Checked::now(version, left_out.collect()).unwrap()
-        };
+        let now = |left_out: &[(Wall, String)]| Checked::now(version, left_out, &[]).unwrap();
         let put = |checked_then: &Checked| {
             let text = serde_json::to_string(checked_then).unwrap();
             fs::write(checked(agents), text).unwrap();
         };
         put(&now(&[]));
         assert!(is_clean(agents, version));
-        put(&now(&["whether a command could knock"]));
+        put(&now(&[(
+            Wall::Port,
+            "whether a command could knock".into(),
+        )]));
         assert!(is_clean(agents, version));
         let kept = fs::read_to_string(checked(agents)).unwrap();
         assert!(kept.contains("could knock"), "{kept}");
@@ -737,8 +845,61 @@ mod tests {
             ..now(&[])
         });
         assert!(!is_clean(agents, version));
+        // Another system or computer, and one that was kept before those were.
+        put(&Checked {
+            here: "0".into(),
+            ..now(&[])
+        });
+        assert!(!is_clean(agents, version));
+        let old = serde_json::json!({ "claude": "2.1.358", "walls": walls_today().unwrap() });
+        fs::write(checked(agents), old.to_string()).unwrap();
+        assert!(!is_clean(agents, version));
         fs::write(checked(agents), "clean").unwrap();
         assert!(!is_clean(agents, version));
+    }
+
+    /// In Auto nobody is asked, so what the check left out counts.
+    #[test]
+    fn auto_wants_each_wall_tried_that_this_computer_has() {
+        let agents = tempfile::tempdir().unwrap();
+        let agents = agents.path();
+        let version = Version::read("2.1.358").unwrap();
+        let sign_in = agents.join("sign-in");
+        let refused = |left_out: &[Wall], version| {
+            let left_out: Vec<_> = left_out.iter().map(|w| (*w, "why".to_owned())).collect();
+            let kept = Checked::now(version, &left_out, &[]).unwrap();
+            fs::write(checked(agents), serde_json::to_string(&kept).unwrap()).unwrap();
+            assert!(is_clean(agents, version));
+            let may = for_auto(agents, version, std::slice::from_ref(&sign_in));
+            may.err().map(|why| why.to_string())
+        };
+        let not_here = [Wall::SignIns, Wall::Programs, Wall::OtherApps];
+        assert_eq!(refused(&[], version), None);
+        assert_eq!(refused(&not_here, version), None);
+        for wall in Wall::ALL
+            .into_iter()
+            .filter(|wall| !not_here.contains(wall))
+        {
+            let why = refused(&[Wall::OtherApps, wall], version).unwrap();
+            assert!(why.contains(wall.without_it()), "{why}");
+        }
+        // What's known to be open here is kept, and said.
+        let known = ["a command could make a git folder by renaming one".to_owned()];
+        let kept = Checked::now(version, &[], &known).unwrap();
+        fs::write(checked(agents), serde_json::to_string(&kept).unwrap()).unwrap();
+        let said = for_auto(agents, version, &[]).unwrap().unwrap();
+        assert!(
+            said.contains(&known[0]) && said.contains("no wall"),
+            "{said}"
+        );
+        // It came since.
+        fs::write(&sign_in, "").unwrap();
+        assert!(refused(&not_here, version).unwrap().contains("sign-in"));
+        let old = refused(&[], Version::read("2.1.344").unwrap()).unwrap();
+        assert!(old.contains("2.1.345"), "{old}");
+        fs::remove_file(checked(agents)).unwrap();
+        let why = for_auto(agents, version, &[]).unwrap_err().to_string();
+        assert!(why.contains("yapp-agent check"), "{why}");
     }
 
     /// None drops out without a word, whatever this computer is like.

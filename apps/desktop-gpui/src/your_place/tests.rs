@@ -377,10 +377,14 @@ fn who_talked_last_is_listed_and_all_of_them_a_press_away(cx: &mut TestAppContex
         read.expect("there").unread = 0;
     });
     o.shell(|_, _, cx| cx.notify());
-    assert_eq!(listed(&mut o)[..2], ["P30", "P0"], "it stays under you");
+    assert_eq!(
+        listed(&mut o)[..2],
+        ["P30, open", "P0"],
+        "it stays under you"
+    );
     o.shell(|s, _, cx| s.go_and_read(directs[0], cx));
     let now = listed(&mut o);
-    assert_eq!(now[0], "P0");
+    assert_eq!(now[0], "P0, open");
     assert_eq!(now.len(), LISTED);
 
     let tree = a11y_tree::tree(o.cx);
@@ -422,7 +426,7 @@ fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) 
         "it starts where others may look with you"
     );
     o.press(THERE);
-    assert_eq!(listed(&mut o)[0], "P5, pinned");
+    assert_eq!(listed(&mut o)[0], "P5, open, pinned");
     assert_eq!(pin(&mut o)[0], "Unpin conversation");
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
