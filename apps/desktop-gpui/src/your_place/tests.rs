@@ -384,7 +384,7 @@ fn who_talked_last_is_listed_and_all_of_them_a_press_away(cx: &mut TestAppContex
     );
     o.shell(|s, _, cx| s.go_and_read(directs[0], cx));
     let now = listed(&mut o);
-    assert_eq!(now[0], "P0");
+    assert_eq!(now[0], "P0, open");
     assert_eq!(now.len(), LISTED);
 
     let tree = a11y_tree::tree(o.cx);
