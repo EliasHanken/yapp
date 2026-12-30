@@ -20,6 +20,10 @@ pub const DIRECTORY: &str = "directory.v1";
 /// `call.ringing`, `call.ring_ended`, `call.declined` (added later; apps that don't know
 /// it ignore it, as any unknown frame).
 pub const CALLS: &str = "calls.v1";
+/// Ringing one person of a call again: `POST /v1/channels/{id}/call/ring/{user_id}` and the
+/// `call.rung` frame ([`crate::calls`]). An app offers it only on a server with it; an older
+/// app is rung as by any call, and ignores the frame.
+pub const CALLS_AGAIN: &str = "calls.again.v1";
 
 /// Screen sharing (M2b): `sources` in media passes, `sharing` in voice states, and
 /// `PUT`/`DELETE /v1/voice/share` (see [`crate::share`]). Older apps ignore the fields.
@@ -189,6 +193,12 @@ pub const VOICE_HOST: &str = "voice.host.v1";
 /// the field, and are never sent what's on a terminal. A server without it has no such
 /// routes; an app without it is answered as on an unknown route.
 pub const TERMINAL: &str = "terminal.v1";
+/// Whose terminal you watch, and whom you take off yours, stand in the request's body and not
+/// in its address, which a proxy may log ([`crate::terminal`]): `PUT` and `DELETE
+/// /v1/voice/terminal/watching` and `DELETE /v1/voice/terminal/watchers`. Goes with
+/// [`TERMINAL`], whose older routes stay for the apps that know only them. An app uses the
+/// new ones where the server names this, and the old ones otherwise.
+pub const TERMINAL_WATCHING: &str = "terminal.watching.v1";
 
 /// Cards in messages (docs/plans/2026-12-22-official-bots.md): the `card` component
 /// ([`crate::interactions::CardDto`]), and the `time`, `people` and `channel` nodes in
@@ -211,6 +221,11 @@ pub const EVENTS: &str = "events.v1";
 /// the cards it holds from a server that doesn't. Older apps ignore all of it and show the
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
+
+/// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
+/// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
+/// a `#123` there leads to. Older apps show the number as text.
+pub const CHANNEL_REPOSITORY: &str = "channel.repository.v1";
 
 /// Voice messages (docs/plans/2026-12-22-voice-messages.md, see
 /// [`crate::voice_messages`]): `voice` when uploading a message's file, and
@@ -337,6 +352,13 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// What became of your use of an app ([`crate::interactions::InteractionOutcome`]): `GET
+/// /v1/channels/{id}/interactions/{interaction_id}`. An app that was offline when the bot
+/// answered asks there, and gets an answer that was only for its person too, for a few minutes.
+/// A server without it has no such route, and there an answer sent meanwhile is lost; an app
+/// without it never asks.
+pub const ANSWER_KEPT: &str = "answer.kept.v1";
+
 /// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
 /// server without it refuses a page that has them.
 pub const LINES: &str = "lines.v1";
@@ -417,6 +439,14 @@ pub const DOCS_FEATURES: &[&str] = &[
     DOCS_COMMENTS,
 ];
 
+/// Agents ([`crate::agents`], docs/plans/2026-12-29-agents-server.md). Listed only by a server its
+/// operator started with both `--docs` and `--mcp`; one without it has none of their routes.
+pub const AGENTS: &str = "agents.v1";
+
+/// Agents that change pages ([`crate::agents::ChangeDocRequest`]), where their owner lets them in to
+/// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
+pub const AGENTS_WRITE: &str = "agents.write.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -459,6 +489,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,
     VIDEOS,
@@ -480,6 +511,7 @@ pub const FEATURES: &[&str] = &[
     GAMES,
     PANELS,
     ANSWER_LATER,
+    ANSWER_KEPT,
     APPS_MAKE,
     GAMES_TOGETHER,
     LINES,
@@ -497,6 +529,10 @@ pub const FEATURES: &[&str] = &[
     DOCS_PICTURES,
     DOCS_LIVE,
     DOCS_COMMENTS,
+    CALLS_AGAIN,
+    AGENTS,
+    AGENTS_WRITE,
+    TERMINAL_WATCHING,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

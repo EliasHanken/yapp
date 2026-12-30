@@ -61,6 +61,9 @@ pub struct Config {
     /// How often one person may ask for the lines of panels' live sheets, on all their devices:
     /// eight sheets once a minute, and those of them that fell behind again and again.
     pub line_looks_per_user: (usize, Duration),
+    /// How often one person may ask what became of their uses of apps, on all their devices: as
+    /// many a minute as they can use, by [`Config::sends_per_user`].
+    pub outcomes_asked_per_user: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
     /// it reconnect and close the next, without end.
@@ -117,6 +120,11 @@ pub struct Config {
     pub media: Option<Arc<dyn MediaBackend>>,
     /// How often the media server's rooms are checked against the seats.
     pub media_reconcile: Duration,
+    /// How often those with passes from before they may send less are looked at. When the
+    /// media server says that one of them came in, that's looked at at once.
+    pub older_passes_look: Duration,
+    /// Messages the media server may send us, from each address.
+    pub media_events_per_address: (usize, Duration),
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
@@ -208,6 +216,9 @@ pub struct Config {
     pub crash_reports_per_day: usize,
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
+    /// How long someone in a conversation's call is left in peace before it may ring them
+    /// again (`calls.again.v1`).
+    pub ring_rests: crate::calls::RingRests,
     /// Reverse proxies whose `X-Forwarded-For` names the client (`--trusted-proxy`).
     pub trusted_proxies: crate::client_addr::TrustedProxies,
     /// IPv6 ranges where each address, not each /64, is one client (`--per-address-ipv6`).
@@ -274,6 +285,14 @@ pub struct Config {
     pub passkey_code_life: Duration,
 }
 
+impl Config {
+    /// Whether workspaces may have agents ([`crate::apps::agents`]): they read docs, and go by the
+    /// workspace's switch for AI tools.
+    pub fn agents(&self) -> bool {
+        self.docs && self.mcp
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -286,6 +305,7 @@ impl Default for Config {
             gateway_queue: GATEWAY_QUEUE,
             changes: (60, Duration::from_secs(60)),
             line_looks_per_user: (120, Duration::from_secs(60)),
+            outcomes_asked_per_user: (120, Duration::from_secs(60)),
             gateways_per_account: 20,
             // Everyone behind one address may reconnect at once after a restart; each
             // waits only a moment.
@@ -311,6 +331,9 @@ impl Default for Config {
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
             media_reconcile: crate::media::RECONCILE_EVERY,
+            older_passes_look: crate::media::LOOK_EVERY,
+            // A thousand people coming back at once, with every kind of message it has.
+            media_events_per_address: (10_000, Duration::from_secs(60)),
             voice_reclaim: crate::voice::restart::MOMENT,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
@@ -357,6 +380,7 @@ impl Default for Config {
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
             ring_timeout: crate::calls::RING_TIMEOUT,
+            ring_rests: Default::default(),
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
@@ -424,6 +448,7 @@ pub struct AppState {
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
     pub line_look_limiter: Arc<LoginLimiter>,
+    pub outcome_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
@@ -450,6 +475,8 @@ pub struct AppState {
     /// Bumped after a change queues events for bots, so the bot gateway's connections
     /// look at once.
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// What bots said only to one person, for an app that was offline when it came.
+    pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
     /// Who looks at which panel.
@@ -470,6 +497,10 @@ pub struct AppState {
     pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
+    /// Those who may come into a call with a pass that says too much.
+    pub(crate) older_passes: Arc<crate::media::OlderPasses>,
+    /// Messages from the media server, by address ([`Config::media_events_per_address`]).
+    pub media_event_limiter: Arc<LoginLimiter>,
     /// What this run of the server does about calls from before its start.
     pub voice_restart: Arc<crate::voice::restart::Restart>,
     /// In which order people are told what they have scheduled.
@@ -596,6 +627,10 @@ impl AppState {
                 config.line_looks_per_user.0,
                 config.line_looks_per_user.1,
             )),
+            outcome_limiter: Arc::new(LoginLimiter::new(
+                config.outcomes_asked_per_user.0,
+                config.outcomes_asked_per_user.1,
+            )),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -690,6 +725,7 @@ impl AppState {
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
             panel_rounds: Arc::default(),
@@ -702,6 +738,11 @@ impl AppState {
             )),
             looked: Arc::default(),
             media: config.media.clone(),
+            older_passes: Arc::default(),
+            media_event_limiter: Arc::new(LoginLimiter::new(
+                config.media_events_per_address.0,
+                config.media_events_per_address.1,
+            )),
             voice_restart: Arc::default(),
             scheduled_told: Arc::default(),
             gifs: config
@@ -735,7 +776,7 @@ impl AppState {
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
     /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
-    /// ([`crate::apps::panels::recheck_lines`]).
+    /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too.
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
@@ -743,6 +784,7 @@ impl AppState {
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
         crate::docs::live::recheck(self, crate::docs::live::Whose::People(users)).await;
+        (self.bot_gateways).agents_look_again(|owner, _| users.contains(&owner));
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -823,6 +865,12 @@ impl AppState {
         limit_unnamed(&self.line_look_limiter, user)
     }
 
+    /// Count that `user` asked what became of a use of an app
+    /// ([`Config::outcomes_asked_per_user`]), or refuse it.
+    pub fn limit_outcomes(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.outcome_limiter, user)
+    }
+
     /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
     /// when it turned out to be no abuse (a call someone it rang picked up).
     pub fn forgive(
@@ -900,6 +948,10 @@ pub fn router(state: AppState) -> Router {
     let (docs, doc_uploads) = match state.config.docs {
         true => (crate::docs::routes(), crate::docs::uploads()),
         false => (Router::new(), Router::new()),
+    };
+    let agents = match state.config.agents() {
+        true => crate::apps::agents::http::routes(),
+        false => Router::new(),
     };
     let api = Router::new()
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
@@ -1292,6 +1344,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
         .route(
+            "/v1/channels/{id}/interactions/{interaction_id}",
+            get(apps::interaction_outcome),
+        )
+        .route(
             "/v1/workspaces/{id}/members/{user_id}/role",
             axum::routing::put(http::set_role),
         )
@@ -1362,6 +1418,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/link-cards/refresh",
             post(crate::link_cards::refresh),
+        )
+        .route(
+            "/v1/channels/{id}/repository",
+            put(crate::link_cards::choose_repository),
+        )
+        .route(
+            "/v1/channels/{id}/repository/{number}",
+            get(crate::link_cards::number),
         )
         .route(
             "/v1/workspaces/{id}/link-cards",
@@ -1520,13 +1584,22 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::voice::terminals::http::go_on),
         )
         .route(
-            "/v1/voice/terminal/{user_id}/watch",
+            "/v1/voice/terminal/watching",
             axum::routing::put(crate::voice::terminals::http::watch)
                 .delete(crate::voice::terminals::http::unwatch),
         )
         .route(
-            "/v1/voice/terminal/watchers/{user_id}",
+            "/v1/voice/terminal/watchers",
             delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
+            "/v1/voice/terminal/{user_id}/watch",
+            axum::routing::put(crate::voice::terminals::http::watch_by_address)
+                .delete(crate::voice::terminals::http::unwatch_by_address),
+        )
+        .route(
+            "/v1/voice/terminal/watchers/{user_id}",
+            delete(crate::voice::terminals::http::remove_watcher_by_address),
         )
         .route(
             "/v1/voice/aside",
@@ -1546,6 +1619,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::report_voice_ping),
         )
         .route("/v1/channels/{id}/call/decline", post(http::decline_call))
+        .route(
+            "/v1/channels/{id}/call/ring/{user_id}",
+            post(http::ring_again),
+        )
         .route(
             "/v1/calls/{conversation}/signal",
             post(crate::direct_calls::http::signal),
@@ -1608,6 +1685,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/workspaces/{id}/ai-tools/tokens/{token}",
             delete(crate::ai_tokens::http::revoke_member_token),
         )
+        .merge(agents)
         .merge(bot_api(&state))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
@@ -1668,10 +1746,23 @@ pub fn router(state: AppState) -> Router {
             axum::http::StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
+    // What the media server says of its own accord. Not for apps, nor for the internet.
+    let media_events = Router::new()
+        .route("/v1/media/events", post(crate::media::heard::heard))
+        .layer(DefaultBodyLimit::max(crate::media::heard::MAX_BODY_BYTES))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::media::heard::limited,
+        ))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ));
     Router::new()
         .merge(api)
         .merge(uploads)
         .merge(hooks)
+        .merge(media_events)
         .route("/healthz", get(|| async { "ok" }))
         // The page an invite link opens in a browser (beta slice 4).
         .route("/i/{code}", get(crate::invite_page::show))
@@ -1684,12 +1775,18 @@ pub fn router(state: AppState) -> Router {
 /// The bot API, by bot token: each request it refuses goes in its app's log, for the
 /// developer ([`apps::log_refusals`]).
 fn bot_api(state: &AppState) -> Router<AppState> {
+    let agents = match state.config.agents() {
+        true => crate::apps::agents::http::bot_routes(),
+        false => Router::new(),
+    };
     Router::new()
+        .merge(agents)
         .route("/v1/bot/me", get(apps::bot_me))
         .route("/v1/bot/gateway", get(crate::apps::gateway::upgrade))
         .route("/v1/bot/games", get(crate::games::program_line::upgrade))
         .route("/v1/bot/members", get(apps::bot_members))
         .route("/v1/bot/channels/{id}/readers", post(apps::bot_readers))
+        .route("/v1/bot/channels/{id}/typing", post(apps::bot_typing))
         .route(
             "/v1/bot/channels/{id}/messages",
             get(apps::bot_history).post(apps::bot_post),

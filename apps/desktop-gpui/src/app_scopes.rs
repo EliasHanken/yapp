@@ -5,6 +5,8 @@
 pub fn scope_meaning(scope: &str) -> &str {
     match scope {
         "commands" => "Add slash commands, and answer them and its buttons",
+        "docs:read" => "Read the docs its owner let it into",
+        "docs:write" => "Change the docs its owner lets it write in",
         "games" => "Run its game's program, and hear what people do in that game",
         "members:read" => "See who's in the workspace",
         "messages:read" => "Read messages in the channels it can see",
@@ -35,6 +37,7 @@ pub fn reads(scopes: &[String]) -> Vec<&'static str> {
     let presses = !has("commands") && has("widgets");
     let reads = [
         ("messages:read", "messages in the channels it can see"),
+        ("docs:read", "the docs its owner let it into"),
         ("members:read", "who's in the workspace"),
         (
             "commands",

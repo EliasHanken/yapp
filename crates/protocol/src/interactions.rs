@@ -411,6 +411,34 @@ pub struct EphemeralMessage {
     pub message: MessageDto,
 }
 
+/// `GET /v1/channels/{id}/interactions/{interaction_id}` (`answer.kept.v1`): what became of
+/// your own use of an app there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum InteractionOutcome {
+    /// The bot hasn't answered yet, and has `seconds` left.
+    Waiting {
+        seconds: u32,
+        /// It said that it's at work on it ([`BotAnswerRequest::later`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_work: bool,
+    },
+    /// It answered.
+    Answered {
+        /// What it said only to you, while the server still holds it. Without it: it
+        /// answered in the channel, or without a word, or the words are gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Box<MessageDto>>,
+    },
+    /// Its time ran out without an answer.
+    NotAnswered,
+    /// The server has nothing to tell: no such use there, or somebody else's, or you can't read
+    /// the channel (any more), or it was too long ago. Also what a newer server may say that
+    /// this build doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 fn is_zero(n: &i16) -> bool {
     *n == 0
 }

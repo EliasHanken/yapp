@@ -134,6 +134,7 @@ impl Shell {
         let quote = quote.clone();
         div()
             .id(("quote", local_id as u64 as usize))
+            .debug_selector(|| "quote".to_owned())
             .role(Role::Link)
             .aria_label(format!("Go to the message this answers: {text}"))
             .map(reachable)

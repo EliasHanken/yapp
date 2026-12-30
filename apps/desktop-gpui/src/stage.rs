@@ -18,7 +18,7 @@ use gpui::{
     Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use yapp_client_core::ConnectionState;
 use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace, ShareId};
@@ -26,7 +26,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
-use crate::call_delay::{self, Connection, StageFigures, connection_words};
+use crate::call_delay::{self, Connection, StageFigures};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::person_menu::MenuPlace;
@@ -43,6 +43,7 @@ mod kinds;
 mod large;
 mod moving;
 mod order;
+mod ring_again;
 mod ringing;
 mod shared_tile;
 #[cfg(test)]
@@ -56,6 +57,8 @@ use arrange::LaidOut;
 pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
+pub(crate) use ring_again::Again;
+use ring_again::RingingAgain;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use shown_size::{Next, ShownSize};
@@ -139,6 +142,8 @@ pub(crate) struct Standing {
     order: Order,
     /// And how you arrange them.
     arranging: Arranging,
+    /// Whom you rang again.
+    ringing_again: RingingAgain,
     /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
     /// one is large, and the keys go back to it.
     keys: HashMap<TileId, FocusHandle>,
@@ -162,6 +167,7 @@ impl Standing {
             columns: None,
             order: Order::default(),
             arranging: Arranging::new(rooms),
+            ringing_again: RingingAgain::default(),
             keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
@@ -400,6 +406,7 @@ impl Shell {
             .border_b_1()
             .border_color(c.line);
         let ghosts = self.ghosts_in(channel, &people);
+        self.follow_ghosts(channel, &ghosts, cx);
         // An empty room has nothing to show large: it's a strip with Join.
         let folded = self.stage_folded == Some(channel) || people.is_empty();
         let bar_place = match folded {
@@ -547,9 +554,14 @@ impl Shell {
         }
         let others: Vec<UserId> = direct.others.iter().map(|u| u.id).collect();
         let in_call: Vec<UserId> = people.iter().map(|p| p.user_id).collect();
-        let rung_for = self.ring_clock.rung_for(channel, Instant::now());
+        let now = Instant::now();
+        let rung_for = self.ring_clock.rung_for(channel, now);
         let declined = self.client.declined_in(channel);
-        ringing::ghosts(&others, &in_call, &declined, rung_for)
+        let again = self.client.rung_again_in(channel).into_iter();
+        let again = again.map(|(user, at)| (user, now.saturating_duration_since(at)));
+        let again: Vec<(UserId, Duration)> = again.collect();
+        let elsewhere = |user| self.client.elsewhere(user, channel);
+        ringing::ghosts(&others, &in_call, &declined, &again, rung_for, elsewhere)
     }
 
     /// Whether `user` has a face on the open channel's stage.
@@ -815,8 +827,8 @@ impl Shell {
         let level = self.speaking_level(state.user_id, cx);
         let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
         let connection = figures.and_then(|f| f.of(state.user_id));
-        if let Some(quality) = connection.and_then(|connection| connection.sign) {
-            label.push_str(&format!(", {}", connection_words(quality)));
+        if let Some(sign) = connection.and_then(|connection| connection.sign) {
+            label.push_str(&format!(", {}", sign.words()));
         }
         let signs = self.signs_of(state, connection);
         let out = crate::pop_out::Target::Person(state.user_id);
@@ -960,7 +972,7 @@ impl Shell {
         let person = self.ghost_person(user);
         let label = format!("{}, {}", person.display_name, ghost.line());
         let tile = Tile {
-            person,
+            person: person.clone(),
             level: None,
             label,
             ghost: Some(ghost),
@@ -971,7 +983,8 @@ impl Shell {
             },
             connection: None,
         };
-        self.render_face_tile(tile, size, cx)
+        let tile = self.render_face_tile(tile, size, cx);
+        self.with_ring_again(tile, person, ghost, size, cx)
     }
 
     /// Someone in the open conversation who isn't in its call.

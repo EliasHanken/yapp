@@ -85,7 +85,8 @@ pub(crate) fn call_ended(channel: &str) -> String {
 }
 
 impl Shell {
-    /// Take the open `channel`'s message box and thread away, keeping what's written there
+    /// Take the open `channel`'s message box and thread away (it's gone, or nothing is on
+    /// screen after it), keeping what's written there
     /// as when you switch to another. Returns what an edit had, which is kept nowhere.
     pub(crate) fn put_writing_away(
         &mut self,
@@ -123,10 +124,12 @@ impl Shell {
         let named: HashSet<ChannelId> = gone.iter().map(|(c, _)| *c).collect();
         let others = cached.iter().filter(|u| !named.contains(&u.channel));
         gone.extend(others.map(|u| (u.channel, u.name.clone())));
-        if let Some((channel, _)) = &edit
-            && !gone.iter().any(|(c, _)| c == channel)
-        {
-            gone.push((*channel, String::new()));
+        // A conversation is in no workspace's list, but it may be the one on screen.
+        let open = self.channel.filter(|c| !known(*c));
+        for channel in open.into_iter().chain(edit.as_ref().map(|(c, _)| *c)) {
+            if !gone.iter().any(|(c, _)| *c == channel) {
+                gone.push((channel, String::new()));
+            }
         }
         let mut cached: HashMap<ChannelId, Unsent> =
             cached.into_iter().map(|u| (u.channel, u)).collect();

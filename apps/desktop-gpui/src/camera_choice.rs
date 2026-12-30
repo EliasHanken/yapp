@@ -103,12 +103,6 @@ impl CameraChoice {
         }
     }
 
-    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.dropdown.update(cx, |d, cx| d.set_theme(theme, cx));
-        cx.notify();
-    }
-
     /// Look which cameras there are (again). Opens none.
     pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();

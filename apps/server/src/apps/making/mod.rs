@@ -9,15 +9,17 @@
 
 mod code;
 pub mod http;
-mod manifest;
+pub(super) mod manifest;
 
 use std::time::{Duration, Instant};
 
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, ChannelId, InstallationId, Power, UserId, has_hidden_characters};
+use yapp_app_manifest::{Manifest, Scope};
+use yapp_domain::{
+    AppId, ChannelId, InstallationId, Power, UserId, WorkspaceId, has_hidden_characters,
+};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{
@@ -27,7 +29,7 @@ use yapp_protocol::making::{
 use yapp_protocol::panels::{AddPanelRequest, PanelState};
 
 use self::code::Code;
-use crate::app::AppState;
+use crate::app::{AppState, Config};
 use crate::apps::developers::{self, Action, Developer};
 use crate::apps::installs::{self, Given};
 use crate::apps::panels::{self, Whose};
@@ -69,21 +71,11 @@ async fn make(
     let name = read(req.bot.as_deref().unwrap_or(&req.name))?;
     registry::ensure_room(&mut tx, &maker).await?;
 
-    let mut enrolled = None;
-    for id in manifest::ids(&name, &maker, &config.official_bots).take(ID_ATTEMPTS) {
-        let manifest = manifest::write(&id, &name, &tab, req.writes)?;
-        let key = &config.two_factor_key;
-        // Its webhook secret stays here: a made app is told of things over its connection.
-        let app = registry::enroll(&mut tx, key, &maker, &manifest, Origin::Made).await?;
-        if let Some((app, _secret)) = app {
-            enrolled = Some((app, manifest));
-            break;
-        }
-    }
-    let (app, manifest) = enrolled.ok_or(AppError::AppIdTaken)?;
-    let latest = installs::latest_version(&mut tx, app).await?;
-    let (installation, bot) =
-        installs::place(&mut tx, actor, workspace, app, &latest, &manifest).await?;
+    let ids = manifest::ids(&name, manifest::PANEL, &maker, &config.official_bots);
+    let write = |id: &str| manifest::write(id, &name, &tab, req.writes);
+    let made = (Origin::Made, AuditAction::AppInstalled);
+    let (app, installation, bot) =
+        put_in(&mut tx, config, &maker, workspace, (ids, write), made).await?;
     let let_in = !authz::can_read(&mut tx, bot, channel).await?;
     if let_in {
         channel_members::add_in(&mut tx, actor, channel, bot).await?;
@@ -112,8 +104,38 @@ async fn make(
     })
 }
 
+/// Register an app the server makes for `maker`, who is locked and may have one more, and put it
+/// in `workspace`. Under the first of `ids` that's free, with the manifest `write` has for it.
+pub(super) async fn put_in(
+    tx: &mut PgConnection,
+    config: &Config,
+    maker: &Developer,
+    workspace: WorkspaceId,
+    (ids, write): (
+        impl Iterator<Item = String>,
+        impl Fn(&str) -> Result<Manifest, AppError>,
+    ),
+    (origin, installed): (Origin, AuditAction),
+) -> Result<(AppId, InstallationId, UserId), AppError> {
+    for id in ids.take(ID_ATTEMPTS) {
+        let manifest = write(&id)?;
+        let key = &config.two_factor_key;
+        // Its webhook secret stays here: a made app is told of things over its connection.
+        let app = registry::enroll(&mut *tx, key, maker, &manifest, origin).await?;
+        let Some((app, _secret)) = app else {
+            continue;
+        };
+        let latest = installs::latest_version(&mut *tx, app).await?;
+        let by = maker.id;
+        let (installation, bot) =
+            installs::place(tx, by, workspace, app, &latest, &manifest, installed).await?;
+        return Ok((app, installation, bot));
+    }
+    Err(AppError::AppIdTaken)
+}
+
 /// A code for `installation`, in place of the one before. `maker` is locked and may have one.
-async fn code_for(
+pub(super) async fn code_for(
     tx: &mut PgConnection,
     key: &Key,
     maker: &Developer,
@@ -148,32 +170,46 @@ async fn new_code(
     installation: InstallationId,
 ) -> Result<LinkCodeDto, AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_made_by(&mut tx, actor, installation).await?;
-    let maker = Developer::lock(&mut tx, actor).await?;
-    if maker.barred {
-        return Err(AppError::Forbidden);
+    if ensure_made_by(&mut tx, actor, installation).await? {
+        return Err(AppError::Conflict(
+            "a code for an agent asks for your password: make it with the agent",
+        ));
     }
-    installs::may_have_token(&mut tx, actor, installation).await?;
-    let code = code_for(&mut tx, &state.config.two_factor_key, &maker, installation).await?;
+    let code = code_of(&mut tx, &state.config.two_factor_key, actor, installation).await?;
     tx.commit().await?;
     Ok(code)
 }
 
-/// `NotFound` unless the server made `installation`'s app for `person`.
+/// A new code for `installation`, which is `maker`'s, as long as they may still have its token.
+pub(super) async fn code_of(
+    tx: &mut PgConnection,
+    key: &Key,
+    maker: UserId,
+    installation: InstallationId,
+) -> Result<LinkCodeDto, AppError> {
+    let maker = Developer::lock(&mut *tx, maker).await?;
+    if maker.barred {
+        return Err(AppError::Forbidden);
+    }
+    installs::may_have_token(&mut *tx, maker.id, installation).await?;
+    code_for(tx, key, &maker, installation).await
+}
+
+/// `NotFound` unless the server made `installation`'s app for `person`. Whether it's an agent.
 async fn ensure_made_by(
     conn: &mut PgConnection,
     person: UserId,
     installation: InstallationId,
-) -> Result<(), AppError> {
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM app_installations i JOIN apps a ON a.id = i.app_id \
+) -> Result<bool, AppError> {
+    let found: Option<bool> = sqlx::query_scalar(
+        "SELECT a.agent FROM app_installations i JOIN apps a ON a.id = i.app_id \
          WHERE i.id = $1 AND a.made AND a.developer_id = $2",
     )
     .bind(installation.as_uuid())
     .bind(person.as_uuid())
     .fetch_optional(conn)
     .await?;
-    found.map(drop).ok_or(AppError::NotFound)
+    found.ok_or(AppError::NotFound)
 }
 
 /// `GET /v1/installations/{id}/link`: how linking a computer is going, for the app's maker. The
@@ -322,6 +358,11 @@ async fn let_write(
     let mut tx = state.pool.begin().await?;
     let app = registry::lock_app_of(&mut tx, installation).await?;
     let row = installs::managed(&mut tx, actor, installation).await?;
+    if app.agent {
+        return Err(AppError::Conflict(
+            "where an agent writes is for its owner to say, a channel at a time",
+        ));
+    }
     if !app.made {
         return Err(AppError::Conflict(
             "what this app may do is for its developer to ask for",

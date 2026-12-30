@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use gpui::{Bounds, Pixels, TestAppContext, point, px, size};
+use yapp_client_core::call::YourCamera;
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
@@ -255,4 +256,42 @@ fn whom_you_scroll_to_is_asked_for(cx: &mut TestAppContext) {
     });
     o.cx.run_until_parked();
     assert!(has(&mut o, last));
+}
+
+/// Your own picture isn't drawn thirty times a second where nobody sees it.
+#[gpui::test]
+fn your_own_camera_isnt_drawn_while_your_tile_is_scrolled_away(cx: &mut TestAppContext) {
+    let (mut o, _) = with_cameras(cx, 24);
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("open");
+        let seats = s.client.voice_in(lounge);
+        s.client.pretend_in_call(lounge, seats, YourCamera::On);
+        cx.notify();
+    });
+    let mut drawn = Vec::new();
+    for to_the_end in [false, true] {
+        o.shell(|s, _, cx| {
+            let scroll = &s.stage_look.strip_scroll;
+            let far = scroll.max_offset();
+            let to = if to_the_end {
+                -point(far.x, far.y)
+            } else {
+                point(px(0.0), px(0.0))
+            };
+            scroll.set_offset(to);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        drawn.push(o.shell(|s, _, _| {
+            let me = s.client.user_id();
+            let seen = s.stage_look.seen_along().expect("a strip").contains(&me);
+            (seen, s.your_camera_drawn((1200.0, 800.0)).is_some())
+        }));
+    }
+    drawn.sort_unstable();
+    assert_eq!(
+        drawn,
+        [(false, false), (true, true)],
+        "seen at one end only"
+    );
 }

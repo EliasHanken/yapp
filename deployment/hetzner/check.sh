@@ -266,6 +266,8 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
 assert "log_skip /passkeys/*" in caddy, "a passkey page's address is a secret (T97)"
+assert re.search(r"handle /v1/media/events \{\s+respond 404\s+\}", caddy), \
+    "what LiveKit tells the server isn't taken from the internet (T170)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy
 print("  Caddyfile: ok")
 PY

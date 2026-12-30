@@ -333,7 +333,7 @@ async fn bench(pool: PgPool, size: FrameSize, fps: u32) {
         };
         let nowhere = FrameOut::new(NativeVideoSource::new(resolution, true), size, |_| {});
         let alone = TestPattern::new(size, fps);
-        let open = alone.open(ShareTarget::Screen(1), &|| true).unwrap();
+        let open = alone.open(ShareTarget::Screen(1), true, &|| true).unwrap();
         let _painting = open.start(nowhere).unwrap();
         phases.push(measure("painting", &alice, &bob, &first_burst, &frames).await);
     }

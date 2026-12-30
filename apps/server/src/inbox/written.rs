@@ -118,18 +118,25 @@ fn users(ids: Vec<Uuid>) -> Vec<UserId> {
     ids.into_iter().map(UserId::from_uuid).collect()
 }
 
-/// After `author` changed `message` in `channel` from `old` to `new`: it needs those it
-/// names only now, and no longer those it doesn't, unless they finished it. Someone it
-/// named all along hears nothing: an old message's typo isn't news.
+/// What a message said, and what it says since it was changed.
+pub(crate) struct Texts<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    /// Whether those it names only now hear of it.
+    pub notifies: bool,
+}
+
+/// After `author` changed `message` in `channel`: it needs those it names only now, if it
+/// notifies, and no longer those it doesn't, unless they finished it. Someone it named all
+/// along hears nothing: an old message's typo isn't news.
 pub(crate) async fn after_edit(
     tx: &mut PgConnection,
     channel: ChannelId,
     message: MessageId,
     author: UserId,
-    old: &str,
-    new: &str,
+    texts: Texts<'_>,
 ) -> Result<Vec<UserId>, AppError> {
-    let (old, new) = (mentioned_names(old), mentioned_names(new));
+    let (old, new) = (mentioned_names(texts.old), mentioned_names(texts.new));
     let without = |these: &[String], those: &[String]| -> Vec<String> {
         let gone = these.iter().filter(|n| !those.contains(n));
         gone.cloned().collect()
@@ -152,7 +159,9 @@ pub(crate) async fn after_edit(
             .await?;
         changed = users(gone);
     }
-    changed.extend(add(tx, channel, message, author, &without(&new, &old), None).await?);
+    if texts.notifies {
+        changed.extend(add(tx, channel, message, author, &without(&new, &old), None).await?);
+    }
     Ok(changed)
 }
 
