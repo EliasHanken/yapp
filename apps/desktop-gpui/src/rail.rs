@@ -1,11 +1,11 @@
-//! The rail: your workspaces' icons down the window's left edge, and a button for a new
-//! one. The open one has a ring around it, and what's unread or mentions you sits on an
-//! icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
+//! The rail down the window's left edge: your picture, which leads to your place
+//! (`your_place.rs`), then your workspaces' icons, and a button for a new one. The open one
+//! has a ring around it, and what's unread or mentions you sits on an icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
-    App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::WorkspaceView;
 
@@ -27,10 +27,13 @@ use crate::workspace_menu::{Hangs, MenuFor};
 /// Room around an icon for its ring: a gap, then the ring.
 const RING: f32 = 2.0;
 const GAP: f32 = 2.0;
+/// Both of them.
+pub(crate) const AROUND: f32 = RING + GAP;
 
 /// Where the rail is scrolled to, and its icons' keys.
-#[derive(Default)]
 pub(crate) struct Rail {
+    /// Your picture's.
+    pub(crate) yours: FocusHandle,
     scroll: ScrollHandle,
     /// Each icon's, then the button's for a new workspace.
     keys: Vec<FocusHandle>,
@@ -39,9 +42,19 @@ pub(crate) struct Rail {
 }
 
 impl Rail {
-    /// Whether an icon has the keys, or the button for a new workspace.
+    pub(crate) fn new(cx: &App) -> Self {
+        Rail {
+            yours: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::default(),
+            keys: Vec::new(),
+            shown: None,
+        }
+    }
+
+    /// Whether something on it has the keys: a picture, or the button for a new workspace.
     pub(crate) fn has_keys(&self, window: &Window) -> bool {
-        self.keys.iter().any(|keys| keys.is_focused(window))
+        let mut all = self.keys.iter().chain([&self.yours]);
+        all.any(|keys| keys.is_focused(window))
     }
 
     /// Before each draw: bring the icon that has the keys into view, or else the open one,
@@ -59,6 +72,25 @@ impl Rail {
             self.scroll.scroll_to_item(show);
         }
     }
+}
+
+/// What lets you go somewhere from the rail, `size` across, with a ring around it while you're
+/// there (`open`).
+pub(crate) fn ringed(place: Stateful<Div>, size: f32, open: bool, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    place
+        .map(reachable)
+        .relative()
+        .flex_none()
+        .p(px(GAP))
+        .border_2()
+        .rounded(px(corner(size) + AROUND))
+        .border_color(match open {
+            true => c.text,
+            false => gpui::transparent_black(),
+        })
+        .focus_visible(|s| s.border_color(c.focus_ring))
+        .cursor_pointer()
 }
 
 /// What a workspace's icon says to a screen reader. That it's `open` is in the words, since
@@ -124,7 +156,7 @@ impl Shell {
                         .debug_selector(|| "new-workspace".into())
                         .track_focus(&self.rail.keys[self.workspaces.len()])
                         .flex_none()
-                        .my(px(RING + GAP))
+                        .my(px(AROUND))
                         .size(px(t.layout.rail_tile))
                         .rounded(px(corner(t.layout.rail_tile)))
                         .border_color(c.line)
@@ -135,6 +167,13 @@ impl Shell {
             })
             .scrolls_with(&self.rail.scroll, &t)
             .slim();
+        // A fixture has nothing that's yours.
+        let yours: Option<[AnyElement; 2]> = (!self.fixture).then(|| {
+            [
+                self.render_your_picture(cx),
+                self.render_line_under_your_picture(),
+            ]
+        });
         div()
             .flex_none()
             .w(px(t.layout.rail_width))
@@ -145,6 +184,8 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
+            .when(yours.is_some(), |d| d.pt(Theme::space(1)))
+            .children(yours.into_iter().flatten())
             .child(icons)
             .children(self.render_call_in_rail(cx))
     }
@@ -175,34 +216,19 @@ impl Shell {
     /// The icon of the workspace at `i`, with its ring, its mark and its menu.
     fn render_rail_icon(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let ws = &self.workspaces[i];
         let attention = unread::workspace_attention(&ws.channels, self.counts_on_tiles());
         let menu_for = MenuFor {
             workspace: ws.id,
             from: Hangs::Rail,
         };
-        let open = i == self.ws_ix;
+        let open = i == self.ws_ix && !self.in_your_place();
         let size = t.layout.rail_tile;
-        let around = RING + GAP;
-        div()
-            .id(("ws", i))
+        ringed(div().id(("ws", i)), size, open, &t)
             .debug_selector(move || format!("ws-{i}"))
             .role(Role::Button)
             .aria_label(spoken(&ws.name, open, &attention))
             .track_focus(&self.rail.keys[i])
-            .map(reachable)
-            .relative()
-            .flex_none()
-            .p(px(GAP))
-            .border_2()
-            .rounded(px(corner(size) + around))
-            .border_color(match open {
-                true => c.text,
-                false => gpui::transparent_black(),
-            })
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .cursor_pointer()
             .tooltip(Tooltip::with_keys(
                 ws.name.clone(),
                 keys::WORKSPACE.keys.get(i).copied(),

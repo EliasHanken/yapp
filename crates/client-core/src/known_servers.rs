@@ -33,6 +33,9 @@ struct Written {
     address: String,
     #[serde(default)]
     passkey: bool,
+    /// What a newer YAPP wrote of it besides: kept for that one.
+    #[serde(flatten)]
+    more: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,32 +53,27 @@ impl KnownServers {
     /// All of them, last used first. A list that can't be read counts as none: the
     /// address is typed again.
     pub fn list(&self) -> Vec<KnownServer> {
-        self.read().unwrap_or_else(|e| {
+        let written = self.read().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the list of servers can't be read");
             Vec::new()
-        })
+        });
+        known(&written)
     }
 
-    /// The list as it is on disk: empty before there's a file, and when what the file
-    /// holds is no list.
-    fn read(&self) -> std::io::Result<Vec<KnownServer>> {
+    /// The list as it is on disk: empty before there's a file, and when the file is damaged.
+    /// One that's kept another way, by a newer YAPP, is an error.
+    fn read(&self) -> Result<Vec<Written>> {
         let json = match std::fs::read(&self.file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             json => json?,
         };
-        let written: Vec<Written> = serde_json::from_slice(&json).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "the file of servers holds no list");
-            Vec::new()
-        });
-        let servers = (written.into_iter())
-            .filter_map(|w| {
-                Some(KnownServer {
-                    address: server_address::read(&w.address).ok()?,
-                    passkey: w.passkey,
-                })
-            })
-            .collect();
-        Ok(servers)
+        serde_json::from_slice(&json).or_else(|e| {
+            if serde_json::from_slice::<serde::de::IgnoredAny>(&json).is_ok() {
+                return Err(ClientError::Corrupt(format!("the file of servers: {e}")));
+            }
+            tracing::warn!(error = %e, "the file of servers is damaged");
+            Ok(Vec::new())
+        })
     }
 
     /// Signed in to `server`: it's the last used.
@@ -113,17 +111,22 @@ impl KnownServers {
     fn change(&self, change: impl FnOnce(&mut Vec<KnownServer>)) -> Result<()> {
         let _turn = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         // One that can't be read now isn't written over: it may be fine the next time.
-        let before = self.read()?;
-        let mut list = before.clone();
+        let mut before = self.read()?;
+        let mut list = known(&before);
         change(&mut list);
         list.truncate(MOST);
-        if list == before {
+        if list == known(&before) {
             return Ok(());
         }
         let written: Vec<_> = (list.iter())
-            .map(|k| Written {
-                address: k.address.origin().ascii_serialization(),
-                passkey: k.passkey,
+            .map(|k| {
+                let address = k.address.origin().ascii_serialization();
+                let was = before.iter_mut().find(|w| w.address == address);
+                Written {
+                    more: was.map(|w| std::mem::take(&mut w.more)).unwrap_or_default(),
+                    passkey: k.passkey,
+                    address,
+                }
             })
             .collect();
         let json = serde_json::to_vec(&written).map_err(|e| ClientError::Corrupt(e.to_string()))?;
@@ -131,6 +134,17 @@ impl KnownServers {
         let tmp = format!("servers-{:016x}.tmp", fastrand::u64(..));
         crate::session::save_file_by_way_of(&self.file.with_file_name(tmp), &self.file, &json)
     }
+}
+
+/// The servers in what's `written`, but for those whose address can't be read.
+fn known(written: &[Written]) -> Vec<KnownServer> {
+    let server = |w: &Written| {
+        Some(KnownServer {
+            address: server_address::read(&w.address).ok()?,
+            passkey: w.passkey,
+        })
+    };
+    written.iter().filter_map(server).collect()
 }
 
 fn new(server: &Url) -> KnownServer {
@@ -227,6 +241,27 @@ mod tests {
         servers.used(&url("https://a.example")).unwrap();
         assert_eq!(hosts(&servers), ["a.example"]);
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn what_a_newer_yapp_wrote_isnt_written_over() {
+        let (servers, _dir) = servers();
+        std::fs::create_dir_all(servers.file.parent().unwrap()).unwrap();
+        let written = || std::fs::read_to_string(&servers.file).unwrap();
+        // It says more of a server than this one knows: that stays with the server.
+        let more = r#"[{"address":"https://a.example","passkey":true,"called":"Home"}]"#;
+        std::fs::write(&servers.file, more).unwrap();
+        servers.used(&url("https://b.example")).unwrap();
+        assert_eq!(hosts(&servers), ["b.example", "a.example"]);
+        assert!(written().contains(r#""called":"Home""#), "{}", written());
+        servers.forget(&url("https://a.example")).unwrap();
+        assert!(!written().contains("Home"), "{}", written());
+        // Or it's kept another way altogether.
+        let another_way = r#"{"version":2,"servers":[{"address":"https://a.example"}]}"#;
+        std::fs::write(&servers.file, another_way).unwrap();
+        assert_eq!(servers.list(), []);
+        assert!(servers.used(&url("https://b.example")).is_err());
+        assert_eq!(written(), another_way);
     }
 
     #[cfg(unix)]

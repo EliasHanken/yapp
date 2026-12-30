@@ -33,7 +33,8 @@ fn wide(o: &mut Opened<'_>, width: f32) {
 
 fn sits(o: &mut Opened<'_>) -> Sits {
     let sits = o.shell(|s, _, _| s.sidebar_is());
-    let drawn = o.cx.debug_bounds("channels").is_some();
+    let one = |what| o.cx.debug_bounds(what).is_some();
+    let drawn = ["channels", "your-place"].map(one).contains(&true);
     assert_eq!(drawn, sits != Sits::Away, "{sits:?}");
     sits
 }
@@ -67,11 +68,11 @@ fn the_keys_hide_it_and_the_page_gets_its_room(cx: &mut TestAppContext) {
     let mut o = home(cx);
     assert_eq!(sits(&mut o), Sits::Beside);
     let title = at(&mut o, "channel-title").left();
-    let room = o.shell(|s, _, _| s.room_beside_the_sidebar());
+    let room = o.shell(|s, _, _| s.room_of_the_channel());
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);
     assert!(at(&mut o, "channel-title").left() < title - px(150.0));
-    assert_eq!(o.shell(|s, _, _| s.room_beside_the_sidebar()), room + 236.0);
+    assert_eq!(o.shell(|s, _, _| s.room_of_the_channel()), room + 236.0);
     assert!(at(&mut o, "ws-1").size.width > px(0.0), "the rail stays");
     assert!(writing(&mut o), "you write on");
     o.press(HIDE);
@@ -277,7 +278,7 @@ fn every_page_has_the_button_at_the_same_place(cx: &mut TestAppContext) {
     type Page =
         fn(&mut crate::shell::Shell, &mut gpui::Window, &mut gpui::Context<crate::shell::Shell>);
     let pages: [(&str, Page); 4] = [
-        ("Activity", |s, window, cx| s.open_activity(window, cx)),
+        ("For you", |s, window, cx| s.open_activity(window, cx)),
         ("Requests", |s, window, cx| s.open_requests(window, cx)),
         ("Friends", |s, window, cx| s.open_friends(window, cx)),
         ("Events", |s, window, cx| s.open_events(window, cx)),
@@ -291,6 +292,8 @@ fn every_page_has_the_button_at_the_same_place(cx: &mut TestAppContext) {
         assert_eq!(sits(&mut o), Sits::Over, "{page}");
         o.shell(open_it);
         assert_eq!(sits(&mut o), Sits::Away, "{page}");
+        // For you has your place's sidebar.
+        o.press("cmd-1");
     }
 }
 

@@ -156,6 +156,7 @@ mod notice;
 mod notifications;
 mod number_link;
 mod offline_banner;
+mod older_yapp;
 mod one_at_a_time;
 mod one_sign;
 mod only_sound;
@@ -272,6 +273,7 @@ mod workspace_apps;
 mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
+mod your_place;
 
 use gpui::{App, AppContext as _, px, size};
 
