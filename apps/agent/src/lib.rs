@@ -22,6 +22,7 @@ pub mod channel;
 pub mod check;
 pub mod claude;
 pub mod config;
+mod empty;
 pub mod folder;
 pub mod guard;
 pub mod list;
