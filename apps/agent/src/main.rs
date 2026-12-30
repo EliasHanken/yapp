@@ -164,7 +164,7 @@ async fn run(todo: Todo) -> Result<ExitCode> {
 async fn tried_for_auto(own: &Own, around: &Around, with: &start::Programs<'_>) -> Result<Version> {
     // Asking for its version starts it.
     start::place(own, around, with)?;
-    let version = claude::version(with.claude).await?;
+    let version = claude::version(with.claude, own.all()).await?;
     if let Some(word) = check::for_auto(own.all(), version, &around.sign_ins())? {
         eprintln!("{}", terminal_safe(&word));
     }
