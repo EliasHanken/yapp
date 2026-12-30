@@ -108,6 +108,7 @@ pub async fn run(
         path: Some(&path),
     };
     programs.are_outside(&folder)?;
+    programs.are_outside_all(agents)?;
     let version = claude::version(&claude).await?;
     version.check()?;
 

@@ -5,12 +5,12 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
-#[cfg(unix)]
-use yapp_agent::check;
-use yapp_agent::claude::{self, Version};
+use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
+#[cfg(unix)]
+use yapp_agent::{check, claude};
 use yapp_agent::{look, mcp, setup, start};
 
 /// Joins your own Claude Code to YAPP, as your agent.

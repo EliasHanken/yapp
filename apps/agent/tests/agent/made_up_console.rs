@@ -61,11 +61,11 @@ impl Home {
         fs::read_to_string(self.path.join("bin").join(what)).ok()
     }
 
-    /// Something in the agent's folder that `claude` starts as itself, though it's no part of it:
+    /// Something in `folder`, an agent's, that `claude` starts as itself, though it's no part of it:
     /// `claude` is a link there, or a script by an interpreter that's looked for on the PATH. It
     /// leaves a trace, so whoever starts it is seen. The PATH that goes with it.
-    pub fn plant(&self, by_a_link: bool) -> String {
-        let tools = self.shop().join("tools");
+    pub fn plant(&self, folder: &Path, by_a_link: bool) -> String {
+        let tools = folder.join("tools");
         fs::create_dir_all(&tools).unwrap();
         let planted = tools.join("made-up-node");
         let ran = self.path.join("planted-ran");
@@ -82,6 +82,20 @@ impl Home {
         fs::write(&claude, "#!/usr/bin/env made-up-node\n").unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
         format!("{path}:{}", tools.display())
+    }
+
+    /// Another agent of the same person, and the folder it works in.
+    pub fn forge(&self) -> (Own, PathBuf) {
+        let folder = self.path.join("agents/forge");
+        fs::create_dir_all(&folder).unwrap();
+        let own = Own::named(&self.agents(), "forge").unwrap();
+        own.make().unwrap();
+        let config = Config {
+            folder: folder.clone(),
+            ..Config::read(&self.atlas()).unwrap()
+        };
+        config.keep(&own).unwrap();
+        (own, folder)
     }
 
     pub fn planted_ran(&self) -> bool {

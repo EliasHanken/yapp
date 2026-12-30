@@ -31,7 +31,6 @@ use uuid::Uuid;
 use self::probe::{DEEP, Plan, Wall};
 use self::verdict::{ASKED_FILE, Asked, COMMAND, FileStep, QUESTION, Seen, Verdict, judge};
 use crate::claude::{self, Version};
-use crate::config::Config;
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
 use crate::settings::{self, Below, NO_FILES, NO_FOLDERS};
@@ -223,9 +222,7 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
         claude: &claude,
         path: Some(&path),
     };
-    for folder in folders(agents)? {
-        programs.are_outside(&folder)?;
-    }
+    programs.are_outside_all(agents)?;
     let version = claude::version(&claude).await?;
     version.check()?;
     let mut say = |text: &str| writeln!(out, "{}", terminal_safe(text));
@@ -275,24 +272,6 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     })
-}
-
-/// Where each agent that's set up in `agents` works, by its real path. One whose settings can't be
-/// read could work anywhere, so that's an error.
-fn folders(agents: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(agents) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries.with_context(|| format!("Can't read {}", agents.display()))?,
-    };
-    let mut folders = Vec::new();
-    for entry in entries {
-        let own = Own::at(entry?.path());
-        if own.config().is_file() {
-            let folder = Config::read(&own)?.folder;
-            folders.push(folder.canonicalize().unwrap_or(folder));
-        }
-    }
-    Ok(folders)
 }
 
 fn gone(done: std::io::Result<()>) -> Result<()> {

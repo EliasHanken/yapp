@@ -170,7 +170,8 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
 - **In "ask me"** your console asks about each command that isn't on your list, more strictly than
   else: also about one that only looks, and about a listed one with a full path, quotes or `--config`
   in it. And before its file tools write anything with a dot in front, such as `.envrc` or
-  `.cargo/config.toml`, and a few like `lefthook.yml`.
+  `.cargo/config.toml`, and a few like `lefthook.yml`. A name with æ, ø, å or any other letter that
+  isn't plain English asks too, as a Mac's disk takes some letters for others.
 - **What Auto stopped**: the channel says that and how many. Which, only the console shows: type
   `/permissions` there and look under "Recently blocked". Press `r` to let it try one again, then
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.

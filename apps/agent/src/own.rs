@@ -89,7 +89,8 @@ impl Own {
         self.0.join("stopped")
     }
 
-    /// There once a `yapp-agent` ran in the console that's open, with how far it read the channel.
+    /// There once a `yapp-agent` ran in the console that's open, with how far it read the channel,
+    /// or when it began if it heard nothing yet.
     /// The next one that finds it was started again in the middle of something.
     pub fn read_up_to(&self) -> PathBuf {
         self.0.join("read")

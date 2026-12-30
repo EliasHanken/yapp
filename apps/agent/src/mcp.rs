@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
@@ -22,7 +23,7 @@ use yapp_domain::{MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::board::Show;
-use crate::channel::{self, Called, Channel, Do, End, May, Tells};
+use crate::channel::{self, Called, Channel, Do, End, May, Since, Tells};
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
@@ -41,6 +42,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// How long what was said last may take to go out once the console closed.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 32;
+/// In the file that says how far we read, before the time we began, while we heard nothing yet.
+const BEGAN: &str = "began ";
 const UNKEPT: &str = "This Stop holds now, but I couldn't keep it on the computer. If a part of my \
     console is started again, it may be forgotten: close the console to be sure.";
 
@@ -201,20 +204,28 @@ impl Way {
         }
     }
 
-    /// Whether another `yapp-agent` was in this console before us, and how far it read.
-    fn begins(&self) -> (bool, Option<Seq>) {
-        let Some(own) = &self.own else {
-            return (false, None);
-        };
+    /// From where on messages count, if another `yapp-agent` was in this console before us.
+    fn begins(&self) -> Option<Since> {
+        let own = self.own.as_ref()?;
         match std::fs::read_to_string(own.read_up_to()) {
             // If that can't be kept, the next one can't tell either. So nobody's sure.
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                (own.put(&own.read_up_to(), "", Kind::Kept).is_err(), None)
+                let now = OffsetDateTime::now_utc().unix_timestamp();
+                let kept = own.put(&own.read_up_to(), &format!("{BEGAN}{now}"), Kind::Kept);
+                kept.is_err().then_some(Since::Unknown)
             }
-            Err(_) => (true, None),
+            Err(_) => Some(Since::Unknown),
             Ok(read) => {
-                let read = read.trim().parse().ok();
-                (true, read.and_then(|read: i64| Seq::try_from(read).ok()))
+                let number = |text: &str| text.trim().parse::<i64>().ok();
+                let since = match read.strip_prefix(BEGAN) {
+                    Some(at) => number(at)
+                        .and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok())
+                        .map(Since::Began),
+                    None => number(&read)
+                        .and_then(|read| Seq::try_from(read).ok())
+                        .map(Since::Read),
+                };
+                Some(since.unwrap_or(Since::Unknown))
             }
         }
     }
@@ -307,18 +318,16 @@ struct Console {
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
-    /// There was one before this, in the same console, and how far it read the channel.
-    again: bool,
-    read: Option<Seq>,
+    /// There was one before this, in the same console, and what it didn't hear.
+    again: Option<Since>,
 }
 
 impl Console {
     fn new(guard: Guard, way: Way) -> Console {
-        let (again, read) = way.begins();
+        let again = way.begins();
         Console {
             guard,
             again,
-            read,
             stopped: way.is_stopped(),
             way,
             channel: None,
@@ -524,7 +533,7 @@ impl Console {
                 };
                 (verdict, then)
             }
-            None if self.again && verdict == Verdict::GoesOn => {
+            None if self.again.is_some() && verdict == Verdict::GoesOn => {
                 (Verdict::No(channel::AWAY.to_owned()), Vec::new())
             }
             None => (verdict, Vec::new()),
@@ -645,8 +654,8 @@ impl Console {
                     channel.may_auto(self.way.asks());
                 }
                 let then = match self.again {
-                    true => channel.started_again(&before, self.read, now),
-                    false => Vec::new(),
+                    Some(since) => channel.started_again(&before, since, now),
+                    None => Vec::new(),
                 };
                 self.channel = Some(channel);
                 let mut out = self.all(then);
@@ -1043,6 +1052,32 @@ mod tests {
 
     fn call(id: u32, method: &str, params: Value) -> String {
         json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
+    }
+
+    #[test]
+    fn the_second_in_a_console_knows_what_the_first_didnt_hear() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = Own::at(dir.path().to_owned());
+        let (_heard, heard) = mpsc::channel(1);
+        let (wishes, pages) = (mpsc::channel(1).0, mpsc::channel(1).0);
+        let way = Way {
+            heard,
+            wishes,
+            pages,
+            secrets: Vec::new(),
+            own: Some(own.clone()),
+        };
+        assert_eq!(way.begins(), None);
+        let Some(Since::Began(at)) = way.begins() else {
+            panic!("it was there");
+        };
+        assert!((OffsetDateTime::now_utc() - at).whole_seconds().abs() < 10);
+        std::fs::write(own.read_up_to(), "7").unwrap();
+        assert_eq!(way.begins(), Some(Since::Read(Seq::try_from(7).unwrap())));
+        for other in ["", "began", "began soon", "x"] {
+            std::fs::write(own.read_up_to(), other).unwrap();
+            assert_eq!(way.begins(), Some(Since::Unknown), "{other}");
+        }
     }
 
     #[tokio::test]

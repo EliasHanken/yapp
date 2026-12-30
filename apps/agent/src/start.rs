@@ -10,7 +10,7 @@ use uuid::Uuid;
 use yapp_bot::BotToken;
 
 use crate::claude::Version;
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
 use crate::settings::{self, AUTO, Below, MODE, SERVER, TOOLS};
@@ -156,6 +156,16 @@ impl Programs<'_> {
         self.path
             .map_or(Ok(()), |path| folder::path_is_outside(path, folder))
     }
+
+    /// The same for every agent that's set up in `agents`: each can write in its own folder alone,
+    /// and one is enough.
+    pub fn are_outside_all(&self, agents: &Path) -> Result<()> {
+        for folder in config::folders(agents)? {
+            let whose = || format!("One of your agents works in {}", folder.display());
+            self.are_outside(&folder).with_context(whose)?;
+        }
+        Ok(())
+    }
 }
 
 /// What the agent in `own` was set up with, and its folder by its real path, if all of it lies
@@ -164,6 +174,7 @@ pub fn place(own: &Own, around: &Around, with: &Programs<'_>) -> Result<(Config,
     let config = Config::read(own)?;
     let folder = folder::check(&config.folder, around)?;
     with.are_outside(&folder)?;
+    with.are_outside_all(own.all())?;
     Ok((config, folder))
 }
 
@@ -217,10 +228,11 @@ pub fn prepare(
     if let Some(tried) = auto {
         own.put(&own.auto(), &tried.to_string(), Kind::Kept)?;
     }
-    own.put(&own.gits(), &gits, Kind::Kept)?;
     own.put(&own.secret(), &secret, Kind::Kept)?;
     own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
     own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)?;
+    // Last: from here on what's new counts as known, so nothing may fail before it's said.
+    own.put(&own.gits(), &gits, Kind::Kept)?;
     Ok(new)
 }
 

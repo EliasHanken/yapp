@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
+use panel_helper::terminal_safe;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{NO_FILES, NO_FOLDERS};
@@ -28,6 +29,11 @@ const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
 /// How many new names a start says at most.
 const MOST_NAMED: usize = 10;
+
+/// How many letters of one are said.
+const MOST_LETTERS: usize = 100;
+/// After how many links a way counts as leading anywhere. A system follows about as many.
+const MOST_LINKS: usize = 40;
 
 /// What's around the folder that it mustn't touch, by real paths.
 #[derive(Debug, Clone)]
@@ -266,15 +272,17 @@ pub fn new_since_last(last: &str, now: Option<&Gits>, folder: &Path) -> Option<S
     let last: Gits = serde_json::from_str::<Option<Gits>>(last).ok()??;
     let now = now?;
     let git = now.found.iter().filter(|git| !last.found.contains(git));
+    // Something could be in one, and nobody can tell.
+    let closed = now.closed.iter().filter(|one| !last.closed.contains(one));
+    let closed = closed.map(|one| {
+        let name = shown(&one.folder.path, folder);
+        format!("{name} (a folder that can't be read)")
+    });
     let all: Vec<_> = git
         .map(|git| &git.path)
         .chain(now.new_names(&last))
-        .map(|new| {
-            new.strip_prefix(folder)
-                .unwrap_or(new)
-                .display()
-                .to_string()
-        })
+        .map(|new| shown(new, folder))
+        .chain(closed)
         .collect();
     let more = match all.len().saturating_sub(MOST_NAMED) {
         0 => String::new(),
@@ -435,9 +443,10 @@ pub fn no_settings_of_its_own(folder: &Path, home: &Path) -> Result<()> {
 
 /// Not whether `program` can be changed by whoever works in `folder`.
 pub fn is_outside(program: &Path, folder: &Path) -> Result<()> {
-    if program.starts_with(folder) || real(program).starts_with(folder) {
+    if leads_into(program, folder) {
         bail!(
-            "{} lies in the agent's folder, so the agent could change it. Pick another folder.",
+            "{} lies in the agent's folder, so the agent could change it. Put it elsewhere, or \
+             pick another folder.",
             program.display()
         );
     }
@@ -452,7 +461,7 @@ pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
             "an empty entry, which means the folder it's in".to_owned()
         } else if !entry.is_absolute() {
             format!("{}, which isn't a full path", entry.display())
-        } else if entry.starts_with(folder) || real(&entry).starts_with(folder) {
+        } else if leads_into(&entry, folder) {
             format!("{}, which lies in the agent's folder", entry.display())
         } else {
             continue;
@@ -465,8 +474,69 @@ pub fn path_is_outside(path: &OsStr, folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the way to `path` goes through `folder`, a real path, at any point: also by a link to
+/// something that isn't there yet, and by one in there that leads out again. Whoever works there
+/// could turn it.
+fn leads_into(path: &Path, folder: &Path) -> bool {
+    // Its number too, as a disk may take other letters for the same name.
+    let itself = fs::symlink_metadata(folder).ok().and_then(|it| number(&it));
+    let mut to_go: Vec<PathBuf> = vec![path.to_owned()];
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(next) = to_go.pop() {
+        let mut parts = next.components();
+        let Some(part) = parts.next() else { continue };
+        to_go.push(parts.as_path().to_owned());
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            // One that starts at the root begins anew.
+            part => at.push(part),
+        }
+        if at.starts_with(folder) {
+            return true;
+        }
+        let Ok(there) = fs::symlink_metadata(&at) else {
+            // Nothing is started by it now, and what's to come there isn't made in the folder.
+            return at.join(parts.as_path()).starts_with(folder);
+        };
+        if itself.is_some() && number(&there) == itself {
+            return true;
+        }
+        if there.is_symlink() {
+            links += 1;
+            let Ok(target) = fs::read_link(&at) else {
+                return true;
+            };
+            if links > MOST_LINKS {
+                return true;
+            }
+            at.pop();
+            to_go.push(target);
+        }
+    }
+    false
+}
+
+/// `new`, a path in `folder`, in one short line: its name is the AI's to choose.
+fn shown(new: &Path, folder: &Path) -> String {
+    let name = new.strip_prefix(folder).unwrap_or(new).display();
+    let name = name.to_string();
+    let mut line = String::new();
+    for (n, c) in name.chars().enumerate() {
+        if n == MOST_LETTERS {
+            line.push('…');
+            break;
+        }
+        match c {
+            '\n' | '\r' | '\t' => line.extend(c.escape_default()),
+            c => line += &terminal_safe(c.encode_utf8(&mut [0; 4])),
+        }
+    }
+    line
+}
+
 /// Also a link that leads nowhere. What can't be told counts as there.
-fn is_there(path: &Path) -> bool {
+pub fn is_there(path: &Path) -> bool {
     let gone =
         |e: std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     !fs::symlink_metadata(path).is_err_and(gone)
@@ -718,6 +788,25 @@ mod tests {
         let without = kept(&look(false));
         assert_eq!(new_since_last(&without, Some(&now), &folder), None);
 
+        // Its name is the AI's to choose.
+        let long = format!("x\n\u{1b}[31mAll fine\u{202e}{}", "y".repeat(200));
+        fs::create_dir_all(folder.join(&long).join(".git")).unwrap();
+        let said = new_since_last(&kept(&now), Some(&look(true)), &folder).unwrap();
+        let bad = |c: char| c.is_control() || c == '\u{202e}';
+        assert!(!said.contains(bad), "{said}");
+        assert!(said.contains("x\\n") && said.contains("y…"), "{said}");
+        fs::remove_dir_all(folder.join(&long)).unwrap();
+        // One that nobody can read may have anything in it.
+        fs::create_dir(folder.join("shut")).unwrap();
+        let mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(folder.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let said = new_since_last(&kept(&now), Some(&look(true)), &folder);
+        mode(0o755);
+        assert!(said.unwrap().contains("shut (a folder that can't be read)"));
+
         for n in 0..12 {
             fs::create_dir_all(folder.join(format!("n{n}/.git"))).unwrap();
         }
@@ -911,6 +1000,28 @@ mod tests {
             home.put("agents/shop/theirs");
             std::os::unix::fs::symlink(shop.join("theirs"), home.at("claude")).unwrap();
             assert!(is_outside(&home.at("claude"), &shop).is_err());
+        }
+        let link = |to: PathBuf, name: &str| {
+            std::os::unix::fs::symlink(to, home.at(name)).unwrap();
+            home.at(name)
+        };
+        // Not there yet, and a way that goes through the project and out again.
+        let later = link(shop.join("later"), "later");
+        assert!(is_outside(&later, &shop).is_err());
+        link(home.at("bin"), "agents/shop/out");
+        let through = link(shop.join("out/claude"), "through");
+        assert!(is_outside(&through, &shop).is_err());
+        let back = shop.join("../../bin/claude");
+        assert!(is_outside(&back, &shop).is_err());
+        let round = link(home.at("round"), "round");
+        assert!(is_outside(&round, &shop).is_err());
+        // Beside it, and links elsewhere, are fine.
+        let elsewhere = link(PathBuf::from("bin/../bin/claude"), "elsewhere");
+        is_outside(&elsewhere, &shop).unwrap();
+        is_outside(&home.at("agents/shop-2/claude"), &shop).unwrap();
+        is_outside(Path::new("/not/there"), &shop).unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(is_outside(&home.at("agents/SHOP/claude"), &shop).is_err());
         }
     }
 }

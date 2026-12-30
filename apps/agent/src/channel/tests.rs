@@ -930,7 +930,7 @@ fn a_stop_from_the_time_between_counts() {
     ] {
         let before: Vec<_> = before.into_iter().cloned().collect();
         let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-        let then = channel.started_again(&before, read, now);
+        let then = channel.started_again(&before, since(read), now);
         assert_eq!(channel.is_stopped(), holds, "{before:?}");
         assert_eq!(then.first() == Some(&Do::Stopped(true)), holds);
         channel.ready(now);
@@ -942,7 +942,7 @@ fn a_stop_from_the_time_between_counts() {
     // It's answered, and what runs may take a moment.
     let before = [job, stop];
     let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-    let then = channel.started_again(&before, read, now);
+    let then = channel.started_again(&before, since(read), now);
     let text = shows(&mut channel, &then[1..], MessageId::new(), now);
     assert!(text.starts_with("**Stopping.**"), "{text}");
     let then = channel.tick(now + SILENT);
@@ -958,7 +958,7 @@ fn after_a_restart_what_runs_counts_as_from_yapp() {
     let late = now + 2 * LOST;
     let again = || {
         let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
-        assert_eq!(channel.started_again(&[], None, now), []);
+        assert_eq!(channel.started_again(&[], Since::Unknown, now), []);
         channel.ready(now);
         channel
     };
@@ -1047,7 +1047,7 @@ fn a_stop_that_may_have_been_missed_is_said() {
     };
     let before = [at(8, me.owner), at(9, UserId::new())];
     let mut channel = Channel::new(me.clone(), &before, Vec::new(), false);
-    let then = channel.started_again(&before, Seq::try_from(4).ok(), now);
+    let then = channel.started_again(&before, since(Seq::try_from(4).ok()), now);
     assert_eq!(then[0], Do::Stopped(true));
     assert!(answered(&then[1..], &before[0]).contains("You may have stopped me"));
     // If it can't be kept, that's said to the same one.
@@ -1375,7 +1375,7 @@ fn ask_me_counts_from_the_time_in_between() {
         word.seq = Some(Seq::try_from(2).unwrap());
         let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
         channel.may_auto(was);
-        channel.started_again(std::slice::from_ref(&word), Some(read), now);
+        channel.started_again(std::slice::from_ref(&word), Since::Read(read), now);
         assert_eq!(channel.asks_its_person(), asks, "{body}");
     }
     // It may be among those that we don't see any more.
@@ -1383,8 +1383,53 @@ fn ask_me_counts_from_the_time_in_between() {
     word.seq = Some(Seq::try_from(9).unwrap());
     let mut channel = Channel::new(me.clone(), &[], Vec::new(), false);
     channel.may_auto(false);
-    let done = channel.started_again(std::slice::from_ref(&word), Some(read), now);
+    let done = channel.started_again(std::slice::from_ref(&word), Since::Read(read), now);
     assert!(done.contains(&Do::Asks(true)) && channel.asks_its_person());
+}
+
+fn since(read: Option<Seq>) -> Since {
+    read.map_or(Since::Unknown, Since::Read)
+}
+
+/// Claude Code can start us twice as it opens. What was in the channel before isn't for this
+/// console, however much there is.
+#[test]
+fn started_twice_as_it_opens_what_was_there_before_stops_nothing() {
+    let me = me();
+    let now = Instant::now();
+    let began = OffsetDateTime::now_utc();
+    let page = |stop_at: time::Duration, others: time::Duration| -> Vec<_> {
+        let mut page: Vec<_> = (1..=50)
+            .map(|seq| BotMessageDto {
+                seq: Seq::try_from(seq).ok(),
+                created_at: began + others,
+                ..said(&me, me.owner, "@atlas look")
+            })
+            .collect();
+        page[20] = BotMessageDto {
+            seq: page[20].seq,
+            created_at: began + stop_at,
+            ..said(&me, me.owner, "@atlas stop")
+        };
+        page
+    };
+    let minute = time::Duration::minutes(1);
+    let second = time::Duration::seconds(1);
+    for (page, stops) in [
+        (page(-5 * minute, -5 * minute), false),
+        (page(second, -5 * minute), true),
+        // The two clocks needn't be the same.
+        (page(-30 * second, -5 * minute), true),
+        // All of them are from since then, so there may be more.
+        (page(-5 * minute, second)[21..].to_vec(), false),
+        ([page(second, second), page(second, second)].concat(), true),
+    ] {
+        let mut channel = Channel::new(me.clone(), &page, Vec::new(), false);
+        channel.may_auto(false);
+        let done = channel.started_again(&page, Since::Began(began), now);
+        assert_eq!(done.contains(&Do::Stopped(true)), stops, "{done:?}");
+        assert!(stops || !channel.asks_its_person(), "{done:?}");
+    }
 }
 
 /// A Stop ends with the next order. What may have been said besides it must not end with it.
@@ -1412,7 +1457,7 @@ fn a_lost_ask_me_isnt_lost_behind_a_stop() {
     ] {
         let mut channel = Channel::new(me.clone(), before, Vec::new(), was_stopped);
         channel.may_auto(false);
-        let done = channel.started_again(before, read, now);
+        let done = channel.started_again(before, since(read), now);
         assert_eq!(channel.asks_its_person(), asks, "{done:?}");
         assert_eq!(done.contains(&Do::Asks(true)), asks, "{done:?}");
         let says = |one: &Do| matches!(one, Do::Say(_, said) if said.contains("I ask you"));

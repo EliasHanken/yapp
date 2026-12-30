@@ -123,7 +123,8 @@ impl Guard {
         }
         let background = &asked["background"];
         // As it stands in our settings, it's what the call doesn't have.
-        let plainly = ["", "false", BACKGROUND];
+        // Nor can the words for "nothing" mean that it is: nobody knows yet which of these comes.
+        let plainly = ["", "false", "undefined", "null", BACKGROUND];
         let not = background.is_null()
             || *background == false
             || background
@@ -581,7 +582,15 @@ mod tests {
     #[test]
     fn no_command_goes_to_the_background() {
         for (_home, guard) in [guard(), in_auto()] {
-            for not in [json!(null), json!(false), json!("false"), json!(BACKGROUND)] {
+            for not in [
+                json!(null),
+                json!(false),
+                json!("false"),
+                json!("undefined"),
+                json!("null"),
+                json!(""),
+                json!(BACKGROUND),
+            ] {
                 let mut asked = command("cargo fmt");
                 asked["background"] = not;
                 assert_eq!(guard.look_at_command(&asked, true), Verdict::GoesOn);

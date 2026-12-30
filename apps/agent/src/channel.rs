@@ -23,6 +23,8 @@ use crate::tokens;
 use crate::words::{Me, Mode, Word, says_mode, says_stop, weigh};
 use crate::yapp::AT_ONCE;
 
+/// How far the server's clock and this computer's may be apart.
+const CLOCKS: time::Duration = time::Duration::minutes(1);
 /// How long the console may be silent before its owner hears of it.
 const SILENT: Duration = Duration::from_secs(30);
 /// An order that nobody answers, with no step seen for so long, holds the next one up no more.
@@ -324,26 +326,26 @@ impl Channel {
         self.mode != Some(Mode::Auto)
     }
 
-    /// Claude Code started us again while its console goes on, and the last we heard was the
-    /// message `read`. A Stop that came since then counts, whatever was written after it: orders
+    /// Claude Code started us again while its console goes on, and what's written `since` wasn't
+    /// heard. A Stop that came since then counts, whatever was written after it: orders
     /// from that time aren't taken. So it is with "ask me", and "auto" is left.
     pub fn started_again(
         &mut self,
         before: &[BotMessageDto],
-        read: Option<Seq>,
+        since: Since,
         now: Instant,
     ) -> Vec<Do> {
         self.again = true;
         let is_stop = |one: &&BotMessageDto| {
             let word = self.weigh(one);
-            one.seq > read && can_stop(word) && says_stop(&one.body, &self.me).is_some()
+            since.counts(one) && can_stop(word) && says_stop(&one.body, &self.me).is_some()
         };
         let stop = before.iter().filter(is_stop).max_by_key(|one| one.seq);
         let asks = before.iter().rfind(|one| {
-            let can = one.seq > read && can_stop(self.weigh(one));
+            let can = since.counts(one) && can_stop(self.weigh(one));
             can && says_mode(&one.body, &self.me) == Some(Mode::AskMe)
         });
-        let misses = misses_some(before, read);
+        let misses = since.misses_some(before);
         // Whatever a Stop does: it ends with the next order, and this would be lost then.
         let asks_now = misses && asks.is_none() && !self.asks_its_person();
         if asks_now {
@@ -1280,15 +1282,40 @@ fn can_stop(word: Word) -> bool {
     matches!(word, Word::Order | Word::Old | Word::Changed)
 }
 
-/// Whether there may be a gap between the message `read` and those in `before`. If nobody knows how
-/// far that was, there may be one as soon as there may be more than these.
-fn misses_some(before: &[BotMessageDto], read: Option<Seq>) -> bool {
-    if read.is_none() {
-        return before.len() >= usize::from(AT_ONCE);
+/// From where on the messages count for a `yapp-agent` that was started again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// The one before heard all up to here.
+    Read(Seq),
+    /// It heard nothing yet, and began then: Claude Code can start us twice as it opens. What's
+    /// older was there before the console.
+    Began(OffsetDateTime),
+    /// Nobody can tell.
+    Unknown,
+}
+
+impl Since {
+    fn counts(self, message: &BotMessageDto) -> bool {
+        match self {
+            Since::Read(read) => message.seq > Some(read),
+            // The server's clock and ours needn't be the same.
+            Since::Began(at) => message.created_at >= at - CLOCKS,
+            Since::Unknown => true,
+        }
     }
-    let oldest = before.iter().filter_map(|one| one.seq).min();
-    read.zip(oldest)
-        .is_some_and(|(read, oldest)| oldest.get() > read.get() + 1)
+
+    /// Whether there may be some that count and aren't in `page`, the newest messages.
+    fn misses_some(self, page: &[BotMessageDto]) -> bool {
+        let full = page.len() >= usize::from(AT_ONCE);
+        match self {
+            Since::Read(read) => {
+                let oldest = page.iter().filter_map(|one| one.seq).min();
+                oldest.is_some_and(|oldest| oldest.get() > read.get() + 1)
+            }
+            Since::Began(_) => full && page.iter().all(|one| self.counts(one)),
+            Since::Unknown => full,
+        }
+    }
 }
 
 /// Why nothing goes on, and how it does again, for an agent that's called `name`.

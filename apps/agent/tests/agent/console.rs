@@ -232,34 +232,68 @@ fn what_turned_up_since_stops_the_start() {
 }
 
 /// Asking `claude` for its version starts it, with no sandbox around it. So each place is looked at
-/// before that, by all that ask.
+/// before that, by all that ask, and for the folders of all agents: any of them could write there.
 #[test]
 fn nothing_of_the_folders_runs_before_its_place_is_looked_at() {
-    for by_a_link in [true, false] {
-        for how in ["ask me", "auto", "setup", "check"] {
-            let home = Home::new();
-            let atlas = home.atlas();
-            home.was_checked(NOW);
-            let path = home.plant(by_a_link);
-            let mut run = match how {
-                "ask me" | "auto" => home.terminal(atlas.start()),
-                _ => home.terminal(OURS),
-            };
-            match how {
-                "auto" => drop(run.arg("--auto")),
-                "setup" => drop(run.args(["setup", "--folder"]).arg(home.shop())),
-                "check" => drop(run.arg("check")),
-                _ => {}
-            }
-            let out = run.env("PATH", path).output().unwrap();
-            let said = words(&out);
-            assert!(!home.planted_ran(), "{how}, link {by_a_link}: {said}");
-            assert!(
-                !out.status.success() && said.contains("in the agent's folder"),
-                "{how}, link {by_a_link}: {said}"
-            );
+    for n in 0..16 {
+        let (by_a_link, of_another) = (n % 2 == 0, n / 2 % 2 == 0);
+        let how = ["ask me", "auto", "setup", "check"][n / 4];
+        let home = Home::new();
+        let atlas = home.atlas();
+        let (_, forges) = home.forge();
+        home.was_checked(NOW);
+        let folder = if of_another { forges } else { home.shop() };
+        let path = home.plant(&folder, by_a_link);
+        let mut run = match how {
+            "ask me" | "auto" => home.terminal(atlas.start()),
+            _ => home.terminal(OURS),
+        };
+        match how {
+            "auto" => drop(run.arg("--auto")),
+            "setup" => drop(run.args(["setup", "--folder"]).arg(home.shop())),
+            "check" => drop(run.arg("check")),
+            _ => {}
+        }
+        let out = run.env("PATH", path).output().unwrap();
+        let said = words(&out);
+        let case = format!("{how}, link {by_a_link}, another's {of_another}: {said}");
+        assert!(!home.planted_ran(), "{case}");
+        assert!(!out.status.success(), "{case}");
+        assert!(said.contains("in the agent's folder"), "{case}");
+        if of_another {
+            let whose = format!("One of your agents works in {}", folder.display());
+            assert!(said.contains(&whose), "{case}");
         }
     }
+}
+
+/// Nobody can tell where it works, so nothing starts. But they hear which one, and what to do.
+#[test]
+fn an_agent_with_a_broken_file_is_named_and_can_be_deleted() {
+    let home = Home::new();
+    let atlas = home.atlas();
+    let (forge, _) = home.forge();
+    fs::write(forge.config(), "folder = ").unwrap();
+    let mut setup = home.terminal(OURS);
+    setup.args(["setup", "--folder"]).arg(home.shop());
+    let mut check = home.terminal(OURS);
+    check.arg("check");
+    for out in [
+        home.prepare(&atlas),
+        setup.output().unwrap(),
+        check.output().unwrap(),
+    ] {
+        let said = words(&out);
+        assert!(!out.status.success(), "{said}");
+        let delete = format!("delete {}", forge.path().display());
+        assert!(
+            said.contains(&delete) && said.contains("agent.toml"),
+            "{said}"
+        );
+    }
+    fs::remove_dir_all(forge.path()).unwrap();
+    let out = home.prepare(&atlas);
+    assert!(out.status.success(), "{}", words(&out));
 }
 
 /// It's no console yet, but it's the same program.
