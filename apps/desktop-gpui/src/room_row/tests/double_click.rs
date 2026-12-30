@@ -40,6 +40,7 @@ fn shown(o: &mut Opened<'_>) -> Option<ChannelId> {
 /// The conversation with Mira, and where its row is.
 fn with_mira(o: &mut Opened<'_>) -> (ChannelId, Point<Pixels>) {
     let id = ChannelId::new();
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
     o.shell(|s, _, cx| {
         s.directs = vec![DirectView {
             id,
@@ -49,6 +50,7 @@ fn with_mira(o: &mut Opened<'_>) -> (ChannelId, Point<Pixels>) {
             muted: false,
             muted_until: None,
         }];
+        s.yours.pretend_lately(vec![id]);
         cx.notify();
     });
     (id, drawn(o, "row-Mira").center())

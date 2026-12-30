@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::flags;
+use crate::mention_pills::{self, pill_bounds};
 use crate::rich_text::steps;
 use crate::text_model::line_starts;
 
@@ -287,6 +288,25 @@ pub fn rows_of_letters<T>(
     ranges: &[(Range<usize>, T)],
 ) -> Vec<(usize, Bounds<Pixels>)> {
     rows_within(layout, ranges, px(0.))
+}
+
+/// The fill behind code among words, with the layout drawn at `origin`: a box a row for each of
+/// `ranges`, as a mention's.
+pub fn code_quads(
+    layout: &Layout,
+    ranges: Vec<Range<usize>>,
+    origin: Point<Pixels>,
+    color: Hsla,
+) -> Vec<PaintQuad> {
+    let ranges: Vec<_> = ranges.into_iter().map(|range| (range, ())).collect();
+    let rows = rows_of_letters(layout, &ranges).into_iter();
+    rows.map(|(_, row)| code_quad(row + origin, color))
+        .collect()
+}
+
+/// The fill behind the code on one row, from that row's bounds.
+pub fn code_quad(row: Bounds<Pixels>, color: Hsla) -> PaintQuad {
+    fill(pill_bounds(row), color).corner_radii(px(mention_pills::RADIUS))
 }
 
 fn rows_within<T>(

@@ -46,6 +46,7 @@ use yapp_protocol::share::{ShareSlot, StartShareRequest};
 use yapp_protocol::soundboard::{
     EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
 };
+use yapp_protocol::terminal::WatchTerminalRequest;
 use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::voice_messages::{self, Waveform};
 
@@ -1170,13 +1171,30 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }
 
-    /// You watch `user`'s terminal, or need a fresh screen of it.
-    pub(crate) async fn watch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+    /// You watch the terminal that `req` names, or need a fresh screen of it
+    /// (`terminal.watching.v1`).
+    pub(crate) async fn watch_terminal(&self, req: &WatchTerminalRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/terminal/watching", req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn unwatch_terminal(
+        &self,
+        req: &WatchTerminalRequest,
+    ) -> Result<(), ApiError> {
+        self.send_json(Method::DELETE, "/v1/voice/terminal/watching", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::watch_terminal`] on a server from before `terminal.watching.v1`.
+    pub(crate) async fn watch_terminal_by_address(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/terminal/{user}/watch");
         self.send(Method::PUT, &path).await
     }
 
-    pub(crate) async fn unwatch_terminal(&self, user: UserId) -> Result<(), ApiError> {
+    pub(crate) async fn unwatch_terminal_by_address(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/terminal/{user}/watch");
         self.send(Method::DELETE, &path).await
     }
@@ -1440,6 +1458,15 @@ impl Api {
             .json()
             .await
             .map_err(transport)
+    }
+
+    pub(crate) async fn interaction_outcome(
+        &self,
+        channel: ChannelId,
+        id: yapp_domain::InteractionId,
+    ) -> Result<yapp_protocol::interactions::InteractionOutcome, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/interactions/{id}"))
+            .await
     }
 
     pub(crate) async fn channel_members(

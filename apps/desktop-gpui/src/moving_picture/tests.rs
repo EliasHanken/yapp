@@ -102,12 +102,11 @@ fn each_frame_stays_for_its_own_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn frames_without_a_time_come_one_at_each_refresh(cx: &mut TestAppContext) {
-    let gif = picture(&[0; 5]);
-    let (page, cx) = page(cx, vec![gif.clone()]);
-    let every_refresh: Vec<u128> = (1..=5).map(|n| n * REFRESH.as_millis()).collect();
-    assert_eq!(drawn_in(&page, cx, 5 * REFRESH), every_refresh);
-    assert!((0..5).all(|ix| seen(cx, &gif, ix)));
+fn a_frame_of_10_ms_or_less_stays_for_100_as_in_a_browser(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, vec![picture(&[0, 10, 11, 20])]);
+    let drawn = drawn_in(&page, cx, Duration::from_millis(240));
+    // The last two end at 211 and 231, and come at the refresh after that.
+    assert_eq!(drawn, [100, 200, 212, 232]);
 }
 
 #[test]

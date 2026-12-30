@@ -233,10 +233,9 @@ repository (#916). Channels without one are as they were.
 - **`channel.repository.v1`:** an older app shows the text as before, and an older server
   names no repository, so there are no links and no page to choose one.
 
-Known gaps: a colour such as `#333333` reads as a number in these channels; a message with
-custom emoji has no links at all yet, so none of these either; links in messages can't be
-reached by keyboard yet; and choosing another repository changes what the numbers in older
-messages lead to.
+Known gaps: a colour such as `#333333` reads as a number in these channels; links in messages
+can't be reached by keyboard yet; and choosing another repository changes what the numbers in
+older messages lead to.
 
 ## More kinds
 

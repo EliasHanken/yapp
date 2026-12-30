@@ -14,7 +14,7 @@ use yapp_protocol::http::{MediaEngine, MediaGrantDto};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
-    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present,
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, NotItsWord, Occupant, Pass, Present,
 };
 
 /// Everything a pass may allow.
@@ -25,6 +25,9 @@ pub const ALL: [MediaSource; 5] = [
     MediaSource::Camera,
     MediaSource::SecondScreen,
 ];
+
+/// How it signs what it says of its own accord.
+pub const SIGNED: &str = "the media server";
 
 /// What the media server was asked to do about someone in a room.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +293,19 @@ impl MediaBackend for FakeMedia {
                 .retain(|_, p| Occupant::of(p.user, p.channel) != *who);
             Ok(())
         })
+    }
+
+    /// Its messages are signed with [`SIGNED`], and say a room and a person.
+    fn who_came(&self, signed: &str, body: &[u8]) -> Result<Option<Occupant>, NotItsWord> {
+        if signed != SIGNED {
+            return Err(NotItsWord);
+        }
+        let said = std::str::from_utf8(body).ok();
+        let who = said.and_then(|s| s.split_once(' '));
+        Ok(who.map(|(room, identity)| Occupant {
+            room: room.into(),
+            identity: identity.into(),
+        }))
     }
 }
 

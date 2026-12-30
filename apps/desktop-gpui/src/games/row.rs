@@ -259,7 +259,7 @@ impl Shell {
 
     /// How wide the chat is.
     fn chat_width(&self) -> f32 {
-        let room = self.room_beside_the_sidebar();
+        let room = self.room_of_the_channel();
         match self.chat_is() {
             Some(Chat::Beside(width)) => width,
             _ if self.thread.is_some() => room - self.thread_beside_the_chat().unwrap_or_default(),

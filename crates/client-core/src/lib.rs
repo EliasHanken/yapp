@@ -70,6 +70,7 @@ pub mod passkeys;
 pub mod paths;
 mod peace;
 mod pictures;
+mod pinned_conversations;
 pub mod play_box;
 pub mod polls;
 mod pop_out_prefs;

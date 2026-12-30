@@ -15,9 +15,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, Bounds, Div, FocusHandle, InteractiveElement as _, KeyDownEvent,
-    ParentElement as _, Pixels, Role, ScrollHandle, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
+    Action, AnyElement, App, Bounds, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
+    KeyDownEvent, ParentElement as _, Pixels, Role, ScrollHandle, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, canvas, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
@@ -56,6 +57,9 @@ pub enum GridKey {
     /// Pick the [lit](Grid::lit) cell.
     Pick,
 }
+
+/// How many cells may be in view before it's known where they are.
+const FIRST: usize = 60;
 
 /// Where a step went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +239,35 @@ impl Grid {
                 .absolute()
                 .inset_0(),
             )
+    }
+
+    /// Whether cell `i` was in view when drawn last, or less than a view away from it. One that
+    /// wasn't drawn yet is if it's among the first.
+    pub fn near(&self, i: usize) -> bool {
+        let places = self.places.borrow();
+        let Some(cell) = places.get(i).filter(|cell| cell.size.height > px(0.0)) else {
+            return i < FIRST;
+        };
+        let (view, down) = (self.scroll.bounds(), self.scroll.offset().y);
+        let high = view.size.height;
+        cell.bottom() + down > view.top() - high && cell.top() + down < view.bottom() + high
+    }
+
+    /// Something for a cell drawn without its content because it wasn't [`Self::near`]: calls
+    /// `then` if it's in view after all, once what was above it is gone or it's another width.
+    pub fn wakes(&self, then: impl Fn(&mut App) + 'static) -> AnyElement {
+        let scroll = self.scroll.clone();
+        canvas(
+            move |at, window, _| {
+                if at.intersects(&scroll.bounds()) {
+                    window.on_next_frame(move |_, cx| then(cx));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
     /// Whether the lit cell is outside what scrolls.
