@@ -19,7 +19,7 @@ use gpui::{
 use yapp_domain::{AttachmentId, DocPictureId, Tone};
 
 use crate::icons::{Icon, icon};
-use crate::moving_picture::moving_picture;
+use crate::moving_picture::{moving_picture, stays};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -151,7 +151,7 @@ impl Source {
 fn goes_round_in(image: &RenderImage) -> Duration {
     match image.frame_count() {
         0 | 1 => Duration::ZERO,
-        frames => (0..frames).map(|ix| Duration::from(image.delay(ix))).sum(),
+        frames => (0..frames).map(|ix| stays(image, ix)).sum(),
     }
 }
 
@@ -301,6 +301,18 @@ mod tests {
             still.round = Rc::new(Cell::new(round));
             assert_eq!(still.shown(Instant::now()), Shown::Still);
         }
+    }
+
+    /// Else one without any times would take none: a picture that stands still.
+    #[gpui::test]
+    fn a_frame_without_a_time_counts_for_as_long_as_it_stays(cx: &mut TestAppContext) {
+        let round = |delays: &[u32]| {
+            let gif = Image::from_bytes(ImageFormat::Gif, gif_file(delays));
+            let gif = gif.to_image_data(cx.update(|cx| cx.svg_renderer()));
+            goes_round_in(&gif.expect("a GIF"))
+        };
+        assert_eq!(round(&[0, 0]), Duration::from_millis(200));
+        assert_eq!(round(&[0, 10, 20]), Duration::from_millis(220));
     }
 
     /// A GIF that waits for you, and how often it was drawn.
