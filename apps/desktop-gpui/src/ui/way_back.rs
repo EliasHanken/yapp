@@ -15,8 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::form;
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
@@ -24,38 +23,6 @@ use crate::ui::tooltip::Tooltip;
 use crate::ui_font::{ui_font, width_of};
 
 actions!(yapp, [GoBack]);
-
-/// "‹ Roles": back to the page called `to`, as `key` does if one goes there. Its arrow lines
-/// up with the page's left edge.
-pub(crate) fn back_to(
-    id: impl Into<SharedString>,
-    to: impl Into<SharedString>,
-    key: Option<String>,
-    t: &Theme,
-) -> Stateful<Div> {
-    let (id, to, c) = (id.into(), to.into(), t.colors);
-    reachable(div().id(id.clone()))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("Back to {to}")))
-        .debug_selector(move || id.to_string())
-        .tooltip(Tooltip::with_keys("Back", key.as_deref(), *t))
-        .flex_none()
-        .h(px(t.layout.icon_button))
-        .ml(px(-form::ICON_INSET))
-        .px(px(form::ICON_INSET - 1.0))
-        .flex()
-        .items_center()
-        .gap(Theme::space(1))
-        .rounded(px(t.radius.sm))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .text_color(c.soft)
-        .hover(|s| s.bg(c.hover).text_color(c.text))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .cursor_pointer()
-        .child(icon(Icon::Previous, t.layout.icon, c.soft).flex_none())
-        .child(div().min_w_0().truncate().child(to))
-}
 
 /// The widest a name before the last gets, with the room around it.
 const NAME_MOST: f32 = 160.0;

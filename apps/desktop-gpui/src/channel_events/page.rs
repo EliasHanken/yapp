@@ -45,7 +45,7 @@ use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::steady_button;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 pub(crate) const LIST_CONTEXT: &str = "Events";
 pub(crate) const PAGE_CONTEXT: &str = "EventsPage";
@@ -428,14 +428,13 @@ impl EventsPage {
                 .into_any_element();
         };
         let name: SharedString = listed.event.name.clone().into();
+        let to = "Events";
+        let back = back_button("events-back", to, Some(keys::BACK.here(cx)), &t);
+        let go = cx.listener(|this, _, window, cx| {
+            this.go_back(window, cx);
+        });
         header
-            .child(
-                back_to("events-back", "Events", Some(keys::BACK.here(cx)), &t)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
+            .child(out_of(back.track_focus(&self.back), to, go, &t))
             .child(way_back::inside(&t))
             .child(
                 div()

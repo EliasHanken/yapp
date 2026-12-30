@@ -41,7 +41,7 @@ use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
-use crate::ui::way_back::back_to;
+use crate::ui::way_back::{back_button, out_of};
 
 const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 
@@ -557,9 +557,9 @@ impl Shell {
         waits.then(|| {
             // The key goes to the list of requests first, if you opened one there.
             let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
-            back_to("back-to-activity", FOR_YOU, key, &self.theme)
-                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
-                .into_any_element()
+            let back = back_button("back-to-activity", FOR_YOU, key, &self.theme);
+            let go = cx.listener(|this, _, window, cx| this.back_to_activity(window, cx));
+            out_of(back, FOR_YOU, go, &self.theme).into_any_element()
         })
     }
 

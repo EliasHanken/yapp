@@ -32,7 +32,7 @@ use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
@@ -363,14 +363,14 @@ impl WelcomeSheet {
         let t = self.theme;
         if self.reading {
             let key = crate::keys::BACK.here(cx);
-            let back = back_to("welcome-back", "Welcome", Some(key), &t)
-                .on_click(cx.listener(|this, _, window, cx| this.read_rules(false, window, cx)));
+            let back = back_button("welcome-back", "Welcome", Some(key), &t);
+            let go = cx.listener(|this, _, window, cx| this.read_rules(false, window, cx));
             return div()
                 .flex()
                 .items_center()
                 .gap(Theme::space(1))
                 .text_size(px(t.size.title))
-                .child(back)
+                .child(out_of(back, "Welcome", go, &t))
                 .child(way_back::inside(&t))
                 .child(heading("welcome-title", "The rules", 1, &t))
                 .into_any_element();
