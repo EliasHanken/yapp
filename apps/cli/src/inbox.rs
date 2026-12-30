@@ -1,4 +1,4 @@
-//! `yapp-cli inbox`: Activity, everything that needs you in every workspace, and
+//! `yapp-cli inbox`: For you, everything that needs you in every workspace, and
 //! finishing it or putting it back.
 
 use std::process::ExitCode;
@@ -62,7 +62,7 @@ pub async fn run(
 ) -> Result<ExitCode> {
     let online = wait_synced(c, wait).await?;
     if !c.server_has_inbox() {
-        bail!("this server has no Activity yet (or wasn't reached to say so)");
+        bail!("this server has no For you yet (or wasn't reached to say so)");
     }
     match online {
         true => c.refresh_inbox().await.context("reading what needs you")?,
@@ -126,7 +126,7 @@ fn print(inbox: &Inbox, json: bool) -> Result<()> {
         println!("Nothing needs you.");
         return Ok(());
     }
-    println!("Activity: {}", all.number);
+    println!("For you: {}", all.number);
     for (name, rows) in [
         ("NEW", &all.new),
         ("SEEN, NOT DONE", &all.seen),

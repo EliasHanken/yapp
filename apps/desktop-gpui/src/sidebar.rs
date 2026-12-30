@@ -33,6 +33,8 @@ actions!(yapp_sidebar, [ToggleSidebar]);
 
 /// The narrowest window with room for it beside the page, which then has 468.
 pub(crate) const BESIDE_FROM: f32 = 760.0;
+/// The lowest window with room for your call under the settings' list, which then has 217.
+const CALL_UNDER_LIST_FROM: f32 = 480.0;
 /// How wide the button's place is, left of a page that has a header of its own.
 const BUTTONS_PLACE: f32 = 36.0;
 
@@ -118,8 +120,9 @@ impl Shell {
         // The settings' list is there instead, also with the sidebar hidden.
         if self.settings_page().is_some() {
             return match self.sidebar_fits() {
-                true => Sits::Beside,
-                false => Sits::Away,
+                // In a low window the list needs the room your call would have.
+                true if self.window_is.height >= CALL_UNDER_LIST_FROM => Sits::Beside,
+                _ => Sits::Away,
             };
         }
         match (&self.sidebar.over, self.sidebar_fits()) {
@@ -159,6 +162,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // From a low window's settings it's beside the page again.
+        if self.sidebar_is() == Sits::Beside {
+            return;
+        }
         self.close_menus();
         self.sidebar.over = Some(Over {
             since: time(),
@@ -246,7 +253,10 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        if self.profile_card.opened_by(Opener::ProfileBar) {
+        if [Opener::ProfileBar, Opener::YourName]
+            .into_iter()
+            .any(|opener| self.profile_card.opened_by(opener))
+        {
             self.card_gives_way(window, cx);
         }
         // They give their keys back to what they hung from, which goes now.
@@ -332,11 +342,11 @@ impl Shell {
         }
     }
 
-    /// Whether something waits that only the sidebar says: a conversation, Activity, a request,
-    /// replies in a thread you follow, a reminder, a friend who waves or a new version.
+    /// Whether something waits that only the sidebar says: a conversation, a request, replies
+    /// in a thread you follow, a reminder, a friend who waves or a new version. What For you
+    /// counts is on your picture in the rail.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
         self.directs.iter().any(|d| d.unread > 0 && !d.muted)
-            || self.activity.number > 0
             || self.requests_waiting() + self.friend_requests_waiting() > 0
             || (self.offers_follows() && self.followed.threads_with_unread() > 0)
             || (self.offers_reminders() && self.reminders_due() > 0)

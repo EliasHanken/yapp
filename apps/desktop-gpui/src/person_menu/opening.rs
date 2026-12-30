@@ -182,6 +182,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// The ⋯ button on `user`'s row at `place`: their menu, from the row, or none if it was open.
+    pub(crate) fn person_more(
+        &mut self,
+        user: UserDto,
+        place: MenuPlace,
+        click: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = self.menu_of(user, place);
+        self.person_menu.button_clicked(target, click, window, cx);
+        cx.notify();
+    }
+
     /// `user`'s profile card's More button: their menu there, over the window.
     pub(crate) fn open_card_more(
         &mut self,
@@ -287,6 +302,11 @@ impl Shell {
             ..
         } = target;
         match action {
+            PersonAction::Pin(pin) => {
+                if let MenuPlace::Conversation(channel) = place {
+                    self.pin_conversation(channel, pin, cx)
+                }
+            }
             PersonAction::ViewProfile => {
                 let at = at.unwrap_or_default();
                 self.open_profile_card(user, Opener::Author, at, window, cx)
@@ -600,6 +620,11 @@ impl Shell {
         if keeps_out.is_some() {
             let kept_out = self.kept_out_of(user.id, target.place).is_some();
             actions = with_channel(actions, kept_out);
+        }
+        if let MenuPlace::Conversation(channel) = place
+            && let Some(pin) = self.offers_pin(channel)
+        {
+            actions.insert(0, PersonAction::Pin(pin));
         }
         let here = keeps_out.as_ref().map(|(_, name)| name.as_str());
         let rooms = guest.map(|guest| self.rooms_for(user.id, guest.room));
