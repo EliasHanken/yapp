@@ -148,6 +148,16 @@ pub(crate) fn your_preview(
     })
 }
 
+/// The same for your own camera. It's you, moving: at a share's few frames a second your
+/// tile would look as if the camera lagged.
+pub(crate) fn your_camera_preview(drawn: Option<Drawn>, scale: f32) -> Option<PreviewSize> {
+    let size = your_preview(drawn, false, scale)?;
+    Some(PreviewSize {
+        fps: ENLARGED_FPS,
+        ..size
+    })
+}
+
 /// What your tile says in place of the picture: why it shows none, if it doesn't draw
 /// your share.
 pub(crate) fn your_tile_note(shows_this_app: bool) -> Option<&'static str> {
@@ -594,6 +604,17 @@ mod tests {
             None,
             "it would show itself"
         );
+    }
+
+    #[test]
+    fn your_camera_moves_as_smoothly_on_its_tile_as_it_is_sent() {
+        for drawn in [Drawn::Tile(311.0, 175.0), Drawn::Enlarged(1200.0, 700.0)] {
+            let share = your_preview(Some(drawn), false, 2.0).unwrap();
+            let camera = your_camera_preview(Some(drawn), 2.0).unwrap();
+            assert_eq!((camera.width, camera.height), (share.width, share.height));
+            assert_eq!(camera.fps, 30);
+        }
+        assert_eq!(your_camera_preview(None, 2.0), None, "off screen");
     }
 
     #[test]
