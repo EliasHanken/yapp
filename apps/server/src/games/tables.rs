@@ -19,10 +19,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
-use tokio::time::sleep_until;
+use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{
     AppId, ChannelId, GameId, GameLabel, GamePlayerId, GameTableId, ProgramTableId, UserId,
@@ -540,12 +540,12 @@ impl Tables {
                 continue;
             }
             // What only its own table's limit holds back holds up no other table.
-            if let Some(wait) = there.sends.until(next.bytes, now) {
+            if let Some(wait) = there.sends.until(next.bytes, now.into_std()) {
                 let until = Place::HeldBack((now + wait, next.came));
                 turns.put_at(&table, there, Some(until));
                 continue;
             }
-            if let Some(wait) = turns.sends.wait_for(next.bytes, now) {
+            if let Some(wait) = turns.sends.wait_for(next.bytes, now.into_std()) {
                 break Some(now + wait);
             }
             turns.reached = there.mark.max(turns.reached);
@@ -570,7 +570,7 @@ impl Tables {
                 return;
             };
             tokio::select! {
-                () = sleep_until(until.into()) => {}
+                () = sleep_until(until) => {}
                 () = self.sooner.notified() => {}
             }
         }
@@ -801,7 +801,7 @@ impl There {
         let mark = voice.mark;
         voice.mark += next.bytes as u64;
         self.reached = mark.max(self.reached);
-        self.sends.take(next.bytes, now);
+        self.sends.take(next.bytes, now.into_std());
         let here = self.here();
         if self.program_hears(&here, next.from, said.to)
             && let Some(at) = &self.program

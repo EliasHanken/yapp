@@ -611,19 +611,24 @@ mod by_the_system {
         let mut system = System::new(2);
         system.jumps = true;
         let (mut effects, _, at) = started(&system, Fake::NoLoad);
-        let mut own = 0;
-        for n in 2..32 {
-            let now = at(n);
+        let (from, mut own, mut n) = (Instant::now(), 0, 2);
+        // A busy computer lets some miss it, so there are as many as it takes: a millisecond
+        // apart, or the system would be found too slow meanwhile.
+        while own < 10 {
+            assert!(from.elapsed() < Duration::from_secs(20), "{own} of {n}");
+            wait_for_a_mask_asked_for(&effects);
+            let now = at(1) + Duration::from_millis(n.into());
             let (frame, out) = sent(&mut effects, n, now);
             let mask = effects.mask.as_ref().unwrap();
             if mask.of.at == now {
                 own += 1;
                 // As it is: nothing of where the person was before.
                 assert!(out == with_its_own(&frame, &mask.outline), "frame {n}");
+            } else {
+                assert!(effects.waited >= OWN, "frame {n} went out too soon");
             }
+            n += 1;
         }
-        // A busy computer may let one or the other miss it.
-        assert!(own > 20, "{own} of 30");
         assert_eq!(effects.finder.by(), By::Own);
     }
 
@@ -653,19 +658,16 @@ mod by_the_system {
         let system = System::new(2);
         let (mut effects, _, at) = started(&system, Fake::NoLoad);
         wait_for_a_mask_asked_for(&effects);
-        system.takes(10);
+        system.takes(HELD);
         // Slow with the wait, not without.
         effects.took = |_| BUDGET + Duration::from_millis(5);
         sent(&mut effects, 2, at(2));
-        assert!(effects.waited >= Duration::from_millis(10));
+        assert!(effects.waited >= OWN);
         assert_eq!(effects.ladder.slow(), 0);
         // One that didn't wait is slow.
-        system.takes(HELD);
-        wait_for_a_mask_asked_for(&effects);
         sent(&mut effects, 3, at(3));
-        let before = effects.ladder.slow();
-        sent(&mut effects, 4, at(4));
-        assert_eq!(effects.ladder.slow(), before + 1);
+        assert_eq!(effects.waited, Duration::ZERO);
+        assert_eq!(effects.ladder.slow(), 1);
         system.takes(0);
     }
 
