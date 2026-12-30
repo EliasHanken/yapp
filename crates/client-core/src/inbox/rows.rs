@@ -22,6 +22,10 @@ pub struct Inbox {
     pub seen: Vec<InboxRow>,
     /// Also new, never counted: threads others started that you follow.
     pub also_new: Vec<InboxRow>,
+    /// Later today, the soonest first: reminders that wait for their time, and events you
+    /// said you're coming to. Not among [`Self::rows`], as they don't need you yet: never
+    /// counted, and not to be finished.
+    pub later: Vec<InboxRow>,
 }
 
 impl Inbox {
@@ -34,7 +38,7 @@ impl Inbox {
         self.rows().next().is_none()
     }
 
-    /// Every row, in the order shown.
+    /// Every row that needs you, in the order shown.
     pub fn rows(&self) -> impl Iterator<Item = &InboxRow> {
         self.new.iter().chain(&self.seen).chain(&self.also_new)
     }
@@ -49,7 +53,7 @@ pub struct InboxRow {
     pub about: InboxAbout,
     /// Where it is, for what is in a channel or conversation.
     pub place: Option<Arc<InboxPlace>>,
-    /// When it came, as far as that's known here.
+    /// When it came, as far as that's known here. In [`Inbox::later`], when it comes.
     pub at: Option<OffsetDateTime>,
     /// What it adds to the number: 0 for what's listed but never counted (sent
     /// silently, seen, or in a thread someone else started).
@@ -119,12 +123,12 @@ pub enum InboxAbout {
     /// Someone mentioned you or replied to you, or an event you had answered moved or is
     /// off (`item.kind`).
     Message(Arc<InboxItemDto>),
-    /// A reminder came due; `item` if its message also mentions you or replies to you.
+    /// A reminder came due (or waits, in [`Inbox::later`]); `item` if its message also mentions you or replies to you.
     Reminder {
         reminder: Arc<ReminderDto>,
         item: Option<Arc<InboxItemDto>>,
     },
-    /// An event you answered starts soon, or is on; `item` if there's news of it too. Its
+    /// An event you answered starts soon, or is on (or later, in [`Inbox::later`]); `item` if there's news of it too. Its
     /// name is empty if you blocked whoever made it.
     Event {
         event: Arc<EventDto>,

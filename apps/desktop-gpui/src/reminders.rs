@@ -8,7 +8,7 @@ pub(crate) mod menu;
 
 use std::rc::Rc;
 
-use gpui::{Context, IntoElement, Role, SharedString, StatefulInteractiveElement as _, Window};
+use gpui::{Context, Window};
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
@@ -19,14 +19,11 @@ use yapp_protocol::reminders::ReminderDto;
 
 use crate::command_form::FormFor;
 use crate::composer::ComposeTarget;
-use crate::icons::{Icon, icon};
 use crate::message_panel::{PanelKind, PanelRow, server_row};
 use crate::message_row::MoreAction;
 use crate::search::ChannelEntry;
 use crate::shell::{ModalKind, Shell};
 use crate::ui::menu::{Menu, MenuItem};
-use crate::ui::pill;
-use crate::ui::row::Row;
 use crate::ui::toast::OnUndo;
 use menu::{RemindAction, RemindAt};
 
@@ -227,7 +224,7 @@ impl Shell {
             return self.close_modal(window, cx);
         }
         let (entries, tz, now) = (
-            self.channel_entries(),
+            self.entries_across(),
             self.tz.clone(),
             crate::local_time::now(),
         );
@@ -329,32 +326,6 @@ impl Shell {
             }
             menu.item(item)
         })
-    }
-
-    /// The sidebar's Reminders place, with how many are due.
-    pub(crate) fn render_reminders_place(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let due = self.reminders_due();
-        let name = match due {
-            0 => "Reminders".to_owned(),
-            1 => "Reminders, 1 due".to_owned(),
-            n => format!("Reminders, {n} due"),
-        };
-        let mut row = Row::new("open-reminders", "Reminders").lead(icon(
-            Icon::Bell,
-            t.layout.icon,
-            t.colors.muted,
-        ));
-        if due > 0 {
-            row = row.end(pill::count(due.to_string(), pill::Count::Unread, &t));
-        }
-        row.build(&t)
-            .role(Role::Button)
-            .aria_label(SharedString::from(name))
-            .on_click(cx.listener(|this, _, window, cx| this.open_reminders(window, cx)))
     }
 }
 

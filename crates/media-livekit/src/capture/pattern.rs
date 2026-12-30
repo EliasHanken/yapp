@@ -103,6 +103,7 @@ impl ScreenSource for TestPattern {
     fn open(
         &self,
         _: ShareTarget,
+        _: bool,
         _: &dyn Fn() -> bool,
     ) -> Result<Box<dyn OpenSource>, CaptureError> {
         Ok(Box::new(self.clone()))
@@ -261,7 +262,7 @@ mod tests {
         };
         let pattern = TestPattern::new(size, 30);
         assert_eq!(pattern.painting(), 0);
-        let open = |p: &TestPattern| p.open(ShareTarget::Screen(1), &|| true).unwrap();
+        let open = |p: &TestPattern| p.open(ShareTarget::Screen(1), true, &|| true).unwrap();
 
         let capture = open(&pattern).start(out(size)).unwrap();
         assert_eq!(pattern.painting(), 1);
@@ -283,7 +284,7 @@ mod tests {
         };
         let shared = pattern.clone();
         pattern.resize(small);
-        let open = shared.open(ShareTarget::Screen(1), &|| true).unwrap();
+        let open = shared.open(ShareTarget::Screen(1), true, &|| true).unwrap();
         assert_eq!(open.size(), small, "clones are the same window");
     }
 }

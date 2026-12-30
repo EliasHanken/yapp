@@ -1,5 +1,5 @@
 //! MCP's stdio framing: one JSON-RPC message per line, newline-delimited, read with a
-//! cap so a runaway client can't make the bridge hold an unbounded line.
+//! cap so a runaway client can't make us hold an unbounded line.
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
@@ -58,4 +58,45 @@ fn finish(mut line: Vec<u8>, too_long: bool) -> Line {
         line.pop();
     }
     Line::Message(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lines_are_split_on_newlines_whatever_the_reads() {
+        // Two bytes a read, so lines and `\r\n`s straddle reads.
+        let input: &[u8] = b"one\r\ntwo\n\nlast without a newline";
+        let mut reader = tokio::io::BufReader::with_capacity(2, input);
+        let mut got = Vec::new();
+        while let Some(line) = next_line(&mut reader, 64).await.unwrap() {
+            got.push(line);
+        }
+        let message = |s: &str| Line::Message(s.as_bytes().to_vec());
+        assert_eq!(
+            got,
+            [
+                message("one"),
+                message("two"),
+                message(""),
+                message("last without a newline")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_past_the_cap_is_dropped_whole_and_the_next_is_read() {
+        let input: &[u8] = b"0123456789\nok\n";
+        let mut reader = tokio::io::BufReader::with_capacity(3, input);
+        assert_eq!(
+            next_line(&mut reader, 4).await.unwrap(),
+            Some(Line::TooLong)
+        );
+        assert_eq!(
+            next_line(&mut reader, 4).await.unwrap(),
+            Some(Line::Message(b"ok".to_vec()))
+        );
+        assert_eq!(next_line(&mut reader, 4).await.unwrap(), None);
+    }
 }

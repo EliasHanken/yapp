@@ -163,6 +163,8 @@ pub struct Arrival {
     pub call_record: bool,
     /// Sent without notifying (#165).
     pub silent: bool,
+    /// You see it somewhere else than in its channel: in the open thread.
+    pub in_sight: bool,
     pub content: Content,
 }
 
@@ -556,7 +558,8 @@ fn deserves(place: &Place, a: &Arrival, me: UserId) -> bool {
         true => !place.muted,
         false => a.mentions_you,
     };
-    a.author != me && !a.blocked && !a.call_record && !a.silent && for_you
+    let told = a.blocked || a.call_record || a.silent || a.in_sight;
+    a.author != me && !told && for_you
 }
 
 #[cfg(test)]
@@ -692,6 +695,7 @@ mod tests {
             mentions_you: false,
             call_record: false,
             silent: false,
+            in_sight: false,
             content: Content {
                 text: text.into(),
                 ..Content::default()
@@ -835,6 +839,18 @@ mod tests {
             ..mention(from_bob(4, "@me hey"))
         };
         assert_eq!(n.messages(&dm(8), &[blocked], &away(), t0), vec![]);
+    }
+
+    #[test]
+    fn not_for_a_reply_you_see_come_in_its_thread() {
+        let (mut n, t0) = online();
+        let reply = Arrival {
+            in_sight: true,
+            ..mention(from_bob(3, "@me here too"))
+        };
+        assert_eq!(n.messages(&dm(7), &[reply], &away(), t0), vec![]);
+        let posts = n.messages(&dm(7), &[from_bob(4, "and here")], &away(), t0);
+        assert_eq!(shown(&posts).len(), 1);
     }
 
     #[test]

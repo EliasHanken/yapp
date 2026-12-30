@@ -1,4 +1,4 @@
-//! What the list of pages has in it, from the top down: the tree of each workspace, or all pages
+//! What the list of pages has in it, from the top down: the tree of the community, or all pages
 //! by the day they were changed, or those whose name has what's typed in it.
 
 use gpui::SharedString;
@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
-use super::super::DocsPage;
+use super::super::{DocsPage, Place};
 use crate::docs::tree::{self, Line, Within};
 use crate::docs::{find, is_folder, when};
 use crate::remote::Remote;
@@ -24,8 +24,8 @@ pub(super) struct Section<'a> {
     pub name: SharedString,
     /// How many there are, where that's said.
     pub count: Option<usize>,
-    /// The workspace it is, by its place among them.
-    pub place: Option<usize>,
+    /// The name is the community's, over what stands at its top.
+    pub is_top: bool,
     pub entries: Vec<Entry<'a>>,
 }
 
@@ -33,8 +33,8 @@ pub(super) enum Entry<'a> {
     Doc(Listed<'a>),
     /// Something to say in a row's place.
     Quiet(&'static str),
-    /// The list of the workspace at that place couldn't be loaded.
-    Failed(usize, &'a str),
+    /// The list couldn't be loaded.
+    Failed(&'a str),
 }
 
 /// A doc as a row shows it.
@@ -67,13 +67,16 @@ impl DocsPage {
     }
 
     pub(super) fn is_new(&self, doc: &DocSummaryDto) -> bool {
-        self.overview.reads.is_new(doc, self.client.user_id())
+        self.everywhere
+            .reads
+            .borrow()
+            .is_new(doc, self.client.user_id())
     }
 
     pub(super) fn sections(&self, now: OffsetDateTime) -> Vec<Section<'_>> {
         match self.shows() {
-            Shows::Folders => (0..self.places.len())
-                .map(|ix| self.place_section(ix))
+            Shows::Folders => (self.place.iter())
+                .map(|place| self.place_section(place))
                 .collect(),
             Shows::ByDay => self.by_day(now),
             Shows::Found => self.found(),
@@ -87,11 +90,10 @@ impl DocsPage {
         docs.map(|listed| listed.doc.id).collect()
     }
 
-    fn place_section(&self, ix: usize) -> Section<'_> {
-        let place = &self.places[ix];
+    fn place_section<'a>(&'a self, place: &'a Place) -> Section<'a> {
         let entries = match &place.docs {
             Remote::Loading => vec![Entry::Quiet("Loading…")],
-            Remote::Failed(why) => vec![Entry::Failed(ix, why)],
+            Remote::Failed(why) => vec![Entry::Failed(why)],
             Remote::Loaded(all) if all.docs.is_empty() => vec![Entry::Quiet("No pages yet.")],
             Remote::Loaded(all) => {
                 let within = tree::within(&all.docs, |doc| self.is_new(doc));
@@ -110,19 +112,15 @@ impl DocsPage {
         Section {
             name: place.name.clone().into(),
             count: None,
-            place: Some(ix),
+            is_top: true,
             entries,
         }
     }
 
-    /// Where `doc` is: "Gamers › Raids", or without the workspace if there's only one.
+    /// What `doc` is in: "Raids › Bosses".
     pub(super) fn path_of(&self, doc: &DocSummaryDto) -> Option<String> {
-        let place = self.places.iter().find(|p| p.id == doc.workspace_id);
-        let place = place.filter(|_| self.places.len() > 1);
-        let place = place.map(|p| p.name.as_str());
         let over = self.way_to(doc);
-        let over = over.iter().map(|d| d.title.as_str());
-        let path: Vec<&str> = place.into_iter().chain(over).collect();
+        let path: Vec<&str> = over.iter().map(|d| d.title.as_str()).collect();
         (!path.is_empty()).then(|| path.join(" › "))
     }
 
@@ -136,7 +134,7 @@ impl DocsPage {
     }
 
     fn all_docs(&self) -> impl Iterator<Item = &DocSummaryDto> {
-        self.places.iter().flat_map(|p| p.docs())
+        self.place.iter().flat_map(Place::docs)
     }
 
     fn by_day(&self, now: OffsetDateTime) -> Vec<Section<'_>> {
@@ -150,7 +148,7 @@ impl DocsPage {
                 sections.push(Section {
                     name: name.into(),
                     count: Some(0),
-                    place: None,
+                    is_top: false,
                     entries: Vec::new(),
                 });
             }
@@ -165,19 +163,18 @@ impl DocsPage {
         sections
     }
 
-    /// The workspaces whose list isn't there yet, or couldn't be had: what they have is neither by
-    /// any day nor found.
-    fn not_there(&self) -> impl Iterator<Item = Section<'_>> {
-        self.places.iter().enumerate().filter_map(|(ix, place)| {
+    /// The list isn't there yet, or couldn't be had: what's in it is neither by any day nor found.
+    fn not_there(&self) -> Option<Section<'_>> {
+        self.place.as_ref().and_then(|place| {
             let entry = match &place.docs {
                 Remote::Loading => Entry::Quiet("Loading…"),
-                Remote::Failed(why) => Entry::Failed(ix, why),
+                Remote::Failed(why) => Entry::Failed(why),
                 Remote::Loaded(_) => return None,
             };
             Some(Section {
                 name: place.name.clone().into(),
                 count: None,
-                place: Some(ix),
+                is_top: true,
                 entries: vec![entry],
             })
         })
@@ -192,7 +189,7 @@ impl DocsPage {
         ranked.sort_by_key(|(rank, _)| *rank);
         let folders = ranked.iter().filter(|(_, d)| is_folder(d)).count();
         let name = match (folders, ranked.len() - folders) {
-            (0, 0) => return self.not_there().collect(),
+            (0, 0) => return self.not_there().into_iter().collect(),
             (0, pages) => many(pages, "page"),
             (folders, 0) => many(folders, "folder"),
             (folders, pages) => format!("{} and {}", many(pages, "page"), many(folders, "folder")),
@@ -203,7 +200,7 @@ impl DocsPage {
         let found = Section {
             name: name.into(),
             count: None,
-            place: None,
+            is_top: false,
             entries: entries.collect(),
         };
         std::iter::once(found).chain(self.not_there()).collect()
@@ -215,7 +212,7 @@ impl DocsPage {
         let is_closed = listed.line.is_some_and(|line| line.holds > 0 && !line.open);
         // Seldom anyone is, and then there's nothing to go through.
         if is_closed {
-            let place = self.places.iter().find(|p| p.id == listed.doc.workspace_id);
+            let place = self.place(listed.doc.workspace_id);
             let place = place.filter(|p| !p.open.is_empty());
             let open = place.map(|p| (&p.open, p.docs()));
             let inside = open.into_iter().flat_map(|(open, docs)| {

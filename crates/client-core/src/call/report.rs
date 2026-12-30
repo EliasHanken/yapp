@@ -287,6 +287,8 @@ mod tests {
         let ms = |v| Some(Duration::from_millis(v));
         let heard = |user| crate::call::PersonStats {
             user,
+            cut_off: false,
+            missed: false,
             reception: Reception::default(),
         };
         let report = render(&Facts {
@@ -299,6 +301,8 @@ mod tests {
                     their_round_trip: ms(60),
                     jitter_buffer: ms(30),
                     mostly: None,
+                    cut_off: false,
+                    connection: None,
                 }],
             }),
             ..facts(Some(CallStats {

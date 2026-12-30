@@ -16,14 +16,17 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{OnlySound, ScreenShare, ShareTarget, SoundOf, YourTerminal};
+use yapp_client_core::call::{
+    AppInShare, OnlySound, ScreenShare, ShareId, ShareTarget, SoundOf, YourTerminal,
+};
 use yapp_protocol::share::ShareSlot;
 
 use crate::aside::words::listed;
 use crate::icons::{Icon, icon};
 use crate::only_sound::{SOUND_RECORDING_SETTINGS, Trouble, the_sound_of};
 use crate::screen_lock::TellsOfLocks;
-use crate::share_sound::{SoundSwitch, without_sound};
+use crate::share::ANOTHER;
+use crate::share_sound::{SECOND_IS_SILENT, SoundSwitch, without_sound};
 use crate::shell::Shell;
 use crate::terminals::UNNOTICED;
 use crate::theme::Theme;
@@ -35,14 +38,15 @@ use crate::watchers::Watchers;
 /// Something of yours that others can see or hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Yours {
-    Screen,
+    Screen(ShareSlot),
     Terminal,
     /// Of a program, without a picture.
     Sound,
 }
 
-/// What is known of the screen or window you share.
+/// What is known of a screen or window you share.
 pub(crate) struct YourScreen<'a> {
+    pub slot: ShareSlot,
     pub share: &'a ScreenShare,
     /// What you picked in the app's own picker; the system's doesn't say.
     pub title: Option<&'a str>,
@@ -53,6 +57,50 @@ pub(crate) struct YourScreen<'a> {
     pub watched_by: Option<Watchers>,
     /// Whether the app can close the system's picker (macOS: no).
     pub picker_closes: bool,
+    /// Whether others can see YAPP in it, where there's something to say of that.
+    pub app: Option<AppInShare>,
+}
+
+/// Whether others can see YAPP in what you share. The first of these that goes for one of
+/// your shares goes for all you share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum YappSeen {
+    Yes,
+    /// The desktop's picker on Linux doesn't say whether a whole screen was picked.
+    Maybe,
+    No,
+}
+
+impl YappSeen {
+    fn of(app: AppInShare, target: ShareTarget, os: &str) -> YappSeen {
+        match (app, target) {
+            (AppInShare::LeftOut, _) => YappSeen::No,
+            (AppInShare::Seen, ShareTarget::SystemPicker) if os == "linux" => YappSeen::Maybe,
+            (AppInShare::Seen, _) => YappSeen::Yes,
+        }
+    }
+
+    /// In the line, whole at any width: cut, one could be taken for another.
+    fn short(self) -> &'static str {
+        match self {
+            YappSeen::Yes => "YAPP visible",
+            YappSeen::Maybe => "YAPP may be visible",
+            YappSeen::No => "YAPP hidden",
+        }
+    }
+
+    /// In the menu and for a screen reader, with what that covers.
+    fn whole(self) -> &'static str {
+        match self {
+            YappSeen::Yes => {
+                "Others can see YAPP in what you share, with the chats and names in it."
+            }
+            YappSeen::Maybe => "If you share a whole screen, others can see YAPP on it.",
+            YappSeen::No => {
+                "Others can't see YAPP's own windows. Notifications and game windows still show."
+            }
+        }
+    }
 }
 
 /// The sound you share without a picture, and who listens, where that's known.
@@ -109,6 +157,8 @@ pub(crate) struct Sign {
     pub briefly: Option<String>,
     /// Why the others hear nothing of your sound.
     pub trouble: Option<Trouble>,
+    /// Whether others can see YAPP in what you share.
+    pub yapp: Option<YappSeen>,
     /// Whether others can see something now.
     pub out: bool,
     /// What it's of; of the first, when it's several.
@@ -128,6 +178,13 @@ impl YourScreen<'_> {
             (_, _, Some(SoundOf::App(Some(app)))) => Some(app.clone()),
             (_, _, Some(SoundOf::Computer)) => Some("your screen".to_owned()),
             _ if self.sounds => Some("a window".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn yapp(&self) -> Option<YappSeen> {
+        match *self.share {
+            ScreenShare::On(target) => Some(YappSeen::of(self.app?, target, std::env::consts::OS)),
             _ => None,
         }
     }
@@ -162,7 +219,7 @@ impl YourScreen<'_> {
             ScreenShare::Off | ScreenShare::Stopped(_) => return None,
         };
         Some(Part {
-            of: Yours::Screen,
+            of: Yours::Screen(self.slot),
             stage,
             ends,
         })
@@ -225,7 +282,8 @@ impl Part {
     /// "your terminal", as opposed to what else you share.
     fn yours(&self) -> &'static str {
         match self.of {
-            Yours::Screen => "your screen",
+            Yours::Screen(ShareSlot::First) => "your screen",
+            Yours::Screen(ShareSlot::Second) => "your second screen",
             Yours::Terminal => "your terminal",
             Yours::Sound => "a program's sound",
         }
@@ -240,7 +298,7 @@ impl Part {
                 Stage::Out {
                     name: Some(name), ..
                 },
-                Yours::Screen | Yours::Sound,
+                Yours::Screen(_) | Yours::Sound,
             ) => format!("Stop sharing {name}"),
             (Stage::Out { .. }, _) => format!("Stop sharing {}", self.yours()),
         };
@@ -251,13 +309,13 @@ impl Part {
 /// The sign for all you share in `place`; `None` while others see nothing of yours and
 /// nothing is on its way.
 pub(crate) fn sign(
-    screen: &YourScreen<'_>,
+    screens: &[YourScreen<'_>],
     terminal: &YourTerminal,
     watched_by: Watchers,
     sound: &YourSound<'_>,
     place: &str,
 ) -> Option<Sign> {
-    let parts: Vec<Part> = (screen.part().into_iter())
+    let parts: Vec<Part> = (screens.iter().filter_map(YourScreen::part))
         .chain(terminal_part(terminal, watched_by))
         .chain(sound.part())
         .collect();
@@ -295,7 +353,8 @@ pub(crate) fn sign(
         [_] => parts.iter().find_map(|part| part.ends),
         // How many, so it doesn't promise your camera too.
         [_, _] => Some("Stop both"),
-        _ => Some("Stop all three"),
+        [_, _, _] => Some("Stop all three"),
+        _ => Some("Stop all four"),
     };
     let of = parts.first()?.of;
     Some(Sign {
@@ -305,6 +364,8 @@ pub(crate) fn sign(
         may_hear,
         briefly: (!briefly.is_empty()).then(|| briefly.join(" ")),
         trouble: Trouble::of(sound.sound),
+        // Of all of them: seen in one, it's seen.
+        yapp: screens.iter().filter_map(YourScreen::yapp).min(),
         out,
         stop,
         ends,
@@ -318,6 +379,7 @@ pub(crate) enum SignAction {
     Sound(bool),
     /// Where the system says who may record sound.
     Settings,
+    ShareAnother,
     Stop(Yours),
 }
 
@@ -325,12 +387,14 @@ pub(crate) enum SignAction {
 fn notes(
     sign: &Sign,
     sound: Option<&SoundSwitch>,
-    others: [Option<&'static str>; 2],
+    others: [Option<&'static str>; 3],
 ) -> Vec<String> {
     let sound = sound.and_then(|sound| sound.note.clone());
     let others = others.into_iter().flatten().map(str::to_owned);
     let trouble = sign.trouble.map(|trouble| trouble.whole().to_owned());
+    let yapp = sign.yapp.map(|seen| seen.whole().to_owned());
     (trouble.into_iter())
+        .chain(yapp)
         .chain(sign.watching.clone())
         .chain(sound)
         .chain(others)
@@ -348,13 +412,27 @@ impl Shell {
         };
         let sound = self.client.your_share_sound();
         let support = self.client.share_support();
-        let screen = YourScreen {
-            share: &self.client.screen_share(),
+        let me = self.client.user_id();
+        let first = YourScreen {
+            slot: ShareSlot::First,
+            share: &self.client.your_share(ShareSlot::First),
             title: self.your_share.title.as_deref(),
             sound: sound.as_ref().map(|sound| &sound.of),
             sounds: support.system_audio,
             picker_closes: support.picker_closes,
-            watched_by: self.share_watched_by(self.client.user_id().into()),
+            app: self.client.app_in_share(ShareSlot::First),
+            watched_by: self.share_watched_by(me.into()),
+        };
+        let second = YourScreen {
+            slot: ShareSlot::Second,
+            share: &self.client.your_share(ShareSlot::Second),
+            title: self.your_second_share.title.as_deref(),
+            // It has none, so nothing is known by it.
+            sound: None,
+            sounds: false,
+            picker_closes: support.picker_closes,
+            watched_by: self.share_watched_by(ShareId::new(me, ShareSlot::Second)),
+            app: self.client.app_in_share(ShareSlot::Second),
         };
         let alone = YourSound {
             sound: &self.client.only_sound(),
@@ -362,7 +440,7 @@ impl Shell {
         };
         let watched_by = watchers.iter().map(|u| self.name_of_watcher(*u)).collect();
         sign(
-            &screen,
+            &[first, second],
             &terminal,
             Watchers::named(watched_by),
             &alone,
@@ -373,7 +451,7 @@ impl Shell {
     /// End `what` of yours, or call it off.
     fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
         match what {
-            Yours::Screen => self.stop_share(ShareSlot::First, cx),
+            Yours::Screen(slot) => self.stop_share(slot, cx),
             Yours::Terminal => {
                 self.client.stop_terminal();
                 cx.notify();
@@ -396,7 +474,7 @@ impl Shell {
         let c = t.colors;
         let sound = self.your_sound_switch();
         let glyph = match sign.of {
-            Yours::Screen => Icon::Share,
+            Yours::Screen(_) => Icon::Share,
             Yours::Terminal => Icon::Terminal,
             Yours::Sound => Icon::Sounds,
         };
@@ -427,6 +505,19 @@ impl Shell {
                     .truncate()
                     .text_color(c.warning)
                     .child(trouble.short())
+            }))
+            .children(sign.yapp.map(|seen| {
+                div()
+                    .id("sharing-yapp")
+                    .debug_selector(|| "sharing-yapp".into())
+                    .role(Role::Status)
+                    .aria_label(seen.whole())
+                    .flex_none()
+                    .text_color(match seen {
+                        YappSeen::Yes | YappSeen::Maybe => c.warning,
+                        YappSeen::No => c.soft,
+                    })
+                    .child(seen.short())
             }))
             .children(sign.may_hear.clone().map(|they| {
                 div()
@@ -532,8 +623,13 @@ impl Shell {
         let without = without_sound(possible, &share, its_sound.as_ref());
         let shared = matches!(self.client.your_terminal(), YourTerminal::On { .. });
         let unnoticed = (shared && !TellsOfLocks::now(cx)).then_some(UNNOTICED);
+        let second = matches!(
+            self.client.your_share(ShareSlot::Second),
+            ScreenShare::On(_)
+        );
+        let silent = (possible && second).then_some(SECOND_IS_SILENT);
         let mut menu = Menu::new("sharing-menu", sign.line.clone()).width(MENU_WIDE);
-        let notes = notes(sign, sound, [without, unnoticed]);
+        let notes = notes(sign, sound, [without, silent, unnoticed]);
         for note in &notes {
             menu = menu.note(note.clone(), muted);
         }
@@ -550,6 +646,10 @@ impl Shell {
             let row = MenuItem::new(SignAction::Settings, "Open System Settings…");
             menu = menu.item(row.icon(Icon::Settings)).separator();
         }
+        if self.may_share_another() {
+            let row = MenuItem::new(SignAction::ShareAnother, ANOTHER);
+            menu = menu.item(row.icon(Icon::Share)).separator();
+        }
         for End { of, words } in &sign.ends {
             let row = MenuItem::new(SignAction::Stop(*of), words.clone());
             menu = menu.item(row.icon(Icon::StopSharing).danger());
@@ -562,6 +662,7 @@ impl Shell {
                 match event {
                     MenuEvent::Chose(SignAction::Sound(on)) => this.turn_share_sound(on, cx),
                     MenuEvent::Chose(SignAction::Settings) => cx.open_url(SOUND_RECORDING_SETTINGS),
+                    MenuEvent::Chose(SignAction::ShareAnother) => this.share_another(window, cx),
                     MenuEvent::Chose(SignAction::Stop(what)) => this.end_yours(what, cx),
                     _ => {}
                 }
@@ -595,7 +696,9 @@ impl Shell {
             None => c.accent,
         };
         let trouble = sign.trouble.map(|trouble| format!(". {}", trouble.short()));
-        let line = SharedString::from(sign.line + &trouble.unwrap_or_default());
+        let yapp = sign.yapp.map(|seen| format!(". {}", seen.whole()));
+        let line = [Some(sign.line), yapp, trouble].into_iter().flatten();
+        let line = SharedString::from(line.collect::<String>());
         Some(
             div()
                 .id("small-sign")
@@ -640,19 +743,21 @@ mod tests {
 
     fn screen(share: &ScreenShare) -> YourScreen<'_> {
         YourScreen {
+            slot: ShareSlot::First,
             share,
             title: None,
             sound: None,
             sounds: false,
             picker_closes: true,
             watched_by: None,
+            app: None,
         }
     }
 
     /// The sign for `share` alone.
     fn only(screen: YourScreen<'_>) -> Option<Sign> {
         sign(
-            &screen,
+            &[screen],
             &YourTerminal::Off,
             Watchers::default(),
             &YourSound::NONE,
@@ -705,14 +810,73 @@ mod tests {
     }
 
     #[test]
+    fn what_the_line_says_of_yapp_is_short() {
+        let said = [YappSeen::Yes, YappSeen::Maybe, YappSeen::No].map(YappSeen::short);
+        assert_eq!(said, ["YAPP visible", "YAPP may be visible", "YAPP hidden"]);
+    }
+
+    #[test]
+    fn it_says_whether_others_can_see_yapp_once_they_see_anything() {
+        let seen = |share: ScreenShare, app| {
+            let of = YourScreen {
+                app,
+                ..screen(&share)
+            };
+            only(of).and_then(|sign| sign.yapp)
+        };
+        let on = ScreenShare::On(ShareTarget::Screen(1));
+        assert_eq!(
+            seen(on.clone(), Some(AppInShare::Seen)),
+            Some(YappSeen::Yes)
+        );
+        assert_eq!(seen(on, Some(AppInShare::LeftOut)), Some(YappSeen::No));
+        assert_eq!(seen(ScreenShare::On(WINDOW), None), None);
+        let starts = ScreenShare::Starting(ShareTarget::Screen(1));
+        assert_eq!(seen(starts, Some(AppInShare::Seen)), None);
+
+        let of = |app, os| YappSeen::of(app, PICKED, os);
+        assert_eq!(of(AppInShare::Seen, "linux"), YappSeen::Maybe);
+        assert_eq!(of(AppInShare::Seen, "macos"), YappSeen::Yes);
+    }
+
+    #[test]
+    fn yapp_in_only_the_second_of_two_shares_is_seen() {
+        let (one, two) = (
+            ScreenShare::On(ShareTarget::Screen(1)),
+            ScreenShare::On(ShareTarget::Screen(2)),
+        );
+        let both = |first, second| {
+            let first = YourScreen {
+                app: first,
+                ..screen(&one)
+            };
+            let second = YourScreen {
+                slot: ShareSlot::Second,
+                app: second,
+                ..screen(&two)
+            };
+            let (none, off) = (Watchers::default(), &YourTerminal::Off);
+            let both = sign(&[first, second], off, none, &YourSound::NONE, "lounge");
+            both.expect("a sign").yapp
+        };
+        let (seen, left_out) = (Some(AppInShare::Seen), Some(AppInShare::LeftOut));
+        assert_eq!(both(left_out, seen), Some(YappSeen::Yes));
+        assert_eq!(both(seen, left_out), Some(YappSeen::Yes));
+        assert_eq!(both(None, seen), Some(YappSeen::Yes), "beside a window");
+        assert_eq!(both(None, left_out), Some(YappSeen::No));
+        assert_eq!(both(left_out, left_out), Some(YappSeen::No));
+        assert_eq!(both(None, None), None);
+    }
+
+    #[test]
     fn one_line_for_all_you_share_and_one_press_for_all_of_it() {
         let share = ScreenShare::On(WINDOW);
-        let of = YourScreen {
+        let notes = || YourScreen {
             title: Some("Notes"),
             ..screen(&share)
         };
         let both = sign(
-            &of,
+            &[notes()],
             &on(),
             Watchers::named(vec!["Mira".into()]),
             &YourSound::NONE,
@@ -732,16 +896,22 @@ mod tests {
         );
         let of = YourScreen {
             watched_by: Some(Watchers::named(vec!["Ada".into()])),
-            ..of
+            ..notes()
         };
-        let both =
-            sign(&of, &on(), Watchers::default(), &YourSound::NONE, "lounge").expect("a sign");
+        let both = sign(
+            &[of],
+            &on(),
+            Watchers::default(),
+            &YourSound::NONE,
+            "lounge",
+        )
+        .expect("a sign");
         assert_eq!(
             both.watching.as_deref(),
             Some("Ada is watching your screen. Nobody's watching your terminal yet.")
         );
         let terminal = sign(
-            &screen(&ScreenShare::Off),
+            &[screen(&ScreenShare::Off)],
             &on(),
             Watchers::default(),
             &YourSound::NONE,
@@ -751,6 +921,53 @@ mod tests {
         assert_eq!(terminal.line, "Sharing a terminal in lounge");
         assert_eq!(terminal.watching.as_deref(), Some("Nobody's watching yet."));
         assert_eq!(terminal.stop, Some("Stop sharing"));
+    }
+
+    #[test]
+    fn two_screens_are_told_apart_and_stop_one_by_one() {
+        let (first, second) = (ScreenShare::On(WINDOW), ScreenShare::On(PICKED));
+        let watched = |by: &str| Some(Watchers::named(vec![by.to_owned()]));
+        let both = sign(
+            &[
+                YourScreen {
+                    title: Some("Notes"),
+                    watched_by: watched("Ada"),
+                    ..screen(&first)
+                },
+                YourScreen {
+                    slot: ShareSlot::Second,
+                    watched_by: watched("Bo"),
+                    ..screen(&second)
+                },
+            ],
+            &YourTerminal::Off,
+            Watchers::default(),
+            &YourSound::NONE,
+            "lounge",
+        )
+        .expect("a sign");
+        assert_eq!(
+            both.line,
+            "Sharing “Notes” and your second screen in lounge"
+        );
+        assert_eq!(
+            both.watching.as_deref(),
+            Some("Ada is watching your screen. Bo is watching your second screen.")
+        );
+        assert_eq!(both.stop, Some("Stop both"));
+        let ends: Vec<_> = (both.ends.iter())
+            .map(|end| (end.of, end.words.as_str()))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                (Yours::Screen(ShareSlot::First), "Stop sharing “Notes”"),
+                (
+                    Yours::Screen(ShareSlot::Second),
+                    "Stop sharing your second screen"
+                ),
+            ]
+        );
     }
 
     fn player(on: bool) -> OnlySound {
@@ -781,7 +998,7 @@ mod tests {
                 title: Some("Notes"),
                 ..screen(share)
             };
-            sign(&of, terminal, Watchers::default(), &sound, "lounge").expect("a sign")
+            sign(&[of], terminal, Watchers::default(), &sound, "lounge").expect("a sign")
         };
         let (none, off) = (&ScreenShare::Off, &YourTerminal::Off);
         let alone = shown(none, off, &player(true));
@@ -844,14 +1061,17 @@ mod tests {
                         ..screen(share)
                     };
                     let shown = sign(
-                        &of,
+                        &[of],
                         terminal,
                         Watchers::default(),
                         &YourSound::NONE,
                         "lounge",
                     );
                     let out = [
-                        (Yours::Screen, matches!(share, ScreenShare::On(_))),
+                        (
+                            Yours::Screen(ShareSlot::First),
+                            matches!(share, ScreenShare::On(_)),
+                        ),
                         (Yours::Terminal, matches!(terminal, YourTerminal::On { .. })),
                     ];
                     for (what, _) in out.into_iter().filter(|(_, out)| *out) {
@@ -906,7 +1126,7 @@ mod tests {
 
         let waits = ScreenShare::Starting(WINDOW);
         let beside = sign(
-            &screen(&waits),
+            &[screen(&waits)],
             &on(),
             Watchers::default(),
             &YourSound::NONE,
