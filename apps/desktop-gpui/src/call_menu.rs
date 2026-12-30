@@ -296,13 +296,12 @@ impl Shell {
     /// What the share button's menu has besides what a press on it does: another screen beside
     /// the one you share, and a sound alone.
     fn shares(&self) -> Option<Menu<Choice>> {
-        let another = self.may_share_another();
+        let another = self.another_share();
         let sound = only_sound::offered(&self.client);
-        (another || sound).then(|| {
+        (another.is_some() || sound).then(|| {
             let mut menu = Menu::new("call-share", "Share");
-            if another {
-                let row = MenuItem::new(Choice::Do(Act::ShareAnother), crate::share::ANOTHER);
-                menu = menu.item(row.icon(Icon::Share));
+            if let Some(another) = another {
+                menu = menu.item(another.row(Choice::Do(Act::ShareAnother)));
             }
             if !sound {
                 return menu;

@@ -22,6 +22,7 @@ use crate::share_picker::{SharePickerDialog, SharePickerEvent};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
+use crate::ui::menu::MenuItem;
 
 /// Share one more, beside the one that's on.
 pub(crate) const ANOTHER: &str = "Share another screen or window…";
@@ -91,6 +92,44 @@ fn share_button(
             false => ShareAction::Wait,
         }),
     }
+}
+
+/// Said in the place of a share you haven't picked yet, beside the one that's on.
+pub(crate) const PICKING: &str = PICKING_ON_EACH[cfg!(target_os = "macos") as usize];
+
+/// [`PICKING`] elsewhere, and on a Mac.
+pub(crate) const PICKING_ON_EACH: [&str; 2] = [
+    "Pick a screen or window in the system's picker",
+    "Pick a screen or window in the Mac's picker",
+];
+
+/// One more share beside the one that's on, as the menus and tiles of that one have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Another {
+    /// You can share one.
+    Offered,
+    /// You're picking it in the system's picker.
+    Picking,
+}
+
+impl Another {
+    /// Its row in a menu, which does `action`.
+    pub(crate) fn row<A: Clone + PartialEq + 'static>(self, action: A) -> MenuItem<A> {
+        let words = match self {
+            Another::Offered => ANOTHER,
+            Another::Picking => PICKING,
+        };
+        let row = MenuItem::new(action, words).icon(Icon::Share);
+        row.enabled(self == Another::Offered)
+    }
+}
+
+/// Whether your share in `slot` is being picked in the system's picker, beside one that's on.
+pub(crate) fn is_being_picked(client: &ClientHandle, slot: ShareSlot) -> bool {
+    let picking = ScreenShare::Starting(ShareTarget::SystemPicker);
+    client.your_share(slot) == picking
+        && (ShareSlot::BOTH.into_iter())
+            .any(|other| matches!(client.your_share(other), ScreenShare::On(_)))
 }
 
 /// What starts a share beside the one you have on, and in which place: the one that's free.
@@ -222,6 +261,15 @@ impl Shell {
     /// Whether another could be shared now beside the one you share.
     pub(crate) fn may_share_another(&self) -> bool {
         another_action(&self.client).is_some()
+    }
+
+    /// One more beside the one you share, if there can be one or you're picking it.
+    pub(crate) fn another_share(&self) -> Option<Another> {
+        let mut both = ShareSlot::BOTH.into_iter();
+        match both.any(|slot| is_being_picked(&self.client, slot)) {
+            true => Some(Another::Picking),
+            false => self.may_share_another().then_some(Another::Offered),
+        }
     }
 
     /// Share one more beside it, if you may now.
