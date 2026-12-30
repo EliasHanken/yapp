@@ -14,7 +14,9 @@ pub(crate) mod tflite;
 
 use tract_onnx::prelude::*;
 
-use super::masks::Segmenter;
+use super::compositor::model_input;
+use super::frame::I420;
+use super::masks::{Of, Outline, Segmenter};
 
 /// The model as Google published it.
 pub(crate) static MODEL: &[u8] =
@@ -29,6 +31,8 @@ type Plan = TypedSimplePlan<TypedModel>;
 /// The model, set up and ready to run.
 pub(crate) struct Selfie {
     plan: Plan,
+    /// The frame as the model takes it.
+    input: Vec<f32>,
 }
 
 impl Selfie {
@@ -36,7 +40,20 @@ impl Selfie {
     pub(crate) fn load() -> Result<Self, String> {
         let model = tflite::parse(MODEL).map_err(|e| format!("reading the model: {e}"))?;
         let plan = plan(&model, [1, MASK_H, MASK_W, 3])?;
-        Ok(Selfie { plan })
+        let input = vec![0.0; MASK_W * MASK_H * 3];
+        Ok(Selfie { plan, input })
+    }
+
+    /// The person in `frame`.
+    pub(crate) fn find(&mut self, frame: &I420) -> Result<Outline, String> {
+        model_input(frame, &mut self.input);
+        let out = run(&self.plan, [1, MASK_H, MASK_W, 3], &self.input)?;
+        if out.len() != MASK_W * MASK_H {
+            return Err(format!("a mask of {} values", out.len()));
+        }
+        let person = |p: f32| (p.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let pixels = out.into_iter().map(person).collect();
+        Ok(Outline::new(MASK_W, MASK_H, pixels))
     }
 }
 
@@ -66,19 +83,8 @@ fn run(plan: &Plan, shape: [usize; 4], input: &[f32]) -> Result<Vec<f32>, String
 }
 
 impl Segmenter for Selfie {
-    fn segment(&mut self, input: &[f32], mask: &mut [u8]) -> Result<(), String> {
-        let out = run(&self.plan, [1, MASK_H, MASK_W, 3], input)?;
-        if out.len() != mask.len() {
-            return Err(format!(
-                "a mask of {} values, not {}",
-                out.len(),
-                mask.len()
-            ));
-        }
-        for (m, p) in mask.iter_mut().zip(out) {
-            *m = (p.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-        Ok(())
+    fn segment(&mut self, frame: &I420, _: Of) -> Result<Outline, String> {
+        self.find(frame)
     }
 }
 
@@ -235,15 +241,14 @@ mod tests {
         assert!(worst < 1e-5, "differ by up to {worst}");
     }
 
-    /// The published model reads, converts and runs: one mask of the right size from a
-    /// grey picture.
+    /// The published model reads, converts and runs: one mask of the right size from a black
+    /// picture.
     #[test]
     fn the_published_model_loads_and_makes_a_mask() {
         let mut selfie = Selfie::load().unwrap();
-        let mut mask = vec![7u8; MASK_W * MASK_H];
-        selfie
-            .segment(&vec![0.5; MASK_W * MASK_H * 3], &mut mask)
-            .unwrap();
-        assert!(mask.iter().all(|&m| m < 128), "no person in a grey picture");
+        let mask = selfie.find(&I420::new(320, 176)).unwrap();
+        assert_eq!((mask.w, mask.h), (MASK_W, MASK_H));
+        let none = mask.pixels.iter().all(|&m| m < 128);
+        assert!(none, "no person in a black picture");
     }
 }
