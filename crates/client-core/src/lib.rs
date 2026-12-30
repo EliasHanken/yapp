@@ -10,6 +10,7 @@ mod alone;
 mod api;
 mod appearance;
 mod apps;
+mod at_once;
 mod backlog;
 pub mod cache;
 pub mod call;
