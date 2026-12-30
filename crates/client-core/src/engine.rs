@@ -18,13 +18,13 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY,
-    CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_TREE, EVENTS,
-    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX,
-    LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
-    TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS,
+    CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE,
+    DOCS_TREE, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_PROGRAM,
+    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
+    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
+    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -670,7 +670,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 live_docs::comments::mentions_changed(sh);
             }
             LiveDocs::connected(sh, ready.features.iter().any(|f| f == DOCS_LIVE));
-            for channel in sh.interactions.reconnected() {
+            let kept = ready.features.iter().any(|f| f == ANSWER_KEPT);
+            for channel in sh.interactions.connected(kept) {
                 crate::interactions::changed(&sh.events, channel);
             }
             sh.server_threads.store(
@@ -1164,8 +1165,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
         }
         ServerFrame::EphemeralMessage(answer) => {
-            let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
-            crate::interactions::changed(&sh.events, channel);
+            let now = std::time::Instant::now();
+            if let Some(channel) = sh.interactions.ephemeral(answer, now) {
+                crate::interactions::changed(&sh.events, channel);
+            }
         }
         ServerFrame::TypingStarted {
             channel_id,
