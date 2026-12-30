@@ -56,6 +56,7 @@ pub(crate) fn message(channel: ChannelId, author: &UserDto, n: i64) -> MessageDt
         components: Vec::new(),
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }

@@ -1387,6 +1387,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // Not what it says: it's from the other person, and may name addresses.
             None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
         },
+        // The app doesn't show cards yet: such a message is its text.
+        ServerFrame::PlayCardChanged(_) => {}
         ServerFrame::EventChanged(change) => {
             if let Err(e) = crate::channel_events::changed(sh, *change).await {
                 tracing::warn!(error = %e, "storing who's going to an event failed");

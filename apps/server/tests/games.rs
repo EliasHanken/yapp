@@ -235,6 +235,24 @@ async fn a_server_offers_so_many(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_games_note_says_how_many_can_play(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    let folder = game("Duel", "1", "<p>one");
+    let note = folder.path().join(operator::NOTE);
+    let plain = std::fs::read_to_string(&note).unwrap();
+    for (places, offered) in [("", None), ("places = 2\n", Some(2)), ("", None)] {
+        std::fs::write(&note, format!("{plain}{places}")).unwrap();
+        here.add(folder.path()).await.unwrap();
+        assert_eq!(here.games(&bob).await[0].places, offered);
+    }
+    for odd in ["0", "17", "-1", "300"] {
+        std::fs::write(&note, format!("{plain}places = {odd}\n")).unwrap();
+        assert!(here.add(folder.path()).await.is_err(), "{odd}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_games_note_names_the_app_whose_program_serves_it(pool: PgPool) {
     let here = Here::new(pool).await;
     let folder = game("Blocks", "1", "<p>one");

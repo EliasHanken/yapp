@@ -36,7 +36,7 @@ fn require(named: bool) -> Result<(), AppError> {
 
 /// A request's turn ([`crate::hub::Hub::game_turn`]). A handler takes it first: signing in
 /// is read from the database too, and requests could pass each other there.
-pub struct Turn(u64);
+pub struct Turn(pub(super) u64);
 
 impl FromRequestParts<AppState> for Turn {
     type Rejection = Infallible;
