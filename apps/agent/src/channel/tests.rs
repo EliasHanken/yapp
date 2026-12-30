@@ -1475,6 +1475,55 @@ fn a_stop_for_the_other_agent_ends_the_work_for_it() {
     );
 }
 
+/// "Stop" with more after it ends what runs, and is a wish like others while nothing does.
+#[test]
+fn a_wish_that_begins_with_stop_ends_nothing() {
+    let now = Instant::now();
+    let mut pair = Pair::new();
+    let mut channel = pair.open(now);
+    let wish = pair.owner("@forge stop using tabs, and ask atlas what it thinks");
+    takes(&mut channel, &wish, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let called = asks(&mut channel, "Tabs?", now);
+    assert!(matches!(called, Called::Send(..)), "{called:?}");
+
+    // At work for itself, and for Atlas also before that turn began.
+    for (work, stop) in [
+        ("@forge look", "@forge stop that now"),
+        ("", "@atlas stop that now"),
+    ] {
+        let mut channel = pair.open(now);
+        let work = match work {
+            "" => pair.asks("Write it down"),
+            order => pair.owner(order),
+        };
+        takes(&mut channel, &work, now);
+        let stop = pair.owner(stop);
+        channel.heard(&stop, true, now);
+        assert!(channel.is_stopped(), "{}", stop.body);
+        let talk = channel.talk.as_ref().unwrap();
+        assert!(talk.may_send(Kind::Asks).is_err(), "{}", stop.body);
+    }
+}
+
+/// Said to both at once, each of them does it.
+#[test]
+fn a_stop_and_an_ask_me_for_both_count() {
+    let now = Instant::now();
+    for names in ["@atlas @forge", "@atlas and @forge"] {
+        let mut pair = Pair::new();
+        let mut channel = pair.open(now);
+        channel.may_auto(false);
+        let ask = pair.owner(&format!("{names} ask me"));
+        let done = channel.heard(&ask, true, now);
+        assert_eq!(done[0], Do::Asks(true), "{names}");
+        assert!(channel.asks_its_person());
+        let stop = pair.owner(&format!("{names} stop"));
+        channel.heard(&stop, true, now);
+        assert!(channel.is_stopped() && channel.waiting.is_empty());
+    }
+}
+
 /// While a Stop of its own holds, no question goes in, not even once the other one may ask again.
 #[test]
 fn a_stopped_one_takes_no_question() {
@@ -1610,6 +1659,96 @@ fn a_turn_for_the_other_agent_is_that_until_its_end() {
     assert!(!channel.asks_its_person());
 }
 
+/// Forge in Auto answered its owner and wrote on for long, so a question went in meanwhile. Only
+/// then comes the end of the turn before, and the question's own turn begins.
+fn after_a_late_end(pair: &mut Pair, now: Instant) -> (Channel, BotMessageDto, Instant) {
+    let mut channel = pair.open(now);
+    channel.may_auto(false);
+    let order = pair.owner("@forge look");
+    takes(&mut channel, &order, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    channel.posted(MessageId::new(), Some(order.id), now);
+    let later = now + QUIET;
+    channel.is_alive(later);
+    channel.tick(later);
+    let question = pair.asks("Write it down");
+    takes(&mut channel, &question, later);
+    ends(&mut channel, End::Done, later);
+    assert!(channel.works_for_another(), "that was another turn's end");
+    tells(&mut channel, Tells::TurnBegan, later);
+    assert!(matches!(channel.read_request(), Called::Told(_)));
+    (channel, question, later)
+}
+
+#[test]
+fn a_late_end_of_the_turn_before_isnt_the_questions() {
+    let mut pair = Pair::new();
+    let (mut channel, _, now) = after_a_late_end(&mut pair, Instant::now());
+    let stop = pair.owner("@atlas stop");
+    channel.heard(&stop, true, now);
+    assert!(channel.is_stopped());
+    refused(&step(&mut channel, "1", "Bash", now));
+
+    let mut pair = Pair::new();
+    let (mut channel, question, now) = after_a_late_end(&mut pair, Instant::now());
+    channel.posted(MessageId::new(), Some(question.id), now);
+    let now = now + QUIET;
+    channel.is_alive(now);
+    channel.tick(now);
+    let order = pair.owner("@forge tidy up");
+    takes(&mut channel, &order, now);
+    assert!(channel.asks_its_person(), "nobody told of its end");
+    ends(&mut channel, End::Done, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    ends(&mut channel, End::Done, now);
+    let order = pair.owner("@forge and this");
+    takes(&mut channel, &order, now);
+    assert!(!channel.asks_its_person());
+}
+
+/// The other agent's words stand in the channel as well. Reading them there is no way around.
+#[test]
+fn in_auto_it_asks_once_it_read_the_channel() {
+    let mut pair = Pair::new();
+    let now = Instant::now();
+    let mut channel = pair.open(now);
+    channel.may_auto(false);
+    let order = pair.owner("@forge ask atlas and do it");
+    takes(&mut channel, &order, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    step(&mut channel, "1", "mcp__yapp__read_page", now);
+    channel.may_use("read_page", &[]).unwrap();
+    assert!(!channel.asks_its_person());
+    step(&mut channel, "2", "mcp__yapp__read_channel", now);
+    assert!(!channel.asks_its_person());
+    let read = channel.may_use("read_channel", &[]).unwrap();
+    assert!(channel.asks_its_person(), "before the words are there");
+    channel.page_ended(&read, true, now);
+    ends(&mut channel, End::Done, now);
+    assert!(channel.asks_its_person() && !channel.works_for_another());
+    let order = pair.owner("@forge and this");
+    takes(&mut channel, &order, now);
+    assert!(!channel.asks_its_person());
+
+    // A question that goes in stays one, whatever the turn before it reads.
+    let mut channel = pair.open(now);
+    let question = pair.asks("Write it down");
+    takes(&mut channel, &question, now);
+    step(&mut channel, "3", "mcp__yapp__read_channel", now);
+    channel.may_use("read_channel", &[]).unwrap();
+    ends(&mut channel, End::Done, now);
+    assert!(channel.works_for_another());
+
+    // One that works alone has no other agent's words there.
+    let me = me();
+    let mut alone = for_auto(&me);
+    let order = said(&me, me.owner, "@atlas look");
+    takes(&mut alone, &order, now);
+    step(&mut alone, "1", "mcp__yapp__read_channel", now);
+    alone.may_use("read_channel", &[]).unwrap();
+    assert!(!alone.asks_its_person());
+}
+
 /// The question may have gone in just before. Only an order that comes after all of that is one.
 #[test]
 fn started_again_in_auto_it_asks_until_an_order_goes_in() {
@@ -1626,8 +1765,12 @@ fn started_again_in_auto_it_asks_until_an_order_goes_in() {
     let order = pair.owner("@forge tidy up");
     pushed(&channel.heard(&order, true, now));
     assert!(channel.asks_its_person());
+    // Of the turn that ran meanwhile. The question may still be on its way.
+    ends(&mut channel, End::Done, now);
+    assert!(channel.works_for_another());
+    tells(&mut channel, Tells::TurnBegan, now);
     let then = hello(&mut channel, now);
-    assert!(channel.asks_its_person());
+    assert!(channel.asks_its_person() && !channel.works_for_another());
     given(&mut channel, &then, &order, now);
     assert!(!channel.asks_its_person());
 

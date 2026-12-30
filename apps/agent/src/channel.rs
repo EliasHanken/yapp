@@ -18,7 +18,7 @@ use yapp_domain::{MessageId, Seq};
 
 use crate::board::{Board, Show};
 use crate::marks::{marked, seen};
-use crate::settings::{ASK, HELLO as HELLO_TOOL, ours};
+use crate::settings::{ASK, HELLO as HELLO_TOOL, READ_CHANNEL, ours};
 use crate::steps::Steps;
 use crate::talk::{Came, Kind, Letter, Talk, is_letter};
 use crate::tokens;
@@ -265,10 +265,24 @@ pub enum Tells<'a> {
 enum Other {
     /// An order of its owner went in after all that was the other one's.
     No,
-    /// They went in, or may have before we were started again, and no turn ended since.
+    /// They went in, or may have before we were started again, and no turn began since. The end of
+    /// one that comes now is that of the turn before.
+    GoesIn,
+    /// A turn runs that may have them.
     MayRun,
     /// That turn is over, and no order of the owner went in since.
     Over,
+}
+
+impl Other {
+    /// Once the hooks told us of `what`.
+    fn after(self, what: Tells<'_>) -> Other {
+        match (self, what) {
+            (Other::GoesIn, Tells::TurnBegan) => Other::MayRun,
+            (Other::MayRun, Tells::TurnEnded(_)) => Other::Over,
+            (same, _) => same,
+        }
+    }
 }
 
 /// Whether a step may go on.
@@ -378,11 +392,11 @@ impl Channel {
         self.again = true;
         // The other agent's words may have gone in just before.
         if self.talk.is_some() {
-            self.other = Other::MayRun;
+            self.other = Other::GoesIn;
         }
         let is_stop = |one: &&BotMessageDto| {
             let word = self.weigh(one);
-            let its = can_stop(word) && says_stop(&one.body, &self.me).is_some();
+            let its = can_stop(word) && says_stop(&one.body).is_some();
             // What runs may be for the other agent, and then the Stop of that one counts too.
             let the_others = self.talk.as_ref().is_some_and(|talk| talk.is_stop(one));
             since.counts(one) && (its || the_others)
@@ -390,7 +404,7 @@ impl Channel {
         let stop = before.iter().filter(is_stop).max_by_key(|one| one.seq);
         let asks = before.iter().rfind(|one| {
             let can = since.counts(one) && can_stop(self.weigh(one));
-            can && says_mode(&one.body, &self.me) == Some(Mode::AskMe)
+            can && says_mode(&one.body, &self.me.username) == Some(Mode::AskMe)
         });
         let misses = since.misses_some(before);
         // Whatever a Stop does: it ends with the next order, and this would be lost then.
@@ -459,12 +473,12 @@ impl Channel {
         let say = |text: &str| vec![Do::Say(id, text.to_owned())];
         let word = self.weigh(message);
         if can_stop(word)
-            && let Some(alone) = says_stop(&message.body, &self.me)
+            && let Some(alone) = says_stop(&message.body)
             && (alone || self.is_busy())
         {
             return self.stops(id, now);
         }
-        if let Some(mode) = says_mode(&message.body, &self.me)
+        if let Some(mode) = says_mode(&message.body, &self.me.username)
             && match mode {
                 Mode::Auto => word == Word::Order && right,
                 // It only narrows, so it counts as a Stop does.
@@ -537,10 +551,14 @@ impl Channel {
 
     /// What `message` is to the talk with the other agent.
     fn between(&mut self, message: &BotMessageDto, now: Instant) -> Vec<Do> {
+        // If it was for this agent, it stopped already.
+        let ends_work = self.stopped_by() == Some(message.id)
+            || self.works_for_another()
+            || self.letter(self.looking).is_some();
         let Some(talk) = &mut self.talk else {
             return Vec::new();
         };
-        match talk.sees(message, age(message), now) {
+        match talk.sees(message, age(message), ends_work, now) {
             Came::Nothing => Vec::new(),
             Came::Waits(answers, why) => vec![Do::Say(answers, why)],
             Came::Opened => {
@@ -554,8 +572,7 @@ impl Channel {
                 vec![Do::Say(id, why.to_owned())]
             }
             Came::Letter(..) => self.go_on(now),
-            // If it was for this agent it stopped already. What it does for the one that was
-            // stopped ends as well.
+            // What it does for the one that was stopped ends as well.
             Came::Stop if self.stop.is_none() && self.works_for_another() => {
                 self.stops(message.id, now)
             }
@@ -579,9 +596,10 @@ impl Channel {
     }
 
     /// What it does now may have been begun by the other agent's words and not by its owner's: from
-    /// when they went in until that turn is over, also if it was answered long before that.
+    /// when they went in, or it read them in the channel, until that turn is over, also if it was
+    /// answered long before that.
     pub fn works_for_another(&self) -> bool {
-        self.other == Other::MayRun
+        matches!(self.other, Other::GoesIn | Other::MayRun)
     }
 
     /// The owner says in `message` who's asked from the next step on. Everybody there reads by whom,
@@ -798,10 +816,12 @@ impl Channel {
             Ok(Some(message)) => match self.weigh(message) {
                 Word::Order if right => return self.give(message, now),
                 Word::Order => vec![Do::Say(id, NOT_RIGHT.to_owned())],
-                Word::Changed if says_stop(&message.body, &self.me).is_some() => {
+                Word::Changed if says_stop(&message.body).is_some() => {
                     return self.stops(id, now);
                 }
-                Word::Changed if says_mode(&message.body, &self.me) == Some(Mode::AskMe) => {
+                Word::Changed
+                    if says_mode(&message.body, &self.me.username) == Some(Mode::AskMe) =>
+                {
                     self.switches(message, Mode::AskMe)
                 }
                 left => self.leave(id, left),
@@ -853,7 +873,7 @@ impl Channel {
         };
         // An answer isn't answered.
         self.given.insert(id, kind == Kind::Answers);
-        self.other = Other::MayRun;
+        self.other = Other::GoesIn;
         self.steps.go_on();
         self.opens(id, now);
         vec![Do::Push(push(&line, &json!({ "from": "yapp-agent" })))]
@@ -987,9 +1007,7 @@ impl Channel {
     pub fn told(&mut self, what: Tells<'_>, now: Instant) -> (bool, Vec<Do>) {
         let stops = self.stop.is_some();
         let mut ends = false;
-        if matches!(what, Tells::TurnEnded(_)) && self.works_for_another() {
-            self.other = Other::Over;
-        }
+        self.other = self.other.after(what);
         match what {
             // This may be typed for later, with the turn before still on.
             Tells::TurnBegan if stops => self.works(now),
@@ -1322,6 +1340,11 @@ impl Channel {
         if puts.iter().any(|text| self.looks_like_a_token(text)) {
             self.steps.ended(&step, false);
             return Err(HELD_BACK.to_owned());
+        }
+        // What the other agent wrote stands there, too. A letter that goes in still does, whatever
+        // the turn before it reads.
+        if tool == READ_CHANNEL && self.talk.is_some() && self.other != Other::GoesIn {
+            self.other = Other::MayRun;
         }
         Ok(step)
     }

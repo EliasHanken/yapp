@@ -17,7 +17,7 @@ use yapp_bot::types::BotMessageDto;
 use yapp_domain::{MessageId, Seq};
 
 use crate::config::Partner;
-use crate::words::{Me, TOO_OLD, is_named, says_mode_to, says_stop};
+use crate::words::{Me, TOO_OLD, is_named, says_mode, says_stop};
 
 /// How many messages go between the two without a word of their owner.
 pub const MOST: u32 = 6;
@@ -104,7 +104,11 @@ impl Talk {
             on: None,
         };
         for message in before {
-            talk.sees(message, Duration::ZERO, now);
+            // An answer from then was read then.
+            if let Came::Letter(id, Kind::Answers) = talk.sees(message, Duration::ZERO, false, now)
+            {
+                talk.leave(id);
+            }
         }
         talk.asked.clear();
         talk.mail.clear();
@@ -115,8 +119,15 @@ impl Talk {
         &self.with.username
     }
 
-    /// `message` is in the channel, and `age` old.
-    pub fn sees(&mut self, message: &BotMessageDto, age: Duration, now: Instant) -> Came {
+    /// `message` is in the channel, and `age` old. `ends_work` says that this agent does something
+    /// which it ends, if it's a Stop.
+    pub fn sees(
+        &mut self,
+        message: &BotMessageDto,
+        age: Duration,
+        ends_work: bool,
+        now: Instant,
+    ) -> Came {
         let Some(seq) = message
             .seq
             .filter(|seq| self.last.is_none_or(|last| *seq > last))
@@ -144,7 +155,9 @@ impl Talk {
         if !person || message.deleted || message.forwarded || !self.is_to_us(message) {
             return Came::Nothing;
         }
-        if says_stop(&message.body, &self.me).is_some() {
+        // "Stop using tabs" is one only while there's something to stop. Else it's a word like others.
+        let is_a_stop = |alone| alone || ends_work || self.is_underway();
+        if says_stop(&message.body).is_some_and(is_a_stop) {
             self.closed = true;
             self.mail.clear();
             self.asked.clear();
@@ -154,7 +167,7 @@ impl Talk {
         // said before isn't known any more.
         let says_how = [&self.me.username, &self.with.username]
             .iter()
-            .any(|name| says_mode_to(&message.body, name).is_some());
+            .any(|name| says_mode(&message.body, name).is_some());
         if says_how || message.edited_at.is_some() {
             return Came::Nothing;
         }
@@ -177,13 +190,19 @@ impl Talk {
             || message.reply_to.is_some_and(|to| self.ours.contains(&to))
     }
 
-    /// Whether `message` is the owner's Stop for one of the two.
+    /// Whether one of the two has a question that the other didn't answer yet.
+    fn is_underway(&self) -> bool {
+        let is_asked = |letter: &Letter| letter.kind == Kind::Asks;
+        self.sending || !self.asked.is_empty() || self.mail.iter().any(is_asked)
+    }
+
+    /// Whether `message` is the owner's Stop for one of the two, or may be.
     pub fn is_stop(&self, message: &BotMessageDto) -> bool {
         message.author.id == self.me.owner
             && !message.author.bot
             && !message.forwarded
             && self.is_to_us(message)
-            && says_stop(&message.body, &self.me).is_some()
+            && says_stop(&message.body).is_some()
     }
 
     /// One of ours is there.
@@ -198,6 +217,9 @@ impl Talk {
                 told: false,
             });
         }
+        // At the start nobody took the question out that this answers.
+        self.mail
+            .retain(|letter| Some(letter.id) != message.reply_to);
         // Only for the last one. Who sends one more, while that one comes in, has nothing to add.
         if self.count != MOST || !self.known || std::mem::replace(&mut self.told, true) {
             return Came::Nothing;

@@ -68,7 +68,7 @@ impl Room {
 }
 
 fn sees(talk: &mut Talk, message: &BotMessageDto) -> Came {
-    talk.sees(message, Duration::from_secs(1), Instant::now())
+    talk.sees(message, Duration::from_secs(1), false, Instant::now())
 }
 
 /// Both sides see each message, and have come to the same count.
@@ -132,6 +132,7 @@ fn after_six_messages_both_wait_until_their_owner_speaks() {
         // How one works is another thing.
         room.owner("@atlas auto"),
         room.owner("@forge ask me"),
+        room.owner("@atlas and @forge ask me"),
     ];
     let mut passed_on = room.owner("@atlas go on");
     passed_on.forwarded = true;
@@ -257,7 +258,7 @@ fn only_the_other_agents_own_letter_is_one() {
     }
     let old = room.says(atlas, body);
     let long = TOO_OLD + Duration::from_secs(1);
-    assert_eq!(talk.sees(&old, long, Instant::now()), Came::Nothing);
+    assert_eq!(talk.sees(&old, long, false, Instant::now()), Came::Nothing);
     let one = room.says(atlas, body);
     assert_eq!(sees(&mut talk, &one), Came::Letter(one.id, Kind::Asks));
     // The same one twice is one.
@@ -271,6 +272,7 @@ fn a_stop_for_one_ends_it_for_both() {
         "@atlas stop",
         "@forge stop",
         "@atlas @forge stop",
+        "@atlas and @forge stop",
         "@forge Stopp now",
     ] {
         let mut room = Room::new();
@@ -298,6 +300,32 @@ fn a_stop_for_one_ends_it_for_both() {
         assert!(!talks[1].has_next());
         assert_eq!(talks[0].may_send(Kind::Asks), Ok(()));
     }
+}
+
+/// It begins like a Stop, and nothing is underway that it could end: a word like others, for both
+/// and also for one that starts after it.
+#[test]
+fn a_wish_that_begins_with_stop_opens_the_talk() {
+    let mut room = Room::new();
+    let mut talks = room.talks();
+    let order = room.owner("@atlas ask forge");
+    all_see(&mut talks, &order);
+    // More answers than may wait at once: a start reads them all.
+    for _ in 0..3 {
+        six(&mut room, &mut talks);
+        let go_on = room.owner("@atlas go on");
+        all_see(&mut talks, &go_on);
+    }
+    let wish = room.owner("@forge stop using tabs, and ask atlas what it thinks");
+    assert_eq!(all_see(&mut talks, &wish), [Came::Opened, Came::Opened]);
+    for talk in talks.iter().chain(&room.talks()) {
+        assert_eq!((talk.count, talk.may_send(Kind::Asks)), (0, Ok(())));
+    }
+    // The agent itself was at work, and that knows better.
+    let stop = room.owner("@forge stop that now");
+    let came = talks[1].sees(&stop, Duration::ZERO, true, Instant::now());
+    assert_eq!(came, Came::Stop);
+    assert!(talks[1].may_send(Kind::Asks).is_err());
 }
 
 #[test]

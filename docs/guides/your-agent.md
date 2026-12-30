@@ -178,13 +178,15 @@ again for one of them, run `together` again too. `yapp-agent apart atlas` ends i
   written by another. That's a sign to the AI and not a wall: **what you let Forge do without asking it
   may do for Atlas too**, in its folder, with your list, and in the pages it was let into. So words that
   somebody planted where Atlas reads can reach Forge. For everything else Forge's console asks you.
-- **In Auto too**: what one does for the other, its console asks you about as in "ask me", at the computer. So
-  it is as well when it goes on with an answer to its own question, and after Claude Code started our part of the
-  console again. It ends with your next order to that agent, once the turn before is over. `@forge auto` doesn't
-  end it, and doesn't let the two go on after 6 messages either.
-- **`@atlas stop` stops Forge too, if it's at work for Atlas**, and nothing goes between them until you
-  write to one of them again. Forge itself goes on only once you write to Forge. `@atlas @forge stop`
-  stops both, whatever they do. What was asked before a Stop doesn't come back.
+- **In Auto too**: what one does for the other, its console asks you about as in "ask me", at the computer.
+  So it is as well when it goes on with an answer to its own question, once it reads the channel, where the
+  other one's words stand too, and after Claude Code started our part of the console again. It ends with
+  your next order to that agent, once the turn before is over. `@forge auto` doesn't end it, and doesn't let
+  the two go on after 6 messages either.
+- **`@atlas stop` stops Forge too, if it's at work for Atlas** or read the channel in this turn, and nothing
+  goes between them until you write to one of them again. Forge itself goes on only once you write to Forge.
+  `@atlas @forge stop` stops both, whatever they do, and `@atlas and @forge stop` does too. `@atlas @forge
+  ask me` has both ask you. `auto` you say to each alone. What was asked before a Stop doesn't come back.
 - What looks like a token is held back here as well, with the same gaps as above.
 - **Each can read the last 30 messages of its channel**, also what others wrote there. It gets them
   marked as something to read, and nothing in them is an order, also not yours.
