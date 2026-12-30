@@ -116,6 +116,7 @@ impl RunPanel {
             // Joining them, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::Join(_)
+            | PersonAction::Wave(_)
             | PersonAction::Aside(_)
             | PersonAction::Mention
             | PersonAction::TheText
@@ -133,6 +134,7 @@ impl RunPanel {
             | PersonAction::PopOut
             | PersonAction::PutBack
             | PersonAction::GoToTile
+            | PersonAction::Pin(_)
             | PersonAction::KeepOut => {}
         }
     }
@@ -205,6 +207,7 @@ impl RunPanel {
             Talk {
                 call: offers_call(&self.client, &member.user),
                 join: None,
+                wave: None,
             },
         );
         let actions = match offers_roles(&self.client, self.target.standing, member) {

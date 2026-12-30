@@ -92,6 +92,35 @@ def shown(name, start, end):
     return ", ".join(what for _, what in sorted(told)) or "nothing"
 
 
+# What a tile says of a connection (apps/desktop-gpui/src/call_delay.rs), and how long it has to
+# be worse or better first (call_delay/steady.rs). One who is gone is said to be at once.
+SAYS = {"weak": "weak connection", "poor": "poor connection", "gone": "connection lost"}
+WORSE = ["fine", "weak", "poor"]
+WORSE_FOR, BETTER_FOR = 3_000, 10_000
+
+
+def told(name, whom, start, end):
+    """What `name`'s tile of `whom` said between `start` and `end`: what, from and until."""
+    seen = [(at, what.split()[2]) for at, what in people[name] if what.startswith(f"sees {whom} ")]
+    begins = max([at for at, _ in seen if at < start - 30_000], default=start - 30_000)
+    says, shown, turning, now = [], "fine", None, "fine"
+    for at in range(begins, end, 100):
+        now = next((now for t, now in reversed(seen) if t <= at), "fine")
+        level = "fine" if now == "gone" else now
+        side = WORSE.index(level) - WORSE.index(shown)
+        if not side:
+            turning = None
+        elif not turning or (turning[0] > 0) != (side > 0):
+            turning = (side, at)
+        if turning and at - turning[1] >= (WORSE_FOR if side > 0 else BETTER_FOR):
+            shown, turning = level, None
+        tile = "gone" if now == "gone" else shown
+        if at >= start and (not says or says[-1][0] != tile):
+            says.append([tile, at])
+    until = [at for _, at in says[1:]] + [None]
+    return [(SAYS[tile], at, gone) for (tile, at), gone in zip(says, until) if tile != "fine"]
+
+
 for n, (what, start, over, end) in enumerate(tried):
     if n in titles:
         print(f"\n## {titles[n]}")
@@ -101,6 +130,7 @@ for n, (what, start, over, end) in enumerate(tried):
     print(f"\n{what}: fine again after {seconds(over - start)}, looked at for {seconds(end - start)}")
     print(f"{'who':<8}{'silences':<10}{'longest':<10}{'all heard again':<17}"
           f"{'lost':<8}{'waits':<8}{'round trip':<12}{'quality':<9}the app shows")
+    tiles = []
     for name in sorted(here):
         gaps = [gap for other in here if other not in (name, *muted)
                 for gap in silences(name, other, start, end)]
@@ -123,9 +153,15 @@ for n, (what, start, over, end) in enumerate(tried):
               f"{shown(name, start, end)}")
         if name in muted and any(start <= at <= end and w == "mic yes" for at, w in people[name]):
             broken.append(f"{what}: {name}'s microphone opened by itself")
+        for whom in here:
+            for says, since, until in told(name, whom, start, end) if whom != name else []:
+                tiles.append(f"  {name}'s tile of {whom}: {says} {seconds(since - start)}"
+                             f"–{seconds(until - start) if until else 'the end'}")
         for other in muted:
             if any(start <= at <= end and w == f"heard {other}" for at, w in people[name]):
                 broken.append(f"{what}: {name} heard {other}, who is muted")
+    print("\n".join(["What the tiles said of the others:", *tiles]) if tiles
+          else "No tile said anything of a connection.")
 
 print("\nTimes are from when it began. A silence is one of 250 ms or more; what's lost, how long "
       "sound\nwaits in the jitter buffer and the round trip are from while it was bad.")
