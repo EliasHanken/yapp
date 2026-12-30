@@ -16,8 +16,7 @@
 //! a sharing process to about 8 frames a second after ~28 s.
 #![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -47,7 +46,7 @@ use yapp_client_core::call::{
 };
 
 use super::mac_programs;
-use super::mac_running;
+use super::mac_running::{self, Known, LetGo};
 use super::mac_sound::FilterSound;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
@@ -701,7 +700,7 @@ impl OpenSource for Opened {
         let size = fit_within(self.size, out.size());
         let (filter, ended, watched) = (Picked(self.filter), out.clone(), out.clone());
         let capture = mac_running::run(
-            move || picture_of(&filter, size, &out),
+            move |known| picture_of(&filter, size, &out, known),
             move |why| ended.ended(why),
         )?;
         let gone = self.window.map(|id| watch_window(id, watched));
@@ -714,7 +713,8 @@ fn picture_of(
     Picked(filter): &Picked,
     size: FrameSize,
     out: &FrameOut,
-) -> Result<mac_running::Stream, CaptureError> {
+    known: Known,
+) -> Result<Capture, CaptureError> {
     // SAFETY: standard ScreenCaptureKit set-up with valid objects, as in the spike.
     unsafe {
         let config = SCStreamConfiguration::new();
@@ -736,7 +736,9 @@ fn picture_of(
             &config,
             Some(ProtocolObject::from_ref(&*delegate)),
         );
-        let output = StreamOutput::new(out.clone());
+        let let_go = known(Retained::as_ptr(&stream) as usize);
+        delegate.goes_by(&let_go);
+        let output = StreamOutput::new(out.clone(), let_go);
         let queue = DispatchQueue::new("dev.yapp.share.capture", None);
         stream
             .addStreamOutput_type_sampleHandlerQueue_error(
@@ -747,14 +749,12 @@ fn picture_of(
             .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
 
         begin(&stream)?;
-        let address = Retained::as_ptr(&stream) as usize;
-        let running = Running {
+        Ok(Capture::new(Running {
             stream,
             _output: output,
-            delegate,
+            _delegate: delegate,
             _queue: queue,
-        };
-        Ok((address, Capture::new(running)))
+        }))
     }
 }
 
@@ -783,7 +783,7 @@ pub(super) fn begin(stream: &SCStream) -> Result<(), CaptureError> {
 struct Running {
     stream: Retained<SCStream>,
     _output: Retained<StreamOutput>,
-    delegate: Retained<StreamDelegate>,
+    _delegate: Retained<StreamDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
 }
 
@@ -794,7 +794,6 @@ unsafe impl Send for Running {}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.delegate.let_go();
         // SAFETY: stopping a stream we started; no completion handler.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }
@@ -802,6 +801,7 @@ impl Drop for Running {
 
 pub struct OutputIvars {
     out: FrameOut,
+    let_go: LetGo,
 }
 
 define_class!(
@@ -820,7 +820,7 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            if kind != SCStreamOutputType::Screen {
+            if kind != SCStreamOutputType::Screen || self.ivars().let_go.is() {
                 return;
             }
             // Frames with nothing new ("idle") carry no image.
@@ -839,16 +839,16 @@ define_class!(
 );
 
 impl StreamOutput {
-    fn new(out: FrameOut) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { out });
+    fn new(out: FrameOut, let_go: LetGo) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { out, let_go });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
     }
 }
 
 pub struct DelegateIvars {
-    /// We stop it ourselves, and what it shows may go on in another.
-    let_go: AtomicBool,
+    /// Nothing is said once we let go of it: what it shows may go on in another.
+    let_go: OnceLock<LetGo>,
     ended: Box<dyn Fn(CaptureEnd) + Send + Sync>,
 }
 
@@ -873,7 +873,7 @@ define_class!(
             } else {
                 CaptureEnd::Failed(error.localizedDescription().to_string())
             };
-            if !self.ivars().let_go.load(Ordering::SeqCst) {
+            if !self.ivars().let_go.get().is_some_and(LetGo::is) {
                 (self.ivars().ended)(why);
             }
         }
@@ -885,16 +885,16 @@ impl StreamDelegate {
     pub(super) fn new(ended: impl Fn(CaptureEnd) + Send + Sync + 'static) -> Retained<Self> {
         let ended = Box::new(ended);
         let this = Self::alloc().set_ivars(DelegateIvars {
-            let_go: AtomicBool::new(false),
+            let_go: OnceLock::new(),
             ended,
         });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Nothing is said of the stream from here on.
-    pub(super) fn let_go(&self) {
-        self.ivars().let_go.store(true, Ordering::SeqCst);
+    /// Nothing is said of its stream any more once that's `let_go`.
+    pub(super) fn goes_by(&self, let_go: &LetGo) {
+        let _ = self.ivars().let_go.set(let_go.clone());
     }
 }
 

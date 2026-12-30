@@ -29,6 +29,9 @@ use crate::watchers::{SHOWS_SHORT, Watchers, render_beside, render_while_it_has_
 /// What your own share's tile says while you've hidden it.
 pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
 
+/// Said there where [`PICKING`] has no room.
+const PICKING_SHORT: &str = "Picking…";
+
 /// What a grey tile has room for: narrow ones lose the second button first, then the
 /// sentence, the icon and the name. Under the smallest size with a button, a press on
 /// the tile is that button.
@@ -57,6 +60,38 @@ impl GreyTile {
                 (true, false) => 1,
                 (true, true) => 2,
             },
+        }
+    }
+}
+
+/// What the place of a share you still pick has room for: Cancel goes last, and the words get
+/// short before they'd push it out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PickingTile {
+    icon: bool,
+    words: Option<&'static str>,
+    cancel: bool,
+}
+
+impl PickingTile {
+    fn in_tile(size: TileSize) -> PickingTile {
+        let cancel = size.detail() != Detail::Sign;
+        // A letter and a line of the words, Cancel, and what's around and between them.
+        const LETTER: f32 = 6.6;
+        const LINE: f32 = 20.0;
+        const CANCEL: f32 = 28.0;
+        const ICON: f32 = 26.0;
+        let across = ((size.width - 14.0) / LETTER).max(1.0);
+        let lines = |words: &str| (words.chars().count() as f32 / across * 1.15).ceil();
+        let left = size.height - 14.0 - CANCEL;
+        let words = [PICKING, PICKING_SHORT].into_iter();
+        let words = words.filter(|words| cancel && lines(words) * LINE + 4.0 <= left);
+        let words = words.max_by_key(|words| words.len());
+        let taken = words.map_or(0.0, |words| lines(words) * LINE + 4.0);
+        PickingTile {
+            icon: !cancel || (words.is_some() && taken + ICON <= left),
+            words,
+            cancel,
         }
     }
 }
@@ -447,16 +482,17 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let id = tile.id;
-        let has = GreyTile::in_tile(size);
-        let words = has.name.then(|| {
+        let has = PickingTile::in_tile(size);
+        let words = has.words.map(|words| {
             div()
                 .max_w_full()
                 .text_size(px(t.size.caption))
                 .text_color(c.text)
-                .child(PICKING)
+                .child(words)
         });
-        let cancel = (has.buttons > 0).then(|| {
+        let cancel = has.cancel.then(|| {
             secondary_button(id.part("cancel"), "Cancel", &t)
+                .debug_selector(|| "cancel-picking".into())
                 .tab_stop(self.stage_look.is_stop(id))
                 .flex_none()
                 .px(px(11.0))
@@ -468,10 +504,31 @@ impl Shell {
                     this.tile_does(id, TileAction::CallOff, window, cx)
                 }))
         });
-        keeps_focus(self.stage_look.with_keys(self.frame(id, size), id))
+        let says = format!("{}. {PICKING}", tile.name);
+        let frame = self
+            .stage_look
+            .with_keys(self.frame(id, size), id)
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .role(Role::Group)
-            .aria_label(SharedString::from(format!("{}. {PICKING}", tile.name)))
+            .when(has.words != Some(PICKING), |d| {
+                d.tooltip(Tooltip::builder(PICKING, t))
+            });
+        let frame = match has.cancel {
+            true => keeps_focus(frame)
+                .role(Role::Group)
+                .aria_label(SharedString::from(says)),
+            // Too small for a button: a press opens its menu, which has it.
+            false => {
+                let of = MenuOf::tile(tile);
+                reachable(frame)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{says}, open its menu")))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        this.tile_menu_pressed(of.clone(), click, window, cx)
+                    }))
+            }
+        };
+        frame
             .flex()
             .flex_col()
             .items_center()
@@ -565,6 +622,33 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_place_of_one_being_picked_keeps_cancel_longest() {
+        let tile = |width, height| PickingTile::in_tile(TileSize { width, height });
+        let all = PickingTile {
+            icon: true,
+            words: Some(PICKING),
+            cancel: true,
+        };
+        assert_eq!(tile(180.0, 101.0), PickingTile { icon: false, ..all });
+        assert_eq!(tile(260.0, 146.0), all);
+        for (width, height) in [(120.0, 68.0), (150.0, 84.0)] {
+            let small = tile(width, height);
+            assert_eq!((small.words, small.cancel), (Some(PICKING_SHORT), true));
+            assert!(!small.icon);
+        }
+        for (width, height) in [(96.0, 54.0), (110.0, 62.0)] {
+            let alone = tile(width, height);
+            assert_eq!((alone.words, alone.icon, alone.cancel), (None, false, true));
+        }
+        let sign = PickingTile {
+            icon: true,
+            words: None,
+            cancel: false,
+        };
+        assert_eq!(tile(72.0, 40.0), sign);
+    }
 
     #[test]
     fn a_grey_tile_keeps_its_buttons_longest() {

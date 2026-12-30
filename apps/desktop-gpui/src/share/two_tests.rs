@@ -132,6 +132,44 @@ fn one_being_picked_has_a_place_of_its_own_that_says_so_until_you_cancel(cx: &mu
     assert!(tree(o.cx).has("Button", ANOTHER));
 }
 
+/// The smallest box has no room for a button: a press on it opens its menu, which has Cancel.
+#[gpui::test]
+fn one_being_picked_can_be_cancelled_on_the_smallest_box_too(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
+    share_is(&mut o, SCREEN);
+    o.shell(|s, _, _| {
+        let picks = ScreenShare::Starting(ShareTarget::SystemPicker);
+        (s.client).pretend_share_in(ShareSlot::Second, picks, Default::default())
+    });
+    o.run_jobs();
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("cancel-picking").is_some());
+
+    // A crowd in the smallest window.
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("the lounge");
+        let mut seats = s.client.voice_in(lounge);
+        let you = seats[0];
+        seats.extend((0..40).map(|_| VoiceStateDto {
+            user_id: UserId::new(),
+            ..you
+        }));
+        s.client.pretend_in_voice(lounge, seats);
+        cx.notify();
+    });
+    o.cx.simulate_resize(gpui::size(gpui::px(560.0), gpui::px(400.0)));
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("cancel-picking").is_none(), "no room");
+    let tile = o.cx.debug_bounds("second-share-tile").expect("the box");
+    o.cx.simulate_click(tile.center(), Default::default());
+    o.cx.run_until_parked();
+    assert!(tree(o.cx).has("MenuItem", "Cancel"));
+    o.cx.simulate_keystrokes("down enter");
+    catch_up(&mut o, &mut call);
+    assert_eq!(yours(&mut o), [SCREEN, STOPPED]);
+}
+
 #[gpui::test]
 fn each_has_a_tile_and_a_stop_of_its_own(cx: &mut TestAppContext) {
     two_on!(cx, o, call);

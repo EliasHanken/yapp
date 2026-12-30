@@ -23,7 +23,7 @@ use objc2_screen_capture_kit::{
 use yapp_client_core::call::CaptureEnd;
 
 use super::mac::{StreamDelegate, begin};
-use super::mac_running;
+use super::mac_running::{self, Known, LetGo};
 use super::sound::{CHANNELS, SoundOut, SoundSource};
 use super::{Capture, CaptureError};
 use crate::headless::SAMPLE_RATE;
@@ -70,7 +70,7 @@ impl SoundSource for FilterSound {
         }
         let (filter, ended) = (FilterSound(self.0.clone()), out.clone());
         mac_running::run(
-            move || filter.stream(&config(), &out),
+            move |known| filter.stream(&config(), &out, known),
             move |why| ended.ended(why),
         )
     }
@@ -82,7 +82,8 @@ impl FilterSound {
         &self,
         config: &SCStreamConfiguration,
         out: &SoundOut,
-    ) -> Result<mac_running::Stream, CaptureError> {
+        known: Known,
+    ) -> Result<Capture, CaptureError> {
         let for_delegate = out.clone();
         let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
         // SAFETY: standard ScreenCaptureKit set-up with valid objects, as for the picture.
@@ -93,7 +94,9 @@ impl FilterSound {
                 config,
                 Some(ProtocolObject::from_ref(&*delegate)),
             );
-            let output = SoundOutput::new(out.clone());
+            let let_go = known(Retained::as_ptr(&stream) as usize);
+            delegate.goes_by(&let_go);
+            let output = SoundOutput::new(out.clone(), let_go);
             let queue = DispatchQueue::new("dev.yapp.share.sound", None);
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
@@ -103,14 +106,12 @@ impl FilterSound {
                 )
                 .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
             begin(&stream)?;
-            let address = Retained::as_ptr(&stream) as usize;
-            let running = Running {
+            Ok(Capture::new(Running {
                 stream,
                 _output: output,
-                delegate,
+                _delegate: delegate,
                 _queue: queue,
-            };
-            Ok((address, Capture::new(running)))
+            }))
         }
     }
 }
@@ -119,7 +120,7 @@ impl FilterSound {
 struct Running {
     stream: Retained<SCStream>,
     _output: Retained<SoundOutput>,
-    delegate: Retained<StreamDelegate>,
+    _delegate: Retained<StreamDelegate>,
     _queue: DispatchRetained<DispatchQueue>,
 }
 
@@ -129,7 +130,6 @@ unsafe impl Send for Running {}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.delegate.let_go();
         // SAFETY: stopping a stream we started; no completion handler.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }
@@ -137,6 +137,7 @@ impl Drop for Running {
 
 pub struct OutputIvars {
     out: SoundOut,
+    let_go: LetGo,
     /// Sound came in a form we can't read: said once.
     unreadable: AtomicBool,
 }
@@ -157,10 +158,12 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            if kind != SCStreamOutputType::Audio {
+            if kind != SCStreamOutputType::Audio || self.ivars().let_go.is() {
                 return;
             }
-            let OutputIvars { out, unreadable } = self.ivars();
+            let OutputIvars {
+                out, unreadable, ..
+            } = self.ivars();
             match read(sample) {
                 Some(samples) => out.sound(samples),
                 None if !unreadable.swap(true, Ordering::Relaxed) => {
@@ -173,9 +176,10 @@ define_class!(
 );
 
 impl SoundOutput {
-    fn new(out: SoundOut) -> Retained<Self> {
+    fn new(out: SoundOut, let_go: LetGo) -> Retained<Self> {
         let this = Self::alloc().set_ivars(OutputIvars {
             out,
+            let_go,
             unreadable: AtomicBool::new(false),
         });
         // SAFETY: NSObject's init on a freshly allocated instance.
