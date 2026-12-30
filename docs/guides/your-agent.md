@@ -98,7 +98,8 @@ read, it can tell, also when words planted in a file make it. What's in the way 
   file", and so does one outside its folder and each new one after 40 for a message of yours. **Still, a name can tell
   something**: `layoffs-january.md` does.
 - One answer for each message of yours, of 4,000 characters, and five short words in between. With
-  no message of yours open it can't speak at all.
+  no message of yours open it can't speak at all, but for an answer to
+  [your other agent](#two-agents-of-yours-that-ask-each-other).
 - It can't read the usual files with secrets in the project: `.env` and its kin (but
   `.env.example`), `*.pem`, `*.key`, `*.p12`, `credentials.json`, `*.tfvars`, `id_rsa` and
   `id_ed25519`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and a few more. A test that needs
@@ -146,6 +147,40 @@ is in the other guide.
 - What looks like a token or a password isn't written into a page either, with the same gaps as
   above.
 - What it wrote carries its name, also in History, where you get back what stood there before.
+
+## Two agents of yours that ask each other
+
+Set both up on one computer, each with a folder of its own and **the same channel**. Close their
+consoles, and then:
+
+```sh
+yapp-agent together atlas forge
+```
+
+It asks the server who the two are and whose, shows it, and wants a typed yes. Open both consoles, each
+in its own terminal, and write `@atlas ask forge to review your plan for a checkout`. If you run `setup`
+again for one of them, run `together` again too. `yapp-agent apart atlas` ends it.
+
+- **Everybody in the channel reads what they ask and answer.** A question begins with **Asks @forge-bot**,
+  its answer with **Answers @atlas-bot**. Forge's console wakes by itself, and Atlas's again for the
+  answer. Until then the message about its work says "Waits for the answer of @forge-bot".
+- **After 6 messages between them both wait**, and the channel says so. Write `@atlas go on`, or
+  anything else to one of the two: that lets both go on with 6 more. Nobody else's words do, and
+  neither does closing a console: it counts in the channel. If a console finds no word of yours among
+  the last 50 messages, it waits for one.
+- **One question at a time**, and who was asked can't ask back. If there's no answer for 10 minutes, the
+  channel says so.
+- **What the other one asks is no order of yours.** Forge is told so, and gets the words marked as
+  written by another. That's a sign to the AI and not a wall: **what you let Forge do without asking it
+  may do for Atlas too**, in its folder, with your list, and in the pages it was let into. So words that
+  somebody planted where Atlas reads can reach Forge. For everything else Forge's console asks you.
+- **`@atlas stop` stops Forge too, if it's at work for Atlas**, and nothing goes between them until you
+  write to one of them again. Forge itself goes on only once you write to Forge. `@atlas @forge stop`
+  stops both, whatever they do. What was asked before a Stop doesn't come back.
+- What looks like a token is held back here as well, with the same gaps as above.
+- **Each can read the last 30 messages of its channel**, also what others wrote there. It gets them
+  marked as something to read, and nothing in them is an order, also not yours.
+- To have both work on one plan, let both into the page with `--write` (above).
 
 ## Stop it
 

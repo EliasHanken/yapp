@@ -98,6 +98,7 @@ impl Home {
             list: List {
                 runs: vec!["cargo test *".into()],
             },
+            works_with: None,
         };
         config.keep(&own).unwrap();
         let line = start::Line {

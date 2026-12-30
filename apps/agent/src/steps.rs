@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::settings::{EDIT_PAGE, READ_PAGE, TAKE_TASK, ours};
+use crate::settings::{ASK, EDIT_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK, ours};
 use crate::tokens;
 
 /// How many are shown.
@@ -22,6 +22,9 @@ enum Kind {
     /// A page in Docs. Never which one: not everybody in the channel may see it.
     ReadPage,
     ChangePage,
+    ReadChannel,
+    /// A question to the other agent. It stands in the channel itself.
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +43,7 @@ struct Step {
     how: How,
     /// The console asked its person for a yes to it. Whether they gave it, nobody tells us.
     asked: bool,
-    /// Our tool for pages that this step may call, until it does.
+    /// Our tool that this step may call, until it does.
     may_call: Option<String>,
 }
 
@@ -69,7 +72,7 @@ impl Steps {
             file,
             how: How::Open,
             asked: false,
-            may_call: is_page(kind).then(|| tool.to_owned()),
+            may_call: is_ours(kind).then(|| tool.to_owned()),
         });
         let over = |step: &Step| step.how != How::Open;
         while self.steps.len() > SHOWN
@@ -111,7 +114,7 @@ impl Steps {
         }
     }
 
-    /// The AI calls `tool`, one of ours for pages: the id of the step that it belongs to. Each step
+    /// The AI calls `tool`, one of ours that's a step: the id of the step that it belongs to. Each step
     /// is good for one call and only while it's open, so none from before a Stop, an order or a turn
     /// can count.
     pub fn calls(&mut self, tool: &str) -> Option<String> {
@@ -137,6 +140,8 @@ impl Steps {
             Kind::Run => "to run a command".to_owned(),
             Kind::ReadPage => "to read a page".to_owned(),
             Kind::ChangePage => "to change a page".to_owned(),
+            Kind::ReadChannel => "to read the channel".to_owned(),
+            Kind::Ask => "to ask another agent".to_owned(),
         })
     }
 
@@ -193,8 +198,9 @@ impl Steps {
     }
 }
 
-fn is_page(kind: Kind) -> bool {
-    matches!(kind, Kind::ReadPage | Kind::ChangePage)
+fn is_ours(kind: Kind) -> bool {
+    use Kind::{Ask, ChangePage, ReadChannel, ReadPage};
+    matches!(kind, ReadPage | ChangePage | ReadChannel | Ask)
 }
 
 impl Kind {
@@ -209,6 +215,8 @@ impl Kind {
             tool if [EDIT_PAGE, TAKE_TASK].iter().any(|page| tool == ours(page)) => {
                 Some(Kind::ChangePage)
             }
+            tool if tool == ours(READ_CHANNEL) => Some(Kind::ReadChannel),
+            tool if tool == ours(ASK) => Some(Kind::Ask),
             _ => None,
         }
     }
@@ -223,9 +231,11 @@ impl Step {
             Kind::Run => "Runs a command",
             Kind::ReadPage => "Reads a page",
             Kind::ChangePage => "Changes a page",
+            Kind::ReadChannel => "Reads the channel",
+            Kind::Ask => "Asks another agent",
         };
         let what = match (&self.file, self.kind) {
-            (_, Kind::Run | Kind::ReadPage | Kind::ChangePage) => what.to_owned(),
+            (_, kind) if kind == Kind::Run || is_ours(kind) => what.to_owned(),
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };

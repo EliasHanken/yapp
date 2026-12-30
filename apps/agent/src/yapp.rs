@@ -37,7 +37,7 @@ pub enum Heard {
     Posted(u64, Result<MessageId, String>),
     /// The message with this id as it stands now, or nothing if it's gone.
     Looked(MessageId, Result<Option<BotMessageDto>, String>),
-    /// What came of a [`pages::Ask`] with this `id`, in words for the AI.
+    /// What came of a [`pages::Ask`] with this `id`, in words for the AI: a page, or the channel.
     Page(u64, Result<String, String>),
     /// It's over until the console is started again, and why.
     Closed(String),
@@ -112,6 +112,7 @@ fn fits(me: BotSelfDto, config: &Config) -> Result<Me> {
         owner: owner.id,
         owner_name: owner.display_name,
         channel: config.channel,
+        partner: config.works_with.clone(),
     })
 }
 
@@ -141,7 +142,7 @@ async fn go_between(
         }
     };
     let mut last = newest(&before);
-    if heard.send(Heard::Open(me, before)).await.is_err() {
+    if heard.send(Heard::Open(me.clone(), before)).await.is_err() {
         return Ok(());
     }
     // Side by side: a post that takes long must not hold up a Stop that comes in meanwhile.
@@ -149,7 +150,7 @@ async fn go_between(
         ended = listen(client, config, heard, &mut last) => ended,
         () = speak(client, config, heard, &mut wishes.channel) => Ok(()),
         // Nor may a page hold up what's said, or the other way round.
-        () = pages::serve(client, heard, &mut wishes.pages) => Ok(()),
+        () = pages::serve(client, &me, heard, &mut wishes.pages) => Ok(()),
     }
 }
 
@@ -283,6 +284,7 @@ mod tests {
             channel: ChannelId::new(),
             folder: "/shop".into(),
             list: List::default(),
+            works_with: None,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });
         let me = |owner: serde_json::Value, features: &[&str]| {

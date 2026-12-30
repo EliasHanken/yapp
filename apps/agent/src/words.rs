@@ -6,6 +6,8 @@ use std::time::Duration;
 use yapp_bot::types::BotMessageDto;
 use yapp_domain::{ChannelId, MessageId, UserId, mentions};
 
+use crate::config::Partner;
+
 /// How old an order may be. One that waited longer isn't what its owner has in mind now.
 pub const TOO_OLD: Duration = Duration::from_secs(10 * 60);
 
@@ -18,14 +20,21 @@ pub struct Me {
     /// What people read of the owner.
     pub owner_name: String,
     pub channel: ChannelId,
+    /// The other agent of the same owner that it works with.
+    pub partner: Option<Partner>,
 }
 
 impl Me {
-    /// By its username, `@atlas-bot`, or by that without the ending that every bot gets.
     fn is_named_in(&self, text: &str) -> bool {
-        let short = self.username.strip_suffix("-bot");
-        mentions(text, &self.username) || short.is_some_and(|name| mentions(text, name))
+        is_named(&self.username, text)
     }
+}
+
+/// Whether `text` names the bot `username`: `@atlas-bot`, or that without the ending that every bot
+/// gets.
+pub fn is_named(username: &str, text: &str) -> bool {
+    let short = username.strip_suffix("-bot");
+    mentions(text, username) || short.is_some_and(|name| mentions(text, name))
 }
 
 /// What a message is to the agent.
@@ -45,11 +54,12 @@ pub enum Word {
     Nothing,
 }
 
-/// Whether `text` tells the agent to stop: it begins with that word, but for the agent's name.
-/// "Stopp" is the same in Norwegian.
+/// Whether `text` tells the agent to stop: it begins with that word, but for its name and others':
+/// "@atlas @forge stop" is for both. "Stopp" is the same in Norwegian.
 /// `Some(true)` if it says nothing else. "Stop using tabs" is a wish while nothing runs.
 pub fn says_stop(text: &str, me: &Me) -> Option<bool> {
-    let mut words = text.split_whitespace().filter(|word| !me.is_named_in(word));
+    let is_a_name = |word: &&str| word.starts_with('@') || me.is_named_in(word);
+    let mut words = text.split_whitespace().filter(|word| !is_a_name(word));
     let sign = |c: char| !c.is_alphanumeric();
     let first = words.next()?.trim_matches(sign);
     ["stop", "stopp"]
@@ -103,6 +113,7 @@ pub(crate) mod tests {
             owner: UserId::new(),
             owner_name: "Mira".into(),
             channel: ChannelId::new(),
+            partner: None,
         }
     }
 
@@ -129,6 +140,9 @@ pub(crate) mod tests {
             ("@atlas stopp nå", Some(false)),
             ("@atlas stoppp", None),
             ("Stop @atlas", Some(true)),
+            ("@atlas @forge stop", Some(true)),
+            ("@forge, @atlas: stop!", Some(true)),
+            ("@atlas tell @forge to stop", None),
             ("@atlas stop that now", Some(false)),
             ("@atlas stop using tabs", Some(false)),
             ("@atlas don't stop", None),
