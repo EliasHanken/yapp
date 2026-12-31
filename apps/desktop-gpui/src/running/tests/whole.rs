@@ -7,7 +7,7 @@ use yapp_domain::{Switch, Switches};
 
 use super::*;
 use crate::a11y_tree::{self, A11yNode};
-use crate::form::testing::offline_client;
+use crate::form::testing::{ClosesWindow, offline_client};
 use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
@@ -30,6 +30,7 @@ fn only(switches: &[Switch]) -> Standing {
 /// A page kept open over an offline client whose server has everything.
 struct Page<'a> {
     view: Entity<RunPanel>,
+    _closes: ClosesWindow,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
     workspace: WorkspaceId,
@@ -77,6 +78,7 @@ fn page_of(
     cx.run_until_parked();
     Page {
         view,
+        _closes: ClosesWindow::of(cx),
         cx,
         client,
         workspace,

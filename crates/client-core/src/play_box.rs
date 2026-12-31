@@ -250,32 +250,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::cell::RefCell;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use yapp_box_game::link::Table;
 
     use super::*;
-
-    /// A box that says `says`, one file of bytes, and then does what `script` says.
-    fn program(says: &[Tell], script: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let said = dir.path().join("said");
-        let bytes: Vec<u8> = says.iter().flat_map(packed).collect();
-        std::fs::write(&said, bytes).unwrap();
-        let path = dir.path().join("box");
-        let script = format!("#!/bin/sh\n/bin/cat '{}'\n{script}\n", said.display());
-        // Another program writes it. While we have it open for writing, a test beside this one
-        // may start a program, which then has it open too, and it can't be run ("Text file
-        // busy").
-        let text = dir.path().join("text");
-        std::fs::write(&text, script).unwrap();
-        let copied = std::process::Command::new("/bin/cp")
-            .args([&text, &path])
-            .status();
-        assert!(copied.unwrap().success());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        (dir, path)
-    }
+    use crate::pretend_program::play_box as program;
 
     fn game() -> Open {
         Open {

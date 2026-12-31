@@ -81,6 +81,8 @@ mod pop_out_prefs;
 mod presence;
 #[cfg(feature = "testing")]
 mod pretend;
+#[cfg(all(unix, feature = "testing"))]
+pub mod pretend_program;
 pub mod profile_extras;
 mod profiles;
 mod reads;

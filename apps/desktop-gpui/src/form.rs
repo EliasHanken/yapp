@@ -407,7 +407,7 @@ pub(crate) mod testing {
     //! Helpers for testing a view with an offline client, and a dialog's keyboard
     //! walk (#177).
 
-    use gpui::{FocusHandle, VisualTestContext};
+    use gpui::{AnyWindowHandle, AppContext as _, FocusHandle, TestAppContext, VisualTestContext};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
@@ -533,6 +533,39 @@ pub(crate) mod testing {
         let origin = origin.expect("an address");
         let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin);
         (rt, client.expect("a client"), dir)
+    }
+
+    /// Closes a test's window when it's dropped, and lets go of what was in it. A test's own
+    /// type has it after its views and before the runtime. GPUI keeps the context of
+    /// `add_window_view` for good, and with it an open window: its client, with a cache and a
+    /// runtime. All tests run in one program, which came to hold 23,000 files open
+    /// that way, and macOS starts no other program with a pipe numbered 10,240 or higher ("Bad
+    /// file descriptor").
+    pub(crate) struct ClosesWindow {
+        cx: TestAppContext,
+        window: AnyWindowHandle,
+    }
+
+    impl ClosesWindow {
+        pub fn of(cx: &mut VisualTestContext) -> Self {
+            let window = cx.update(|window, _| window.window_handle());
+            ClosesWindow {
+                cx: (**cx).clone(),
+                window,
+            }
+        }
+    }
+
+    impl Drop for ClosesWindow {
+        fn drop(&mut self) {
+            // A test that failed has said why: a second panic here would end them all.
+            if std::thread::panicking() {
+                return;
+            }
+            // The test may have closed it.
+            let _ = (self.cx).update_window(self.window, |_, window, _| window.remove_window());
+            self.cx.run_until_parked();
+        }
     }
 
     /// Tab as the shell takes it, for a page tested without the shell around it.

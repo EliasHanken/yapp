@@ -6,7 +6,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use time::macros::datetime;
 use yapp_domain::PasskeyId;
 
-use super::super::tests::{everything_on, panel};
+use super::super::tests::{Runs, everything_on, panel};
 use super::super::{SettingsPanel, SettingsTab, two_factor};
 use super::*;
 use crate::a11y_tree;
@@ -25,7 +25,7 @@ struct Page<'a> {
     panel: Entity<SettingsPanel>,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
-    _rt: tokio::runtime::Runtime,
+    _rt: Runs,
 }
 
 fn page(cx: &mut TestAppContext, list: Vec<PasskeyDto>) -> Page<'_> {
