@@ -22,6 +22,7 @@ use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
 use crate::places::Place;
 use crate::presence;
+use crate::recovery;
 use crate::voice;
 
 /// `GET /v1/gateway`. An address with too many connections that haven't signed in yet is
@@ -201,6 +202,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
+    let wants_thrown = features.iter().any(|f| f == version::VOICE_REACT);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
     let wants_company = features.iter().any(|f| f == version::VOICE_COMPANY);
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
@@ -256,6 +258,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_inbox,
         wants_voice_host,
         wants_soundboard,
+        wants_thrown,
         wants_terminals,
         wants_company,
         wants_asides,
@@ -299,6 +302,19 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
             resume(socket, state, &session, &hello, &readable, wants_threads).await?;
+            if wants_account {
+                let made = recovery::by_operator::made_lately(&state.pool, user).await;
+                let made = made.map_err(|e| {
+                    tracing::error!(error = %e, "reading whether a recovery code was made failed");
+                    close::SERVER_RESTART
+                })?;
+                if let Some(at) = made {
+                    let frame = ServerFrame::RecoveryCodeMade { at };
+                    send_frame(socket, &frame, state.config.send_timeout)
+                        .await
+                        .map_err(|_| close::BAD_FRAME)?;
+                }
+            }
             if wants_presence {
                 // After resume, so it's fresh; changes from here on are queued behind it.
                 // The hub leaves out anyone blocked since `watchers` was read.

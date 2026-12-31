@@ -1,5 +1,6 @@
 //! `yapp-panel check`: run the maker's program once, without a server, and say all that's
-//! wrong with its page and what to do. It presses no button.
+//! wrong with its page and what to do. It presses no button. A bot gets a few messages
+//! ([`crate::check_bot`]).
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,10 +11,11 @@ use serde::Serialize;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::panels::PageProblem;
 
-use super::contract::{self, Asked, EXAMPLE, Why, problem};
+use super::contract::{self, Asked, EXAMPLE, Kind, Why, problem};
 use super::folder::Panel;
 use super::link;
 use super::program::{Failure, Program, Stop};
+use crate::check_bot::{self, Answered};
 use crate::process::Interrupts;
 use crate::terminal_safe;
 
@@ -23,11 +25,16 @@ pub const FOR_A_PAGE: Duration = yapp_app_content::program::TIME;
 /// What a trial run showed.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub kind: Kind,
     pub ok: bool,
     pub problems: Vec<PageProblem>,
     /// Words YAPP changes so that the page can be shown.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<PageProblem>,
+    /// What a bot said to the messages it was to be tried with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answered>,
     /// What's fine but good to know.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -42,10 +49,10 @@ pub struct Report {
 }
 
 /// `yapp-panel check`.
-pub async fn run(folder: &Path, json: bool) -> anyhow::Result<ExitCode> {
+pub async fn run(folder: &Path, say: &[String], json: bool) -> anyhow::Result<ExitCode> {
     let mut interrupts = Interrupts::new()?;
     let stop = Stop::default();
-    let check = check(folder, &stop);
+    let check = check(folder, say, &stop);
     let Some(report) = stop.or(check, async || interrupts.next().await).await else {
         return Ok(ExitCode::FAILURE);
     };
@@ -60,41 +67,43 @@ pub async fn run(folder: &Path, json: bool) -> anyhow::Result<ExitCode> {
     Ok(report.exit_code())
 }
 
-async fn check(folder: &Path, stop: &Stop) -> Report {
+async fn check(folder: &Path, say: &[String], stop: &Stop) -> Report {
     match Panel::in_folder(folder) {
         Ok(panel) => {
             let maker = link::of(folder).ok().flatten().map(|link| link.maker);
-            try_out(&panel, folder, maker, stop).await.1
+            if panel.kind == Kind::Panel && !say.is_empty() {
+                return Report::none("--say", "Nobody writes to a panel: leave out --say.", "");
+            }
+            let mut report = try_out(&panel, folder, maker, say, stop).await.1;
+            if panel.kind == Kind::Bot && say.is_empty() {
+                let how =
+                    "Add --say \"who needs water?\", with your own words, to see what it answers.";
+                report.notes.push(how.to_owned());
+            }
+            report
         }
         Err(e) => Report::none("panel.toml", &format!("{e:#}"), ""),
     }
 }
 
-/// Run the program of `panel` by `maker` once, as a trial. The program too, if there is one.
+/// Run the program of `panel` by `maker` once, as a trial, or a bot once for each of `say` and
+/// some more. The program too, if there is one.
 pub async fn try_out(
     panel: &Panel,
     folder: &Path,
     maker: Option<UserId>,
+    say: &[String],
     stop: &Stop,
 ) -> (Option<Program>, Report) {
     let program = match Program::find(panel.run.clone(), folder).await {
         Ok(program) => program.stopped_by(stop),
         Err(e) => return (None, Report::failed(&e)),
     };
-    let asked = Asked {
-        why: Why::Time,
-        // Made up, like the maker of a folder that isn't linked yet.
-        channel: ChannelId::new(),
-        maker: maker.unwrap_or_else(UserId::new),
-        press: None,
-        check: true,
-    };
-    let mut report = match program.once(&asked, FOR_A_PAGE).await {
-        Ok(ran) => Report {
-            errors: ran.errors,
-            ..Report::of(&ran.wrote)
-        },
-        Err(e) => Report::failed(&e),
+    // Made up for a folder that isn't linked yet.
+    let maker = maker.unwrap_or_else(UserId::new);
+    let mut report = match panel.kind {
+        Kind::Panel => try_page(&program, maker).await,
+        Kind::Bot => check_bot::try_out(&program, folder, maker, say).await,
     };
     if let (Some(fresh_for), Some(every)) = (report.fresh_for, panel.every)
         && u64::from(fresh_for) <= every.as_secs()
@@ -113,6 +122,25 @@ pub async fn try_out(
         ));
     }
     (Some(program), report)
+}
+
+/// A trial of a panel's page.
+async fn try_page(program: &Program, maker: UserId) -> Report {
+    let asked = Asked {
+        why: Why::Time,
+        // Made up too.
+        channel: ChannelId::new(),
+        maker,
+        used: None,
+        check: true,
+    };
+    match program.once(&asked, FOR_A_PAGE).await {
+        Ok(ran) => Report {
+            errors: ran.errors,
+            ..Report::of(&ran.wrote)
+        },
+        Err(e) => Report::failed(&e),
+    }
 }
 
 /// Whether it's started otherwise than `panel.toml` says, but for where it is.
@@ -145,7 +173,7 @@ impl Report {
     }
 
     fn of(wrote: &[u8]) -> Report {
-        let answer = match contract::read(wrote) {
+        let answer = match contract::read(wrote, Kind::Panel) {
             Ok(answer) => answer,
             Err(problems) => {
                 return Report {
@@ -171,7 +199,7 @@ impl Report {
         report
     }
 
-    fn failed(why: &Failure) -> Report {
+    pub fn failed(why: &Failure) -> Report {
         let errors = match why {
             Failure::Ended { errors, .. } => errors.clone(),
             _ => String::new(),
@@ -179,6 +207,14 @@ impl Report {
         Report {
             errors,
             ..Report::none("run", &why.to_string(), "")
+        }
+    }
+
+    /// An empty one.
+    pub fn of_a(kind: Kind) -> Report {
+        Report {
+            kind,
+            ..Report::default()
         }
     }
 
@@ -194,18 +230,33 @@ impl Report {
     pub fn words(&self) -> String {
         let mut said = String::new();
         if self.ok {
-            said.push_str("Good. This page can be shown.\n");
+            said.push_str(match self.kind {
+                Kind::Panel => "Good. This page can be shown.\n",
+                Kind::Bot => "Good. This bot answers.\n",
+            });
         } else if self.no_answer {
             for PageProblem { what, .. } in &self.problems {
                 let _ = writeln!(said, "{what}");
             }
         } else {
-            said.push_str("This page can't be shown yet (content[0] is its first block):\n");
+            said.push_str(match self.kind {
+                Kind::Panel => "This page can't be shown yet (content[0] is its first block):\n",
+                Kind::Bot => "This bot isn't ready yet:\n",
+            });
             said.push_str(&list(&self.problems));
         }
         if !self.changed.is_empty() {
             said.push_str("YAPP changes these words:\n");
             said.push_str(&list(&self.changed));
+        }
+        for Answered { to, say, post } in &self.answers {
+            for words in [say, post].into_iter().flatten() {
+                let (to, words) = (check_bot::shown(to), check_bot::shown(words));
+                let _ = writeln!(said, "{to} gets: {words}");
+            }
+        }
+        if self.ok && self.kind == Kind::Bot {
+            said.push_str("This tried a few messages that mean harm, not all there are.\n");
         }
         for note in &self.notes {
             let _ = writeln!(said, "{note}");
@@ -226,11 +277,12 @@ mod tests {
     async fn trial(script: &str) -> Report {
         let folder = tempfile::tempdir().unwrap();
         let panel = Panel {
+            kind: Kind::Panel,
             run: ["sh", "-c", script].map(str::to_owned).to_vec(),
             every: Some(Duration::from_secs(60)),
         };
         let stop = Stop::default();
-        try_out(&panel, folder.path(), None, &stop).await.1
+        try_out(&panel, folder.path(), None, &[], &stop).await.1
     }
 
     #[tokio::test]

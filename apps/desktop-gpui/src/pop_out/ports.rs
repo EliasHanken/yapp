@@ -7,8 +7,11 @@
 //! downward: GPUI's own count is per display on macOS, which won't do for a tile dragged
 //! from one to the next.
 
-// Only the Mac makes these, for now: elsewhere they are named and never made.
-#![cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+// Only the Mac makes these, for now, and `look`: elsewhere they are named and never made.
+#![cfg_attr(
+    not(any(target_os = "macos", test, feature = "drawing-bench")),
+    allow(dead_code)
+)]
 
 use std::rc::Rc;
 
@@ -58,7 +61,7 @@ pub(crate) struct Ports {
 impl Global for Ports {}
 
 /// Put `ports` in place, before the first window opens.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "drawing-bench"))]
 pub(crate) fn install(ports: Ports, cx: &mut App) {
     cx.set_global(ports);
 }

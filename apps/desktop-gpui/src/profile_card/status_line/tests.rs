@@ -32,7 +32,7 @@ fn card<'a>(
         s.client.pretend_my_status(Presence::Online, sentence);
         let me = s.client.user();
         let at = gpui::point(px(40.0), px(700.0));
-        s.open_profile_card(me, crate::profile_card::Opener::YourName, at, window, cx);
+        s.open_profile_card(me, crate::profile_card::Opener::YourPicture, at, window, cx);
         s.status_on_card().expect("your card")
     });
     (o, status)
@@ -266,7 +266,7 @@ fn finish(o: &mut Opened<'_>, status: &Entity<StatusLine>, save: oneshot::Sender
 fn open_again(o: &mut Opened<'_>) {
     o.shell(|s, window, cx| {
         let (me, at) = (s.client.user(), gpui::point(px(40.0), px(700.0)));
-        s.open_profile_card(me, crate::profile_card::Opener::YourName, at, window, cx);
+        s.open_profile_card(me, crate::profile_card::Opener::YourPicture, at, window, cx);
     });
 }
 

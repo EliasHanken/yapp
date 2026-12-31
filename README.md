@@ -55,7 +55,7 @@ This is what's on `main`. Some of it is newer than the latest download:
   A call goes on while the server restarts.
   On a Mac, a tile of it can float over your other apps.
   Put the tiles where you want them, or make one large with the others in a strip beside it.
-  Share only the sound of a program from a Mac, and whoever presses Listen hears it.
+  Share only the sound of a program from a Mac or a Windows PC, and whoever presses Listen hears it.
   What someone shares gets quieter while people talk.
   Everyone in the call sees who watches a screen.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
@@ -82,9 +82,9 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
-| Sharing only the sound of a program | Built, tried with one player but not in a real call yet; needs macOS 14.4, and not from Safari | Not yet; listening is built, not tried in a real call yet | Not yet; listening is built, not tried in a real call yet |
+| Sharing only the sound of a program | Built, tried with one player but not in a real call yet; needs macOS 14.4, and not from Safari | Built, tried only with a made-up player and not in a real call yet; needs Windows 10 version 2004 or later | Not yet; listening is built, not tried in a real call yet |
 | Arranging a call's tiles, and shares that get quieter while people talk | Built, not tried in a real call yet | Built, not tried in a real call yet | Built, not tried in a real call yet |
-| Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
+| Sending your camera | Tried with a real camera on one Mac | Built, not tried with a real camera yet | Not yet; you can watch others |
 | A tile of your call over other apps | Yes; not tried yet while you share the whole screen | Not yet | Not yet |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Talking aside in a call | Tried with made-up sound, not with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
@@ -97,7 +97,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Staying on after you close the window | Yes | Yes, tried on two Windows 11 PCs | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Built, not tried on a real PC yet | Not yet |
 
-The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a
+The server runs on Linux; [your-own-server.md](docs/your-own-server.md) says how. **If you have a
 Linux desktop or a Windows PC, trying YAPP there and telling us what's off is one of the most
 useful things you can do** ([Linux](https://github.com/EliasHanken/yapp/issues/26),
 [Windows](https://github.com/EliasHanken/yapp/issues/25)).
@@ -133,7 +133,7 @@ The app opens, signed in as a demo person. On Windows, use Git Bash.
 ## Documents
 
 - [Setting up and working on it](docs/development.md), and [contributing](CONTRIBUTING.md)
-- [Running your own server](docs/self-hosting.md)
+- [Your own server in a few steps](docs/your-own-server.md), or [by hand](docs/self-hosting.md)
 - [The roadmap](docs/roadmap.md): what's done, now, next and later
 - [How it's put together](docs/architecture.md)
 - [All documents](docs/README.md), and which one is right when two disagree

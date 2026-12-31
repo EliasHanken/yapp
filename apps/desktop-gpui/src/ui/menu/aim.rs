@@ -103,6 +103,28 @@ pub(crate) fn heads_for(
         && (towards(submenu.top())..=towards(submenu.bottom())).contains(&now.y)
 }
 
+/// The same for a `menu` over, under or beside where the pointer was last on what it belongs
+/// to, which is `from`.
+pub(super) fn heads_to(
+    from: Point<Pixels>,
+    last: Point<Pixels>,
+    now: Point<Pixels>,
+    menu: Bounds<Pixels>,
+) -> bool {
+    let over = from.y >= menu.bottom();
+    if over || from.y <= menu.top() {
+        // Turned on its side, over it is left of it.
+        let turned = |at: Point<Pixels>| point(at.y, at.x);
+        let side = if over { Side::Left } else { Side::Right };
+        let lying = size(menu.size.height, menu.size.width);
+        let lying = bounds(turned(menu.origin), lying);
+        return heads_for(turned(from), turned(last), turned(now), side, lying);
+    }
+    let right = from.x <= menu.left();
+    let side = if right { Side::Right } else { Side::Left };
+    heads_for(from, last, now, side, menu)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +244,21 @@ mod tests {
             (140.0, 131.0),
         ];
         assert_eq!(steps(&way, Side::Right, right()), [true, false, false]);
+    }
+
+    #[test]
+    fn a_menu_over_or_under_it_is_headed_for_the_same_way() {
+        let from = at(150.0, 400.0);
+        let over = area(100.0, 100.0, 200.0, 200.0);
+        let heads = |to, menu| heads_to(from, from, to, menu);
+        assert!(heads(at(150.0, 380.0), over));
+        assert!(heads(at(190.0, 340.0), over));
+        assert!(!heads(at(190.0, 395.0), over), "along, not up");
+        assert!(!heads(at(150.0, 420.0), over));
+        let under = area(100.0, 500.0, 200.0, 200.0);
+        assert!(heads(at(170.0, 450.0), under));
+        assert!(!heads(at(150.0, 380.0), under));
+        assert!(heads(at(180.0, 390.0), area(200.0, 300.0, 200.0, 200.0)));
     }
 
     #[test]

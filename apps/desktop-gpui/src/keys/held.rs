@@ -17,7 +17,7 @@
 
 use std::collections::HashSet;
 
-use gpui::{App, Global, InteractiveElement, KeyBinding, Keystroke};
+use gpui::{App, Global, InteractiveElement, KeyBinding, Keystroke, Window};
 
 use super::all;
 
@@ -41,6 +41,8 @@ struct Pressed {
     asking: Option<Keystroke>,
     /// The next press is one that was held back and is new.
     is_new: bool,
+    /// The one that's going on is.
+    is_anew: bool,
 }
 
 impl Global for Pressed {}
@@ -60,6 +62,7 @@ pub(super) fn listen(cx: &mut App) {
         down: Vec::new(),
         asking: None,
         is_new: false,
+        is_anew: false,
     });
     cx.intercept_keystrokes(|event, window, cx| {
         let now = &event.keystroke;
@@ -69,6 +72,7 @@ pub(super) fn listen(cx: &mut App) {
         let once = |b: &KeyBinding| !pressed.going_on.contains(b.action().name());
         let acts = bound.first().is_some_and(once);
         let is_new = std::mem::take(&mut pressed.is_new);
+        pressed.is_anew = is_new;
         let again = pressed.down.last().filter(|d| !is_new && d.key == now.key);
         let Some(again) = again else {
             pressed.down.retain(|d| d.key != now.key);
@@ -82,23 +86,37 @@ pub(super) fn listen(cx: &mut App) {
         if !acts && !again.acted {
             return;
         }
-        let is_repeat = pressed.tells_key_ups && !again.missed;
-        if !is_repeat {
-            pressed.asking = Some(now.clone());
+        if pressed.tells_key_ups && !again.missed {
+            return cx.stop_propagation();
         }
-        cx.stop_propagation();
-        if is_repeat {
-            return;
-        }
-        window.defer(cx, |window, cx| {
-            let pressed = cx.global_mut::<Pressed>();
-            if let Some(new) = pressed.asking.take() {
-                pressed.is_new = true;
-                window.dispatch_keystroke(new, cx);
-            }
-        });
+        hold_back(now.clone(), window, cx);
     })
     .detach();
+}
+
+/// The press that's going on does nothing until it's known whether it's a repeat. A new one is
+/// then made once more, and [`is_pressed_anew`]. For who intercepts it, in a window that [`tells`].
+pub fn hold_back(press: Keystroke, window: &Window, cx: &mut App) {
+    cx.stop_propagation();
+    if !cx.has_global::<Pressed>() {
+        return;
+    }
+    // Held back already, it comes once.
+    if cx.global_mut::<Pressed>().asking.replace(press).is_some() {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        let pressed = cx.global_mut::<Pressed>();
+        if let Some(new) = pressed.asking.take() {
+            pressed.is_new = true;
+            window.dispatch_keystroke(new, cx);
+        }
+    });
+}
+
+/// Whether the press that's going on was held back, and is no repeat.
+pub fn is_pressed_anew(cx: &App) -> bool {
+    cx.try_global::<Pressed>().is_some_and(|p| p.is_anew)
 }
 
 /// Another window is in front now: keys may come up without this one hearing it. For

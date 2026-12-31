@@ -427,6 +427,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::SpeakingChanged
                         | ClientEvent::CallStatsChanged
                         | ClientEvent::VoiceDelaysChanged
+                        | ClientEvent::ReactionThrown(_)
                         | ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
                         | ClientEvent::SoundboardPrefsChanged
@@ -440,6 +441,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::AsideChanged
+                        | ClientEvent::AskChanged
+                        | ClientEvent::AskEnded(_)
                         | ClientEvent::TerminalChanged
                         | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
@@ -460,6 +463,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::Waved { .. }
                         | ClientEvent::DoingChanged
                         | ClientEvent::PasskeysChanged
+                        | ClientEvent::RecoveryCodeMade
                         | ClientEvent::InboxChanged
                         | ClientEvent::InboxChangeRefused { .. }
                         | ClientEvent::ExportChanged(_)
@@ -626,7 +630,7 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
         }
         app::AppCmd::Check { folder, json } => {
-            return panel_helper::check::run(folder, *json).await;
+            return panel_helper::check::run(folder, &[], *json).await;
         }
         app::AppCmd::Run { folder, at, link } => {
             let server = at.as_ref().unwrap_or(&cli.server);
@@ -845,6 +849,7 @@ mod tests {
             thread: None,
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,

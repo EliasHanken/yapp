@@ -191,9 +191,6 @@ impl Finder {
     }
 
     fn to(&mut self, now: Instant, by: By) {
-        if self.by != by {
-            tracing::debug!(from = ?self.by, to = ?by, "camera effect: who finds you");
-        }
         self.by = by;
         self.since = Some(now);
         (self.first, self.tried, self.quick, self.warm) = (None, None, 0, false);

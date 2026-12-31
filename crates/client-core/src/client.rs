@@ -66,6 +66,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// Makes text of speech on this computer ([`crate::speech`]). Without one, asking a bot aloud
+    /// says that it isn't there.
+    pub speech: Option<crate::speech::Speech>,
     /// What this app tells a server it speaks: [`app_features`]. A test names more, to try
     /// what's still switched off.
     pub features: Vec<&'static str>,
@@ -84,6 +87,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            speech: None,
             features: app_features(),
             alone: AloneTimes::default(),
         }
@@ -329,6 +333,9 @@ pub enum ClientEvent {
         /// `None` for one this device doesn't know yet.
         name: Option<yapp_domain::SoundName>,
     },
+    /// Someone in your call, maybe you, threw a reaction at a spot there: show it there for a
+    /// moment. Nothing keeps it.
+    ReactionThrown(yapp_protocol::thrown::ReactionThrownDto),
     /// The server's games were fetched ([`ClientHandle::games`]): do as
     /// [`ClientHandle::forget_gone_games`] says.
     GamesChanged,
@@ -356,6 +363,11 @@ pub enum ClientEvent {
     /// Whom you talk aside to changed, or how that stands ([`ClientHandle::talking_aside`]),
     /// or whom you can't hear ([`ClientHandle::unheard`]).
     AsideChanged,
+    /// What you ask a bot aloud changed ([`ClientHandle::asking`]), or whether you could
+    /// ([`ClientHandle::speech_readiness`]), or your choices about it.
+    AskChanged,
+    /// What you asked aloud is over. [`ClientHandle::asking`] says so already.
+    AskEnded(crate::ask::AskEnd),
     /// Sharing your terminal got further, or who watches it changed
     /// ([`ClientHandle::your_terminal`]).
     TerminalChanged,
@@ -493,6 +505,9 @@ pub enum ClientEvent {
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
     /// tell of a new one.
     PasskeysChanged,
+    /// Whoever runs the server made a recovery code for this account:
+    /// [`ClientHandle::take_recovery_code_made`] says when, once.
+    RecoveryCodeMade,
     /// What needs you changed ([`ClientHandle::inbox`]): something came, was finished,
     /// put back, seen or taken away, on any of your devices.
     InboxChanged,
@@ -758,7 +773,9 @@ impl ClientHandle {
     }
 
     /// Set a new password with a recovery code, when the old one is forgotten, and sign
-    /// in. Every other session of the account ends, and two-step sign-in is turned off
+    /// in, also with a code whoever runs the server made, after which none are left and
+    /// [`ClientHandle::recovery_codes_asked`] is `false`, so the app asks for new ones.
+    /// Every other session of the account ends, and two-step sign-in is turned off
     /// ([`ClientHandle::take_two_factor_turned_off`] says so once). A wrong, used or
     /// unknown code and an unknown username are all [`ClientError::InvalidRecovery`].
     pub async fn recover(
@@ -788,7 +805,10 @@ impl ClientHandle {
                 } => ClientError::InvalidPassword(message),
                 other => other.into(),
             })?;
-        Self::signed_in(config, http, resp, false)
+        let client = Self::signed_in(config, http, resp, false)?;
+        // "Later", said before the password was forgotten, isn't said now.
+        client.forget_codes_asked().await;
+        Ok(client)
     }
 
     /// Save a new session and start syncing with it. `codes_unsaved`: it just signed up,
@@ -961,6 +981,10 @@ impl ClientHandle {
             saved.recovery_codes_unsaved,
             std::sync::atomic::Ordering::Relaxed,
         );
+        if let Some(speech) = config.speech.clone() {
+            let language = crate::ask::language(&shared.cache);
+            shared.calls.asks.set_speech(speech, language.as_deref());
+        }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(crate::spawning::spawn(crate::call::ready::when_calm(
@@ -1049,9 +1073,11 @@ impl ClientHandle {
             alone: Default::default(),
             custom_emoji: Default::default(),
             soundboard: Default::default(),
+            thrown: Default::default(),
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),
@@ -1065,12 +1091,14 @@ impl ClientHandle {
             server_reminders: Default::default(),
             server_forums: Default::default(),
             server_crash_reports: Default::default(),
+            server_call_answers: Default::default(),
             server_profile_extras: Default::default(),
             extras,
             server_welcome: Default::default(),
             server_docs: Default::default(),
             server_doc_trees: Default::default(),
             server_doc_access: Default::default(),
+            server_doc_search: Default::default(),
             server_agents: Default::default(),
             server_agents_write: Default::default(),
             server_live_docs: Default::default(),
@@ -1089,12 +1117,14 @@ impl ClientHandle {
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
+            server_bot_voice: Default::default(),
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
             server_game_programs: Default::default(),
             server_panels: Default::default(),
             server_makes_apps: Default::default(),
+            server_makes_bots: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             server_direct_calls: Default::default(),
@@ -1107,6 +1137,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
             thread_catch_up: Default::default(),
@@ -1199,7 +1230,9 @@ impl ClientHandle {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
-        let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
+        let blocked = self.shared.blocks.all();
+        let mut all =
+            (self.shared.cache).workspaces(me.id, &me.username, |user| blocked.contains(&user))?;
         let access = &self.shared.access;
         self.shared.api.trying_out().show_in(&mut all, access);
         Ok(all)
@@ -1703,12 +1736,18 @@ impl ClientHandle {
     }
 
     /// How many of `channel`'s unread messages mention you, less those you finished in
-    /// Activity: its red count.
+    /// Activity or read in their thread, and those of people you blocked: its red count.
     pub fn unread_mentions(&self, channel: ChannelId) -> Result<u32> {
-        let me = &self.shared.user;
-        self.shared
-            .cache
-            .unread_mentions(channel, me.id, &me.username)
+        let (me, blocked) = (&self.shared.user, self.shared.blocks.all());
+        (self.shared.cache)
+            .unread_mentions(channel, me.id, &me.username, |user| blocked.contains(&user))
+    }
+
+    /// How many of the conversation `channel`'s unread messages were to reach you
+    /// ([`DirectView::waiting`](crate::cache::DirectView::waiting)).
+    pub fn waiting(&self, channel: ChannelId) -> Result<u32> {
+        let blocked = self.shared.blocks.all();
+        (self.shared.cache).waiting(channel, self.shared.user.id, |user| blocked.contains(&user))
     }
 
     /// Where you have read `channel` up to: later messages from others are new.
@@ -2110,7 +2149,8 @@ impl ClientHandle {
 
     /// Your direct-message conversations, newest first.
     pub fn directs(&self) -> Result<Vec<DirectView>> {
-        self.shared.cache.directs(self.shared.user.id)
+        let blocked = self.shared.blocks.all();
+        (self.shared.cache).directs(self.shared.user.id, |user| blocked.contains(&user))
     }
 
     /// Your conversations, who talked last first, as far as this device holds their messages:
@@ -2436,10 +2476,14 @@ impl ClientHandle {
         // The server has them; the hint here is only that.
         self.hint_codes_needed(false);
         // Running out one day asks again.
+        self.forget_codes_asked().await;
+        Ok(())
+    }
+
+    async fn forget_codes_asked(&self) {
         if let Err(e) = self.shared.cache.set_pref(CODES_ASKED, "").await {
             tracing::warn!(error = %e, "couldn't clear that recovery codes were asked for");
         }
-        Ok(())
     }
 
     /// Whether this device already asked this account to make recovery codes: it asks

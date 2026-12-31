@@ -20,6 +20,22 @@ macro_rules! installation_live {
 }
 pub(crate) use installation_live;
 
+/// SQL predicate: `$person` may know of the bot `$bot`. One that's being tried is its maker's
+/// alone; anyone who is no such bot passes. `NULL` for `$person` is somebody who made none.
+macro_rules! known_to {
+    ($bot:literal, $person:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM app_installations ti JOIN apps ta ON ta.id = ti.app_id \
+             WHERE ti.bot_id = ",
+            $bot,
+            " AND ti.trying AND (ta.developer_id = ",
+            $person,
+            ") IS NOT TRUE)"
+        )
+    };
+}
+pub(crate) use known_to;
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

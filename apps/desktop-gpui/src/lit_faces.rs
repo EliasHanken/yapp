@@ -22,8 +22,12 @@ mod tests;
 pub(crate) enum Face {
     /// Under a voice room, where who's in it is listed.
     InRoom(UserId),
-    /// In the box of your call, while something else is on screen (`live_call.rs`).
-    OnCard(UserId),
+    /// In the box of your call (`call_faces.rs`).
+    InBox(UserId),
+    /// Yours, at the foot of the sidebar (`profile_bar.rs`).
+    You,
+    /// Not a face, but it changes as often: how long you've been in your call.
+    Lasted,
 }
 
 /// Where a face was last drawn, and the part of the window it shows in.
@@ -45,13 +49,29 @@ impl LitFaces {
         let (shell, noted) = (cx.weak_entity(), spots.clone());
         LitFaces {
             spots,
-            light: cx.new(|_| FaceLight { shell, noted }),
+            light: cx.new(|_| FaceLight {
+                shell,
+                noted,
+                #[cfg(test)]
+                drawn: 0,
+            }),
         }
     }
 
     /// The sidebar is being drawn again: where its faces were no longer counts.
     pub(crate) fn begin(&self) {
         self.spots.borrow_mut().clear();
+    }
+
+    /// How many places are noted, for tests.
+    #[cfg(test)]
+    pub(crate) fn noted(&self) -> usize {
+        self.spots.borrow().len()
+    }
+
+    /// Whether `face` was drawn with the sidebar.
+    pub(crate) fn has(&self, face: Face) -> bool {
+        self.spots.borrow().iter().any(|spot| spot.face == face)
     }
 
     /// `picture`, noting where it's drawn as `face`'s.
@@ -76,10 +96,17 @@ impl LitFaces {
 pub(crate) struct FaceLight {
     shell: WeakEntity<Shell>,
     noted: Rc<RefCell<Vec<Spot>>>,
+    /// How often it was drawn.
+    #[cfg(test)]
+    pub(crate) drawn: usize,
 }
 
 impl Render for FaceLight {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
         let (shell, noted) = (self.shell.clone(), self.noted.clone());
         // The sidebar notes its faces as it's laid out, just before this is.
         canvas(

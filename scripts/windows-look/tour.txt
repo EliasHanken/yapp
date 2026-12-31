@@ -1,0 +1,78 @@
+# What only a real window on Windows shows. A look of your own is a file like this one.
+until Message #general
+size 1200x760
+light
+say bob general Morning! The kettle is on.
+wait 500
+picture window.png
+
+# The title bar's buttons, Windows' dark mode, the smallest window.
+maximize
+screen maximized.png
+maximize
+dark
+wait 1000
+picture dark.png
+size 560x400
+picture smallest.png
+size 1200x760
+
+# Writing, and a message's menu once yours is sent.
+press Message #general
+type Two sugars, please ☕ æøå
+picture writing.png
+key enter
+wait 7000
+right-click 420 593
+picture menu.png
+key escape
+
+# Search and Settings.
+key ctrl-k
+wait 500
+picture search.png
+key escape
+key ctrl-,
+press Notifications
+picture settings.png
+key escape
+
+# Windows' own file dialog.
+press Add a file, poll or GIF
+press Upload a file
+wait 2500
+screen file-dialog.png
+key escape
+wait 500
+
+# Closed, YAPP goes on by the clock, and says when somebody needs you.
+close
+wait 1500
+screen closed.png
+wait 7000
+say bob general @alice are you there?
+wait 1500
+screen notification.png
+clock menu
+screen clock-menu.png
+press Open YAPP
+wait 1500
+screen back.png
+
+# Bob's own window, beside alice's.
+app bob
+size 700x500
+screen bob.png
+
+# The installer, and what a new person sees first.
+setup
+window Setup
+picture setup.png
+press Install
+until Finish
+picture setup-done.png
+press Finish
+wait 6000
+window
+until Sign in to YAPP
+picture first.png

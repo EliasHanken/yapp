@@ -206,7 +206,6 @@ impl MessagePanel {
             .id("panel-empty")
             .role(Role::Status)
             .aria_label(empty)
-            .aria_description(hint)
     }
 }
 
@@ -452,6 +451,7 @@ pub(crate) mod tests {
                 thread: None,
                 poll: None,
                 event: None,
+                play: None,
                 silent: false,
                 deleted: false,
                 forwarded: None,
@@ -553,6 +553,7 @@ pub(crate) mod tests {
             thread: None,
             poll: None,
             event: None,
+            play: None,
             silent: false,
             link_cards: None,
         }

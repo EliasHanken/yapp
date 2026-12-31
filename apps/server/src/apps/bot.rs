@@ -6,12 +6,12 @@ use std::collections::BTreeSet;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
-    PANEL_CHARTS, PANELS, PANELS_2,
+    AGENTS_PAGES, AGENTS_READERS, AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED, BOTS_VOICE,
+    GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS, PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -42,6 +42,12 @@ pub struct BotPrincipal {
     pub asked: Asked,
     /// Whose agent it is ([`crate::apps::agents`]), if it's one.
     pub owner: Option<UserDto>,
+    /// The server made it for somebody ([`crate::apps::making`]), and not as an agent.
+    pub made: bool,
+    /// Its app's developer, while their account exists.
+    pub maker: Option<UserId>,
+    /// Only its maker can use it so far: it says nothing to anyone else.
+    pub trying: bool,
     /// Of the token it asked with, for what has to ask again whether it's still that one.
     pub(crate) token: BotTokenHash,
 }
@@ -87,9 +93,14 @@ impl BotPrincipal {
                 PANELS_2,
                 GAMES_PROGRAM,
                 BOT_FORWARDED,
+                BOTS_VOICE,
             ]
             .into_iter()
-            .chain(self.owner.is_some().then_some(AGENTS_WRITE))
+            .chain(
+                self.owner
+                    .iter()
+                    .flat_map(|_| [AGENTS_WRITE, AGENTS_PAGES, AGENTS_READERS]),
+            )
             .map(str::to_owned)
             .collect(),
             owner: self.owner.clone(),
@@ -117,6 +128,9 @@ struct TokenRow {
     avatar_id: Option<Uuid>,
     /// Its app was made for an agent.
     agent: bool,
+    made: bool,
+    developer_id: Option<Uuid>,
+    trying: bool,
     /// Of an agent's own row, if that's there.
     owner_id: Option<Uuid>,
     owner_username: Option<String>,
@@ -161,7 +175,7 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
          v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id, \
-         a.agent, g.owner_id, o.username AS owner_username, \
+         a.agent, a.made, a.developer_id, i.trying, g.owner_id, o.username AS owner_username, \
          o.display_name AS owner_name, o.avatar_id AS owner_avatar \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
@@ -213,6 +227,9 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
             writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
         },
         owner,
+        made: row.made && !row.agent,
+        maker: row.developer_id.map(UserId::from_uuid),
+        trying: row.trying,
     })
 }
 

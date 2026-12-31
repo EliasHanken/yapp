@@ -270,6 +270,7 @@ mod tests {
             others,
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }

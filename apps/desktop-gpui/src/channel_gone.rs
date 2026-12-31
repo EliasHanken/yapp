@@ -21,7 +21,7 @@ use crate::keeping_out::{told, told_briefly};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::unsent;
 use crate::voice::prose_name;
@@ -156,6 +156,11 @@ impl LastCall {
     /// You're leaving the call yourself.
     pub(crate) fn leaving(&mut self) {
         self.leaving = self.here;
+    }
+
+    /// Whether you're leaving the call you were last seen in.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.is_some() && self.leaving == self.here
     }
 
     /// The channel whose call ended without you leaving it, just now or as its channel
@@ -323,7 +328,7 @@ impl Shell {
             Some(hint) => format!("{title}. {hint}"),
             None => title.clone(),
         };
-        let page = empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
+        let page = drawn_empty_state(Icon::Channel, title, hint.map(SharedString::from), &t)
             .id("channel-gone")
             .role(Role::Status)
             .aria_label(said);

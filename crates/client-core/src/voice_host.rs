@@ -272,6 +272,7 @@ impl ClientHandle {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         });
     }
 

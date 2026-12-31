@@ -43,6 +43,8 @@ pub const SCORES_ABOVE: &str = "The scores were posted here a moment ago. Look a
 pub const NO_RESULT: &str = "I can't find a result in that. Paste it as the game gives it, with a line like: Somegame 123 4/6";
 pub const ONE_AT_A_TIME: &str = "There's more than one result in that. Paste them one at a time.";
 pub const ON_THE_CARD: &str = "Counted. It's on this puzzle's card, a bit further up.";
+pub const NO_CARD_YET: &str =
+    "Your result counts, but I can't post its card just now. Paste it again in a moment.";
 pub const SAME_RESULT: &str = "That one is on the card already.";
 pub const FIRST_STAYS: &str =
     "Your first result for this puzzle stays: it can be changed for ten minutes.";

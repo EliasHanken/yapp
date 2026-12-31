@@ -345,6 +345,52 @@ async fn a_thread_shows_its_message_as_it_is_now() {
     }
 }
 
+/// It's in the conversation too, where it's unread still.
+#[tokio::test]
+async fn a_reply_read_in_its_thread_counts_no_more_in_a_conversation() {
+    let server = FakeServer::start(|_| (404, "{}".into())).await;
+    let home = vec![workspace("Acme", 1)];
+    let f = fixture(&server, home.clone(), Vec::new()).await;
+    let sh = &f.client.shared;
+    sh.inbox.on.store(true, Ordering::Relaxed);
+    let mine = UserDto {
+        id: sh.user.id,
+        ..user("me")
+    };
+    let there = ChannelId::new();
+    let direct = serde_json::from_value(serde_json::json!({
+        "id": there, "members": [mine, f.bob], "latest_seq": 0,
+    }))
+    .unwrap();
+    (sh.cache.upsert_directory(home, vec![direct]))
+        .await
+        .unwrap();
+    let root = message(there, &mine, 1);
+    let told = MessageDto {
+        seq: Some(seq(2)),
+        ..reply(there, &f.bob, root.id, 1)
+    };
+    sh.cache
+        .apply_messages(vec![root.clone(), told])
+        .await
+        .unwrap();
+    sh.look_at_inbox(Look::everything());
+    let number = || lock(&sh.inbox.shown).number();
+    assert_eq!(number(), 1);
+    (sh.cache.mark_thread_read_to_newest(root.id))
+        .await
+        .unwrap();
+    let mut look = Look::default();
+    look.note(&ClientEvent::ThreadFollowsChanged);
+    sh.look_at_inbox(look);
+    assert_eq!(number(), 0);
+    assert_eq!(
+        sh.cache.unread(there, sh.user.id).unwrap(),
+        1,
+        "unread still"
+    );
+}
+
 #[tokio::test]
 async fn a_reminder_follows_its_message() {
     let reminded = message(ChannelId::new(), &user("bob"), 1);

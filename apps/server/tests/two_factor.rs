@@ -428,6 +428,14 @@ async fn a_recovery_code_turns_it_off_and_says_so_to_apps_that_know(pool: PgPool
     // Nothing to say when it wasn't on.
     let again = recover(codes.shown[2].clone(), Some(TWO_FACTOR)).await;
     assert!(!again.two_factor_turned_off);
+
+    // One whoever runs the server made does the same.
+    c.turn_on(&again.token).await;
+    let bob = yapp_domain::Username::parse("bob").unwrap();
+    let made = yapp_server::recovery::by_operator::make(&c.pool, &bob).await;
+    let told = recover(made.ok().unwrap().shown, Some(TWO_FACTOR)).await;
+    assert!(told.two_factor_turned_off);
+    assert_eq!(c.status(&told.token).await.enabled_at, None);
 }
 
 #[sqlx::test(migrations = "./migrations")]

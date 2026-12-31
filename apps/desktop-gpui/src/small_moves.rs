@@ -1,8 +1,8 @@
-//! Five small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in,
-//! a panel at the side slides from its edge, and a row that changed places glides to its new
-//! one ([`glide`]). One set of timings, all under a fifth of a
-//! second, and none at all where the system asks for less motion (GPUI's animations then
+//! Six small movements that say what just changed (idea 18): a new message settles into
+//! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
+//! in a row make room for one that comes, a panel at the side slides from its edge, and a row
+//! that changed places glides to its new one ([`glide`]). One set of timings, all under a
+//! fifth of a second, and none at all where the system asks for less motion (GPUI's animations then
 //! draw their end at once).
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
@@ -77,6 +77,12 @@ impl<K: Eq + Hash> JustNow<K> {
         self.0.insert(what, now);
     }
 
+    /// All of it, in no order.
+    fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
+        let just = move |at: &Instant| now.saturating_duration_since(*at) < JUST_NOW;
+        (self.0.iter()).filter_map(move |(what, at)| just(at).then_some(what))
+    }
+
     pub(crate) fn has(&self, what: &K, now: Instant) -> bool {
         (self.0.get(what)).is_some_and(|at| now.saturating_duration_since(*at) < JUST_NOW)
     }
@@ -146,12 +152,13 @@ impl RowMoves {
     }
 }
 
-/// Who just stepped into the call on screen.
+/// Who just stepped into your call, and out of it.
 #[derive(Debug, Default)]
 pub(crate) struct SteppedIn {
     call: Option<ChannelId>,
     people: HashSet<UserId>,
     just: JustNow<UserId>,
+    left: JustNow<UserId>,
 }
 
 impl SteppedIn {
@@ -173,6 +180,11 @@ impl SteppedIn {
             for person in people.difference(&self.people) {
                 self.just.note(*person, now);
             }
+            for person in self.people.difference(&people) {
+                self.left.note(*person, now);
+            }
+        } else {
+            self.left = JustNow::default();
         }
         self.call = call;
         self.people = people;
@@ -180,6 +192,12 @@ impl SteppedIn {
 
     pub(crate) fn has(&self, user: UserId) -> bool {
         self.just.has(&user, time())
+    }
+
+    /// Who was in it until just now, and hasn't come back.
+    pub(crate) fn just_left(&self) -> Vec<UserId> {
+        let left = self.left.all(time()).copied();
+        left.filter(|user| !self.people.contains(user)).collect()
     }
 }
 
@@ -269,6 +287,29 @@ pub(crate) fn stepping_in(who: AnyElement, user: UserId) -> AnyElement {
             once(STEP_IN),
             |who, at| who.left(-STEP_FROM * (1.0 - at)).opacity(at),
         )
+        .into_any_element()
+}
+
+/// `user`'s face in a row of them, which takes `wide` of it, as it `comes` or goes: those after
+/// it make room, or close up.
+pub(crate) fn making_room(
+    face: impl IntoElement,
+    user: UserId,
+    wide: f32,
+    comes: bool,
+) -> AnyElement {
+    let which = if comes { "comes" } else { "goes" };
+    let id = ElementId::Name(format!("{which}-{user}").into());
+    (div().flex_none().child(face))
+        .with_animation(id, once(STEP_IN), move |place, at| {
+            let there = if comes { at } else { 1.0 - at };
+            let place = place.w(px(wide * there)).opacity(there);
+            // Once it's all there, its ring may reach out again.
+            match there < 1.0 {
+                true => place.overflow_hidden(),
+                false => place,
+            }
+        })
         .into_any_element()
 }
 

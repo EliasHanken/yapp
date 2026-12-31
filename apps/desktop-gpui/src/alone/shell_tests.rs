@@ -42,6 +42,7 @@ fn in_call(o: &mut Opened<'_>, room: ChannelId) {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_call(room, vec![seat], YourCamera::Off);
@@ -207,6 +208,7 @@ fn a_conversations_call_goes_by_its_people(cx: &mut TestAppContext) {
             others: vec![person("Mira")],
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }]

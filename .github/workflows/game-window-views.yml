@@ -7,8 +7,13 @@
 #
 #   held_walls-1_159.0.4402.78_5-of-5_stable_windows-latest_try-1
 #
-# Our server reads those of the runs by the clock and tells the apps where games may be played
-# (deployment/hetzner/box/games-word.py). This workflow has no secret and may write nothing.
+# Our server reads those of the runs on main, by the clock or started by hand, and tells the apps
+# where games may be played (deployment/hetzner/box/games-word.py). This workflow has no secret and
+# may write nothing.
+#
+# STARTED BY HAND ON MAIN IT COUNTS, whatever comes of it: one that's cancelled or fails takes games
+# on Windows away from people for two days. Start one after the other, never a third while one waits
+# (GitHub cancels that one). To try something, start it on a branch: there it says nothing.
 name: game-window-views
 
 on:
@@ -19,9 +24,16 @@ on:
       - apps/game-window/src/locks/windows/**
       - crates/web-game/src/held.rs
       - apps/game-window/src/locks/settings.rs
+      - apps/game-window/src/page.rs
+      - apps/game-window/src/talk.rs
+      - apps/game-window/src/window.rs
+      - apps/game-window/src/yapp.js
+      - apps/game-window/pages/**
+      - apps/game-window/trial/run.py
       - apps/game-window/trial/web_view.ps1
+      - crates/web-game/src/link/talk.rs
   schedule:
-    # Twice: twenty clean ones of each over two days are what a web view needs.
+    # Twice: a web view needs twenty clean ones, from two runs or more.
     - cron: "30 3,15 * * *"
   workflow_dispatch:
     inputs:
@@ -86,7 +98,7 @@ jobs:
           - { os: windows-2022, view: image }
           - { os: windows-2022, view: stable }
     runs-on: ${{ matrix.where.os }}
-    timeout-minutes: 75
+    timeout-minutes: 115
     env:
       CARGO_INCREMENTAL: "0"
       PYTHONUTF8: "1"
@@ -103,7 +115,8 @@ jobs:
         run: apps/game-window/trial/web_view.ps1 ${{ matrix.where.view }}
       - name: Attack it
         id: attack
-        timeout-minutes: 55
+        # One takes seven to eight minutes, and what is cut off isn't clean: ten have to fit.
+        timeout-minutes: 95
         shell: bash
         run: |
           [[ $TIMES =~ ^([1-9]|10)$ ]] || { echo "times: 1 to 10"; exit 2; }

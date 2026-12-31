@@ -5,6 +5,9 @@
 //! For people: `POST /v1/channels/{id}/panels/make` ([`MakePanelRequest`]), `GET` and `POST
 //! /v1/installations/{id}/link` ([`AppLinkDto`], [`LinkCodeDto`]), and `POST
 //! /v1/installations/{id}/writes`.
+//! For people who want a bot that answers ([`APPS_ANSWER`](crate::version::APPS_ANSWER)): `POST
+//! /v1/channels/{id}/bots/make` ([`MakeBotRequest`]), `GET /v1/installations/{id}/bot`
+//! ([`MadeBotDto`]) and `POST /v1/installations/{id}/open`.
 //! For the helper on that computer, without signing in: `POST
 //! /v1/app-links` ([`TradeCodeRequest`]).
 
@@ -38,6 +41,46 @@ pub struct MadePanelResponse {
     pub installation_id: InstallationId,
     pub panel_id: String,
     pub link: LinkCodeDto,
+}
+
+/// `POST /v1/channels/{id}/bots/make`: a bot with one command. It reads nothing that's written in
+/// the chat, and only whoever makes it can use it until they open it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MakeBotRequest {
+    pub name: String,
+    /// What people type after the `/`, if it isn't the name in plain letters
+    /// ([`yapp_domain::command_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Its answers may be for everyone in the channel too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes: bool,
+}
+
+/// What was made, and the code that links a computer to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeBotResponse {
+    pub installation_id: InstallationId,
+    /// What people type, without the `/`.
+    pub command: String,
+    pub link: LinkCodeDto,
+}
+
+/// `GET /v1/installations/{id}/bot`, for its maker alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeBotDto {
+    pub command: String,
+    /// Only its maker can use it so far.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trying: bool,
+    /// When its program was last there, to about a minute. None before the first time.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub heard_at: Option<OffsetDateTime>,
 }
 
 /// `POST /v1/installations/{id}/link`: a code for one computer, shown this once. The code

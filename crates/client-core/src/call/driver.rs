@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::{MediaSource, ShareSlot, StartShareRequest};
@@ -70,6 +70,8 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Stopping one stops capture and takes the track out of the call.
 const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a stopped share waits for the server to take it back, before the next may start.
+const TAKE_BACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long starting a share of `target` may take.
 fn start_timeout(target: ShareTarget) -> Duration {
@@ -285,9 +287,26 @@ struct TellingShare {
     announcer: Announcer<Claim>,
     /// It being told, with its answer to come.
     announcing: Option<BoxFuture<'static, Answer>>,
+    /// [`Announcer::may_be_shown`], for whoever waits until it isn't.
+    shown: watch::Sender<bool>,
 }
 
 impl TellingShare {
+    /// The server took it back, or that takes too long.
+    fn taken_back(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut shown = self.shown.subscribe();
+        async move {
+            let gone = shown.wait_for(|shown| !shown);
+            if tokio::time::timeout(TAKE_BACK_TIMEOUT, gone).await.is_err() {
+                tracing::warn!("the server still shows a share that was stopped");
+            }
+        }
+    }
+
+    fn note_shown(&self) {
+        self.shown.send_replace(self.announcer.may_be_shown());
+    }
+
     /// The next answer about any of `both`, and which that was about.
     async fn answered(both: &mut [TellingShare; 2]) -> (ShareSlot, Answer) {
         let [first, second] = both;
@@ -380,19 +399,23 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
-                    let shut = self.aside.begins_shut(sh);
+                    let asks = &sh.calls.asks;
+                    let shut = self.aside.begins_shut(sh) || asks.takes_your_voice();
                     // Leaving or moving while connecting gives the connect up (dropping
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = stay_ends(&mut self.wake, sh, stay) => continue,
+                        // Your voice could be out before the call is told: begun anew it's shut.
+                        () = asks.held(), if !shut => continue,
                         attempt = connect(sh, self.engine.as_ref(), (room, stay), shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
                             sh.calls.set_up_in(Some(live.room));
                             terminals::line_is(sh, live.call.packets());
+                            sh.calls.asks.voice_is(live.call.own_voice());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -459,6 +482,7 @@ impl Driver {
                     let telling = &mut self.telling_shares[slot.index()];
                     telling.announcing = None;
                     let outcome = telling.announcer.answered(answer, Instant::now());
+                    telling.note_shown();
                     if let Outcome::Stop(_) = outcome {
                         self.stop_share(slot, ShareStop::NotAllowed);
                     }
@@ -658,6 +682,9 @@ impl Driver {
                         }
                         Some(CallEvent::ShareSwitched(slot, target, started)) => {
                             self.share_switched(slot, target, started);
+                        }
+                        Some(CallEvent::CameraFinding(finding)) => {
+                            self.sh.calls.lock().camera_finding = Some(finding);
                         }
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
@@ -953,7 +980,7 @@ impl Driver {
                 // Whatever it got as far as goes.
                 let stopping = live.call.stop_sharing(slot);
                 let failed = ShareStop::Failed(why.clone());
-                close_share(&self.sh, slot, stopping, failed, || {
+                close_share(&self.sh, slot, stopping, async {}, failed, || {
                     let _ = reply.send(Err(ShareError::Failed(why)));
                 });
             }
@@ -962,6 +989,10 @@ impl Driver {
 
     /// Stop your share in `slot`, if there is one, for `why`. Doesn't wait for it
     /// ([`close_share`] follows that): mute, your camera and the rest go on meanwhile.
+    ///
+    /// It's over once the server took it back too: until then whoever watches it would see
+    /// and hear the next one as this one, without having opened it. Not while the server is
+    /// out of reach, which may last as long as the call.
     fn stop_share(&mut self, slot: ShareSlot, why: ShareStop) {
         let Some(live) = self.live.as_mut() else {
             return;
@@ -973,7 +1004,15 @@ impl Driver {
             }
             LiveShare::On(_) => {}
         }
-        close_share(&self.sh, slot, live.call.stop_sharing(slot), why, || {});
+        let taken_back =
+            (self.sh.voice.seats_known()).then(|| self.telling_shares[slot.index()].taken_back());
+        let taken_back = async move {
+            if let Some(taken_back) = taken_back {
+                taken_back.await;
+            }
+        };
+        let stopping = live.call.stop_sharing(slot);
+        close_share(&self.sh, slot, stopping, taken_back, why, || {});
     }
 
     /// Send the sound of your first share too, or stop that, if there is one with a sound.
@@ -1156,7 +1195,9 @@ impl Driver {
             }
         });
         let telling = &mut self.telling_shares[slot.index()];
-        let Some(claim) = telling.announcer.next(want, server, Instant::now()) else {
+        let claim = telling.announcer.next(want, server, Instant::now());
+        telling.note_shown();
+        let Some(claim) = claim else {
             return;
         };
         let sh = self.sh.clone();
@@ -1243,6 +1284,7 @@ fn close_share(
     sh: &Arc<Shared>,
     slot: ShareSlot,
     stopping: BoxFuture<'static, ()>,
+    taken_back: impl Future<Output = ()> + Send + 'static,
     why: ShareStop,
     then: impl FnOnce() + Send + 'static,
 ) {
@@ -1250,10 +1292,9 @@ fn close_share(
     let sh = sh.clone();
     // Detached: it ends with the share.
     drop(crate::spawning::spawn(async move {
-        if tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping)
-            .await
-            .is_err()
-        {
+        let stopping = tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping);
+        let (stopped, ()) = tokio::join!(stopping, taken_back);
+        if stopped.is_err() {
             tracing::warn!("stopping the share took too long");
         }
         set_share(&sh, slot, ScreenShare::Stopped(why));
@@ -1413,6 +1454,7 @@ fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 /// Hang `live` up; the shares in it stop for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     sh.calls.set_up_in(None);
+    sh.calls.asks.voice_is(None);
     // First: one on the speakers isn't the call's to end, and one still being read would
     // be sent there once the call is over.
     crate::soundboard::stop(sh);
@@ -1642,9 +1684,11 @@ fn follow_volumes(sh: &Shared, live: &mut Live) {
 }
 
 /// Whether others can hear you in `live`: you're sending (not muted, nor push-to-talk let
-/// go), and your microphone is in the call.
+/// go, nor asking a bot aloud), and your microphone is in the call.
 fn heard(sh: &Shared, live: &Live) -> bool {
-    live.controls.send && sh.calls.microphone() == MicrophoneState::InTheCall
+    live.controls.send
+        && !sh.calls.asks.takes_your_voice()
+        && sh.calls.microphone() == MicrophoneState::InTheCall
 }
 
 /// Whoever can't be heard now goes dark at once, without the hold: you when not

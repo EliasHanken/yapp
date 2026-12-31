@@ -4,6 +4,7 @@
 //! A direct or group conversation's room is its call ([`crate::calls`]).
 
 pub mod asides;
+pub mod ask;
 pub mod company;
 pub mod host;
 pub mod http;
@@ -11,6 +12,7 @@ pub mod mutes;
 pub mod restart;
 pub mod rights;
 pub mod terminals;
+pub mod thrown;
 pub mod turn;
 
 use std::time::Duration;

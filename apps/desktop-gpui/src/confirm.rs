@@ -1,6 +1,6 @@
 //! Asking before something that can't be undone (#143): one dialog for every removal,
 //! ban, block, revoke, sign-out and delete. It names the person or thing, says what
-//! happens, and puts the action in red; Enter says yes, Escape no. A question can offer
+//! happens, and puts the action in red, unless it loses nothing; Enter says yes, Escape no. A question can offer
 //! another way out beside the action, one that undoes nothing: then Enter takes that. One
 //! that comes by itself, while you may be typing, has Cancel first: then Enter says no.
 //!
@@ -48,6 +48,8 @@ pub struct Confirmation {
     pub no: &'static str,
     /// No has the keys at first: Enter says it.
     pub stay: bool,
+    /// The action loses nothing: it isn't in red.
+    pub harmless: bool,
 }
 
 /// What it says unless the action is itself to cancel something.
@@ -66,6 +68,15 @@ impl Confirmation {
             other: None,
             no: CANCEL,
             stay: false,
+            harmless: false,
+        }
+    }
+
+    /// What it does can be undone, so its button is as any other.
+    pub fn harmless(self) -> Self {
+        Confirmation {
+            harmless: true,
+            ..self
         }
     }
 
@@ -129,6 +140,8 @@ pub struct ConfirmDialog {
     no: &'static str,
     /// Enter says it.
     stay: bool,
+    /// The action isn't in red.
+    harmless: bool,
     /// Cancel's own handle: Enter on it means No, not the action.
     cancel: FocusHandle,
     /// The action's: with another way out, or staying first, Enter means the action only
@@ -150,6 +163,7 @@ impl ConfirmDialog {
             other: None,
             no: CANCEL,
             stay: false,
+            harmless: false,
             cancel: cx.focus_handle().tab_stop(true),
             action: cx.focus_handle().tab_stop(true),
         }
@@ -164,6 +178,12 @@ impl ConfirmDialog {
     /// With `no` on the button that does nothing, which Enter presses if it's to `stay`.
     pub fn or_not(mut self, no: &'static str, stay: bool) -> Self {
         (self.no, self.stay) = (no, stay);
+        self
+    }
+
+    /// Its action loses nothing, if so.
+    pub fn harmless(mut self, harmless: bool) -> Self {
+        self.harmless = harmless;
         self
     }
 
@@ -200,11 +220,16 @@ impl Render for ConfirmDialog {
         let t = self.theme;
         let c = t.colors;
         let title = SharedString::from(self.ask.title.clone());
+        let yes = |id, label, t: &Theme| match self.harmless {
+            true => button::primary_button(id, label, true, t),
+            false => button::danger_button(id, label, t),
+        };
         form::trap_focus(div().id("confirm"), &self.focus)
             // Both: Enter and Escape answer, and Tab walks the buttons.
             .key_context(format!("{KEY_CONTEXT} {}", form::KEY_CONTEXT).as_str())
             .role(Role::AlertDialog)
             .aria_label(title.clone())
+            // What it does is said with the question, wherever in here the keys are.
             .aria_description(self.ask.detail.clone())
             .on_action(cx.listener(|this, _: &Yes, window, cx| cx.emit(this.enter(window))))
             .on_action(cx.listener(|_, _: &No, _, cx| cx.emit(Answer::No)))
@@ -243,7 +268,8 @@ impl Render for ConfirmDialog {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Other)))
                     }))
                     .child(
-                        button::danger_button("confirm-yes", self.ask.action, &t)
+                        yes("confirm-yes", self.ask.action, &t)
+                            .debug_selector(|| "confirm-yes".to_owned())
                             .track_focus(&self.action)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Answer::Yes))),
                     ),
@@ -291,6 +317,16 @@ mod tests {
             window.focus(&dialog.focus_handle(cx), cx);
         });
         (cx, answers)
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_hears_what_it_does_with_the_question(cx: &mut TestAppContext) {
+        let (cx, _) = dialog(cx);
+        let tree = a11y_tree::tree(cx);
+        let question = tree.one("AlertDialog");
+        assert_eq!(question.label.as_deref(), Some(ask().title.as_str()));
+        assert_eq!(question.description.as_deref(), Some(ask().detail.as_str()));
+        assert_eq!(tree.times_said(&ask().detail), 1);
     }
 
     #[gpui::test]

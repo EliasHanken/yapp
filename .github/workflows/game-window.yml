@@ -72,6 +72,13 @@ jobs:
           else
             sw_vers
           fi
+      - name: What the attack makes of a page's answers
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+          "$python" -B apps/game-window/trial/answer_test.py
       - run: cargo build --locked -p yapp-game --features trial
       - name: Attack it
         shell: bash

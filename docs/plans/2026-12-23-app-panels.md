@@ -565,10 +565,19 @@ from each address, right or wrong. The server keeps a keyed hash.
   folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
 - That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
   the same page as a real run. `yapp-panel check` does the same.
-- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker, this
-  computer's name, and a random number it has for itself. Never the code. `.yapp` has a `.gitignore` of its own, so git
-  leaves it alone. After that `yapp-panel run` is enough. `--link` in a folder linked to another app asks first, and so
-  does a folder that was linked on another computer. Where there's nobody to ask it refuses.
+- It keeps the token outside the folder since 31 December 2026, in a folder of its own on this computer
+  (`yapp-panel/tokens` in the system's folder for app data), for this user only: an AI works in the panel's folder, and
+  people zip it. Each has a place that only its own folder names, by a random number, and is given for one server and
+  one app; from a folder that was moved or copied, only after a question. So a folder from somebody else gets at no
+  other's. A folder from before gives its token up at the next start, after one question, since nothing outside it says
+  whose it is; where there's no terminal to ask in it goes on as it was, and says how to move it. Links in `.yapp` are
+  never followed. A copy made before that still has a token that works, so the window says to link anew if the folder was
+  ever given away. Where it can't be kept outside, it stays in `.yapp/bot-token`, and the helper says so and asks at each
+  start. In the folder is
+  `.yapp/link.toml`: server, installation, name, maker, this computer's name, and a random number it has for itself.
+  Never the code. `.yapp` has a `.gitignore` of its own, so git leaves it alone. After that `yapp-panel run` is enough.
+  `--link` in a folder linked to another app asks first, and so does a folder that was linked on another computer. Where
+  there's nobody to ask it refuses.
 - It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
   program to a friend, not `.yapp`.
 - A refused token can mean several things, so it says only what's sure, and doesn't try again: "This computer isn't

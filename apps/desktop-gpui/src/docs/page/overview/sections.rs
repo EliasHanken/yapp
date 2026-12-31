@@ -1,5 +1,6 @@
 //! What the list of pages has in it, from the top down: the tree of the community, or all pages
-//! by the day they were changed, or those whose name has what's typed in it.
+//! by the day they were changed, or those that have what's typed in their name, and after them
+//! those that have it in their text ([`super::in_text`]).
 
 use gpui::SharedString;
 use time::OffsetDateTime;
@@ -7,6 +8,7 @@ use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::{DocsPage, Place};
+use crate::docs::found::Piece;
 use crate::docs::tree::{self, Line, Within};
 use crate::docs::{find, is_folder, when};
 use crate::remote::Remote;
@@ -33,8 +35,12 @@ pub(super) enum Entry<'a> {
     Doc(Listed<'a>),
     /// Something to say in a row's place.
     Quiet(&'static str),
+    /// The same, about what's going on.
+    Said(&'static str),
     /// The list couldn't be loaded.
     Failed(&'a str),
+    /// The text of the pages couldn't be searched.
+    NotSearched(&'a str),
 }
 
 /// A doc as a row shows it.
@@ -46,6 +52,21 @@ pub(super) struct Listed<'a> {
     pub nth: (usize, usize),
     /// What's in it, while that isn't shown.
     pub within: Option<Within<'a>>,
+    /// What was found in its text.
+    pub piece: Option<&'a Piece>,
+}
+
+impl<'a> Listed<'a> {
+    /// One that isn't in the tree, the `nth`.
+    pub(super) fn alone(doc: &'a DocSummaryDto, nth: (usize, usize)) -> Listed<'a> {
+        Listed {
+            doc,
+            line: None,
+            nth,
+            within: None,
+            piece: None,
+        }
+    }
 }
 
 impl<'a> Section<'a> {
@@ -104,6 +125,7 @@ impl DocsPage {
                         nth: (line.nth, line.of),
                         within: (within.get(&line.doc.id).copied()).filter(|_| !line.open),
                         line: Some(line),
+                        piece: None,
                     })
                 });
                 rows.collect()
@@ -122,15 +144,6 @@ impl DocsPage {
         let over = self.way_to(doc);
         let path: Vec<&str> = over.iter().map(|d| d.title.as_str()).collect();
         (!path.is_empty()).then(|| path.join(" › "))
-    }
-
-    fn no_tree(doc: &DocSummaryDto, nth: (usize, usize)) -> Listed<'_> {
-        Listed {
-            doc,
-            line: None,
-            nth,
-            within: None,
-        }
     }
 
     fn all_docs(&self) -> impl Iterator<Item = &DocSummaryDto> {
@@ -155,7 +168,7 @@ impl DocsPage {
             if let Some(section) = sections.last_mut() {
                 section
                     .entries
-                    .push(Entry::Doc(Self::no_tree(page, (ix + 1, all))));
+                    .push(Entry::Doc(Listed::alone(page, (ix + 1, all))));
                 section.count = Some(section.entries.len());
             }
         }
@@ -180,8 +193,20 @@ impl DocsPage {
         })
     }
 
-    /// Those with every typed word in their name, the best first; nothing if there are none.
+    /// Those with every typed word in their name, the best first, and then those with them in their
+    /// text; nothing if there are none.
     fn found(&self) -> Vec<Section<'_>> {
+        let named = self.found_by_name();
+        let ids = named
+            .iter()
+            .flat_map(Section::docs)
+            .map(|listed| listed.doc.id);
+        let ids: Vec<DocId> = ids.collect();
+        let all = named.into_iter().chain(self.found_in_text(&ids));
+        all.chain(self.not_there()).collect()
+    }
+
+    fn found_by_name(&self) -> Option<Section<'_>> {
         let words = find::words(&self.overview.typed);
         let ranked = self.all_docs();
         let ranked = ranked.filter_map(|d| Some((find::rank(&d.title, &words)?, d)));
@@ -189,21 +214,20 @@ impl DocsPage {
         ranked.sort_by_key(|(rank, _)| *rank);
         let folders = ranked.iter().filter(|(_, d)| is_folder(d)).count();
         let name = match (folders, ranked.len() - folders) {
-            (0, 0) => return self.not_there().into_iter().collect(),
+            (0, 0) => return None,
             (0, pages) => many(pages, "page"),
             (folders, 0) => many(folders, "folder"),
             (folders, pages) => format!("{} and {}", many(pages, "page"), many(folders, "folder")),
         };
         let all = ranked.len();
         let entries = ranked.into_iter().enumerate();
-        let entries = entries.map(|(ix, (_, d))| Entry::Doc(Self::no_tree(d, (ix + 1, all))));
-        let found = Section {
+        let entries = entries.map(|(ix, (_, d))| Entry::Doc(Listed::alone(d, (ix + 1, all))));
+        Some(Section {
             name: name.into(),
             count: None,
             is_top: false,
             entries: entries.collect(),
-        };
-        std::iter::once(found).chain(self.not_there()).collect()
+        })
     }
 
     /// Who else is in `listed`, or in what's in it while that isn't shown.

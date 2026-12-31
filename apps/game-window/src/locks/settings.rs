@@ -29,7 +29,7 @@ pub fn write(folder: &Path) -> io::Result<()> {
 pub fn other(says: &[(&'static str, bool)], open: bool) -> Option<&'static str> {
     let differs = says.iter().find(|&&(name, on)| {
         on != match name {
-            "scripts" => true,
+            "scripts" | "messages" => true,
             "status" | "menus" | "tools" | "zoom" | "keys" => open,
             _ => false,
         }
@@ -62,7 +62,12 @@ mod tests {
 
     #[test]
     fn one_that_is_another_way_is_found() {
-        let ours = [("scripts", true), ("tools", false), ("autofill", false)];
+        let ours = [
+            ("scripts", true),
+            ("messages", true),
+            ("tools", false),
+            ("autofill", false),
+        ];
         assert_eq!(other(&ours, false), None);
         assert_eq!(other(&ours, true), Some("tools"));
         for at in 0..ours.len() {

@@ -12,7 +12,6 @@ use gpui::{
 };
 
 use super::{Paged, Tab as _, find::Findable as _};
-use crate::form;
 use crate::icons::Icon;
 use crate::keys;
 use crate::theme::Theme;
@@ -44,24 +43,11 @@ impl Inner {
 /// `window`, going back on its keys and on a mouse's back button.
 pub(super) fn goes_back<V: Paged>(window: Stateful<Div>, cx: &mut Context<V>) -> Stateful<Div> {
     window
-        .on_action(cx.listener(|this: &mut V, _: &GoBack, _, cx| back(this, cx)))
+        .on_action(cx.listener(|this: &mut V, _: &GoBack, _, cx| this.go_back(cx)))
         .on_mouse_down(
             MouseButton::Navigate(NavigationDirection::Back),
-            cx.listener(|this: &mut V, _, _, cx| {
-                // Not one more from what's around it.
-                cx.stop_propagation();
-                back(this, cx)
-            }),
+            cx.listener(|this: &mut V, _, _, cx| this.go_back(cx)),
         )
-}
-
-/// One page back. From one that isn't inside another, back to where you were before the
-/// window, if it has the page's place.
-fn back<V: Paged>(view: &mut V, cx: &mut Context<V>) {
-    match view.inner_page(cx).is_none() && view.fills().is_some() {
-        true => V::dismiss(cx),
-        false => view.go_back(cx),
-    }
 }
 
 /// The way back goes with the page it led out of: if it had the keys, the page has them now,
@@ -73,25 +59,58 @@ pub(super) fn keep_keys<V: Paged>(view: &V, window: &mut Window, cx: &mut Contex
     }
 }
 
+/// How far the button that closes the window is from its corner.
+const CLOSE_AT: f32 = 14.0;
+
+/// Closes the window, from its top right corner.
+pub(super) fn close<V: Paged>(view: &V, cx: &mut Context<V>) -> Stateful<Div> {
+    let id = SharedString::from(format!("{}-close", V::NAME));
+    icon_button(id.clone(), Icon::Close, "Close (Esc)", &view.theme())
+        .focusable()
+        .debug_selector(move || id.to_string())
+        .absolute()
+        .top(px(CLOSE_AT))
+        .right(px(CLOSE_AT))
+        .on_click(cx.listener(|_, _, _, cx| V::dismiss(cx)))
+}
+
 /// The top of the page: its name and what it's for, or where you are inside it.
 pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
     let t = view.theme();
     let frame = view.frame();
     let label = frame.tab.label();
     let id = |what: &str| SharedString::from(format!("{}-{what}", V::NAME));
-    let closes = id("close");
-    let close = icon_button(closes.clone(), Icon::Close, "Close (Esc)", &t)
-        .focusable()
-        .debug_selector(move || closes.to_string())
-        .on_click(cx.listener(|_, _, _, cx| V::dismiss(cx)));
+    // Beside the button that closes it, which a narrow page reaches.
+    let header = div().pr(px(t.layout.icon_button));
     let Some(name) = view.inner_page(cx) else {
-        let says = Some(frame.tab.description().into());
-        return form::dialog_header(label, says, close, &t)
-            .findable(label)
+        let says = frame.tab.description();
+        return header
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .id(id("title"))
+                    .role(Role::Heading)
+                    .aria_label(label)
+                    .text_size(px(t.size.title + 5.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+                    .findable(label),
+            )
+            .child(
+                div()
+                    .id(id("title-says"))
+                    .role(Role::Note)
+                    .aria_label(says)
+                    .text_size(px(t.size.body))
+                    .text_color(t.colors.muted)
+                    .child(says),
+            )
             .into_any_element();
     };
     let key = keys::BACK_IN_PAGES.here(cx);
-    div()
+    header
         .flex()
         .items_center()
         .gap(Theme::space(1))
@@ -113,7 +132,5 @@ pub(super) fn header<V: Paged>(view: &V, cx: &mut Context<V>) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )
-        // One that fills the window has its way out over the list.
-        .children((view.fills().is_none()).then(|| close.flex_none().mr(px(-form::ICON_INSET))))
         .into_any_element()
 }

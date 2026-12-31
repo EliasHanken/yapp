@@ -983,6 +983,7 @@ async fn whoever_sits_down_again_as_they_take_it_back_is_somebody_new_too(pool: 
             id: e.game,
             name: GameLabel::parse("Pong").unwrap(),
             kind: GameKind::Web,
+            places: None,
         };
         let (session, turn) = (SessionId::from_uuid(session), hub.game_turn());
         let same = WantedTable::One(None);

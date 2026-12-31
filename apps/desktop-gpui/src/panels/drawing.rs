@@ -25,7 +25,7 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
@@ -120,7 +120,7 @@ impl Shell {
             .map(|(i, (name, said, trying))| {
                 let chosen = i == at;
                 let badge = badge.as_ref().filter(|_| i == 0).map(|badge| match badge {
-                    RowBadge::Mentions(n) => pill::count(n.clone(), Count::Mentions, &t),
+                    RowBadge::Mentions(n) => pill::count(n.clone(), Count::ForYou, &t),
                     RowBadge::Unread(n) => pill::count(n.clone(), Count::Unread, &t),
                 });
                 // As wide as when it's chosen, so the others stay where they are.
@@ -342,7 +342,7 @@ impl Shell {
                     Some(line.clone()),
                     hint.as_ref().map(|hint| hint.to_string()),
                 ];
-                empty_state(glyph, line, hint, &t)
+                drawn_empty_state(glyph, line, hint, &t)
                     .id("panel-words")
                     .role(Role::Status)
                     .aria_label(said.into_iter().flatten().collect::<Vec<_>>().join(" "))

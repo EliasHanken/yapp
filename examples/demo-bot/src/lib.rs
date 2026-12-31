@@ -17,10 +17,21 @@ pub mod remind;
 pub mod roll;
 pub mod standup;
 
+use time::OffsetDateTime;
 use yapp_bot::{Bot, Client};
 
 /// The demo bot on `client`, its handlers wired.
 pub fn bot(client: Client) -> Bot {
+    bot_with_clock(client, OffsetDateTime::now_utc)
+}
+
+/// [`bot`], whose standups take their day from `now`: a test holds it still, or moves it
+/// past midnight.
+pub fn bot_with_clock(
+    client: Client,
+    now: impl Fn() -> OffsetDateTime + Clone + Send + Sync + 'static,
+) -> Bot {
+    let at_check_in = now.clone();
     let boards = standup::Shared::default();
     let for_check_in = boards.clone();
     let reminders = remind::Waiting::default();
@@ -29,8 +40,10 @@ pub fn bot(client: Client) -> Bot {
         .command("remind", move |i| remind::command(reminders.clone(), i))
         .button(roll::AGAIN, roll::again)
         .button(roll::ONLY_ME, roll::only_me)
-        .command("standup", move |i| standup::command(boards.clone(), i))
+        .command("standup", move |i| {
+            standup::command(boards.clone(), now(), i)
+        })
         .button(board::CHECK_IN, move |i| {
-            standup::check_in(for_check_in.clone(), i)
+            standup::check_in(for_check_in.clone(), at_check_in(), i)
         })
 }

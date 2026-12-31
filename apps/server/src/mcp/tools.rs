@@ -585,12 +585,14 @@ async fn member_named(
     caller: &AiTokenCaller,
     username: &str,
 ) -> Result<Option<yapp_domain::UserId>, AppError> {
-    let id: Option<Uuid> = sqlx::query_scalar(
+    let id: Option<Uuid> = sqlx::query_scalar(concat!(
         "SELECT u.id FROM users u JOIN memberships m ON m.user_id = u.id \
-         WHERE m.workspace_id = $1 AND lower(u.username) = lower($2)",
-    )
+         WHERE m.workspace_id = $1 AND lower(u.username) = lower($2) AND ",
+        crate::apps::live::known_to!("u.id", "$3"),
+    ))
     .bind(caller.workspace.as_uuid())
     .bind(username.trim_start_matches('@'))
+    .bind(caller.user_id().as_uuid())
     .fetch_optional(&state.pool)
     .await?;
     Ok(id.map(yapp_domain::UserId::from_uuid))

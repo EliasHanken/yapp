@@ -14,6 +14,7 @@ use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 use crate::apps::app_log::{self, Attempted, Outcome, Problem};
 use crate::apps::delivery::{DeliveryConfig, retry_delay};
 use crate::apps::live::{app_live, installation_live};
+use crate::apps::making::bots;
 use crate::apps::secrets::{self, secret_columns};
 use crate::authz::readable_predicate;
 
@@ -124,7 +125,7 @@ const SENDABLE_UNINSTALLED: &str = concat!(
 /// An interaction (`$1`), if its bot may still get it: not yet answered or expired, nor being
 /// worked on (the bot said `later`, so it has it), its installation enabled, its app
 /// neither killed nor paused, the scope it came by still approved, and its bot still able
-/// to read the channel.
+/// to read the channel. [`bots::may_be_asked`] is the rest.
 const SENDABLE_INTERACTION: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_interactions x ON x.id = e.id \
@@ -266,10 +267,14 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
     };
     let found: Option<Queued> = match yapp_app_manifest::EventType::parse(&kind) {
         None if kind == INTERACTION => {
-            sqlx::query_as(SENDABLE_INTERACTION)
+            let found = sqlx::query_as(SENDABLE_INTERACTION)
                 .bind(id)
                 .fetch_optional(pool)
-                .await?
+                .await?;
+            match found {
+                Some(found) if bots::may_be_asked(pool, id).await? => Some(found),
+                _ => None,
+            }
         }
         None if kind == PING => {
             sqlx::query_as(SENDABLE_PING)

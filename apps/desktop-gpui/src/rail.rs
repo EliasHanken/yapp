@@ -1,6 +1,7 @@
-//! The rail down the window's left edge: your picture, which leads to your place
-//! (`your_place.rs`), then your workspaces' icons, and a button for a new one. The open one
-//! has a ring around it, and what's unread or mentions you sits on an icon's corner. While the sidebar is away, your call is at its foot (`sidebar.rs`).
+//! The rail down the window's left edge: Home (`your_place.rs`), then your workspaces' icons,
+//! and a button for a new one. The open one has a ring around it. On an icon's corner is a red
+//! number for what's for you there, or else a quiet dot for what's new; under it a speaker
+//! while a friend is in a voice room. While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
@@ -9,7 +10,7 @@ use gpui::{
 };
 use yapp_client_core::cache::WorkspaceView;
 
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::new_item::NewItem;
 use crate::shell::Shell;
@@ -18,6 +19,7 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
+use crate::ui::row::named;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::{self, Attention};
@@ -32,7 +34,7 @@ pub(crate) const AROUND: f32 = RING + GAP;
 
 /// Where the rail is scrolled to, and its icons' keys.
 pub(crate) struct Rail {
-    /// Your picture's.
+    /// Home's.
     pub(crate) yours: FocusHandle,
     scroll: ScrollHandle,
     /// Each icon's, then the button's for a new workspace.
@@ -51,7 +53,7 @@ impl Rail {
         }
     }
 
-    /// Whether something on it has the keys: a picture, or the button for a new workspace.
+    /// Whether something on it has the keys: an icon, or the button for a new workspace.
     pub(crate) fn has_keys(&self, window: &Window) -> bool {
         let mut all = self.keys.iter().chain([&self.yours]);
         all.any(|keys| keys.is_focused(window))
@@ -93,33 +95,63 @@ pub(crate) fn ringed(place: Stateful<Div>, size: f32, open: bool, t: &Theme) -> 
         .cursor_pointer()
 }
 
-/// What a workspace's icon says to a screen reader. That it's `open` is in the words, since
-/// Windows tells nobody that a button is selected.
-fn spoken(name: &str, open: bool, attention: &Attention) -> SharedString {
-    let name = match open {
-        true => format!("Workspace {name}, open"),
-        false => format!("Workspace {name}"),
-    };
+/// What a workspace's icon says to a screen reader; `talks` if a friend is in a voice room.
+fn spoken(name: &str, open: bool, attention: &Attention, talks: bool) -> SharedString {
+    let mut said = named(format!("Workspace {name}"), open);
     match attention {
-        Attention::None => name,
-        Attention::Unread => format!("{name}, unread"),
-        Attention::Mentions(m) => {
-            let count = m.trim_start_matches('@');
-            format!("{name}, {count} mentioning you")
-        }
+        Attention::None => {}
+        Attention::Unread => said.push_str(", unread"),
+        Attention::ForYou(number) => said.push_str(&format!(", {number} for you")),
     }
-    .into()
+    if talks {
+        said.push_str(", a friend is in a voice room");
+    }
+    said.into()
 }
 
-/// The mark on an icon's corner: a dot for unread, or how many mention you.
-fn mark(attention: Attention, t: &Theme) -> Option<Div> {
+/// The red number for what's for you, over the top right corner of an icon and as far out as
+/// the rail goes, so it covers little of it.
+pub(crate) fn number_on_corner(number: String, t: &Theme) -> Div {
+    pill::count(number, pill::Count::ForYou, t)
+        .min_w(px(20.0))
+        .px(px(4.0))
+        .line_height(px(16.0))
+        .border_2()
+        .border_color(t.colors.rail)
+        .absolute()
+        .top(px(-4.0))
+        .right(px(-7.0))
+}
+
+/// The quiet dot in the same corner: something is new, and none of it is for you.
+pub(crate) fn dot_on_corner(t: &Theme) -> Div {
+    div()
+        .size(px(12.0))
+        .rounded_full()
+        .bg(t.colors.muted)
+        .border_2()
+        .border_color(t.colors.rail)
+        .absolute()
+        .top(px(0.0))
+        .right(px(0.0))
+}
+
+/// The speaker in the corner under it: a friend is in a voice room there.
+fn speaker_on_corner(t: &Theme) -> Div {
     let c = t.colors;
-    let mark = match attention {
-        Attention::None => return None,
-        Attention::Unread => div().size(px(10.0)).rounded_full().bg(c.text),
-        Attention::Mentions(m) => pill::count(m, pill::Count::Mentions, t),
-    };
-    Some(mark.border_2().border_color(c.rail))
+    div()
+        .size(px(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(c.success)
+        .border_2()
+        .border_color(c.rail)
+        .absolute()
+        .bottom(px(-1.0))
+        .right(px(-3.0))
+        .child(icon(Icon::Voice, 10.0, c.rail))
 }
 
 impl Shell {
@@ -134,8 +166,9 @@ impl Shell {
         self.rail
             .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
         self.fetch_icons(cx);
+        let talks = self.where_friends_talk();
         let icons: Vec<_> = (0..self.workspaces.len())
-            .map(|i| self.render_rail_icon(i, cx))
+            .map(|i| self.render_rail_icon(i, talks.contains(&self.workspaces[i].id), cx))
             .collect();
         let icons = div()
             .id("rail")
@@ -168,12 +201,8 @@ impl Shell {
             .scrolls_with(&self.rail.scroll, &t)
             .slim();
         // A fixture has nothing that's yours.
-        let yours: Option<[AnyElement; 2]> = (!self.fixture).then(|| {
-            [
-                self.render_your_picture(cx),
-                self.render_line_under_your_picture(),
-            ]
-        });
+        let yours: Option<[AnyElement; 2]> =
+            (!self.fixture).then(|| [self.render_home_button(cx), self.render_line_under_home()]);
         div()
             .flex_none()
             .w(px(t.layout.rail_width))
@@ -213,21 +242,27 @@ impl Shell {
         WorkspaceIcon::of(ws.id, &ws.name, &look, picture)
     }
 
-    /// The icon of the workspace at `i`, with its ring, its mark and its menu.
-    fn render_rail_icon(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The icon of the workspace at `i`, with its ring, its marks and its menu; `talks` if a
+    /// friend is in a voice room there.
+    fn render_rail_icon(
+        &self,
+        i: usize,
+        talks: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let ws = &self.workspaces[i];
-        let attention = unread::workspace_attention(&ws.channels, self.counts_on_tiles());
+        let attention = unread::workspace_attention(&ws.channels);
         let menu_for = MenuFor {
             workspace: ws.id,
             from: Hangs::Rail,
         };
         let open = i == self.ws_ix && !self.in_your_place();
         let size = t.layout.rail_tile;
-        ringed(div().id(("ws", i)), size, open, &t)
+        let tile = ringed(div().id(("ws", i)), size, open, &t)
             .debug_selector(move || format!("ws-{i}"))
             .role(Role::Button)
-            .aria_label(spoken(&ws.name, open, &attention))
+            .aria_label(spoken(&ws.name, open, &attention, talks))
             .track_focus(&self.rail.keys[i])
             .tooltip(Tooltip::with_keys(
                 ws.name.clone(),
@@ -254,11 +289,23 @@ impl Shell {
                 }))
                 .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
             })
-            .child(self.workspace_icon(ws, size).render(size))
-            .children(
-                mark(attention, &t)
-                    .map(|m| div().absolute().top(px(-1.0)).right(px(-1.0)).child(m)),
-            )
+            .child(self.workspace_icon(ws, size).render(size));
+        let mark = match attention {
+            Attention::None => None,
+            Attention::Unread => Some(dot_on_corner(&t)),
+            Attention::ForYou(number) => Some(
+                number_on_corner(number, &t).debug_selector(move || format!("number-on-ws-{i}")),
+            ),
+        };
+        let speaker = talks
+            .then(|| speaker_on_corner(&t).debug_selector(move || format!("speaker-on-ws-{i}")));
+        // Beside it, or the ring would go over them.
+        div()
+            .flex_none()
+            .relative()
+            .child(tile)
+            .children(mark)
+            .children(speaker)
     }
 }
 
@@ -393,8 +440,11 @@ mod tests {
         let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
         let mut o = open(cx, both.into(), vec![]);
         right_click(&mut o, "ws-1");
-        assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
-        o.cx.simulate_keystrokes("home down enter");
+        assert_eq!(
+            rows(&mut o)[..3],
+            ["Run Work…", "Invite people", "New channel"]
+        );
+        o.cx.simulate_keystrokes("home down down enter");
         let dialog = o.shell(|s, _, _| s.modal_view::<NewItemDialog>(ModalKind::NewItem));
         let item = dialog
             .expect("open")

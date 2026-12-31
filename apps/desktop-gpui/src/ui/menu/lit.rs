@@ -51,12 +51,16 @@ impl Rows {
         let actions = entries.iter().map(|e| match e {
             Entry::Item(item) => Some(item.action.clone()),
             Entry::Slider(slider) => Some(slider.entered()),
-            Entry::Back | Entry::Separator | Entry::Note(..) => None,
+            Entry::Back
+            | Entry::Separator
+            | Entry::Note(..)
+            | Entry::Title(..)
+            | Entry::Picture(_) => None,
         });
         let choosable = entries.iter().map(|e| match e {
             Entry::Item(item) => item.enabled,
             Entry::Back | Entry::Slider(_) => true,
-            Entry::Separator | Entry::Note(..) => false,
+            Entry::Separator | Entry::Note(..) | Entry::Title(..) | Entry::Picture(_) => false,
         });
         let opens = entries.iter().map(|e| match e {
             Entry::Item(item) if item.enabled => item.submenu.as_deref().map(Submenu::of),
