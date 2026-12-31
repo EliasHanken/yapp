@@ -18,7 +18,8 @@ It has these made-up videos (any other is "not found"):
 import base64
 import json
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 VIDEOS = {
@@ -93,5 +94,8 @@ class StandIn(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 7398
-    print(f"YouTube's stand-in: http://127.0.0.1:{port}")
-    HTTPServer(("127.0.0.1", port), StandIn).serve_forever()
+    # Not HTTPServer: it looks up this computer's name first, which can take half a minute.
+    TCPServer.allow_reuse_address = True
+    with TCPServer(("127.0.0.1", port), StandIn) as server:
+        print(f"YouTube's stand-in: http://127.0.0.1:{port}", flush=True)
+        server.serve_forever()
