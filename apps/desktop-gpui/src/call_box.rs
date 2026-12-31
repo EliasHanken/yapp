@@ -7,10 +7,16 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 use yapp_client_core::ConnectionState;
+use yapp_client_core::call::YourCamera;
 
+use crate::call_bar::Button;
+use crate::call_menu::MenuFrom;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::voice::CallBox;
+
+#[cfg(test)]
+mod tests;
 
 /// The frame's padding.
 pub(crate) const INSET: f32 = 3.0;
@@ -48,6 +54,62 @@ impl Shell {
                 .children(call)
                 .children(playing)
         })
+    }
+
+    /// Whether the box at `place` has `button`. In short the camera and your screen are there
+    /// while the others get something from them.
+    fn is_in_box(&self, place: CallBox, button: Button) -> bool {
+        let short = place == CallBox::SettingsInShort;
+        match button {
+            Button::Camera => !short || self.client.camera() != YourCamera::Off,
+            Button::Screen => !short || self.your_sign().is_some(),
+            _ => true,
+        }
+    }
+
+    /// The quick settings of one of the box's buttons, for the box's frame: right over all of
+    /// it, so nothing in it is covered, and going from one to the next moves nothing.
+    pub(crate) fn render_box_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let from = self.call_bar.menu.open_for();
+        let from = from.filter(|from| matches!(from, MenuFrom::Box(_)))?;
+        self.render_call_menu(from, &[], cx)
+    }
+
+    /// The box's buttons and what's `last` among them, all equally wide.
+    pub(crate) fn render_box_buttons(
+        &self,
+        place: CallBox,
+        last: Option<Stateful<Div>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let all = [
+            Button::Microphone,
+            Button::Headphones,
+            Button::Camera,
+            Button::Screen,
+        ];
+        let buttons = all.into_iter().filter(|b| self.is_in_box(place, *b));
+        let buttons = buttons.filter_map(|b| self.render_quick(MenuFrom::Box(b), cx));
+        let buttons: Vec<_> = (buttons.chain(last))
+            .map(|button| button.w_auto().flex_1())
+            .collect();
+        div()
+            .debug_selector(|| "voice-bar-buttons".to_owned())
+            .flex()
+            // Room for the keyboard's ring, 4 px around a button.
+            .gap(px(5.0))
+            .px(px(5.0))
+            .py(px(4.0))
+            .children(buttons)
+    }
+
+    /// Whether `button` is among your call's in the rail: the camera is while others see it.
+    pub(crate) fn is_in_rail(&self, button: Button) -> bool {
+        match button {
+            Button::Microphone => true,
+            Button::Camera => self.client.camera() != YourCamera::Off,
+            _ => false,
+        }
     }
 }
 

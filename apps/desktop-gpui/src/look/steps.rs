@@ -106,6 +106,8 @@ pub(super) struct MadeUpCall {
     pub you_speak: bool,
     /// The last one does.
     pub last_speaks: bool,
+    /// There are microphones and speakers to choose between, and you speak.
+    pub devices: bool,
 }
 
 /// More than a call holds.
@@ -207,7 +209,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -240,6 +242,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         speaks: false,
         you_speak: false,
         last_speaks: false,
+        devices: false,
     };
     for word in words {
         match word {
@@ -268,6 +271,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "speaks" => call.speaks = true,
             "last-speaks" => call.last_speaks = true,
             "you-speak" => call.you_speak = true,
+            "devices" => call.devices = true,
             _ => return Err(how()),
         }
     }

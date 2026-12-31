@@ -123,7 +123,8 @@ impl Shell {
         let frame = bar_frame(&self.theme)
             .children(call)
             .children(between)
-            .children(self.render_profile_bar(cx));
+            .children(self.render_profile_bar(cx))
+            .children(self.render_box_panel(cx));
         div()
             .debug_selector(|| "foot".into())
             .relative()

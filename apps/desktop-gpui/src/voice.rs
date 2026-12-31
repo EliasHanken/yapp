@@ -13,7 +13,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::call::{CallQuality, CallState, MicrophoneState, YourCamera};
+use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -566,6 +566,7 @@ impl Shell {
     pub(crate) fn speaking_changed(&mut self, cx: &mut Context<Self>) {
         self.lit_faces.light.update(cx, |_, cx| cx.notify());
         self.make_place_for_speaker(cx);
+        self.call_bar.menu.speaking_changed(cx);
         if self.left_at.details_open && self.thread.is_none() {
             self.sections.side.update(cx, |_, cx| cx.notify());
         }
@@ -766,28 +767,11 @@ impl Shell {
         let more = leaving.unwrap_or(more);
         let sharers = (here && !short).then(|| self.render_sharers(place, cx));
         let sharers = sharers.flatten();
-        let controls = [
-            self.render_microphone("voice-bar", cx),
-            self.render_headphones("voice-bar", cx),
-        ]
-        .into_iter()
-        // In short they're there while the others get something from them.
-        .chain(match short && self.client.camera() == YourCamera::Off {
-            true => None,
-            false => self.render_voice_bar_camera(cx),
-        })
-        .chain(match short && self.your_sign().is_none() {
-            true => None,
-            false => self.render_share("voice-bar-share", cx),
-        });
         // Leave is beside the room's name, or in short the last of the buttons.
         let (heading, last) = match short {
             true => (heading, Some(leave)),
             false => (heading.child(leave), None),
         };
-        let controls: Vec<_> = (controls.chain(last))
-            .map(|button| button.w_auto().flex_1())
-            .collect();
         Some(
             div()
                 .id("voice-bar")
@@ -801,16 +785,7 @@ impl Shell {
                 .children(live)
                 .children(self.render_aside(place, cx))
                 .children(sharers)
-                .child(
-                    div()
-                        .debug_selector(|| "voice-bar-buttons".to_owned())
-                        .flex()
-                        // Room for the keyboard's ring, 4 px around a button.
-                        .gap(px(5.0))
-                        .px(px(5.0))
-                        .py(px(4.0))
-                        .children(controls),
-                ),
+                .child(self.render_box_buttons(place, last, cx)),
         )
     }
 

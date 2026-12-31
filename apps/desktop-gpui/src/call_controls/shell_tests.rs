@@ -17,15 +17,32 @@ use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
 use crate::shell::ModalKind;
-use crate::shell_fixture::{Opened, TIGHT, not_for_you, open, workspace};
+use crate::shell_fixture::{Opened, TIGHT, message, not_for_you, open, person, workspace};
 use crate::ui::focus::RING_AROUND;
 
 /// You alone in the open lounge's call, your camera being `camera`.
 pub(crate) fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
-    let mut home = workspace("Home", Role::Owner, &["lounge"]);
+    in_call_beside(cx, camera, &[])
+}
+
+/// The same, with text channels called `others`, in each of which something is written.
+pub(crate) fn in_call_beside<'a>(
+    cx: &'a mut TestAppContext,
+    camera: YourCamera,
+    others: &[&str],
+) -> Opened<'a> {
+    let names: Vec<&str> = ["lounge"]
+        .into_iter()
+        .chain(others.iter().copied())
+        .collect();
+    let mut home = workspace("Home", Role::Owner, &names);
+    let mira = person("Mira");
+    let written = home.channels[1..].iter();
+    let written = written.map(|channel| message(channel.id, 1, &mira, "hi"));
+    let written = written.collect();
     home.channels[0].medium = ChannelMedium::Voice;
     let lounge = home.channels[0].id;
-    let mut o = open(cx, vec![home], Vec::new());
+    let mut o = open(cx, vec![home], written);
     o.cx.simulate_resize(size(px(1200.0), px(900.0)));
     o.shell(move |s, _, cx| {
         let seat = VoiceStateDto {

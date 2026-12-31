@@ -29,6 +29,8 @@ pub struct A11yNode {
     pub disabled: bool,
     /// Whether it's the chosen one, for what can be chosen.
     pub selected: Option<bool>,
+    /// Whether what it opens is open, for what opens something.
+    pub expanded: Option<bool>,
     /// Which one it is from 1, of how many, where it says so.
     pub nth: Option<(u64, u64)>,
     pub actions: Vec<String>,
@@ -195,6 +197,7 @@ fn parse(json: &str) -> A11yTree {
                 toggled: text(aria, "toggled"),
                 disabled: text(aria, "role_description").as_deref() == Some(DISABLED),
                 selected: aria.get("selected").and_then(Value::as_bool),
+                expanded: aria.get("expanded").and_then(Value::as_bool),
                 nth: number(aria, "position_in_set").zip(number(aria, "size_of_set")),
                 actions: list(aria.get("on_action")),
                 children: list(node.get("children")),

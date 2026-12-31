@@ -718,7 +718,7 @@ impl Shell {
     }
 
     /// End `what` of yours, or call it off.
-    fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
+    pub(crate) fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
         match what {
             Yours::Screen(slot) => self.stop_share(slot, cx),
             Yours::Terminal => {

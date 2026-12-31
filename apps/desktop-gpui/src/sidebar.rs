@@ -14,8 +14,9 @@ use gpui::{
     StyleRefinement, Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::YourCamera;
 
+use crate::call_bar::Button;
+use crate::call_menu::MenuFrom;
 use crate::icons::Icon;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -519,12 +520,17 @@ impl Shell {
         // What the box says in words, "Talking".
         let talks =
             here && self.client.voice_input() == VoiceInput::PushToTalk && self.client.mic_open();
-        let microphone = self
-            .render_microphone("rail-call", cx)
-            .when(talks, |b| b.border_color(c.success));
-        let camera = (self.client.camera() != YourCamera::Off)
-            .then(|| self.render_voice_bar_camera(cx))
-            .flatten();
+        let buttons = [Button::Microphone, Button::Camera].into_iter();
+        let buttons = buttons.filter(|button| self.is_in_rail(*button));
+        let buttons = buttons.filter_map(|button| {
+            let from = MenuFrom::Rail(button);
+            let talks = talks && button == Button::Microphone;
+            let el = self.render_quick(from, cx)?;
+            let el = el.when(talks, |b| b.border_color(c.success));
+            let menu = self.render_call_menu(from, &[], cx);
+            Some(div().relative().child(el).children(menu))
+        });
+        let buttons: Vec<_> = buttons.collect();
         let leave = self.render_leave_voice("rail-call-leave", cx);
         Some(
             div()
@@ -548,8 +554,7 @@ impl Shell {
                 .bg(c.panel)
                 .children(announced)
                 .child(room)
-                .child(microphone)
-                .children(camera)
+                .children(buttons)
                 .child(leave)
                 .into_any_element(),
         )

@@ -14,7 +14,7 @@ use yapp_client_core::call::{CameraError, CameraView, TileSizes, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::UserDto;
 
-use crate::call_button;
+use crate::call_button::{self, Tip};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
@@ -365,23 +365,16 @@ impl Shell {
     pub(crate) fn camera_button_in(
         &self,
         id: &'static str,
+        tip: Tip,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let action = self.camera_action(camera_shown())?;
-        let button = call_button::camera(&self.client.camera(), self.call_is_connected()).build(
-            id,
-            Some(crate::keys::CAMERA.shown()),
-            &self.theme,
-        );
+        let button = call_button::camera(&self.client.camera(), self.call_is_connected())
+            .tip(tip)
+            .build(id, Some(crate::keys::CAMERA.shown()), &self.theme);
         Some(button.on_click(
             cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
         ))
-    }
-
-    /// On the voice bar throughout your call, wherever you are in the app: turns your
-    /// camera on and off.
-    pub(crate) fn render_voice_bar_camera(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        self.camera_button_in("voice-bar-camera", cx)
     }
 
     /// Why your camera stopped or couldn't start, at the top of the main area until you
