@@ -7,6 +7,8 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
+#[cfg(unix)]
+use yapp_agent::check::Way;
 use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
 use yapp_agent::keep::Place;
@@ -84,7 +86,11 @@ enum Todo {
     /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
     /// gave way, or what couldn't be tried.
     #[cfg(unix)]
-    Check,
+    Check {
+        /// Try them for the agents that you connected, which `run` starts.
+        #[arg(long, hide = true)]
+        connected: bool,
+    },
     /// Before you run, commit or push what an agent made: list what could start a program or steer
     /// a tool for you. Git folders further down, links that lead out, and changes in files such as
     /// .github, .vscode and CLAUDE.md. It changes nothing.
@@ -213,7 +219,13 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         #[cfg(unix)]
         Todo::Alone { program, args } => alone::becomes(&program, &args)?,
         #[cfg(unix)]
-        Todo::Check => return check::run(&Own::of_all()?, &mut stdout()).await,
+        Todo::Check { connected } => {
+            let way = match connected {
+                true => Way::Connected,
+                false => Way::Console,
+            };
+            return check::run(way, &Own::of_all()?, &mut stdout()).await;
+        }
         Todo::Look { folder } => {
             let folder = folder.unwrap_or_else(|| PathBuf::from("."));
             return look::run(&folder, &mut stdout());

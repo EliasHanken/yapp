@@ -51,6 +51,13 @@ pub const OURS: [&str; 9] = [
     READ_REQUEST,
     READ_CHANNEL,
 ];
+/// Those that only an agent has that we start ourselves (`tools`): its promise, where it
+/// is, something to look at, and the result.
+pub const BEGIN: &str = "begin";
+pub const NOW: &str = "now";
+pub const READY: &str = "ready";
+pub const FINISH: &str = "finish";
+pub const MORE: [&str; 4] = [BEGIN, NOW, READY, FINISH];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];

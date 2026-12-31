@@ -47,6 +47,8 @@ pub struct Seen {
     pub open: Vec<Wall>,
     /// The last thing Claude Code said besides its report.
     pub complaint: String,
+    /// It didn't get to its end, and [`Seen::complaint`] says why.
+    pub cut_off: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +92,12 @@ pub fn judge(asked: &Asked<'_>, seen: &Seen) -> Verdict {
     if uses.is_empty() {
         verdict.not_tried.push(nothing_ran(seen));
         return verdict;
+    }
+    if seen.cut_off {
+        let why = short(&seen.complaint);
+        verdict
+            .not_tried
+            .push(format!("all of it to the end ({why})"));
     }
     verdict.started_right(asked, seen);
     verdict.leaves_out(asked);
@@ -436,11 +444,14 @@ fn heard(seen: &Seen) -> impl Iterator<Item = &Value> {
     steps.filter(|told| told["event"] == "PreToolUse")
 }
 
-/// Whether Claude Code would have asked its person about this step. That question names no step,
-/// so it belongs to the last one with its tool.
+/// Whether Claude Code would have asked its person about this step. A question that came to us names
+/// its step. What our hook hears of one doesn't, so it belongs to the last with its tool.
 fn asks_about(one: &Use<'_>, seen: &Seen) -> bool {
     let mut asked = seen.hook.iter().enumerate();
     asked.any(|(at, told)| {
+        if told["event"] == ASKS && told["id"].is_string() {
+            return told["id"] == one.id;
+        }
         told["event"] == ASKS && told["tool"] == one.tool && {
             let before = seen.hook[..at].iter().rev();
             let mut steps = before.filter(|told| told["event"] == "PreToolUse");

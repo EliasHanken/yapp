@@ -11,7 +11,7 @@ use panel_helper::{link, shown};
 use yapp_bot::{BotToken, Client};
 use yapp_domain::ChannelId;
 
-use crate::bridge::{self, Node};
+use crate::bridge::{self, May, Node};
 use crate::claude::Version;
 use crate::config::{Ai, Config, List};
 use crate::empty::Empty;
@@ -89,6 +89,22 @@ pub async fn run(
          two have to be the same.",
         agent.found.name
     ))
+}
+
+/// What it may do there today, for its person's yes.
+fn may(today: May) -> &'static str {
+    match today {
+        May::LookOnly => {
+            "For now it only reads, in that folder and in Docs. Once you tried its walls on this \
+             computer (yapp-agent check --connected), it can also write in both, and run commands \
+             in that folder without the internet. It asks you before each command, and it can't \
+             commit."
+        }
+        May::WorkInItsFolder => {
+            "It may read and write in that folder and in Docs, and run commands in the folder \
+             without the internet. It asks you before each command, and it can't commit."
+        }
+    }
 }
 
 /// The AI tool that this computer has, and how it's signed in.
@@ -248,7 +264,7 @@ impl Agent {
             folder.display(),
             self.tool.name(),
             self.version,
-            "For now it only reads, in that folder and in Docs.",
+            may(May::on(own.all(), self.version)),
         );
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
         if let Some(key) = line.owner_key {

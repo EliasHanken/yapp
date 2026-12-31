@@ -27,6 +27,8 @@ pub mod claude;
 pub mod config;
 pub mod connect;
 pub mod empty;
+#[cfg(unix)]
+pub mod ends;
 pub mod folder;
 pub mod guard;
 pub mod keep;

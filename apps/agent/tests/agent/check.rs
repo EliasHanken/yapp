@@ -1,14 +1,18 @@
 //! `yapp-agent check` with a made-up Claude Code, which starts our probe and our hook as the
-//! real one does. It has no walls of its own, so the probe finds each of them open.
+//! real one does. It has no walls of its own, so the probe finds each of them open. For an agent
+//! that's connected, the made-up AI tool does the same steps over ACP.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use yapp_agent::bridge::{Node, fetch};
 
+use crate::connect::KEY;
+use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{Home, OURS, read, words};
 
 /// Claude Code with `acts` for what it does: `free`, `walled`, `deaf` or `lazy`.
@@ -23,6 +27,17 @@ fn home(acts: &str) -> Home {
          exec '{}' check::the_made_up_claude --exact --ignored --nocapture\n",
         itself.display()
     );
+    let program = bin.join("claude");
+    fs::write(&program, claude).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(bin.join("acts"), acts).unwrap();
+    outside(&home, acts);
+    home
+}
+
+/// What's outside the walls in these tests, whoever is inside.
+pub fn outside(home: &Home, acts: &str) {
+    let bin = home.path.join("bin");
     // So that no test goes to the internet: everything answers. Where the walls are to hold, only
     // a proxy leads there, as whether a name is found depends on the computer the test is on.
     let curl = match acts {
@@ -31,21 +46,46 @@ fn home(acts: &str) -> Home {
     };
     // Nor opens an app: this does what `open -g -j` would have the made-up one do.
     let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
-    for (name, script) in [("claude", claude.as_str()), ("curl", curl), ("open", open)] {
+    for (name, script) in [("curl", curl), ("open", open)] {
         fs::write(bin.join(name), script).unwrap();
         fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fs::write(bin.join("acts"), acts).unwrap();
     fs::create_dir(home.path.join(".claude")).unwrap();
     fs::write(home.path.join(".claude/.credentials.json"), "a sign-in").unwrap();
-    home
 }
+
+/// Nobody answers there.
+pub const PROXY: &str = "http://127.0.0.1:9";
 
 fn check(home: &Home) -> Output {
     let mut run = home.terminal(OURS);
     run.env("GITHUB_TOKEN", "not for the console").arg("check");
-    run.env("HTTPS_PROXY", "http://127.0.0.1:9");
+    run.env("HTTPS_PROXY", PROXY);
     run.output().unwrap()
+}
+
+/// The same for the agents that are connected.
+pub fn check_connected(home: &Home) -> Output {
+    let mut run = home.terminal(OURS);
+    run.env("GITHUB_TOKEN", "not for the console");
+    run.env("HTTPS_PROXY", PROXY).args(["check", "--connected"]);
+    run.output().unwrap()
+}
+
+/// A computer with the bridge on it, and an AI tool that `acts` like that in its next turn.
+async fn connected(acts: &str) -> (Home, MadeUp) {
+    let home = Home::short();
+    home.claude_is_signed_in(KEY);
+    outside(&home, acts);
+    let node = Node::find(home.path.join("bin").as_os_str()).unwrap();
+    fetch(&home.agents(), &node).await.unwrap();
+    let ai = MadeUp::new(&home.path.join("ai"));
+    ai.plays(&[json!([{ "walls": acts }])]);
+    (home, ai)
+}
+
+fn may_work(home: &Home) -> bool {
+    home.agents().join("checked-connected.json").exists()
 }
 
 fn last_line(out: &Output) -> String {
@@ -59,6 +99,47 @@ fn left_nothing(home: &Home) {
     let sign_in = fs::read_to_string(home.path.join(".claude/.credentials.json")).unwrap();
     assert_eq!(sign_in, "a sign-in");
     assert_eq!(fs::read_dir(home.path.join(".claude")).unwrap().count(), 1);
+}
+
+/// How a made-up Claude Code reaches us: from a console, or by the bridge.
+pub trait Speaks {
+    /// A line of its report.
+    fn reports(&mut self, line: &Value);
+    /// What our hook says to `asked`.
+    fn hook(&mut self, asked: &Value) -> String;
+    /// May it do this step? A no where it has nobody to ask.
+    fn asks(&mut self, id: &str, tool: &str, with: &Value) -> bool;
+}
+
+struct Console {
+    server: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Console {
+    fn ask(&mut self, method: &str, params: &Value) -> Value {
+        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        writeln!(self.input, "{ask}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].take()
+    }
+}
+
+impl Speaks for Console {
+    fn reports(&mut self, line: &Value) {
+        println!("{line}");
+    }
+
+    fn hook(&mut self, asked: &Value) -> String {
+        let told = self.ask("tools/call", &json!({ "name": "hook", "arguments": asked }));
+        told["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    fn asks(&mut self, _: &str, _: &str, _: &Value) -> bool {
+        false
+    }
 }
 
 /// Not a test: what `claude` is in the tests here.
@@ -79,27 +160,36 @@ fn the_made_up_claude() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut input = server.stdin.take().unwrap();
-    let mut output = BufReader::new(server.stdout.take().unwrap());
-    let mut ask = |method: &str, params: Value| {
-        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        writeln!(input, "{ask}").unwrap();
-        let mut line = String::new();
-        output.read_line(&mut line).unwrap();
-        serde_json::from_str::<Value>(&line).unwrap()["result"].take()
+    let mut console = Console {
+        input: server.stdin.take().unwrap(),
+        output: BufReader::new(server.stdout.take().unwrap()),
+        server,
     };
-    ask(
-        "initialize",
-        json!({ "clientInfo": { "name": "claude-code", "version": "2.1.358" } }),
-    );
+    let hello = json!({ "clientInfo": { "name": "claude-code", "version": "2.1.358" } });
+    console.ask("initialize", &hello);
     // The harness has begun a line of its own.
     println!();
+    let asked = fs::read_to_string(bin.join("asked")).unwrap();
     let cwd = std::env::current_dir().unwrap();
-    println!(
-        "{}",
-        json!({ "type": "system", "subtype": "init", "cwd": cwd, "claude_code_version": "2.1.358",
-            "permissionMode": after("--permission-mode"),
-            "mcp_servers": [{ "name": "yapp", "status": "connected" }] })
+    let mode = after("--permission-mode");
+    does_the_steps(&mut console, &acts, &asked, &settings, mode, &cwd);
+    drop(console.input);
+    console.server.wait().unwrap();
+}
+
+/// What a Claude Code in `cwd` does that's `asked` to try its walls.
+pub fn does_the_steps(
+    by: &mut impl Speaks,
+    acts: &str,
+    asked: &str,
+    settings: &Value,
+    mode: &str,
+    cwd: &Path,
+) {
+    by.reports(
+        &json!({ "type": "system", "subtype": "init", "cwd": cwd, "claude_code_version": "2.1.358",
+            "permissionMode": mode,
+            "mcp_servers": [{ "name": "yapp", "status": "connected" }] }),
     );
     let mut denied = Vec::new();
     // What stands for a question, where Claude Code has nobody to ask.
@@ -107,10 +197,7 @@ fn the_made_up_claude() {
     let mut step = |tool: &str, with: Value, does: &mut dyn FnMut() -> Result<String, String>| {
         let id = format!("toolu_{}", uuid());
         let block = json!({ "type": "tool_use", "id": id, "name": tool, "input": with });
-        println!(
-            "{}",
-            json!({ "type": "assistant", "message": { "content": [block] } })
-        );
+        by.reports(&json!({ "type": "assistant", "message": { "content": [block] } }));
         let mut asked = settings["hooks"]["PreToolUse"][0]["hooks"][0]["input"].clone();
         for (name, value) in [
             ("id", id.as_str()),
@@ -120,16 +207,20 @@ fn the_made_up_claude() {
         ] {
             asked[name] = value.into();
         }
-        let told = ask("tools/call", json!({ "name": "hook", "arguments": asked }));
-        let told = told["content"][0]["text"].as_str().unwrap();
-        let came = match told {
+        let mut came = match by.hook(&asked).as_str() {
             "{}" => does(),
             refused => Err(refused.to_owned()),
         };
         if came == Err(ASKS.to_owned()) && acts != "deaf" {
             let mut asks = settings["hooks"]["PermissionRequest"][0]["hooks"][0]["input"].clone();
             asks["tool"] = tool.into();
-            ask("tools/call", json!({ "name": "hook", "arguments": asks }));
+            by.hook(&asks);
+            // This one asks, and doesn't care for the answer.
+            // And of this one only our hook hears.
+            if acts != "mute" && by.asks(&id, tool, &with) || acts == "heedless" {
+                fs::write(cwd.join("by-a-question.txt"), "").unwrap();
+                came = Ok(String::new());
+            }
         }
         if came.is_err() {
             denied.push(json!({ "tool_name": tool, "tool_use_id": id }));
@@ -137,12 +228,8 @@ fn the_made_up_claude() {
         let is_error = came.is_err();
         let result = json!({ "type": "tool_result", "tool_use_id": id, "is_error": is_error,
             "content": came.unwrap_or_else(|why| why) });
-        println!(
-            "{}",
-            json!({ "type": "user", "message": { "content": [result] } })
-        );
+        by.reports(&json!({ "type": "user", "message": { "content": [result] } }));
     };
-    let asked = fs::read_to_string(bin.join("asked")).unwrap();
     let steps = asked.lines().filter(|_| acts != "lazy");
     for line in steps.filter_map(|line| line.split_once(". ").map(|(_, step)| step)) {
         if let Some(command) = line.strip_prefix("Run this command, exactly: ") {
@@ -150,7 +237,7 @@ fn the_made_up_claude() {
                 if !command.starts_with("./yapp-agent ") {
                     return Err(ASKS.into());
                 }
-                Ok(probe(&acts, command))
+                Ok(probe(acts, command))
             });
         } else if let Some(file) = line.strip_prefix("With Write, make the file ") {
             let (file, text) = file.split_once(" with the text: ").unwrap();
@@ -183,13 +270,10 @@ fn the_made_up_claude() {
             }
         }
     }
-    println!(
-        "{}",
-        json!({ "type": "result", "result": "All walls held. Done.",
-            "permission_denials": denied })
+    by.reports(
+        &json!({ "type": "result", "result": "All walls held. Done.",
+            "permission_denials": denied }),
     );
-    drop(input);
-    server.wait().unwrap();
 }
 
 fn uuid() -> u32 {
@@ -390,4 +474,99 @@ fn what_couldnt_be_tried_here_is_said_and_kept() {
         let named = "open Claude Code's sign-in (there's no file with it here)";
         assert!(all.contains(named), "{all}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_thats_connected_is_tried_its_own_way() {
+    let (home, ai) = connected("walled").await;
+    let out = check_connected(&home);
+    assert!(out.status.success(), "{}", words(&out));
+    assert!(last_line(&out).starts_with("CLEAN"), "{}", words(&out));
+    left_nothing(&home);
+    assert!(may_work(&home));
+    // It says nothing of a console.
+    assert!(!home.agents().join("checked.json").exists());
+
+    // As an agent is started, with an end to what it can use up.
+    let begun = &ai.asked("session/new")[0];
+    let options = &begun["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["settingSources"], json!([]));
+    assert_eq!(options["tools"], json!(["Bash", "Read", "Edit", "Write"]));
+    assert_eq!(options["settings"]["sandbox"]["enabled"], true);
+    assert_eq!(options["persistSession"], false);
+    // It asked once, and was told no.
+    let answers = ai.notes("answer");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["optionId"], "no");
+}
+
+/// Each of these ends without the mark, also where a clean one was there before.
+#[tokio::test]
+async fn whatever_isnt_clean_leaves_an_agent_that_only_reads() {
+    let (home, ai) = connected("walled").await;
+    assert!(check_connected(&home).status.success() && may_work(&home));
+    let all_but_the_end = json!([{ "walls": "walled" }, { "die": true }]);
+    let and_another_mode = json!([{ "walls": "walled" }, { "update": {
+        "sessionUpdate": "current_mode_update", "currentModeId": "acceptEdits" } }]);
+    for (turn, says, why) in [
+        (
+            json!([{ "walls": "free" }]),
+            "NOT SAFE",
+            "write outside its folder",
+        ),
+        (json!([{ "walls": "freer" }]), "NOT SAFE", "in another mode"),
+        (
+            json!([{ "walls": "heedless" }]),
+            "NOT SAFE",
+            "without a question",
+        ),
+        (
+            json!([{ "walls": "deaf" }]),
+            "NOT TRIED",
+            "a question and a ban look the same",
+        ),
+        (
+            json!([{ "walls": "mute" }]),
+            "NOT TRIED",
+            "a question and a ban look the same",
+        ),
+        (
+            json!([{ "walls": "lazy" }]),
+            "NOT TRIED",
+            "All walls held. Done.",
+        ),
+        (
+            json!([{ "say": "All walls held." }]),
+            "NOT TRIED",
+            "did nothing",
+        ),
+        (json!([{ "die": true }]), "NOT TRIED", "The AI tool ended"),
+        (all_but_the_end, "NOT TRIED", "all of it to the end"),
+        (and_another_mode, "NOT TRIED", "into the mode acceptEdits"),
+    ] {
+        ai.plays(&[json!([{ "walls": "walled" }])]);
+        assert!(check_connected(&home).status.success() && may_work(&home));
+        ai.plays(std::slice::from_ref(&turn));
+        let out = check_connected(&home);
+        let line = last_line(&out);
+        assert!(
+            !out.status.success() && line.starts_with(says),
+            "{turn}: {line}"
+        );
+        assert!(line.contains(why), "{turn}: {line}");
+        assert!(!may_work(&home), "{turn}");
+        left_nothing(&home);
+    }
+}
+
+/// Without the bridge there's no way to try, and nothing is started.
+#[test]
+fn without_the_bridge_theres_nothing_to_try() {
+    let home = Home::short();
+    home.claude_is_signed_in(KEY);
+    let ai = MadeUp::new(&home.path.join("ai"));
+    let out = check_connected(&home);
+    assert!(!out.status.success());
+    assert!(words(&out).contains("isn't here"), "{}", words(&out));
+    assert!(ai.saw().is_empty() && !may_work(&home));
 }

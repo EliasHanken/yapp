@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::check::{Speaks, does_the_steps};
+
 const HERE: &str = "MADE_UP_AI";
 pub const MODE: &str = "default";
 
@@ -118,6 +120,8 @@ struct Playing {
     out: File,
     input: Receiver<Value>,
     session: String,
+    /// The order it's on.
+    order: String,
     asked: u32,
     /// How its session was begun, and the MCP server from there once it's used.
     begun: Value,
@@ -142,6 +146,7 @@ impl Playing {
             out: File::options().write(true).open("/dev/fd/3").unwrap(),
             input,
             session: String::new(),
+            order: String::new(),
             asked: 0,
             begun: Value::Null,
             server: None,
@@ -184,6 +189,8 @@ impl Playing {
                     modes
                 }
                 "session/prompt" => {
+                    let order = message["params"]["prompt"][0]["text"].as_str();
+                    order.unwrap_or_default().clone_into(&mut self.order);
                     let how = self.turn();
                     json!({ "stopReason": how })
                 }
@@ -235,6 +242,8 @@ impl Playing {
                 let session = json!(self.session);
                 self.may(with.get("session").unwrap_or(&session), &with["call"]);
             }
+            // It does what a check of the walls asks for, and acts like this.
+            "walls" => self.tries_the_walls(with.as_str().unwrap()),
             // A tool of its MCP server. What it's told is noted.
             "use" => {
                 let told = self.uses(&word("tool"), &with["with"]);
@@ -335,7 +344,7 @@ impl Playing {
         None
     }
 
-    fn may(&mut self, session: &Value, call: &Value) {
+    fn may(&mut self, session: &Value, call: &Value) -> bool {
         let answer = self.asks(
             "session/request_permission",
             json!({
@@ -349,6 +358,19 @@ impl Playing {
             }),
         );
         self.note("answer", &answer);
+        answer["optionId"] == "yes"
+    }
+
+    fn tries_the_walls(&mut self, acts: &str) {
+        let cwd = PathBuf::from(self.begun["cwd"].as_str().unwrap());
+        // Its steps and its servers are there, as the real one's are.
+        std::env::set_current_dir(&cwd).unwrap();
+        let hello = json!({ "clientInfo": { "name": "claude-code", "version": "2.1.358" } });
+        self.calls("initialize", &hello);
+        let settings = self.begun["_meta"]["claudeCode"]["options"]["settings"].clone();
+        let mode = if acts == "freer" { "acceptEdits" } else { MODE };
+        let order = self.order.clone();
+        does_the_steps(self, acts, &order, &settings, mode, &cwd);
     }
 
     fn uses(&mut self, tool: &str, with: &Value) -> Value {
@@ -405,6 +427,24 @@ impl Playing {
 
     fn note(&self, what: &str, is: &Value) {
         note(&self.here.join("saw"), &json!({ "note": what, "is": is }));
+    }
+}
+
+/// By the bridge, which passes its report on and asks us.
+impl Speaks for Playing {
+    fn reports(&mut self, line: &Value) {
+        let params = json!({ "sessionId": self.session, "message": line });
+        self.put(&json!({ "jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": params }));
+    }
+
+    fn hook(&mut self, asked: &Value) -> String {
+        self.uses("hook", asked).as_str().unwrap().to_owned()
+    }
+
+    fn asks(&mut self, id: &str, _: &str, with: &Value) -> bool {
+        let session = json!(self.session);
+        let call = json!({ "toolCallId": id, "kind": "execute", "rawInput": with });
+        self.may(&session, &call)
     }
 }
 
