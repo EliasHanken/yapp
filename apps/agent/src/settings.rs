@@ -424,7 +424,7 @@ pub fn is_listed(command: &str, runs: &[String]) -> bool {
 }
 
 /// As Claude Code fills it in.
-const ITS_COMMAND: &str = "${tool_input.command}";
+pub const ITS_COMMAND: &str = "${tool_input.command}";
 
 /// What Claude Code asks and tells us as it works. Of a step we hear the tool, and a file's path.
 /// Never what's in a file, or what came out. The command only in Auto, where our hook asks about it

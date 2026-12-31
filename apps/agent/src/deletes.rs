@@ -318,7 +318,9 @@ fn cleans(words: &[Word]) -> bool {
         }
     };
     let only_says = |flag: &str| {
-        let short = flag.starts_with('-') && !flag.starts_with("--") && flag.contains('n');
+        // What comes after an `e` in the same word is what it leaves alone.
+        let mut letters = flag.chars().take_while(|c| *c != 'e');
+        let short = flag.starts_with('-') && !flag.starts_with("--") && letters.any(|c| c == 'n');
         short || flag == "--dry-run"
     };
     does == Some("clean") && !words.any(only_says)
@@ -682,7 +684,8 @@ impl Signs<'_> {
         Some(())
     }
 
-    /// Whether what comes after a `$` is one word in quotes: `$name`, `${name}`, `$(…)` and `$$`.
+    /// Whether what comes after a `$` is one word in quotes: `$name`, `${name}`, `$(…)`, `$$`
+    /// and a few like `${name:-text}`.
     /// Not `$@`, `${list[@]}`, or what zsh takes apart, as in `${(f)text}`.
     fn is_one_word(&self) -> bool {
         let mut after = self.0.clone();
@@ -691,11 +694,23 @@ impl Signs<'_> {
         if !braces && after.peek().is_none_or(|c| "($\"".contains(*c)) {
             return true;
         }
+        // Up to the bracket, and nothing in it stands for more, but for `not`.
+        let is_plain = |after: &mut std::iter::Peekable<std::str::Chars<'_>>, not: &str| {
+            let end = after.find(|c| "}{$`@[\"'\\".contains(*c) || not.contains(*c));
+            end == Some('}')
+        };
         let mut name = 0;
         while after.next_if(is_name).is_some() {
             name += 1;
         }
-        let ends = !braces || after.next() == Some('}');
+        let ends = !braces
+            || match after.next() {
+                Some('}') => true,
+                // `${dir:-/tmp}`, and `${file%.txt}` with a pattern that may have a star.
+                Some(':') => after.next() == Some('-') && is_plain(&mut after, "*"),
+                Some('%' | '#' | '/') => is_plain(&mut after, ""),
+                _ => false,
+            };
         // `$list[@]` in zsh.
         name > 0 && ends && after.peek() != Some(&'[')
     }
@@ -857,6 +872,13 @@ mod tests {
             "rm \"${(s: :)x}\"",
             "rm \"${(z)x}\"",
             "rm \"$list[@]\"",
+            "rm \"${x:-$@}\"",
+            "rm \"${x:-*}\"",
+            "rm \"${x:-${list[@]}}\"",
+            "rm \"${x%$@}\"",
+            "rm \"${x:-`cat list`}\"",
+            "rm \"${list[@]%.txt}\"",
+            "git clean -fdx -enode_modules",
             "rm \"$@\"",
             "rm -f \"${@:2}\"",
             "rm \"${list[@]}\"",
@@ -1067,6 +1089,11 @@ mod tests {
             "rm -f \"${tmp}\"",
             "rm \"$dir/a.txt\"",
             "rm \"${name}.log\"",
+            "rm \"${TMPDIR:-/tmp}/x.txt\"",
+            "rm \"${f%.txt}.log\"",
+            "rm \"${f%%.*}.log\"",
+            "rm \"${f##*/}\"",
+            "rm \"${f/ /_}\"",
             "rm \"$dir/$name-1.txt\"",
             "rm \"/tmp/x.$$.txt\"",
             "rm \"$(pwd)/`date`.txt\"",
@@ -1079,6 +1106,7 @@ mod tests {
             "git commit -m \"rm -rf old-photos\"",
             "git commit -m clean",
             "git clean -nd",
+            "git clean -dne x",
             "git clean --dry-run -d",
             "echo 'rm -rf old-photos' > a.txt",
             "cat > a.txt <<EOF\nrm -rf old-photos\ndon't\nEOF",

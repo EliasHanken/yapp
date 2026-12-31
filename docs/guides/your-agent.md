@@ -270,7 +270,7 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   You answer there, not from YAPP yet. It doesn't ask for `node_modules` and `__pycache__`, a folder
   marked as a cache since before the console began (such as Rust's `target`), one in which everything was
   made since the console began and within the last day, or a command that stands on your list word for
-  word. If it can't be sure, it asks.
+  word and without a star at the end. If it can't be sure, it asks.
   **It's a help against mistakes, and no wall**: a script, `make clean` or a program that deletes gets
   by, and so do single files, what's moved away or written over, and git's own ways to throw work
   away (`git reset --hard`, `git checkout -- .`, `git worktree remove --force`). It reads a command only

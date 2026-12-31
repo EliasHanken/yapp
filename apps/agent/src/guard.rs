@@ -11,7 +11,7 @@ use crate::claude::Version;
 use crate::deletes::{self, Deletes};
 use crate::folder::{Gits, New, TooLong, bans_below, in_a_line, no_settings_of_its_own};
 use crate::settings::{
-    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours,
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, OURS, TOOLS, is_listed, may_steer, ours,
 };
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
@@ -163,6 +163,10 @@ impl Guard {
             return Verdict::GoesOn;
         };
         let command = asked["command"].as_str().unwrap_or_default();
+        // It wasn't told, so nobody knows what it does.
+        if command.is_empty() || command == ITS_COMMAND {
+            return Verdict::Ask;
+        }
         let at = deletes::At {
             folder: &self.folder,
             cwd: Path::new(asked["cwd"].as_str().unwrap_or_default()),
@@ -521,6 +525,21 @@ mod tests {
     }
 
     #[test]
+    fn in_auto_a_command_that_isnt_told_is_asked_about() {
+        let (_home, guard) = in_auto();
+        let mut missing = command("");
+        missing.as_object_mut().unwrap().remove("command");
+        let mut no_text = command("");
+        no_text["command"] = json!(["ls"]);
+        for asked in [missing, no_text, command(""), command(ITS_COMMAND)] {
+            for asks in [true, false] {
+                let verdict = guard.look_at_command(&asked, asks);
+                assert_eq!(verdict, Verdict::Ask, "{asked}");
+            }
+        }
+    }
+
+    #[test]
     fn a_folder_goes_only_after_a_question() {
         let (_home, mut guard) = in_auto();
         let folder = guard.folder.clone();
@@ -594,8 +613,6 @@ mod tests {
             " cargo test",
             "X=1 cargo test",
             "git status",
-            "",
-            "${tool_input.command}",
         ] {
             assert_eq!(
                 guard.look_at_command(&command(asks), true),
