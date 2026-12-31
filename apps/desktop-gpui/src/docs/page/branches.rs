@@ -54,9 +54,15 @@ impl DocsPage {
         place.map_or(Vec::new(), |p| tree::way_to(p.docs(), doc.id))
     }
 
-    fn inside_of(&self, doc: &DocSummaryDto) -> Vec<&DocSummaryDto> {
+    pub(super) fn inside_of(&self, doc: &DocSummaryDto) -> Vec<&DocSummaryDto> {
         let place = self.place(doc.workspace_id);
         place.map_or(Vec::new(), |p| tree::inside(p.docs(), doc.id))
+    }
+
+    /// What the open page stands in, from the top down; `None` while the list doesn't have it.
+    pub(super) fn open_stands_in(&self) -> Option<Vec<DocId>> {
+        let open = self.find(self.inside.as_ref()?.about.id)?;
+        Some(self.way_to(open).iter().map(|d| d.id).collect())
     }
 
     /// The keys are on a doc that's shown: on what the one they were on is in, if that was
@@ -104,11 +110,15 @@ impl DocsPage {
 
     /// Show what's in `doc`, or hide it.
     pub(super) fn toggle(&mut self, doc: DocId, cx: &mut Context<Self>) {
+        self.open_or_close(doc);
+        self.go_on(doc);
+        cx.notify();
+    }
+
+    pub(super) fn open_or_close(&mut self, doc: DocId) {
         if !self.opened.remove(&doc) {
             self.opened.insert(doc);
         }
-        self.go_on(doc);
-        cx.notify();
     }
 
     /// →: show what's inside, or go to the first of it if that's shown.
@@ -241,7 +251,19 @@ impl DocsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doc = self.menu.close(window, cx).and_then(|id| {
+        let of = self.menu.close(window, cx);
+        self.chose_for(of, event, window, cx);
+    }
+
+    /// The same for a menu that was about `of`, and is closed.
+    pub(super) fn chose_for(
+        &mut self,
+        of: Option<DocId>,
+        event: MenuEvent<DocAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = of.and_then(|id| {
             // One that was just made is open before it's in the list.
             let open = self.inside.as_ref().map(|inside| &inside.about);
             self.find(id).or(open.filter(|doc| doc.id == id))
@@ -262,7 +284,7 @@ impl DocsPage {
                 DocAction::Delete => self.ask_to_delete(&doc, cx),
                 DocAction::Copy => self.copy_as_markdown(cx),
                 DocAction::History => {
-                    if self.inside.is_none() {
+                    if !self.is_in(doc.id) {
                         self.open(doc, cx);
                     }
                     self.open_history(cx)
@@ -303,11 +325,12 @@ impl DocsPage {
     /// `doc` was made, or is called something else now: show where it is.
     pub(crate) fn named(&mut self, doc: &DocSummaryDto, cx: &mut Context<Self>) {
         let is_made = self.find(doc.id).is_none();
-        if is_made && is_folder(doc) {
+        if is_made && is_folder(doc) && self.shows_list() {
             self.show_folders(cx);
         }
         self.opened.extend(doc.parent);
         self.go_on(doc.id);
+        self.side.goes_to(doc.id);
         self.reload(doc.workspace_id, cx);
         cx.notify();
     }

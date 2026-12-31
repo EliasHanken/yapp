@@ -376,7 +376,7 @@ impl Shell {
     }
 
     /// The list you put aside, in the place it was in.
-    fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_activity(window, cx);
     }
 
@@ -562,6 +562,9 @@ impl Shell {
                 p.put_aside();
                 p.has_beside(beside, cx);
             });
+            if let Some(page) = self.docs_page() {
+                page.update(cx, |p, cx| p.came_from_for_you(cx));
+            }
         }
     }
 
@@ -652,8 +655,11 @@ impl Shell {
         })
     }
 
-    /// The same over a page with a header of its own.
+    /// The same over a page with a header of its own, unless it's in that.
     pub(crate) fn render_back_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if (self.docs_page()).is_some_and(|page| page.read(cx).leads_to_for_you()) {
+            return None;
+        }
         let back = self.render_back_to_activity(cx)?;
         Some(
             div()

@@ -145,6 +145,11 @@ impl Relay {
         self.answers.announced.send_replace(many);
     }
 
+    /// How many the server said were announced since they were last held, let through or not.
+    pub(super) fn announced_so_far(&self) -> usize {
+        self.answers.announced_so_far.load(Ordering::SeqCst)
+    }
+
     /// The next track the call announces is one the server never hears of, and the call takes
     /// it for announced: it's sent all the same.
     pub(super) fn keep_the_next_to_yourself(&self) {

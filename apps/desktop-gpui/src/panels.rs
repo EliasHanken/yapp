@@ -7,6 +7,7 @@ mod adding;
 mod buttons;
 mod chart;
 mod drawing;
+mod jobs;
 pub(crate) mod lines;
 mod looks;
 mod managing;
@@ -88,6 +89,8 @@ pub(crate) struct Panels {
     room: Rc<Cell<Pixels>>,
     page: FocusHandle,
     menu: ContextMenu<PanelKey>,
+    /// The agents that may make tabs, in Details.
+    agents: jobs::TabAgents,
     /// Whether you watch live lines on this device, once it's been read.
     watches: Cell<Option<bool>>,
 }
@@ -148,16 +151,23 @@ impl Panels {
             room: Rc::default(),
             page: cx.focus_handle(),
             menu: ContextMenu::new(cx),
+            agents: jobs::TabAgents::default(),
             watches: Cell::default(),
         }
     }
 
     /// The channel is left: its pages go with it.
     pub(crate) fn leave(&mut self) {
+        self.agents.may_be_old();
         self.open = None;
         self.list_told = None;
         self.held.clear();
         self.menu.dismiss();
+    }
+
+    /// Who is in the open channel may have changed, agents too.
+    pub(crate) fn readers_may_differ(&mut self) {
+        self.agents.may_be_old();
     }
 
     /// Events were lost: what other channels have may be old.
@@ -299,6 +309,7 @@ impl Shell {
             self.panels.lists.remove(&channel);
             return;
         }
+        self.panels.agents.may_be_old();
         let open = self.open_panel().map(PanelKey::from);
         let gone = went.iter().find(|gone| {
             open.as_ref().is_some_and(|open| {

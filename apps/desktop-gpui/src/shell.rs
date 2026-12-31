@@ -1544,6 +1544,7 @@ impl Shell {
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.readers_may_differ();
+                self.panels.readers_may_differ();
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();

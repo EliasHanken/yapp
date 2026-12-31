@@ -1,4 +1,4 @@
-# Two copies of the real app in one call, on Linux: each with a screen, a microphone and
+# Copies of the real app in one call, on Linux: each with a screen, a microphone and
 # speakers of its own, all made up. The steps press real buttons, and measure what the other
 # one hears and sees. What they are, and what this can't show: docs/testing-on-screen.md,
 # "A real call, without people".
@@ -20,10 +20,10 @@ on:
       steps:
         description: What to do
         type: choice
-        options: [call, in-view, cost]
+        options: [call, in-view, cost, cameras, camera-cost]
         default: call
       profile:
-        description: How it's compiled (cost needs dist, as people get it)
+        description: How it's compiled (cost and camera-cost need dist, as people get it)
         type: choice
         options: [debug, dist]
         default: debug
@@ -97,7 +97,8 @@ jobs:
           cache: linux # what ci.yml's tests save
           save: false # this compiles less, and a key is never saved twice
       # No update address is given, so the app looks for no updates. `--test hand_over` as in
-      # ci.yml, so that the cached dependencies fit. The server is a debug build either way.
+      # ci.yml, so that the cached dependencies fit. The server is a debug build either way, and
+      # so is on_camera, the made-up people with a drawn camera.
       - name: Build
         if: steps.built.outputs.cache-hit != 'true'
         env:
@@ -107,13 +108,14 @@ jobs:
           mkdir programs
           if [ "$PROFILE" = dist ]; then
             cargo build --locked -p yapp-server
+            cargo build --locked -p yapp-media-livekit --example on_camera
             cargo build --profile dist --locked -p yapp-desktop
             cp target/dist/yapp-desktop programs/yapp
           else
-            cargo build --locked --workspace --bin yapp-gpui --bin yapp-server --test hand_over
+            cargo build --locked --workspace --bin yapp-gpui --bin yapp-server --example on_camera --test hand_over
             cp target/debug/yapp-gpui programs/yapp
           fi
-          cp target/debug/yapp-server programs/
+          cp target/debug/yapp-server target/debug/examples/on_camera programs/
           strip programs/*
           ls -l programs
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

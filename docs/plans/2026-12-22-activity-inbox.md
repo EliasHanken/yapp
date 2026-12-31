@@ -272,7 +272,9 @@ Forks taken, each to look at again when friends use it:
   can't finish one you haven't seen.
 - **Back.** What you open from Activity keeps the page aside: "[‹] For you /" in the
   header, the back key (⌘[, ⌘Ø on a Norwegian Mac, Alt+← on Windows and Linux) or a mouse's
-  back button returns to the same row and place. A message request opened there goes back
+  back button returns to the same row and place. A page in Docs has that in its own row, "[‹] For
+  you / Raids / Bosses". Gone from there to the list of Docs, that one says "[‹] For you / Docs",
+  and a page opened in it leads back to the list first. A message request opened there goes back
   there, with its list one press away. Choosing a channel yourself puts it away;
   the channel underneath going doesn't.
 - **Opening one mention reads only what's on the screen** (`catching_up.rs`): others further

@@ -5,7 +5,7 @@
 //!
 //! Those who may change a doc also get Edit, Restore, Rename and Delete, and make others in it.
 //! Whether you may is what the server said with the list. What's about the tree is in
-//! [`branches`], moving one in [`moves`], how it's all drawn in [`view`]. What was deleted is in
+//! [`branches`], the same tree beside an open page in [`side_tree`], moving one in [`moves`], how it's all drawn in [`view`]. What was deleted is in
 //! the [`bin`], a page of its own over the list.
 //!
 //! On a server with `docs.live.v1` a page is open for typing together instead ([`Together`]):
@@ -17,6 +17,7 @@ mod copies;
 mod history;
 mod moves;
 mod overview;
+mod side_tree;
 mod text_menu;
 mod view;
 mod way;
@@ -43,6 +44,7 @@ use self::history::History;
 pub(crate) use self::moves::{Moved, NOT_IN_IT};
 pub(crate) use self::overview::FIND_CONTEXT;
 use self::overview::{Overview, Shows};
+use self::side_tree::SideTree;
 use self::text_menu::TextSpot;
 use super::access::AccessTarget;
 use super::comments::Comments;
@@ -89,8 +91,20 @@ actions!(
     ]
 );
 
+/// Whether For you waits behind Docs, as you opened a page from there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForYou {
+    No,
+    /// Back leads there from the page.
+    BehindPage,
+    /// You've seen the list since: back leads there from that.
+    BehindList,
+}
+
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
+    /// Back to For you, which waits.
+    BackToForYou,
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
@@ -276,6 +290,7 @@ pub(crate) struct DocsPage {
     text_menu: ContextMenu<TextSpot>,
     /// The names on the path that there's no room for.
     way_menu: ContextMenu<()>,
+    for_you: ForYou,
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
@@ -312,6 +327,8 @@ pub(crate) struct DocsPage {
     images: ProfileImages,
     known: Known,
     overview: Overview,
+    /// The tree beside the open page.
+    side: SideTree,
 }
 
 impl Focusable for DocsPage {
@@ -361,6 +378,7 @@ impl DocsPage {
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
             way_menu: ContextMenu::new(cx),
+            for_you: ForYou::No,
             behind_name: None,
             inside: None,
             bin: None,
@@ -383,6 +401,7 @@ impl DocsPage {
             images: ProfileImages::default(),
             known: Known::default(),
             overview,
+            side: SideTree::new(cx),
         }
     }
 
@@ -401,7 +420,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
-        self.is_aside = true;
+        (self.is_aside, self.for_you) = (true, ForYou::No);
         self.place.iter_mut().for_each(Place::stop_watching);
         (self.seeing, self.bin) = (None, None);
         self.cover_live(cx);
@@ -463,6 +482,18 @@ impl DocsPage {
             live.update(cx, |live, cx| live.show_thread(thread, cx));
         }
         self.load_place(cx);
+    }
+
+    /// What's shown was opened from For you, which waits.
+    pub(crate) fn came_from_for_you(&mut self, cx: &mut Context<Self>) {
+        self.for_you = ForYou::BehindPage;
+        cx.notify();
+    }
+
+    /// Whether the way back to For you is in the header here. What you write in has a header of
+    /// its own, without one.
+    pub(crate) fn leads_to_for_you(&self) -> bool {
+        self.for_you != ForYou::No && self.writing.is_none()
     }
 
     /// Whether `doc` is what's open, also while it's on its way.
@@ -584,7 +615,7 @@ impl DocsPage {
 
     /// The connection is back, or another one: what was to be heard in between wasn't.
     pub(crate) fn connected_again(&mut self, cx: &mut Context<Self>) {
-        if self.shows_list() {
+        if self.shows_list() || self.side.is_shown {
             self.load_place(cx);
         } else if let Some(workspace) = self.in_history() {
             self.reload(workspace, cx);
@@ -593,12 +624,17 @@ impl DocsPage {
     }
 
     /// Hear who has which docs open, and what changes in the list, while the list is what's shown,
-    /// or the bin: that's also how it's heard that one is deleted or restored.
+    /// or stands beside a page, or the bin: that's also how it's heard that one is deleted or restored.
     /// In a page's history that's how it's known that there's a new version, or that you may no
     /// longer read the old ones.
     fn mind_the_list(&mut self, cx: &mut Context<Self>) {
         let (shows_list, in_history) = (self.shows_list(), self.in_history());
         self.keep_time(shows_list, cx);
+        if shows_list && self.for_you == ForYou::BehindPage {
+            self.for_you = ForYou::BehindList;
+        }
+        // Below that: a page with the tree beside it isn't the list.
+        let shows_list = shows_list || self.side.is_shown;
         if !shows_list {
             self.overview.missed = true;
         } else if self.overview.missed {
@@ -757,6 +793,9 @@ impl DocsPage {
             TogetherEvent::Link(text, address) => {
                 cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
             }
+            TogetherEvent::Leave if self.for_you == ForYou::BehindPage => {
+                cx.emit(DocsAsk::BackToForYou)
+            }
             TogetherEvent::Leave => {
                 self.inside = None;
                 self.turned(cx);
@@ -786,6 +825,7 @@ impl DocsPage {
 
     /// The list came, or why it couldn't be had.
     fn heard_docs(&mut self, docs: Remote<DocsResponse>, cx: &mut Context<Self>) {
+        let stood = self.open_stands_in();
         let Some(place) = &mut self.place else {
             return;
         };
@@ -819,8 +859,13 @@ impl DocsPage {
             let listed = place.docs().iter().find(|d| d.id == open).cloned();
             if let Some(now) = &listed {
                 inside.as_listed(now);
-                // It may have been opened before it was known where it is.
-                self.reveal(open);
+                // It may have been opened before it was known where it is, or have moved. Else what
+                // you closed around it stays closed.
+                let moved = self.open_stands_in() != stood;
+                if moved {
+                    self.reveal(open);
+                }
+                self.side.heard(open, moved);
             }
             self.history_is_listed(listed, cx);
         }
@@ -921,6 +966,7 @@ impl DocsPage {
     fn open(&mut self, doc: DocSummaryDto, cx: &mut Context<Self>) {
         self.stop_finding(cx);
         self.reveal(doc.id);
+        self.side.goes_to(doc.id);
         (self.seeing, self.bin) = (None, None);
         // First: it goes on with the text it had if it's the same page.
         let live = self.open_live(doc.id, cx);
@@ -945,6 +991,9 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        // Or it's open again over the next page that has one.
+        self.way_menu.dismiss();
+        self.side.chose();
         let place = self.inside.as_ref().map(|i| i.about.workspace_id);
         self.pictures.update(cx, |pictures, cx| match place {
             Some(workspace) => pictures.are_in(workspace),
@@ -1124,6 +1173,9 @@ impl DocsPage {
             // The list is under it.
         } else if self.history().is_some() {
             self.close_history(cx);
+        } else if self.for_you == ForYou::BehindPage {
+            cx.emit(DocsAsk::BackToForYou);
+            return true;
         } else {
             self.inside = None;
         }
@@ -1176,9 +1228,11 @@ impl DocsPage {
             return;
         }
         let (client, id, workspace) = (self.client.clone(), doc.id, doc.workspace_id);
+        let with = self.inside_of(doc).into_iter().map(|d| d.id);
+        let with: HashSet<DocId> = with.chain([id]).collect();
         let job = (self.rt).spawn(async move { client.delete_doc(id, inside).await });
         self.carry_out(not, job, cx, move |this, (), cx| {
-            let gone = this.inside.take_if(|i| i.about.id == id);
+            let gone = this.inside.take_if(|i| with.contains(&i.about.id));
             if gone.is_some() {
                 this.turned(cx);
             }
