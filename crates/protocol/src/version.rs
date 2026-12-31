@@ -490,6 +490,11 @@ pub const AGENTS_PAGES: &str = "agents.pages.v1";
 /// [`AGENTS_PAGES`].
 pub const AGENTS_READERS: &str = "agents.readers.v1";
 
+/// Agents that make a tab for a job, where whoever manages the channel allows it
+/// ([`crate::agent_tabs`]). Listed where [`AGENTS`] is, and for agents in `features` of
+/// `GET /v1/bot/me`.
+pub const AGENTS_TAB: &str = "agents.tab.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -590,6 +595,7 @@ pub const FEATURES: &[&str] = &[
     BOTS_VOICE,
     VOICE_ASK,
     APPS_ANSWER,
+    AGENTS_TAB,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -599,7 +605,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `agents.tab.v1` waits for the app's part.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, AGENTS_TAB];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

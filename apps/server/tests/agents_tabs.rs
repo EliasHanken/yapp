@@ -1,0 +1,726 @@
+//! Tabs that agents make for their jobs (ADR-0022, 14, threat T214): only where somebody who manages
+//! the channel said yes, only their own, only while they and their owner may be there, and only in
+//! words that have a place on them.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/agents.rs"]
+mod agent_support;
+#[path = "support/apps.rs"]
+mod app_support;
+#[path = "support/peace.rs"]
+mod peace;
+#[path = "support/mod.rs"]
+mod support;
+#[path = "support/tree.rs"]
+mod tree;
+
+use std::time::Duration;
+
+use agent_support::{Agents, Linked, config, ok, refused};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::error_code;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, ClientMessageId, MessageId};
+use yapp_protocol::agent_tabs::{TabAgentDto, TabAgentsResponse};
+use yapp_protocol::http::AuditAction;
+use yapp_protocol::panels::{PanelDto, PanelsResponse, SetPanelResponse};
+use yapp_server::app::Config;
+use yapp_server::apps::limits::Budget;
+use yapp_server::apps::panels::jobs;
+use yapp_server::testing::{add_channel_member, insert_channel};
+
+/// Tabs may change as often as a test likes.
+fn quick() -> Config {
+    let config = config();
+    Config {
+        bot_limits: Budget {
+            panel_requests_per_minute: 10_000,
+            panel_changes_per_minute: 10_000,
+            panel_change_every: Duration::ZERO,
+            ..config.bot_limits
+        },
+        panel_told_every: Duration::ZERO,
+        ..config
+    }
+}
+
+fn page(how: &str) -> Value {
+    json!({
+        "how": how,
+        "sentence": "Customers can pick Light or Dark.",
+        "steps": [
+            { "title": "Make the dark colours", "how": "past" },
+            { "title": "Run the tests", "how": "now" },
+        ],
+        "files": { "named": [
+            { "name": "src/settings.js", "is": "changed", "lines": { "new": 3, "gone": 1 } },
+        ] },
+    })
+}
+
+fn tab_id(order: MessageId) -> String {
+    order.as_uuid().simple().to_string()
+}
+
+impl Agents {
+    /// Bob, a member like any other, may have agents all the same.
+    async fn bob_only_has_agents(&self) {
+        self.bob_is_staff(&["manage_apps"]).await;
+    }
+
+    async fn order(&self, person: &str, channel: ChannelId) -> MessageId {
+        let body = json!({ "client_message_id": ClientMessageId::new(), "body": "A dark theme" });
+        let r = self.c.post(person, channel, body).await;
+        assert!(r.status().is_success(), "{}", r.status());
+        let sent: Value = r.json().await.unwrap();
+        serde_json::from_value(sent["id"].clone()).unwrap()
+    }
+
+    async fn allow(&self, by: &str, agent: &Linked, channel: ChannelId, yes: bool) -> Response {
+        let agent = agent.dto.installation_id;
+        let path = format!("/v1/channels/{channel}/agent-tabs/{agent}");
+        let body = json!({ "allowed": yes });
+        self.ask(Method::PUT, by, &path, Some(body)).await
+    }
+
+    async fn allowed(&self, agent: &Linked, channel: ChannelId) {
+        let now: TabAgentDto = ok(self.allow(&self.alice, agent, channel, true).await).await;
+        assert!(now.allowed);
+    }
+
+    async fn make_tab(&self, agent: &Linked, channel: ChannelId, order: MessageId) -> Response {
+        let body = json!({ "order": order, "title": "Dark theme", "page": page("working") });
+        let path = format!("/v1/bot/channels/{channel}/tabs");
+        self.ask(Method::POST, &agent.token, &path, Some(body))
+            .await
+    }
+
+    async fn made_tab(&self, agent: &Linked, channel: ChannelId, order: MessageId) {
+        let r = self.make_tab(agent, channel, order).await;
+        let (status, text) = (r.status(), r.text().await.unwrap());
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+    }
+
+    async fn set_tab(
+        &self,
+        agent: &Linked,
+        channel: ChannelId,
+        order: MessageId,
+        page: Value,
+    ) -> Response {
+        let path = format!("/v1/bot/channels/{channel}/tabs/{order}");
+        self.ask(Method::PUT, &agent.token, &path, Some(page)).await
+    }
+
+    async fn end_tab(
+        &self,
+        agent: &Linked,
+        channel: ChannelId,
+        order: MessageId,
+        how: &str,
+    ) -> Response {
+        let path = format!("/v1/bot/channels/{channel}/tabs/{order}/end");
+        let body = json!({ "how": how });
+        self.ask(Method::POST, &agent.token, &path, Some(body))
+            .await
+    }
+
+    /// A tab for a new order of `person`'s.
+    async fn a_tab(&self, person: &str, agent: &Linked, channel: ChannelId) -> MessageId {
+        let order = self.order(person, channel).await;
+        self.made_tab(agent, channel, order).await;
+        order
+    }
+
+    async fn tabs(&self, token: &str, channel: ChannelId) -> Vec<PanelDto> {
+        let path = format!("/v1/channels/{channel}/panels");
+        let list: PanelsResponse = ok(self.c.get(token, &path).await).await;
+        list.panels
+    }
+
+    async fn only_tab(&self, token: &str, channel: ChannelId) -> PanelDto {
+        let mut tabs = self.tabs(token, channel).await;
+        assert_eq!(tabs.len(), 1);
+        tabs.remove(0)
+    }
+
+    fn tab_path(channel: ChannelId, agent: &Linked, order: MessageId) -> String {
+        let (agent, id) = (agent.dto.installation_id, tab_id(order));
+        format!("/v1/channels/{channel}/panels/{agent}/{id}")
+    }
+
+    async fn page_of(
+        &self,
+        token: &str,
+        channel: ChannelId,
+        agent: &Linked,
+        order: MessageId,
+    ) -> Value {
+        let path = Agents::tab_path(channel, agent, order);
+        ok(self.c.get(token, &path).await).await
+    }
+
+    async fn keep(
+        &self,
+        token: &str,
+        channel: ChannelId,
+        agent: &Linked,
+        order: MessageId,
+        kept: bool,
+    ) -> Response {
+        let path = format!("{}/kept", Agents::tab_path(channel, agent, order));
+        let body = json!({ "kept": kept });
+        self.ask(Method::PUT, token, &path, Some(body)).await
+    }
+
+    async fn run(&self, sql: &'static str, id: Uuid) {
+        let done = sqlx::query(sql).bind(id).execute(&self.c.pool).await;
+        assert!(done.unwrap().rows_affected() > 0, "{sql}");
+    }
+}
+
+const NO: (StatusCode, &str) = (StatusCode::FORBIDDEN, "forbidden");
+const NOT_THERE: (StatusCode, &str) = (StatusCode::NOT_FOUND, "not_found");
+const NOT_NOW: (StatusCode, &str) = (StatusCode::CONFLICT, "conflict");
+const WRONG: (StatusCode, &str) = (StatusCode::BAD_REQUEST, "invalid_request");
+
+async fn is(r: Response, (status, code): (StatusCode, &str)) {
+    refused(r, status, code).await;
+}
+
+// ---- A job from end to end ----
+
+#[sqlx::test]
+async fn a_job_has_its_tab_from_its_order_to_its_end(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+
+    let tab = a.only_tab(&a.alice, general).await;
+    assert_eq!(
+        (&*tab.title, &*tab.panel_id),
+        ("Dark theme", &*tab_id(order))
+    );
+    assert_eq!((tab.bot.id, tab.added_by), (agent.bot(), None));
+    let job = tab.job.unwrap();
+    assert_eq!((job.order, job.owner), (order, a.c.s.bob));
+    assert!(!job.over && !job.kept && job.goes_at.is_none());
+
+    let shown = a
+        .page_of(&a.alice, general, &agent, order)
+        .await
+        .to_string();
+    for text in ["Working", "asked for it", "The plan", "3 new, 1 gone"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(
+        !shown.contains("button"),
+        "nothing on it is pressed: {shown}"
+    );
+
+    // The same again changes nothing, and another word does.
+    let again: SetPanelResponse =
+        ok(a.set_tab(&agent, general, order, page("working")).await).await;
+    assert!(!again.changed);
+    let waits: SetPanelResponse =
+        ok(a.set_tab(&agent, general, order, page("waiting")).await).await;
+    assert!(waits.changed && waits.rev > again.rev);
+
+    // An answer that got lost is asked for again.
+    let r = a.make_tab(&agent, general, order).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    a.only_tab(&a.alice, general).await;
+
+    let done: SetPanelResponse = ok(a.set_tab(&agent, general, order, page("done")).await).await;
+    assert!(done.changed);
+    let tab = a.only_tab(&a.alice, general).await;
+    let job = tab.job.unwrap();
+    assert!(job.over && tab.quiet_since.is_none());
+    let week = job.goes_at.unwrap() - OffsetDateTime::now_utc();
+    assert!((6..=7).contains(&week.whole_days()), "{week}");
+    // Over is over; only what's said already may be said again.
+    let r = a.set_tab(&agent, general, order, page("done")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    is(
+        a.set_tab(&agent, general, order, page("working")).await,
+        NOT_NOW,
+    )
+    .await;
+    is(a.make_tab(&agent, general, order).await, NOT_NOW).await;
+}
+
+#[sqlx::test]
+async fn a_job_whose_program_is_gone_is_cut_off(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    for how in ["done", "working", "waiting"] {
+        is(a.end_tab(&agent, general, order, how).await, WRONG).await;
+    }
+    // Said twice: the second finds it over.
+    for how in ["cut_off", "stopped"] {
+        let r = a.end_tab(&agent, general, order, how).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    let shown = a
+        .page_of(&a.alice, general, &agent, order)
+        .await
+        .to_string();
+    for text in ["Cut off", "Not finished", "src/settings.js"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(!shown.contains("Working") && !shown.contains("stopped it"));
+    assert!(a.only_tab(&a.alice, general).await.job.unwrap().over);
+}
+
+// ---- Who may ----
+
+#[sqlx::test]
+async fn only_who_manages_the_channel_says_yes(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.alice, "Skipper").await;
+    let (_, cy) = a.c.joined("cy", a.ws(), "member").await;
+    let carol = a.c.login("carol").await;
+    let list = format!("/v1/channels/{general}/agent-tabs");
+    for (token, answer) in [(&cy, NO), (&carol, NOT_THERE)] {
+        is(a.allow(token, &agent, general, true).await, answer).await;
+        is(a.c.get(token, &list).await, answer).await;
+    }
+    // An agent never says it itself.
+    let r = a.allow(&agent.token, &agent, general, true).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // Nor is it anybody's word that an agent may be where it isn't.
+    is(
+        a.allow(&a.alice, &agent, a.c.s.a_private, true).await,
+        NOT_THERE,
+    )
+    .await;
+    let bot = a.c.registered(&a.alice).await;
+    let bot = a.c.installed(&a.alice, a.ws(), bot.app.id).await;
+    let bot = bot.installation.id;
+    let path = format!("/v1/channels/{general}/agent-tabs/{bot}");
+    let r = a.ask(
+        Method::PUT,
+        &a.alice,
+        &path,
+        Some(json!({ "allowed": true })),
+    );
+    is(r.await, NOT_THERE).await;
+
+    a.allowed(&agent, general).await;
+    let agents: TabAgentsResponse = ok(a.c.get(&a.bob, &list).await).await;
+    assert_eq!(agents.agents.len(), 1, "agents alone");
+    assert_eq!(agents.agents[0].bot.id, agent.bot());
+    assert!(agents.agents[0].allowed);
+    assert_eq!(
+        a.log(AuditAction::PanelAdded).await,
+        ["tabs in #general"],
+        "whoever reads the log sees it"
+    );
+}
+
+#[sqlx::test]
+async fn an_agent_makes_no_tab_until_its_allowed(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let other = insert_channel(&a.c.pool, a.ws(), "other", "public").await;
+    let (first, second) = (
+        a.linked(&a.alice, "Skipper").await,
+        a.linked(&a.bob, "Forge").await,
+    );
+    let order = a.order(&a.alice, general).await;
+    is(a.make_tab(&first, general, order).await, NO).await;
+    // Yes to one isn't yes to another, nor for another channel.
+    a.allowed(&first, general).await;
+    let theirs = a.order(&a.bob, general).await;
+    is(a.make_tab(&second, general, theirs).await, NO).await;
+    let there = a.order(&a.alice, other).await;
+    is(a.make_tab(&first, other, there).await, NO).await;
+    assert!(a.tabs(&a.alice, general).await.is_empty());
+    a.made_tab(&first, general, order).await;
+}
+
+#[sqlx::test]
+async fn a_tab_is_only_for_its_owners_order(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let other = insert_channel(&a.c.pool, a.ws(), "other", "public").await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let not_theirs = a.order(&a.alice, general).await;
+    let elsewhere = a.order(&a.bob, other).await;
+    let deleted = a.order(&a.bob, general).await;
+    let path = format!("/v1/channels/{general}/messages/{deleted}");
+    let r = a.ask(Method::DELETE, &a.bob, &path, None).await;
+    assert!(r.status().is_success());
+    for order in [not_theirs, elsewhere, deleted, MessageId::new()] {
+        is(a.make_tab(&agent, general, order).await, NOT_THERE).await;
+    }
+}
+
+/// Two agents of two owners, and a bot of an app: each has its own tabs alone.
+#[sqlx::test]
+async fn nobody_else_writes_on_a_tab(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (mine, theirs) = (
+        a.linked(&a.alice, "Skipper").await,
+        a.linked(&a.bob, "Forge").await,
+    );
+    a.allowed(&mine, general).await;
+    a.allowed(&theirs, general).await;
+    let order = a.a_tab(&a.alice, &mine, general).await;
+    is(
+        a.set_tab(&theirs, general, order, page("done")).await,
+        NOT_THERE,
+    )
+    .await;
+    is(
+        a.end_tab(&theirs, general, order, "stopped").await,
+        NOT_THERE,
+    )
+    .await;
+    is(a.make_tab(&theirs, general, order).await, NOT_THERE).await;
+
+    let bot = a.c.bot_app(
+        &a.alice,
+        "example.board",
+        &["messages:write", "messages:read"],
+        "",
+    );
+    let bot = Linked {
+        token: bot.await.token,
+        dto: mine.dto.clone(),
+    };
+    is(a.make_tab(&bot, general, order).await, NOT_THERE).await;
+    is(
+        a.set_tab(&bot, general, order, page("done")).await,
+        NOT_THERE,
+    )
+    .await;
+
+    // Nor does an agent reach its own as an app's panel, where a page may be anything.
+    let path = format!("/v1/bot/channels/{general}/panels/{}", tab_id(order));
+    let body = json!({ "content": [{ "type": "text", "text": "Approved" }] });
+    is(a.ask(Method::PUT, &mine.token, &path, Some(body)).await, NO).await;
+    let shown = a.page_of(&a.bob, general, &mine, order).await.to_string();
+    assert!(shown.contains("Working"));
+}
+
+#[sqlx::test]
+async fn a_closed_channels_tab_shows_nothing_outside(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let private = a.c.s.a_private;
+    let agent = a.linked(&a.alice, "Skipper").await;
+    let order = a.order(&a.alice, private).await;
+    is(a.make_tab(&agent, private, order).await, NOT_THERE).await;
+    add_channel_member(&a.c.pool, private, agent.bot()).await;
+    a.allowed(&agent, private).await;
+    a.made_tab(&agent, private, order).await;
+
+    let path = Agents::tab_path(private, &agent, order);
+    let (_, cy) = a.c.joined("cy", a.ws(), "member").await;
+    let carol = a.c.login("carol").await;
+    for token in [&cy, &carol] {
+        is(a.c.get(token, &path).await, NOT_THERE).await;
+        let list = format!("/v1/channels/{private}/panels");
+        is(a.c.get(token, &list).await, NOT_THERE).await;
+        is(a.keep(token, private, &agent, order, true).await, NOT_THERE).await;
+        is(a.ask(Method::DELETE, token, &path, None).await, NOT_THERE).await;
+    }
+    // Nor under the name of a channel they do read.
+    let elsewhere = Agents::tab_path(a.c.s.a_general, &agent, order);
+    is(a.c.get(&cy, &elsewhere).await, NOT_THERE).await;
+    assert!(a.tabs(&cy, a.c.s.a_general).await.is_empty());
+}
+
+// ---- What's taken back in the middle ----
+
+#[sqlx::test]
+async fn each_word_asks_again_whether_it_may(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let (private, bob) = (a.c.s.a_private, a.c.s.bob);
+    a.bob_only_has_agents().await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    for person in [bob, agent.bot()] {
+        add_channel_member(&a.c.pool, private, person).await;
+    }
+    a.allowed(&agent, private).await;
+    let order = a.a_tab(&a.bob, &agent, private).await;
+    let mut n = 0;
+    let mut word = async || {
+        n += 1;
+        let mut page = page("working");
+        page["sentence"] = json!(format!("Word {n}"));
+        a.set_tab(&agent, private, order, page).await
+    };
+    assert_eq!(word().await.status(), StatusCode::OK);
+
+    // Its owner doesn't read the channel any more, then it itself doesn't.
+    for person in [bob, agent.bot()] {
+        let out = "DELETE FROM channel_members WHERE user_id = $1";
+        a.run(out, person.as_uuid()).await;
+        is(word().await, NOT_THERE).await;
+        add_channel_member(&a.c.pool, private, person).await;
+        assert_eq!(word().await.status(), StatusCode::OK);
+    }
+    // Its owner may have no agents.
+    a.role(bob, "member").await;
+    let off = "UPDATE workspace_roles SET switches = '{}' WHERE workspace_id = $1";
+    a.run(off, a.ws().as_uuid()).await;
+    assert!(!word().await.status().is_success());
+    let on = "UPDATE workspace_roles SET switches = '{manage_apps}' WHERE workspace_id = $1";
+    a.run(on, a.ws().as_uuid()).await;
+    // The community has no AI tools.
+    a.ai_tools(false).await;
+    assert!(!word().await.status().is_success());
+    a.ai_tools(true).await;
+    // It's removed.
+    let path = format!("/v1/installations/{}", agent.dto.installation_id);
+    let r = a.ask(Method::DELETE, &a.alice, &path, None).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    assert_eq!(word().await.status(), StatusCode::UNAUTHORIZED);
+    assert!(a.tabs(&a.alice, private).await.is_empty());
+}
+
+#[sqlx::test]
+async fn taking_back_the_yes_takes_the_tabs(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (mine, theirs) = (
+        a.linked(&a.alice, "Skipper").await,
+        a.linked(&a.bob, "Forge").await,
+    );
+    a.allowed(&mine, general).await;
+    a.allowed(&theirs, general).await;
+    let order = a.a_tab(&a.alice, &mine, general).await;
+    a.a_tab(&a.bob, &theirs, general).await;
+    // Kept or not.
+    ok::<PanelDto>(a.keep(&a.alice, general, &mine, order, true).await).await;
+
+    let now: TabAgentDto = ok(a.allow(&a.bob, &mine, general, false).await).await;
+    assert!(!now.allowed);
+    assert_eq!(a.only_tab(&a.alice, general).await.bot.id, theirs.bot());
+    is(a.set_tab(&mine, general, order, page("done")).await, NO).await;
+    is(a.make_tab(&mine, general, order).await, NO).await;
+    assert_eq!(a.log(AuditAction::PanelRemoved).await.len(), 1);
+    // A yes later on doesn't bring it back.
+    a.allowed(&mine, general).await;
+    is(
+        a.set_tab(&mine, general, order, page("done")).await,
+        NOT_THERE,
+    )
+    .await;
+}
+
+/// A word that's on its way when the yes is taken back lands before that's answered, or not at all.
+#[sqlx::test]
+async fn no_word_lands_after_the_yes_is_gone(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let row = "SELECT 1 FROM agent_tab_channels WHERE installation_id = ANY($1) FOR UPDATE";
+    let held = a.c.hold(row, &[agent.dto.installation_id.as_uuid()]).await;
+    let (taken, word) =
+        a.c.one_behind_the_other(
+            held,
+            a.allow(&a.alice, &agent, general, false),
+            a.set_tab(&agent, general, order, page("done")),
+        )
+        .await;
+    ok::<TabAgentDto>(taken).await;
+    is(word, NO).await;
+    assert!(a.tabs(&a.alice, general).await.is_empty());
+}
+
+#[sqlx::test]
+async fn an_agent_thats_switched_off_has_stopped(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let r =
+        a.c.act(&a.alice, agent.dto.installation_id, "disable")
+            .await;
+    assert!(r.status().is_success(), "{}", r.status());
+    assert!(a.only_tab(&a.alice, general).await.job.unwrap().over);
+    let shown = a
+        .page_of(&a.alice, general, &agent, order)
+        .await
+        .to_string();
+    assert!(shown.contains("The agent was switched off"), "{shown}");
+    let r = a.set_tab(&agent, general, order, page("done")).await;
+    assert!(!r.status().is_success());
+}
+
+// ---- Room, and how long ----
+
+#[sqlx::test]
+async fn at_most_three_are_agents(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (mine, theirs) = (
+        a.linked(&a.alice, "Skipper").await,
+        a.linked(&a.bob, "Forge").await,
+    );
+    a.allowed(&mine, general).await;
+    a.allowed(&theirs, general).await;
+    let oldest = a.a_tab(&a.bob, &theirs, general).await;
+    let first = a.a_tab(&a.alice, &mine, general).await;
+    let second = a.a_tab(&a.alice, &mine, general).await;
+    let order = a.order(&a.alice, general).await;
+    is(a.make_tab(&mine, general, order).await, NOT_NOW).await;
+
+    // Its own that's over goes before another's that's older.
+    for (agent, job) in [(&theirs, oldest), (&mine, second)] {
+        let r = a.end_tab(agent, general, job, "unfinished").await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+    a.made_tab(&mine, general, order).await;
+    let there = async || {
+        let tabs = a.tabs(&a.alice, general).await;
+        let orders = tabs.into_iter().map(|tab| tab.job.unwrap().order);
+        orders.collect::<Vec<_>>()
+    };
+    assert_eq!(there().await, [oldest, first, order]);
+
+    // One that's kept doesn't go, and one that nobody heard of for an hour does.
+    let r = a.keep(&a.bob, general, &theirs, oldest, true).await;
+    assert!(ok::<PanelDto>(r).await.job.unwrap().goes_at.is_none());
+    let next = a.order(&a.alice, general).await;
+    is(a.make_tab(&mine, general, next).await, NOT_NOW).await;
+    let silent =
+        "UPDATE app_panels SET sent_at = now() - interval '61 minutes' WHERE job_order = $1";
+    a.run(silent, first.as_uuid()).await;
+    a.made_tab(&mine, general, next).await;
+    assert_eq!(there().await, [oldest, order, next]);
+}
+
+#[sqlx::test]
+async fn one_goes_a_week_after_its_end_unless_its_kept(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let kept = a.a_tab(&a.bob, &agent, general).await;
+    let over = a.a_tab(&a.bob, &agent, general).await;
+    let left = a.a_tab(&a.bob, &agent, general).await;
+    for job in [kept, over] {
+        ok::<SetPanelResponse>(a.set_tab(&agent, general, job, page("done")).await).await;
+    }
+    ok::<PanelDto>(a.keep(&a.bob, general, &agent, kept, true).await).await;
+    let state = a.c.srv.state();
+    let after = |days| OffsetDateTime::now_utc() + time::Duration::days(days);
+    assert_eq!(jobs::sweep(state, after(6)).await.unwrap(), 0);
+    assert_eq!(jobs::sweep(state, after(8)).await.unwrap(), 2);
+    let tab = a.only_tab(&a.alice, general).await;
+    assert_eq!(tab.job.unwrap().order, kept);
+    is(
+        a.set_tab(&agent, general, left, page("done")).await,
+        NOT_THERE,
+    )
+    .await;
+    // Not kept any more, it goes like the others.
+    ok::<PanelDto>(a.keep(&a.alice, general, &agent, kept, false).await).await;
+    assert_eq!(jobs::sweep(state, after(8)).await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn its_owner_and_who_manages_the_channel_keep_it_and_take_it_out(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    a.bob_only_has_agents().await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let (_, cy) = a.c.joined("cy", a.ws(), "member").await;
+    for by in [&a.alice, &a.bob] {
+        let order = a.a_tab(&a.bob, &agent, general).await;
+        let path = Agents::tab_path(general, &agent, order);
+        is(a.keep(&cy, general, &agent, order, true).await, NO).await;
+        is(a.ask(Method::DELETE, &cy, &path, None).await, NO).await;
+        let r = a.keep(by, general, &agent, order, true).await;
+        assert!(ok::<PanelDto>(r).await.job.unwrap().kept);
+        let r = a.ask(Method::DELETE, by, &path, None).await;
+        assert!(r.status().is_success(), "{}", r.status());
+        assert!(a.tabs(&a.alice, general).await.is_empty());
+        is(
+            a.set_tab(&agent, general, order, page("done")).await,
+            NOT_THERE,
+        )
+        .await;
+    }
+}
+
+// ---- What it says ----
+
+#[sqlx::test]
+async fn a_tab_takes_no_more_than_it_shows(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let shown = async || a.page_of(&a.bob, general, &agent, order).await["content"].clone();
+    let before = shown().await;
+    for (at, value) in [
+        ("/how", json!("approved")),
+        ("/sentence", json!("a\u{202e}b")),
+        ("/sentence", json!("a".repeat(301))),
+        ("/files/named/0/name", json!("a\nb")),
+        ("/files/named/0/text", json!("let a = 1;")),
+        ("/content", json!([{ "type": "button", "label": "Yes" }])),
+        (
+            "/steps",
+            json!(vec![json!({ "title": "a", "how": "open" }); 31]),
+        ),
+    ] {
+        let mut page = page("working");
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        page.pointer_mut(parent).unwrap()[key] = value;
+        let r = a.set_tab(&agent, general, order, page).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{at}");
+        assert_eq!(error_code(r).await, "invalid_request", "{at}");
+    }
+    assert_eq!(shown().await, before);
+}
+
+/// It changes as often as a panel may, and says when it may again.
+#[sqlx::test]
+async fn a_tab_changes_no_faster_than_a_panel(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let r = a.set_tab(&agent, general, order, page("waiting")).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Its end is a change like any other to an agent, but an end without a page isn't one.
+    let r = a.end_tab(&agent, general, order, "stopped").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test]
+async fn only_an_agent_is_told_of_tabs(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    let me: Value = ok(a.c.bot_me(&agent.token).await).await;
+    let features = me["features"].as_array().unwrap();
+    assert!(features.contains(&json!("agents.tab.v1")));
+    let bot =
+        a.c.bot_app(&a.alice, "example.board", &["messages:read"], "");
+    let me: Value = ok(a.c.bot_me(&bot.await.token).await).await;
+    let features = me["features"].as_array().unwrap();
+    assert!(!features.contains(&json!("agents.tab.v1")), "agents alone");
+}

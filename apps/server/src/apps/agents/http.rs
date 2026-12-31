@@ -7,7 +7,13 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use yapp_domain::{ChannelId, DocId, MAX_DOC_CHANGES_BYTES, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, DocId, InstallationId, MAX_DOC_CHANGES_BYTES, MessageId, UserId, WorkspaceId,
+};
+use yapp_protocol::agent_tabs::{
+    AllowTabsRequest, EndTabRequest, JobPage, KeepTabRequest, MakeTabRequest, TabAgentDto,
+    TabAgentsResponse,
+};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentReadersDto, AgentsResponse,
     ChangeDocRequest, ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
@@ -15,10 +21,12 @@ use yapp_protocol::agents::{
 };
 use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
+use yapp_protocol::panels::{PanelDto, SetPanelResponse};
 
 use super::NewAgent;
 use crate::app::AppState;
 use crate::apps::bot::AgentOrBot;
+use crate::apps::panels::jobs;
 use crate::auth::AuthedSession;
 use crate::docs;
 use crate::error::AppError;
@@ -35,6 +43,15 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/agents/{bot}/link", post(link))
         .route("/v1/agents/{bot}/places", put(let_in))
         .route("/v1/agents/{bot}/places/docs/{doc}", delete(take_out))
+        .route("/v1/channels/{id}/agent-tabs", get(tab_agents))
+        .route(
+            "/v1/channels/{id}/agent-tabs/{installation}",
+            put(allow_tabs),
+        )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}/kept",
+            put(keep_tab),
+        )
 }
 
 /// For the agent itself, on the bot API.
@@ -49,6 +66,9 @@ pub(crate) fn bot_routes() -> Router<AppState> {
         .route("/v1/bot/docs/{id}", get(page))
         .route("/v1/bot/docs/{id}/readers", get(page_readers))
         .route("/v1/bot/channels/{id}/readers", get(channel_readers))
+        .route("/v1/bot/channels/{id}/tabs", post(make_tab))
+        .route("/v1/bot/channels/{id}/tabs/{order}", put(set_tab))
+        .route("/v1/bot/channels/{id}/tabs/{order}/end", post(end_tab))
         .route(
             "/v1/bot/docs/{id}/edits",
             post(change).layer(DefaultBodyLimit::max(MAX_CHANGES_BODY)),
@@ -212,4 +232,89 @@ async fn add_picture(
     let doc = parse_id::<DocId>(&doc)?;
     let picture = super::add_picture(&state, &bot, doc, body).await?;
     Ok((StatusCode::CREATED, Json(picture)))
+}
+
+async fn tab_agents(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+) -> Result<Json<TabAgentsResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    jobs::list(&state, session.user.id, channel).await.map(Json)
+}
+
+async fn allow_tabs(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, installation)): Path<(String, String)>,
+    body: Result<Json<AllowTabsRequest>, JsonRejection>,
+) -> Result<Json<TabAgentDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { jobs::allow(&state, actor, channel, installation, &req).await })
+        .await
+        .map(Json)
+}
+
+async fn keep_tab(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path((channel, installation, panel)): Path<(String, String, String)>,
+    body: Result<Json<KeepTabRequest>, JsonRejection>,
+) -> Result<Json<PanelDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(
+        async move { jobs::keep(&state, actor, channel, (installation, &panel), &req).await },
+    )
+    .await
+    .map(Json)
+}
+
+async fn make_tab(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(channel): Path<String>,
+    body: Result<Json<MakeTabRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<SetPanelResponse>), AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let made = to_the_end(async move { jobs::make(&state, &bot, channel, &req).await });
+    Ok((StatusCode::CREATED, Json(made.await?)))
+}
+
+async fn set_tab(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path((channel, order)): Path<(String, String)>,
+    body: Result<Json<JobPage>, JsonRejection>,
+) -> Result<Json<SetPanelResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let order = parse_id::<MessageId>(&order)?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move { jobs::set(&state, &bot, channel, order, &req).await })
+        .await
+        .map(Json)
+}
+
+async fn end_tab(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path((channel, order)): Path<(String, String)>,
+    body: Result<Json<EndTabRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let order = parse_id::<MessageId>(&order)?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move {
+        jobs::end_by_agent(&state, &bot, channel, order, &req).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }

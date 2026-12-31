@@ -10,6 +10,7 @@
 //! - **Who may send a page**: the bot, where a person added the panel and its bot reads the
 //!   channel. It needn't be allowed to post there: a panel says nothing to anyone.
 //!
+//! - **An agent's tab** for a job is one too, which nobody adds: [`jobs`].
 //! - **Lines that come live** are apart from the page, and never stored: [`live_lines`].
 //! - **What open apps are told**: [`telling`]; to whom, of a new page: [`lookers`]; a crowd a
 //!   few at a time: [`rounds`]; and since when one is quiet: [`quiet`].
@@ -32,10 +33,11 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_content::page::{self, Live};
+use yapp_app_content::page::{self, Live, Page};
 use yapp_app_content::tree::{has_button, has_row_button};
 use yapp_app_manifest::{Manifest, Scope, WidgetSlot};
 use yapp_domain::{AppId, ChannelId, InstallationId, Power, SessionId, UserId, WorkspaceId};
+use yapp_protocol::agent_tabs::PanelJobDto;
 use yapp_protocol::events::Event;
 use yapp_protocol::http::{AuditAction, UserDto};
 use yapp_protocol::panels::{
@@ -49,7 +51,7 @@ use crate::app::AppState;
 use crate::apps::api::{count, require};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::limits::{Refused, Use};
-use crate::apps::live::installation_live;
+use crate::apps::live::{app_live, installation_live};
 use crate::apps::outbox::{self, Interacted};
 use crate::apps::registry;
 use crate::authz::{self, readable_predicate};
@@ -109,24 +111,37 @@ macro_rules! placed {
              p.sent_at, p.fresh_for_s, p.content IS NOT NULL AS filled, \
              p.open_sheets, p.placement, i.heard_at, \
              a.webhook_url IS NOT NULL AS webhook, i.last_delivery_error IS NOT NULL AS failing, \
-             now() AS now, ",
+             p.job_title, p.job_order, p.job_ended_at, p.job_kept, g.owner_id AS job_owner, \
+             now() AS now, CASE WHEN p.job_order IS NULL THEN ",
             runs!(),
-            " AS runs, ",
+            " ELSE ",
+            app_live!(),
+            " END AS runs, ",
             readable_predicate!("i.bot_id"),
             " AS bot_reads, u.id AS bot_id, u.username, u.display_name, u.avatar_id \
              FROM app_panels p JOIN channels c ON c.id = p.channel_id \
              JOIN app_installations i ON i.id = p.installation_id \
              JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-             JOIN users u ON u.id = i.bot_id WHERE ",
+             JOIN users u ON u.id = i.bot_id \
+             LEFT JOIN agents g ON g.installation_id = i.id WHERE ",
             $which,
             " ORDER BY p.added_at, p.installation_id, p.panel_id"
         )
     };
 }
 
+// Down here for the macros above.
+pub mod jobs;
+
 const IN_CHANNEL: &str = placed!("p.channel_id = $1");
 const OF_INSTALLATION: &str = placed!("p.installation_id = $1");
 const OF_APP: &str = placed!("i.app_id = $1");
+/// An agent's tab in a channel that's past its time (`$1`), if nobody kept it. One whose job never
+/// ended counts from its last word.
+const OLD_JOBS: &str = placed!(
+    "p.job_order IS NOT NULL AND NOT p.job_kept AND p.sent_at < $1 \
+     AND coalesce(p.job_ended_at, p.sent_at) < $1"
+);
 const OF_BOTS: &str = placed!("i.bot_id = ANY($1)");
 /// Of the bots that `$1` holds the token of, or whose app is theirs; in channel `$2`, if named.
 const BY_KEEPER: &str = placed!(
@@ -158,6 +173,11 @@ struct Row {
     heard_at: Option<OffsetDateTime>,
     webhook: bool,
     failing: bool,
+    job_title: Option<String>,
+    job_order: Option<Uuid>,
+    job_ended_at: Option<OffsetDateTime>,
+    job_kept: bool,
+    job_owner: Option<Uuid>,
     now: OffsetDateTime,
     runs: bool,
     bot_reads: bool,
@@ -187,11 +207,15 @@ pub struct Placed {
     /// Another one each time it's added, and once it's shown: what was sent live before isn't
     /// there after.
     placement: Uuid,
+    /// It's an agent's tab, for this job.
+    job: Option<PanelJobDto>,
 }
 
 impl Placed {
-    /// `row`, with the title its app's manifest gives it, if it still does.
+    /// `row`, with the title its app's manifest gives it, if it still does. A job has its own.
     fn new(title: Option<String>, row: Row) -> Placed {
+        let job = jobs::of(&row);
+        let title = row.job_title.or(title);
         let why = match (row.runs && title.is_some(), row.bot_reads) {
             (false, _) => Some(PanelGone::Stopped),
             (true, false) => Some(PanelGone::BotLeft),
@@ -203,7 +227,9 @@ impl Placed {
             failing: row.failing,
             now: row.now,
         };
-        let page = row.sent_at.filter(|_| row.filled && why.is_none());
+        // Of a job that's over nothing more is to come.
+        let is_over = job.as_ref().is_some_and(|job| job.over);
+        let page = (row.sent_at).filter(|_| row.filled && why.is_none() && !is_over);
         Placed {
             quiet_since: page.and_then(|sent_at| heard.quiet_since(sent_at, row.fresh_for_s)),
             heard,
@@ -228,6 +254,7 @@ impl Placed {
             placement: row.placement,
             rev: unsigned(row.rev),
             why,
+            job,
         }
     }
 
@@ -318,7 +345,13 @@ impl Placed {
             added_by: self.added_by,
             quiet_since: self.quiet_since,
             open_sheets: self.open_sheets,
+            job: self.job,
         }
+    }
+
+    /// Whether it's a job of `person`'s own agent.
+    fn is_job_of(&self, person: UserId) -> bool {
+        self.job.as_ref().is_some_and(|job| job.owner == person)
     }
 
     /// Record what `actor` did to it, as "Scores in #games": in the channel, whose name not
@@ -468,7 +501,10 @@ pub async fn page(
     else {
         return Ok(PanelAnswer::Nothing { rev });
     };
-    let quiet_since = placed.heard.quiet_since(sent_at, page.fresh_for_s);
+    let quiet_since = match &placed.job {
+        Some(job) if job.over => None,
+        _ => placed.heard.quiet_since(sent_at, page.fresh_for_s),
+    };
     Ok(match page.content {
         None => PanelAnswer::Unchanged {
             rev,
@@ -688,7 +724,8 @@ pub async fn change(
 }
 
 /// `DELETE /v1/channels/{id}/panels/{installation}/{panel_id}`: take it out, with its page.
-/// Someone who tries it may, whatever they may do in the channel now.
+/// Someone who tries it may, whatever they may do in the channel now, and so may whoever's agent
+/// made it.
 pub async fn remove(
     state: &AppState,
     actor: UserId,
@@ -713,7 +750,10 @@ pub async fn remove(
     placed
         .record(&mut tx, actor, AuditAction::PanelRemoved)
         .await?;
-    outbox::panel(&mut tx, installation, channel, panel, Event::PanelRemoved).await?;
+    // An agent finds out at its next word about the job.
+    if placed.job.is_none() {
+        outbox::panel(&mut tx, installation, channel, panel, Event::PanelRemoved).await?;
+    }
     tx.commit().await?;
     state.events_queued();
     tell_gone(state, vec![placed], PanelGone::Removed);
@@ -730,7 +770,7 @@ async fn removable(
     ensure_reads(conn, actor, channel).await?;
     let found = Placed::one(conn, channel, installation, panel).await?;
     let placed = found.ok_or(AppError::NotFound)?;
-    if !placed.tried_by(actor) {
+    if !placed.tried_by(actor) && !placed.is_job_of(actor) {
         let manages = manages(conn, actor, placed.to.workspace).await?;
         if !placed.known_to(actor, manages) {
             return Err(AppError::NotFound);
@@ -917,6 +957,65 @@ impl Kept {
         Ok((placed, kept.ok_or(AppError::NotFound)?))
     }
 
+    /// Whether `page` is the one that stands there.
+    fn has(&self, page: &Page) -> Result<bool, AppError> {
+        let content = serde_json::to_vec(&page.content).map_err(anyhow::Error::from)?;
+        Ok(self.content_hash.as_deref() == Some(Sha256::digest(&content).as_slice()))
+    }
+
+    /// Store `page`, or that it's still the same: its `rev`, and whether it changed.
+    async fn takes(
+        &self,
+        state: &AppState,
+        tx: &mut PgConnection,
+        bot: &BotPrincipal,
+        (channel, panel): (ChannelId, &str),
+        page: &Page,
+    ) -> Result<(i64, bool), AppError> {
+        let content = serde_json::to_string(&page.content).map_err(anyhow::Error::from)?;
+        let hash = Sha256::digest(content.as_bytes()).to_vec();
+        let fresh_for = page.fresh_for.and_then(|s| i32::try_from(s).ok());
+        let changed = self.content_hash.as_ref() != Some(&hash);
+        let rev = if changed {
+            self.may_change(state, bot, content.len())?;
+            sqlx::query_scalar(concat!(
+                "UPDATE app_panels SET content = $4::jsonb, content_hash = $5, fresh_for_s = $6, \
+                 rev = ",
+                next_rev!(),
+                ", changed_at = now(), sent_at = now() \
+                 WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 RETURNING rev",
+            ))
+            .bind(channel.as_uuid())
+            .bind(bot.installation.as_uuid())
+            .bind(panel)
+            .bind(&content)
+            .bind(&hash)
+            .bind(fresh_for)
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            // Noted at once, so it counts as a change: a bot could send another each time.
+            let holds_for_another_time = self.fresh_for_s != fresh_for;
+            if holds_for_another_time {
+                count(state, bot, Use::PanelChange(0))?;
+            }
+            if holds_for_another_time || !self.noted {
+                sqlx::query(
+                    "UPDATE app_panels SET sent_at = now(), fresh_for_s = $4 \
+                     WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
+                )
+                .bind(channel.as_uuid())
+                .bind(bot.installation.as_uuid())
+                .bind(panel)
+                .bind(fresh_for)
+                .execute(&mut *tx)
+                .await?;
+            }
+            self.rev
+        };
+        Ok((rev, changed))
+    }
+
     /// Whether it may change now, to a page of `bytes`; counted if so.
     fn may_change(
         &self,
@@ -952,47 +1051,9 @@ pub async fn set(
         true => Live::Cant(NOT_CONNECTED),
     };
     let page = page::read_with(body, live).map_err(AppError::InvalidPage)?;
-    let content = serde_json::to_string(&page.content).map_err(anyhow::Error::from)?;
-    let hash = Sha256::digest(content.as_bytes()).to_vec();
-    let fresh_for = page.fresh_for.and_then(|s| i32::try_from(s).ok());
-    let changed = kept.content_hash.as_ref() != Some(&hash);
-    let rev = if changed {
-        kept.may_change(state, bot, content.len())?;
-        sqlx::query_scalar(concat!(
-            "UPDATE app_panels SET content = $4::jsonb, content_hash = $5, fresh_for_s = $6, \
-             rev = ",
-            next_rev!(),
-            ", changed_at = now(), sent_at = now() \
-             WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 RETURNING rev",
-        ))
-        .bind(channel.as_uuid())
-        .bind(bot.installation.as_uuid())
-        .bind(panel)
-        .bind(&content)
-        .bind(&hash)
-        .bind(fresh_for)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        // Noted at once, so it counts as a change: a bot could send another each time.
-        let holds_for_another_time = kept.fresh_for_s != fresh_for;
-        if holds_for_another_time {
-            count(state, bot, Use::PanelChange(0))?;
-        }
-        if holds_for_another_time || !kept.noted {
-            sqlx::query(
-                "UPDATE app_panels SET sent_at = now(), fresh_for_s = $4 \
-                 WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
-            )
-            .bind(channel.as_uuid())
-            .bind(bot.installation.as_uuid())
-            .bind(panel)
-            .bind(fresh_for)
-            .execute(&mut *tx)
-            .await?;
-        }
-        kept.rev
-    };
+    let (rev, changed) = kept
+        .takes(state, &mut tx, bot, (channel, panel), &page)
+        .await?;
     tx.commit().await?;
     if changed {
         page_changed(state, Place::of(bot, channel, panel));

@@ -14,6 +14,7 @@ mod account_export;
 mod agents;
 mod agents_docs;
 mod agents_pages;
+mod agents_tabs;
 mod ai_tokens;
 mod app_directory;
 mod apps;
