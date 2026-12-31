@@ -12,7 +12,7 @@ on:
         type: string
         required: true
       machines:
-        description: On how many machines, at most
+        description: On how many machines, at most. Four can be handed their programs
         type: number
         required: true
       files:
@@ -23,6 +23,10 @@ on:
         description: Whether main's caches fit, for the time limits
         type: boolean
         required: true
+      save:
+        description: Whether this part saves the caches (.github/actions/cargo-setup)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,7 +65,7 @@ jobs:
         uses: ./.github/actions/cargo-setup
         with:
           cache: linux
-          save: "false"
+          save: ${{ inputs.save }}
       - name: Tests to run, for a pull request those its changes can break
         id: tests
         env:
@@ -82,17 +86,56 @@ jobs:
           MACHINES: ${{ inputs.machines }}
         run: |
           scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
-          tar --use-compress-program "zstd -T0 -3" -cf shares/programs.tar.zst -T shares/files.txt
+          for files in shares/files-*.txt; do
+            who="$(basename "$files" .txt)"
+            tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
+          done
           ls -l shares
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.TESTS != ''
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
         with:
-          name: programs-linux-${{ inputs.part }}
-          path: shares/programs.tar.zst
+          name: programs-linux-${{ inputs.part }}-1
+          path: shares/1.tar.zst
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
           overwrite: true # by this job, if it runs again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
+        with:
+          name: programs-linux-${{ inputs.part }}-2
+          path: shares/2.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
+        with:
+          name: programs-linux-${{ inputs.part }}-3
+          path: shares/3.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[3]
+        with:
+          name: programs-linux-${{ inputs.part }}-4
+          path: shares/4.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: contains(env.TESTS, '--test impaired')
+        with:
+          name: programs-linux-${{ inputs.part }}-bad-network
+          path: shares/bad-network.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != ''
         with:
@@ -134,11 +177,13 @@ jobs:
         uses: ./.github/actions/livekit
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: p*-linux-${{ inputs.part }} # the plan and the programs
+          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-${{ matrix.machine }}}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
-        run: tar --use-compress-program "zstd -d" -xf shares/programs.tar.zst
+        run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
+        env:
+          MACHINE: ${{ matrix.machine }}
       # Half of a database test's time went to the migrations
       # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
@@ -204,11 +249,11 @@ jobs:
           docker exec livekit-netem tc qdisc show dev eth0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: p*-linux-${{ inputs.part }} # the plan and the programs
+          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-bad-network}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
-        run: tar --use-compress-program "zstd -d" -xf shares/programs.tar.zst
+        run: tar --use-compress-program "zstd -d" -xf shares/bad-network.tar.zst
       - name: Calls and screen shares over a bad network (prints what it measured)
         env:
           YAPP_TEST_NETEM_CONTAINER: livekit-netem

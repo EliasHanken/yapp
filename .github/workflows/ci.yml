@@ -165,7 +165,7 @@ jobs:
     uses: ./.github/workflows/linux-tests.yml
     with:
       part: media
-      machines: 3
+      machines: 4
       files: ${{ needs.changes.outputs.files }}
       cached: ${{ needs.changes.outputs.cached == 'true' }}
 
@@ -184,21 +184,21 @@ jobs:
     name: Linux tests (app)
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/linux-tests.yml
+    with:
+      part: app
+      machines: 2
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+      save: true
+
+  # What needs cargo itself, or the app as people run it.
+  linux-window:
+    name: Linux documentation tests, and the app's window
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 35 || 60 }}
-    env:
-      PARTS: app
-    services:
-      postgres:
-        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
-        env:
-          POSTGRES_USER: yapp
-          POSTGRES_PASSWORD: yapp-dev-only
-          POSTGRES_DB: yapp
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
-          --health-retries 30 --tmpfs /var/lib/postgresql
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -216,29 +216,7 @@ jobs:
         uses: ./.github/actions/cargo-setup
         with:
           cache: linux
-          save: "true"
-      - name: Tests to run, for a pull request those its changes can break
-        id: tests
-        env:
-          FILES: ${{ needs.changes.outputs.files }}
-        run: scripts/tests-to-run.sh $PARTS
-      # No tests means this part has none the change can break. Cargo would run them all.
-      - name: Build the tests
-        if: env.TESTS != ''
-        shell: bash
-        run: cargo test --workspace $TESTS --no-run
-      # Half of a database test's time went to the migrations
-      # (apps/server/tests/new_databases.rs).
-      - name: New databases start out migrated
-        if: env.TESTS != ''
-        run: cargo test --workspace --test new_databases -- --ignored
-      # Run every test binary, so one failure does not hide the others.
-      - name: Run the tests
-        if: env.TESTS != ''
-        # Below the job's own limit: a job stopped at that leaves no log.
-        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 20 || 40 }}
-        shell: bash
-        run: cargo test --workspace --no-fail-fast $TESTS
+          save: "false"
       - name: Run the tests in the documentation
         run: cargo test --workspace --doc
       - name: Build the desktop app
@@ -284,7 +262,7 @@ jobs:
     uses: ./.github/workflows/windows-tests.yml
     with:
       part: media
-      machines: 3
+      machines: 4
       files: ${{ needs.changes.outputs.files }}
       cached: ${{ needs.changes.outputs.cached == 'true' }}
 
@@ -328,13 +306,6 @@ jobs:
         with:
           cache: windows
           save: "true"
-      # Rust's own copy of LLVM's linker, which comes with the toolchain: our crates and their
-      # tests built in 730 s with it, and in 840 with Microsoft's (one machine, in turn). Only
-      # for these tests: what people get is linked by Microsoft's (desktop-release.yml), and so
-      # is a build on your own PC. After the caches, as their key goes by such variables.
-      - name: The tests are linked by rust-lld
-        shell: bash
-        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
       - name: Tests to run, for a pull request those its changes can break
         id: tests
         shell: bash
@@ -379,6 +350,7 @@ jobs:
       - linux-media
       - linux-server
       - linux-app
+      - linux-window
       - windows-lint
       - windows-media
       - windows-server
@@ -393,8 +365,10 @@ jobs:
         include:
           - name: Linux (fmt, clippy, deny, test)
             system: linux
+            more: linux-window
           - name: Windows (clippy, test)
             system: windows
+            more: windows-app # nothing more
     steps:
       - env:
           DRAFT: ${{ github.event.pull_request.draft }}
@@ -405,11 +379,12 @@ jobs:
           MEDIA: ${{ needs[format('{0}-media', matrix.system)].result }}
           SERVER: ${{ needs[format('{0}-server', matrix.system)].result }}
           APP: ${{ needs[format('{0}-app', matrix.system)].result }}
+          MORE: ${{ needs[matrix.more].result }}
         run: |
-          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP"
+          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP, $MORE"
           if [ "$DRAFT" = true ]; then exit 0; fi
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$CODE" = false ]; then exit 0; fi
-          for result in "$LINT" "$MEDIA" "$SERVER" "$APP"; do
+          for result in "$LINT" "$MEDIA" "$SERVER" "$APP" "$MORE"; do
             [ "$result" = success ] || exit 1
           done

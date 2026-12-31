@@ -12,7 +12,7 @@ on:
         type: string
         required: true
       machines:
-        description: On how many machines, at most
+        description: On how many machines, at most. Four can be handed their programs
         type: number
         required: true
       files:
@@ -23,6 +23,10 @@ on:
         description: Whether main's caches fit, for the time limits
         type: boolean
         required: true
+      save:
+        description: Whether this part saves the caches (.github/actions/cargo-setup)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,13 +69,7 @@ jobs:
         uses: ./.github/actions/cargo-setup
         with:
           cache: windows
-          save: "false"
-      # Rust's own copy of LLVM's linker, which comes with the toolchain: our crates and their
-      # tests built in 730 s with it, and in 840 with Microsoft's (one machine, in turn). Only
-      # for these tests: what people get is linked by Microsoft's (desktop-release.yml), and so
-      # is a build on your own PC. After the caches, as their key goes by such variables.
-      - name: The tests are linked by rust-lld
-        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
+          save: ${{ inputs.save }}
       - name: Tests to run, for a pull request those its changes can break
         id: tests
         env:
@@ -92,17 +90,47 @@ jobs:
           MACHINES: ${{ inputs.machines }}
         run: |
           python scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
-          tar --use-compress-program "zstd -T0 -3" -cf shares/programs.tar.zst -T shares/files.txt
+          for files in shares/files-*.txt; do
+            who="$(basename "$files" .txt)"
+            tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
+          done
           ls -l shares
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.TESTS != ''
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
         with:
-          name: programs-windows-${{ inputs.part }}
-          path: shares/programs.tar.zst
+          name: programs-windows-${{ inputs.part }}-1
+          path: shares/1.tar.zst
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
           overwrite: true # by this job, if it runs again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
+        with:
+          name: programs-windows-${{ inputs.part }}-2
+          path: shares/2.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
+        with:
+          name: programs-windows-${{ inputs.part }}-3
+          path: shares/3.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[3]
+        with:
+          name: programs-windows-${{ inputs.part }}-4
+          path: shares/4.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != ''
         with:
@@ -130,11 +158,13 @@ jobs:
         uses: ./.github/actions/windows-postgres
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: p*-windows-${{ inputs.part }} # the plan and the programs
+          pattern: "{plan-windows-${{ inputs.part }},programs-windows-${{ inputs.part }}-${{ matrix.machine }}}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
-        run: tar --use-compress-program "zstd -d" -xf shares/programs.tar.zst
+        run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
+        env:
+          MACHINE: ${{ matrix.machine }}
       # The app's tests make thousands of small databases there. TEMP is on C:, where they
       # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
       # The server's part gains nothing from it.

@@ -7,8 +7,8 @@
   scripts/test-shares.py program <folder> <program> <its arguments...>
 
 `plan` asks the build that's done which test programs there are and each program which tests
-it has, and writes down which machine runs what (plan.json) and which files the machines need
-(files.txt). The rest of what tests use is the repository's, checked out in the same place.
+it has, and writes down which machine runs what (plan.json) and which files each machine needs
+(files-<machine>.txt), and those of the calls over a bad network (files-bad-network.txt). The rest of what tests use is the repository's, checked out in the same place.
 
 `run` runs one machine's share and writes a report. A part of a program that says another
 number of tests than it was given is a failure, whatever else it says.
@@ -41,13 +41,14 @@ WINDOWS = os.name == "nt"
 # decides how even the shares are: a program that isn't here counts by its tests. Those with a
 # time here and enough tests are cut into a part for each machine.
 SECONDS = {
-    "yapp-gpui/lib": (300, 450),
-    "yapp-media-livekit/lib": (450, 115),
-    "yapp-server/test/server": (540, 700),
-    "yapp-client-core/test/client_core": (360, 420),
-    "yapp-agent/test/agent": (190, 1),
+    "yapp-gpui/lib": (380, 510),
+    "yapp-media-livekit/lib": (520, 115),
+    "yapp-server/test/server": (400, 700),
+    "yapp-client-core/test/client_core": (265, 480),
+    "yapp-agent/test/agent": (200, 1),
     "yapp-lab/test/seed": (87, 85),
-    "yapp-app-content/test/sdk": (65, 50),
+    "yapp-app-content/test/sdk": (55, 50),
+    "yapp-panel/lib": (36, 1),
     "yapp-media-livekit/test/direct": (50, 1),
     "yapp-media-livekit/test/side_talk": (42, 1),
     "yapp-media-livekit/test/sharing": (42, 1),
@@ -58,6 +59,12 @@ CUT_FROM = 40  # tests
 
 # A machine takes a minute or two to be ready, so none is taken for less work than this.
 WORTH = 200  # seconds
+
+# This makes a machine's database ready (apps/server/tests/new_databases.rs), so all get it.
+READY = "yapp-server/test/new_databases"
+
+# They measure, one call at a time, on a machine of their own.
+BAD_NETWORK = {f"yapp-media-livekit/test/{name}" for name in ("impaired", "share_impaired", "mouth_to_ear")}
 
 # Windows takes no longer command.
 LONGEST = 24_000 if WINDOWS else 100_000
@@ -172,16 +179,20 @@ def plan(folder, machines, arguments):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "plan.json").write_text(json.dumps(whole), encoding="utf-8")
 
-    files = {program["path"] for program in programs.values()}
-    for program in programs.values():
-        files |= helpers[program["crate"]]
-    (folder / "files.txt").write_bytes("".join(f + "\n" for f in sorted(files)).encode())
+    needed = {str(i): {part["program"] for part in share} | {READY} for i, share in enumerate(shares, 1)}
+    needed["bad-network"] = BAD_NETWORK
+    size = 0
+    for who, names in needed.items():
+        names &= programs.keys()
+        files = {programs[name]["path"] for name in names}
+        files |= {file for name in names for file in helpers[programs[name]["crate"]]}
+        (folder / f"files-{who}.txt").write_bytes("".join(f + "\n" for f in sorted(files)).encode())
+        size += sum((ROOT / f).stat().st_size for f in files) / 1e6
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a", encoding="utf-8") as output:
             output.write(f"machines={json.dumps(list(range(1, machines + 1)))}\n")
-    size = sum((ROOT / f).stat().st_size for f in files) / 1e6
     print(f"{len(programs)} programs, {sum(len(p['tests']) for p in programs.values())} tests; "
-          f"{len(files)} files of {size:.0f} MB")
+          f"{size:.0f} MB for the machines")
     for i, share in enumerate(shares, 1):
         print(f"machine {i}: {sum(len(p['tests']) for p in share)} tests, {len(share)} parts, "
               f"about {sum(p['seconds'] for p in share):.0f} s")
