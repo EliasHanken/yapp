@@ -702,7 +702,15 @@ impl Runner {
         };
         let gave = self.ask(&what, &asked, limit).await;
         let Some(gave) = gave else {
-            let _ = answer.send(Reply::WentWrong);
+            let reply = match self.kind {
+                // The one who can do something about it.
+                Kind::Bot if by_maker => Reply::Say(format!(
+                    "That went wrong. The window where {} runs says why: copy that to your AI.",
+                    self.link.name
+                )),
+                Kind::Bot | Kind::Panel => Reply::WentWrong,
+            };
+            let _ = answer.send(reply);
             return Ok(());
         };
         let took = started.elapsed().as_secs_f32();

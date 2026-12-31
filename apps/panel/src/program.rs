@@ -109,7 +109,9 @@ impl fmt::Display for Failure {
             Failure::DidntStart(why) => write!(f, "The program didn't start: {why}"),
             Failure::Ended { how, .. } => write!(f, "The program ended with an error ({how})."),
             Failure::TooSlow(limit) => {
-                write!(f, "The program took more than {} seconds.", limit.as_secs())
+                // A moment of it went before the program started.
+                let limit = limit.as_secs_f32().round();
+                write!(f, "The program took more than {limit} seconds.")
             }
             Failure::NoTurn(limit) => {
                 let limit = limit.as_secs();

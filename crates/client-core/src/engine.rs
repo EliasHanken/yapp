@@ -18,14 +18,15 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN,
-    CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
-    DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM,
-    FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK,
-    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
-    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
-    VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS,
+    CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS,
+    DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS,
+    FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS,
+    LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
+    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
+    TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE,
+    VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME,
+    WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -241,6 +242,8 @@ pub(crate) struct Shared {
     pub(crate) server_panels: std::sync::atomic::AtomicBool,
     /// Whether it makes apps for people (`apps.make.v1`).
     pub(crate) server_makes_apps: std::sync::atomic::AtomicBool,
+    /// Whether it makes bots that answer for people (`apps.answer.v1`).
+    pub(crate) server_makes_bots: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -852,6 +855,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_makes_apps.store(
                 ready.features.iter().any(|f| f == APPS_MAKE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_makes_bots.store(
+                ready.features.iter().any(|f| f == APPS_ANSWER),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

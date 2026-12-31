@@ -3,7 +3,7 @@
 
 use yapp_domain::MAX_BODY_CHARS;
 
-use crate::program::PRESS;
+use crate::program::TIME;
 
 /// The program in it: `examples/bots/plants`.
 const EXAMPLE: &str = include_str!("../../../examples/bots/plants/bot.py");
@@ -19,7 +19,7 @@ pub fn text() -> String {
         ("line_say", LINE_SAY.to_owned()),
         ("line_post", LINE_POST.to_owned()),
         ("chars", MAX_BODY_CHARS.to_string()),
-        ("seconds", PRESS.as_secs().to_string()),
+        ("seconds", TIME.as_secs().to_string()),
         ("example", EXAMPLE.trim_end().to_owned()),
     ];
     let mut text = include_str!("bot_guide.md").to_owned();

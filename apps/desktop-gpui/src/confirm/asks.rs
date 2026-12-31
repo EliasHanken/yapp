@@ -349,7 +349,7 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
 pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
     let detail = match made {
         true => {
-            "Its bot leaves at once, and its computer can't send pages here any more. Its \
+            "Its bot leaves at once, and its computer can't do anything here any more. Its \
              messages stay. If no other workspace has it, it's gone for good."
         }
         false => {
@@ -361,6 +361,19 @@ pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
         title: format!("Uninstall {name} from {workspace}?"),
         detail: detail.into(),
         action: "Uninstall",
+    }
+}
+
+/// Letting everyone in `workspace` use the bot `name` that only its maker had so far, to which
+/// people write `/command`.
+pub fn let_everyone_use_bot(name: &str, command: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Let everyone in {workspace} use {name}?"),
+        detail: format!(
+            "Everyone finds /{command} and can write to it, and your computer answers them. You \
+             can't make it yours alone again: to stop it, disable or uninstall it."
+        ),
+        action: "Let everyone use it",
     }
 }
 

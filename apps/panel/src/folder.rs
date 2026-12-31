@@ -38,12 +38,10 @@ impl Panel {
         let path = folder.join(file);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-                "There's no {FILE} in {}. Start this in your program's folder, or make one:\n\n{EXAMPLE}\n\n\
-                 For a bot that answers it's {BOT_FILE}:\n\n{BOT_EXAMPLE}",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Not "." for the one it's started in.
-                std::path::absolute(folder)?.display()
-            ),
+                bail!(none_in(&std::path::absolute(folder)?))
+            }
             Err(e) => return Err(e).with_context(|| format!("Can't read {}", path.display())),
         };
         Panel::parse(&text, kind).with_context(|| format!("{} needs a change", path.display()))
@@ -79,6 +77,29 @@ impl Panel {
             every,
         })
     }
+}
+
+/// Mostly somebody who never saw a terminal is in another folder than their program's, or saved
+/// the file with an ending that Windows and macOS don't show.
+fn none_in(folder: &Path) -> String {
+    for file in [BOT_FILE, FILE] {
+        let hidden = format!("{file}.txt");
+        if folder.join(&hidden).exists() {
+            return format!(
+                "The file in {} is called {hidden}, though its ending may not be shown. Save it \
+                 again as {file}.",
+                folder.display()
+            );
+        }
+    }
+    format!(
+        "Your program isn't in {}. This has to start in the folder that your AI made, the one with \
+         {BOT_FILE} in it, or {FILE} for a panel. Type cd and a space, drag that folder into this \
+         window, press Enter, and paste the line again.\n\n\
+         If you write it yourself, {BOT_FILE} is this:\n\n{BOT_EXAMPLE}\n\n\
+         And {FILE}:\n\n{EXAMPLE}",
+        folder.display()
+    )
 }
 
 fn program(run: Value) -> Result<Vec<String>> {
@@ -198,6 +219,10 @@ mod tests {
     fn a_folder_without_one_says_how_to_make_one() {
         let folder = tempfile::tempdir().unwrap();
         let said = Panel::in_folder(folder.path()).unwrap_err().to_string();
-        assert!(said.contains("There's no panel.toml") && said.contains("run = ["));
+        assert!(said.contains("Your program isn't in") && said.contains("run = ["));
+        assert!(said.contains("drag that folder"), "{said}");
+        std::fs::write(folder.path().join("bot.toml.txt"), BOT_EXAMPLE).unwrap();
+        let said = Panel::in_folder(folder.path()).unwrap_err().to_string();
+        assert!(said.contains("called bot.toml.txt"), "{said}");
     }
 }

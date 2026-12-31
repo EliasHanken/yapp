@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::line::System;
-use super::{Asked, Code, Helper, Making, Say, Start, Step};
+use super::{Asked, Code, Helper, Kind, Making, Say, Start, Step};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::rich_text::MONO;
@@ -65,18 +65,26 @@ impl Making {
     fn render_say(&self, say: &Say, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = self.theme;
         let place = say.place();
-        let private = place.filter(|place| place.private).map(|place| {
-            helper_text(
-                format!("It gets to see {}, to show its panel there.", place.name),
-                &t,
-            )
-        });
+        let private = place
+            .filter(|place| place.private)
+            .map(|place| match say.kind {
+                Kind::Panel => format!("It gets to see {}, to show its panel there.", place.name),
+                Kind::Bot => format!("It becomes a member of {}, to answer there.", place.name),
+            });
+        let open = (say.kind == Kind::Bot && private.is_none())
+            .then(|| "You try it there first. It works in every open channel here.".to_owned());
+        let private = private.or(open).map(|line| helper_text(line, &t));
+        let bot = say.kind == Kind::Bot;
+        let under_name = match bot {
+            true => self.render_command(say, window, cx),
+            false => vec![helper_text("The name on its tab.", &t).into_any_element()],
+        };
         let name = div()
             .flex()
             .flex_col()
-            .gap(Theme::space(1))
+            .gap(Theme::space(if bot { 2 } else { 1 }))
             .child(form::field("What's it called?", &say.name, &t, window, cx))
-            .child(helper_text("The name on its tab.", &t));
+            .children(under_name);
         let place = div()
             .flex()
             .flex_col()
@@ -84,9 +92,13 @@ impl Making {
             .child(label("Where does it go?", &t))
             .child(say.picker.clone())
             .children(private);
-        let writes = check_row("making-writes", WRITES, say.writes, &t)
-            .debug_selector(|| "making-writes".into())
-            .on_click(cx.listener(|this, _, _, cx| this.flip_writes(cx)));
+        let writes = match say.kind {
+            Kind::Panel => check_row("making-writes", WRITES, say.writes, &t)
+                .debug_selector(|| "making-writes".into())
+                .on_click(cx.listener(|this, _, _, cx| this.flip_writes(cx)))
+                .into_any_element(),
+            Kind::Bot => self.render_answers(say, cx).into_any_element(),
+        };
         let button = match self.is_asking() {
             true => "Making it…",
             false => "Make it",
@@ -94,20 +106,30 @@ impl Making {
         let button = primary_button("making-make", button, !self.is_asking(), &t)
             .debug_selector(|| "making-make".into())
             .on_click(cx.listener(|this, _, _, cx| this.make(cx)));
-        vec![
-            helper_text(
-                "You say what it should show, an AI you already use writes it, and a computer of \
-                 yours keeps it going. You don't need to know how to code.",
-                &t,
-            )
-            .into_any_element(),
+        let does = match (say.kind, say.bots) {
+            (Kind::Panel, false) => "what it should show",
+            (Kind::Panel | Kind::Bot, _) => "what it should do",
+        };
+        let kinds = (say.bots)
+            .then(|| in_view("making-kinds-part", self.render_kinds(say, cx)).into_any_element());
+        let quiet = match say.kind {
+            Kind::Panel => "the panel goes quiet",
+            Kind::Bot => "the bot doesn't answer",
+        };
+        let first = helper_text(
+            format!(
+                "You say {does}, an AI you already use writes it, and a computer of yours keeps \
+                 it going. You don't need to know how to code."
+            ),
+            &t,
+        );
+        let parts = vec![
             in_view("making-name-part", name).into_any_element(),
             in_view("making-place-part", place).into_any_element(),
             in_view(
                 "making-system-part",
                 self.render_system(cx).child(helper_text(
-                    "This one is fine to start with. While it sleeps or is off, the panel goes \
-                     quiet.",
+                    format!("This one is fine to start with. While it sleeps or is off, {quiet}."),
                     &t,
                 )),
             )
@@ -129,7 +151,11 @@ impl Making {
                     .child(button),
             )
             .into_any_element(),
-        ]
+        ];
+        std::iter::once(first.into_any_element())
+            .chain(kinds)
+            .chain(parts)
+            .collect()
     }
 
     /// Which kind of computer keeps it going.
@@ -160,6 +186,9 @@ impl Making {
             true => String::new(),
             false => format!(" called {name}"),
         };
+        if say.kind == Kind::Bot {
+            return self.what_a_bot_gets(&called);
+        }
         let may = match say.writes {
             true => {
                 "It can show panels and write messages in the channels it can see. It can't read \
@@ -189,25 +218,43 @@ impl Making {
                 .text_color(t.colors.muted)
                 .into_any_element()
         });
-        let steps = [
-            (
-                1,
-                "Have your AI write it".to_owned(),
-                linked,
-                self.render_brief(start, cx),
-            ),
-            (2, "Start it".to_owned(), linked, self.render_line(code, cx)),
-            (3, self.see_it(start), came, self.render_running(start, cx)),
-        ];
-        let steps = steps.map(|(n, title, done, body)| {
-            in_view(("making-step", n), step(n, title, done, body, &t)).into_any_element()
-        });
+        let write = (
+            "Have your AI write it".to_owned(),
+            linked,
+            self.render_brief(start, cx),
+        );
+        let begin = ("Start it".to_owned(), linked, self.render_line(code, cx));
+        let steps = match &start.bot {
+            None => {
+                let see = (self.see_it(start), came, self.render_running(start, cx));
+                vec![write, begin, see]
+            }
+            Some(bot) => {
+                let trying = self.render_trying(start, bot, cx);
+                let who = self.render_who(start, bot, cx);
+                match start.just_made {
+                    true => vec![write, begin, trying, who],
+                    // They come back to see how it is: that's first.
+                    false => vec![trying, who, begin, write],
+                }
+            }
+        };
+        let numbered = start.bot.is_none() || start.just_made;
+        let steps = steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, (title, done, body))| {
+                let part = step(i + 1, numbered, title, done, body, &t);
+                in_view(("making-step", i + 1), part).into_any_element()
+            });
+        let remove = (start.bot.is_some()).then(|| self.render_remove(start, cx));
         away.into_iter()
             .chain(steps)
             .chain(
                 (self.problem.clone())
                     .map(|why| in_view("making-problem", problem(why, &t)).into_any_element()),
             )
+            .chain(remove)
             .collect()
     }
 
@@ -218,33 +265,42 @@ impl Making {
             true => "Copied",
             false => "Copy for your AI",
         };
+        let what = match start.kind() {
+            Kind::Panel => "what the panel should show",
+            Kind::Bot => "what people will write and what the bot should answer",
+        };
+        let known = start.bot.as_ref().is_none_or(|bot| bot.made.is_some());
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap(Theme::space(2))
+            .child(format!(
+                "Paste this into an AI you already use, and tell it {what}. It makes a folder \
+                 with two files in it."
+            ))
             .child(
-                "Paste this into an AI you already use, and tell it what the panel should show. \
-                 It makes a folder with two files in it.",
-            )
-            .child(
-                primary_button("making-brief", copy, !self.helper_is_coming(), &t)
+                primary_button("making-brief", copy, known && !self.helper_is_coming(), &t)
                     .debug_selector(|| "making-brief".into())
                     .on_click(cx.listener(|this, _, _, cx| this.brief(cx))),
             )
-            .child(helper_text(self.what_the_ai_gets(), &t))
+            .child(helper_text(self.what_the_ai_gets(start.kind()), &t))
     }
 
     /// What's in the text for the AI, all of it.
-    fn what_the_ai_gets(&self) -> String {
+    fn what_the_ai_gets(&self, kind: Kind) -> String {
         let folder = self.helper_here().and_then(|h| h.says_folder.as_ref());
         let folder = folder.map(|folder| {
             let folder = folder.display();
             format!(" To check it, the folder of YAPP's helper is in it too: {folder}.")
         });
+        let (how, this) = match kind {
+            Kind::Panel => ("how panels work", "where it goes"),
+            Kind::Bot => ("how such bots work", "what people write to it"),
+        };
         format!(
-            "It says how panels work, what this one is called, where it goes, which kind of \
-             computer runs it and how to check it.{} Nothing else from here is in it.",
+            "It says {how}, what this one is called, {this}, which kind of computer runs it and \
+             how to check it.{} Nothing else from here is in it.",
             folder.unwrap_or_default()
         )
     }
@@ -275,7 +331,10 @@ impl Making {
                             .child(self.render_new_code(cx)),
                     )
                     .child(helper_text(
-                        format!("The code in it works once, until {}.", self.clock(until)),
+                        format!(
+                            "The code in it works once, until {}. After that, press New code.",
+                            self.clock(until)
+                        ),
                         &t,
                     ))
                     .child(helper_text(
@@ -311,8 +370,9 @@ impl Making {
                     (None, None) => div().child(format!("{linked} {ELSEWHERE}")),
                     (None, Some(line)) => div()
                         .child(format!(
-                            "{linked} To start it there again, open a terminal in its folder and \
-                             paste this line, from YAPP on that computer."
+                            "{linked} To start it there again, open this page on that computer. \
+                             {} Then paste this line.",
+                            self.system.terminal_in_folder()
                         ))
                         .child(line_box("making-again", line.clone(), &t))
                         .child(buttons().child(self.render_copy(&line, cx))),
@@ -336,12 +396,16 @@ impl Making {
 
     /// Why there's no line yet, and what to do. The panel itself is fine.
     fn render_no_helper(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let what = match &self.step {
+            Step::Start(start) => start.kind().noun(),
+            Step::Say(_) => return None,
+        };
         let (line, does) = match &self.helper {
             Helper::There(_) => return None,
             Helper::Coming { .. } => ("Getting YAPP's helper ready…".to_owned(), None),
             Helper::Missing => {
                 let line = format!(
-                    "Your panel is there. What starts it is a small helper that didn't come with \
+                    "Your {what} is there. What starts it is a small helper that didn't come with \
                      this YAPP. {}",
                     updates::HOW_TO_GET_IT
                 );
@@ -351,7 +415,7 @@ impl Making {
             }
             Helper::Failed(why) => {
                 let line = format!(
-                    "Your panel is there. YAPP's helper, which starts it, couldn't be put on this \
+                    "Your {what} is there. YAPP's helper, which starts it, couldn't be put on this \
                      computer: {why}."
                 );
                 (line, Some(("Try again", Making::get_helper as Does)))
@@ -412,31 +476,42 @@ impl Making {
     }
 }
 
-/// A step: its number, or a tick once it's done, what it is, and what to do.
-fn step(n: usize, title: String, done: bool, body: Div, t: &Theme) -> Stateful<Div> {
+/// A step: its number, or a tick once it's done, what it is, and what to do. Where they aren't
+/// gone through in turn they aren't `numbered`, and have only what it is and what to do.
+fn step(
+    n: usize,
+    numbered: bool,
+    title: String,
+    done: bool,
+    body: Div,
+    t: &Theme,
+) -> Stateful<Div> {
     let c = t.colors;
-    let mark = div()
-        .flex_none()
-        .size(px(MARK))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(t.size.caption))
-        .font_weight(FontWeight::SEMIBOLD)
-        .map(|d| match done {
-            true => d
-                .bg(c.accent_strong)
-                .child(icon(Icon::Check, 12.0, c.on_strong)),
-            false => d
-                .border_1()
-                .border_color(c.line)
-                .text_color(c.muted)
-                .child(n.to_string()),
-        });
-    let said = match done {
-        true => format!("Step {n}, done: {title}"),
-        false => format!("Step {n}: {title}"),
+    let mark = || {
+        div()
+            .flex_none()
+            .size(px(MARK))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(t.size.caption))
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|d| match done {
+                true => d
+                    .bg(c.accent_strong)
+                    .child(icon(Icon::Check, 12.0, c.on_strong)),
+                false => d
+                    .border_1()
+                    .border_color(c.line)
+                    .text_color(c.muted)
+                    .child(n.to_string()),
+            })
+    };
+    let said = match (numbered, done) {
+        (true, true) => format!("Step {n}, done: {title}"),
+        (true, false) => format!("Step {n}: {title}"),
+        (false, _) => title.clone(),
     };
     div()
         .id(("making-step", n))
@@ -444,7 +519,7 @@ fn step(n: usize, title: String, done: bool, body: Div, t: &Theme) -> Stateful<D
         .aria_label(SharedString::from(said))
         .flex()
         .gap(Theme::space(3))
-        .child(mark)
+        .children(numbered.then(mark))
         .child(
             div()
                 .flex_1()
@@ -483,7 +558,7 @@ fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
 }
 
 /// A line that a screen reader is told of when it changes.
-fn status(id: &'static str, line: String) -> Stateful<Div> {
+pub(super) fn status(id: &'static str, line: String) -> Stateful<Div> {
     let line = SharedString::from(line);
     div()
         .id(id)
@@ -492,7 +567,7 @@ fn status(id: &'static str, line: String) -> Stateful<Div> {
         .child(line)
 }
 
-fn label(text: &'static str, t: &Theme) -> Div {
+pub(super) fn label(text: &'static str, t: &Theme) -> Div {
     div()
         .text_size(px(t.size.small))
         .font_weight(FontWeight::MEDIUM)
