@@ -197,7 +197,8 @@ impl DocsPage {
         let is_shown = matches!(self.tree_is(window, cx), Some(Sits::Beside | Sits::Over));
         let was_shown = std::mem::replace(&mut self.side.is_shown, is_shown);
         if is_shown && !was_shown {
-            self.side.to_show = self.inside.as_ref().map(|inside| inside.about.id);
+            let open = self.inside.as_ref().map(|inside| inside.about.id);
+            (self.side.cursor, self.side.to_show) = (open, open);
         }
         let has_keys = self.side.rows.is_focused(window);
         let page = self.focus_handle(cx);
@@ -643,7 +644,7 @@ impl DocsPage {
             .when(!about.is_empty(), |d| {
                 d.aria_description(SharedString::from(about.join(" ")))
             })
-            .when(is_cut, |d| d.tooltip(Tooltip::builder(title, t)))
+            .when(is_cut && shown.is_none(), |d| d.tooltip(Tooltip::builder(title, t)))
             .on_click(cx.listener(move |this, _, _, cx| this.press_in_tree(pressed.clone(), cx)))
             .when(has_menu, |d| {
                 d.on_mouse_down(

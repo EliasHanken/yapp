@@ -1,6 +1,8 @@
 //! The pages beside the one that's open: where the tree stands, its keys, and that it follows.
 
-use gpui::{Modifiers, TestAppContext, px, size};
+use std::time::Duration;
+
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use yapp_domain::{DocId, DocKind};
 
 use super::{Fx, gamers, with_raids};
@@ -214,19 +216,23 @@ fn without_room_it_lies_over_the_page_until_you_chose(cx: &mut TestAppContext) {
         let text = wide as f32 - 292.0 - 240.0 - 48.0;
         assert_eq!(f.has_tree(), text >= 520.0, "{wide}");
     }
+    f.is_wide(1400.0);
+    f.click("doc-arrow-Raids");
+    f.click("doc-arrow-Raids");
     f.is_wide(1000.0);
     let at = f.o.cx.debug_bounds("doc-reading").unwrap();
     f.click("docs-tree-button");
     assert!(f.has_tree() && f.has("Button", "Hide the pages"));
     assert_eq!(f.o.cx.debug_bounds("doc-reading"), Some(at), "it's over it");
-    f.keys("down");
-    assert!(f.keys_at().is_some(), "the keys are in it");
+    f.keys("up");
+    let on = f.keys_at();
+    assert_eq!(on.as_deref(), Some("Bosses. 1 inside"), "from the open one");
     f.keys("escape");
     assert!(!f.has_tree() && f.has("Paragraph", "It bites"));
 
     // A press beside it does no more than that.
     f.click("docs-tree-button");
-    let beside = gpui::point(at.right() - px(40.0), at.center().y);
+    let beside = point(at.right() - px(40.0), at.center().y);
     f.o.cx.simulate_click(beside, Modifiers::none());
     f.o.cx.run_until_parked();
     assert!(!f.has_tree() && f.has("Paragraph", "It bites"));
@@ -363,6 +369,41 @@ fn the_menu_key_is_about_the_row_its_on(cx: &mut TestAppContext) {
     f.click("menu: History");
     f.sees("Heading", "History of House rules");
     assert!(!f.has_tree());
+}
+
+/// Where the pointer rests a name that's cut is there in full, but never over the row's menu.
+#[gpui::test]
+fn a_name_thats_cut_is_told_in_full(cx: &mut TestAppContext) {
+    const LONG: &str = "What everyone should have read before the first evening";
+    let mut f = gamers(cx, true);
+    let ws = f.ws;
+    f.kept.lock().unwrap().add(ws, LONG, "Words");
+    f.is_wide(1400.0);
+    f.at_docs();
+    f.click("doc-House rules");
+    f.sees("Heading", "Be kind");
+    let tooltip = |f: &mut Fx| {
+        f.o.cx.run_until_parked();
+        (f.o.cx.executor()).advance_clock(Duration::from_millis(800));
+        f.o.cx.update(|window, _| window.refresh());
+        f.o.cx.run_until_parked();
+        f.o.cx.debug_bounds("tooltip").is_some()
+    };
+    let at = |f: &mut Fx, row| f.o.cx.debug_bounds(row).unwrap().center();
+    let whole = at(&mut f, "tree-House rules");
+    f.o.cx.simulate_mouse_move(whole, None, Modifiers::none());
+    assert!(!tooltip(&mut f), "it's there already");
+    let cut = at(&mut f, "tree-What everyone should have read before the first evening");
+    f.o.cx.simulate_mouse_move(cut, None, Modifiers::none());
+    assert!(tooltip(&mut f));
+    f.o.cx.simulate_mouse_move(whole, None, Modifiers::none());
+    f.o.cx.run_until_parked();
+    f.o.cx.simulate_mouse_move(cut, None, Modifiers::none());
+    f.o.cx.simulate_mouse_down(cut, MouseButton::Right, Modifiers::none());
+    f.o.cx.simulate_mouse_up(cut, MouseButton::Right, Modifiers::none());
+    let beside_it = cut - point(px(1.0), px(0.0));
+    f.o.cx.simulate_mouse_move(beside_it, None, Modifiers::none());
+    assert!(!tooltip(&mut f) && f.has("Menu", LONG), "{:#?}", f.named());
 }
 
 #[gpui::test]
