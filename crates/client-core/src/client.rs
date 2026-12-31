@@ -1064,6 +1064,7 @@ impl ClientHandle {
             room_bells: Default::default(),
             games: Default::default(),
             game_seats: Default::default(),
+            play_cards: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),

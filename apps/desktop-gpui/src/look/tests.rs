@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
+use super::steps::{At, Card, MadeUpCall, Playing, Press, Stands, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -167,6 +167,23 @@ fn who_plays_is_told_by_game() {
     assert_eq!(one("playing"), Ok(Step::Playing(vec![])), "nobody any more");
     let yours = Step::Yours("Moon Lander".into(), Playing::Stopped);
     assert_eq!(one("yours Moon Lander stopped"), Ok(yours));
+}
+
+#[test]
+fn how_cards_stand_is_told_one_by_one() {
+    let card = |stands, people: &[&str]| Card {
+        stands,
+        people: people.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let four = vec![
+        card(Stands::Waits, &["bob"]),
+        card(Stands::Plays, &["bob", "you"]),
+        card(Stands::Over, &[]),
+        card(Stands::Late, &[]),
+    ];
+    let read = one("cards waits bob; plays bob you; over; late");
+    assert_eq!(read, Ok(Step::Cards(four)));
+    assert!(one("cards sleeps").is_err() && one("cards").is_err());
 }
 
 #[test]

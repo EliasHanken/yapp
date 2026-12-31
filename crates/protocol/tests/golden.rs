@@ -4154,7 +4154,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
         app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, GAMES_CARD, BOTS_VOICE]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, BOTS_VOICE]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4170,6 +4170,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
+    assert!(named.contains(&GAMES_CARD), "Play is on the message");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES

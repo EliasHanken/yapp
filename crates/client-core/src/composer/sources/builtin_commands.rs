@@ -57,6 +57,7 @@ fn symbol(command: &BuiltinCommand) -> Symbol {
     match command.name {
         "poll" => Symbol::Poll,
         "event" => Symbol::Event,
+        "play" => Symbol::Game,
         "gif" => Symbol::Gif,
         _ => Symbol::Edit,
     }

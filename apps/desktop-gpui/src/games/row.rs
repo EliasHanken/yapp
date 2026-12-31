@@ -18,7 +18,7 @@ use yapp_protocol::games::GameKind;
 use super::showing::Showing;
 pub(super) use super::words::Act;
 use super::words::{Button, Joining, Line, Player, Says, Yours, says};
-use super::{Games, cant_play, needs_table};
+use super::{Games, Sitting, cant_play, needs_table};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -178,6 +178,8 @@ impl Shell {
     /// Who plays where changed.
     pub(crate) fn game_seats_changed(&mut self, cx: &mut Context<Self>) {
         self.hear_of_games(cx);
+        // The cards on messages say who's there.
+        cx.notify();
         self.redraw_modal(cx);
     }
 
@@ -212,6 +214,9 @@ impl Shell {
         why: &NotShown,
         cx: &mut Context<Self>,
     ) {
+        if *why == NotShown::NoPlace {
+            return self.no_place_there(place, cx);
+        }
         let spot = self.spot(place.channel);
         let there = spot.map_or_else(|| "there".to_owned(), |spot| spot.place());
         let why = match why {
@@ -220,7 +225,7 @@ impl Shell {
             NotShown::MayNotWrite => format!("you may not write {there}"),
             NotShown::TimedOut => "you're timed out by the moderators".to_owned(),
             NotShown::Gone => "the channel or the game isn't there any more".to_owned(),
-            NotShown::Full => format!("too many people play {there} already"),
+            NotShown::Full | NotShown::NoPlace => format!("too many people play {there} already"),
             NotShown::TooFast { .. } => {
                 "you changed games often just now. Try again in a minute".to_owned()
             }
@@ -538,15 +543,25 @@ impl Shell {
     }
 
     /// Play `place`'s game where the channel's readers see it.
-    pub(super) fn start_in_channel(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+    pub(super) fn start_in_channel(&mut self, sitting: impl Into<Sitting>, cx: &mut Context<Self>) {
+        let Sitting { place, card } = sitting.into();
         let Some(games) = self.game_window(cx) else {
             return;
         };
         let GamePlace { game, channel } = place;
         let inside = self.place_for_a_game(cx);
-        let playing = (self.client).begin_game(game, Some(channel), inside, games);
-        self.game_begins(place, cx);
-        self.start_game(place.game, playing, cx);
+        match card {
+            Some(message) => {
+                let playing = (self.client).begin_game_by_card(place, message, inside, games);
+                self.game_begins(place, cx);
+                self.start_game(game, playing, cx);
+            }
+            None => {
+                let playing = (self.client).begin_game(game, Some(channel), inside, games);
+                self.game_begins(place, cx);
+                self.start_game(game, playing, cx);
+            }
+        }
     }
 
     /// What a game opens with now. If none can, that's said: the button was there before.

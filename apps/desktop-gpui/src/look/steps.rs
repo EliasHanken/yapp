@@ -43,6 +43,9 @@ pub(super) enum Step {
     Playing(Vec<Table>),
     /// `yours Lantern open`: how it goes with your own there.
     Yours(String, Playing),
+    /// `cards waits bob; plays bob you; over; late`: how it stands with the messages in the open
+    /// channel that ask people to a game, the first first. Somebody has to have asked.
+    Cards(Vec<Card>),
     /// `no-games`: as on a system that can't play them.
     NoGames,
     /// `call-over`: you leave the made-up call, which took long enough to be asked about.
@@ -134,6 +137,23 @@ pub(super) struct Table {
     pub people: Vec<String>,
 }
 
+/// How it stands with a card, and the usernames of those who sit there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Card {
+    pub stands: Stands,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    /// Without whoever asked, they left the board.
+    Waits,
+    /// Full with as many as can play.
+    Plays,
+    Over,
+    Late,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Playing {
     Getting,
@@ -196,6 +216,7 @@ fn step(line: &str) -> Result<Step, String> {
         "press" => Step::Press(words()?),
         "playing" => Step::Playing(tables(rest)?),
         "yours" => yours(rest)?,
+        "cards" => Step::Cards(cards(rest)?),
         "no-games" if rest.is_empty() => Step::NoGames,
         "no-games" => return Err("no-games takes nothing".into()),
         "call-over" if rest.is_empty() => Step::CallOver,
@@ -328,6 +349,23 @@ fn tables(text: &str) -> Result<Vec<Table>, String> {
     };
     let tables: Option<_> = tables.map(table).collect();
     tables.ok_or_else(|| "playing is `playing Lantern: bob carol; 2048: you`".into())
+}
+
+fn cards(text: &str) -> Result<Vec<Card>, String> {
+    let card = |text: &str| {
+        let mut words = text.split_whitespace();
+        let stands = match words.next()? {
+            "waits" => Stands::Waits,
+            "plays" => Stands::Plays,
+            "over" => Stands::Over,
+            "late" => Stands::Late,
+            _ => return None,
+        };
+        let people = words.map(str::to_owned).collect();
+        Some(Card { stands, people })
+    };
+    let cards: Option<_> = text.split(';').map(card).collect();
+    cards.ok_or_else(|| "cards is `cards waits bob; plays bob you; over; late`".into())
 }
 
 fn yours(text: &str) -> Result<Step, String> {

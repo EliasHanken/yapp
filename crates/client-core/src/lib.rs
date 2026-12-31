@@ -75,6 +75,7 @@ mod peace;
 mod pictures;
 mod pinned_conversations;
 pub mod play_box;
+pub mod play_cards;
 pub mod polls;
 mod pop_out_prefs;
 mod presence;

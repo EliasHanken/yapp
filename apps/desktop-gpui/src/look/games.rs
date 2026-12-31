@@ -4,11 +4,12 @@
 use gpui::{App, Context};
 use time::OffsetDateTime;
 use yapp_client_core::{GameNow, GamePlace, GameStop};
-use yapp_domain::{GameId, GameLabel};
+use yapp_domain::{GameId, GameLabel, GameTableId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::{GameDto, GameKind};
+use yapp_protocol::play_cards::PlayCardDto;
 
-use super::steps::{Playing, Table};
+use super::steps::{Card, Playing, Stands, Table};
 use crate::games;
 use crate::shell::Shell;
 
@@ -40,6 +41,56 @@ fn game(shell: &Shell, name: &str) -> Result<GameDto, String> {
     Ok(game)
 }
 
+fn user(shell: &Shell, who: &str) -> Result<UserId, String> {
+    if who == "you" {
+        return Ok(shell.client.user_id());
+    }
+    let known = shell.client.known_user_named(who);
+    known
+        .map(|user| user.id)
+        .ok_or_else(|| format!("nobody here is called {who}"))
+}
+
+/// So it stands with the open channel's messages that ask people to a game. Each person sits at
+/// one table: the last that names them.
+pub(super) fn cards(shell: &mut Shell, cards: &[Card], cx: &mut App) -> Result<(), String> {
+    games::pretend_window(cx);
+    let channel = shell.channel.ok_or("no channel is open")?;
+    let list = shell.list.as_mut().ok_or("no messages yet")?;
+    let rows: Vec<_> = (0..list.len()).filter_map(|ix| list.row(ix)).collect();
+    let asking: Vec<_> = (rows.into_iter())
+        .filter_map(|row| Some((row.id?, row.play?)))
+        .collect();
+    if asking.len() < cards.len() {
+        let there = asking.len();
+        return Err(format!("only {there} messages here ask people to a game"));
+    }
+    let now = OffsetDateTime::now_utc();
+    let mut seats = Vec::new();
+    for ((message, card), Card { stands, people }) in asking.into_iter().zip(cards) {
+        let table = GameTableId::new();
+        for who in people {
+            seats.push(GameSeatDto {
+                user_id: user(shell, who)?,
+                channel_id: channel,
+                game: card.game.clone(),
+                since: now + time::Duration::seconds(seats.len() as i64),
+                table: Some(table),
+            });
+        }
+        let late = *stands == Stands::Late;
+        let card = PlayCardDto {
+            table: Some(table),
+            until: now + time::Duration::minutes(if late { -5 } else { 40 }),
+            began: matches!(stands, Stands::Plays | Stands::Over),
+            ..card
+        };
+        shell.client.pretend_play_card(message, card);
+    }
+    shell.client.pretend_game_seats(seats);
+    Ok(())
+}
+
 /// These people play these games in the open channel, and nobody else.
 pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<(), String> {
     games::pretend_window(cx);
@@ -48,14 +99,7 @@ pub(super) fn seat(shell: &mut Shell, tables: &[Table], cx: &mut App) -> Result<
     for Table { game: name, people } in tables {
         let game = game(shell, name)?;
         for who in people {
-            let user = match who.as_str() {
-                "you" => shell.client.user_id(),
-                who => {
-                    (shell.client.known_user_named(who))
-                        .ok_or_else(|| format!("nobody here is called {who}"))?
-                        .id
-                }
-            };
+            let user = user(shell, who)?;
             seats.push(GameSeatDto {
                 user_id: user,
                 channel_id: channel,

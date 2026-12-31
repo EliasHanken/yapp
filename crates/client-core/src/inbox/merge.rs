@@ -600,6 +600,7 @@ mod tests {
             components: Vec::new(),
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,

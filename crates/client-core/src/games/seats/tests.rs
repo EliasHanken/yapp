@@ -471,6 +471,192 @@ fn a_refusal_in_words_keeps_them() {
     assert_eq!(why(ErrorCode::Conflict, "full"), NotShown::Full);
 }
 
+// ---- by Play on a message --------------------------------------------------------------
+
+/// You, connected and about to sit down at `place` by `message`.
+fn pressed(me: UserId, place: GamePlace, message: MessageId) -> State {
+    let mut state = State::default();
+    state.snapshot(me, Vec::new(), true);
+    state.wish_by(place, Some(message));
+    assert_eq!(state.next(), Some(Ask::Sit(place)));
+    state
+}
+
+#[test]
+fn play_gives_a_place_and_you_stay_there_whatever_becomes_of_the_message() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let mut state = pressed(me, place, message);
+    let taken = seat(me, place, 10);
+    assert_eq!(
+        state.sat_by(me, place, message, Ok(Some(taken.clone()))),
+        None
+    );
+    state.joined(me, taken, true);
+    assert_eq!((state.next(), state.shown), (None, Some(place)));
+    // The connection dropped. By now the game counts as over, or the message is gone.
+    let gone = || Err(status(ErrorCode::NotFound, 404, "not found"));
+    for answer in [Ok(None), gone()] {
+        let mut state = pressed(me, place, message);
+        state.sat_by(me, place, message, Ok(Some(seat(me, place, 10))));
+        state.snapshot(me, Vec::new(), true);
+        assert_eq!(state.next(), Some(Ask::Sit(place)));
+        assert!(state.card.is_some(), "the same table first");
+        assert_eq!(state.sat_by(me, place, message, answer), None, "not said");
+        assert_eq!(state.next(), Some(Ask::Sit(place)));
+        assert_eq!(state.card, None, "as any other seat now");
+    }
+}
+
+#[test]
+fn whoever_was_too_late_is_told_and_isnt_seen_playing() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let mut state = pressed(me, place, message);
+    let why = state.sat_by(me, place, message, Ok(None));
+    assert_eq!(why, Some(NotShown::NoPlace));
+    assert_eq!((state.shown, state.card), (None, None));
+}
+
+/// The server moves nobody to a table that has no place.
+#[test]
+fn whoever_was_too_late_stays_at_the_table_they_had() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    for full in [true, false] {
+        let mut state = sitting(me, place);
+        state.wish_by(place, Some(message));
+        assert_eq!(state.next(), Some(Ask::Sit(place)), "at another table");
+        let answer = match full {
+            true => Ok(None),
+            false => Err(status(ErrorCode::RateLimited, 429, "slow down")),
+        };
+        let why = state.sat_by(me, place, message, answer);
+        let said = match full {
+            true => NotShown::NoPlace,
+            false => NotShown::TooFast { retry_after_s: 60 },
+        };
+        assert_eq!(why, Some(said));
+        assert_eq!((state.next(), state.shown), (None, Some(place)));
+        assert_eq!(state.card, None);
+    }
+}
+
+#[test]
+fn an_answer_to_a_press_thats_not_wanted_any_more_changes_no_wish() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let elsewhere = self::place();
+    let mut state = pressed(me, place, message);
+    state.wish(Some(elsewhere));
+    assert_eq!(state.sat_by(me, place, message, Ok(None)), None);
+    assert_eq!(state.next(), Some(Ask::Sit(elsewhere)));
+    // Or another message of the same game.
+    let mut state = pressed(me, place, message);
+    let other = MessageId::new();
+    state.wish_by(place, Some(other));
+    assert_eq!(state.sat_by(me, place, message, Ok(None)), None);
+    assert_eq!(state.next(), Some(Ask::Sit(place)));
+    assert_eq!(state.card.map(|card| card.message), Some(other));
+}
+
+#[test]
+fn playing_otherwise_forgets_the_message() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let mut state = pressed(me, place, message);
+    state.wish(Some(place));
+    assert_eq!(state.card, None);
+}
+
+/// A stand-in that has a card at `place`, and a place at its table while `room` says 200. It
+/// answers whoever sits down some other way too.
+async fn with_a_card(place: GamePlace, room: Arc<AtomicU16>) -> Here {
+    let me = UserId::new();
+    let server = FakeServer::start(move |asked| {
+        if asked.what.starts_with("DELETE") {
+            return (204, String::new());
+        }
+        let seat = seat(me, place, 1);
+        if asked.what.starts_with("PUT") {
+            return (
+                200,
+                serde_json::to_string(&GameSeatResponse { seat }).unwrap(),
+            );
+        }
+        let room = room.load(Ordering::Relaxed) == 200;
+        let answer = yapp_protocol::play_cards::PlayResponse {
+            card: yapp_protocol::play_cards::PlayCardDto {
+                game: seat.game.clone(),
+                table: Some(GameTableId::new()),
+                until: at(3600),
+                began: true,
+            },
+            rev: 4,
+            seat: room.then_some(seat),
+        };
+        (200, serde_json::to_string(&answer).unwrap())
+    })
+    .await;
+    let here = here_at(server, me);
+    here.client.shared.play_cards.connected(true);
+    here
+}
+
+#[tokio::test]
+async fn play_on_a_message_asks_there_once_the_game_is_open() {
+    let (place, message) = (place(), MessageId::new());
+    let here = with_a_card(place, Arc::new(AtomicU16::new(200))).await;
+    here.connected().await;
+    here.game_is(place.game, GameNow::Open);
+    let playing = (here.client).begin_game_by_card(place, message, None, no_window());
+    playing.await.unwrap();
+    assert_eq!(here.asked(1).await, ["POST"]);
+    let asked = here.server.asked().remove(0).what;
+    let path = format!("/v1/channels/{}/messages/{message}/play", place.channel);
+    assert!(asked.contains(&path), "{asked}");
+    assert_eq!(here.client.shown_game(), Some(place));
+    here.client.keep_game_to_yourself();
+    assert_eq!(here.asked(2).await, ["POST", "DELETE"]);
+}
+
+#[tokio::test]
+async fn play_without_a_place_says_so_and_the_card_shows_why() {
+    let (place, message) = (place(), MessageId::new());
+    let mut here = with_a_card(place, Arc::new(AtomicU16::new(409))).await;
+    here.connected().await;
+    here.game_is(place.game, GameNow::Open);
+    let playing = (here.client).begin_game_by_card(place, message, None, no_window());
+    playing.await.unwrap();
+    let said = async {
+        loop {
+            if let ClientEvent::GameNotShown { why, .. } = here.events.recv().await.unwrap() {
+                return why;
+            }
+        }
+    };
+    assert_eq!(timeout(T, said).await.unwrap(), NotShown::NoPlace);
+    assert_eq!(here.client.shown_game(), None);
+    let held = crate::play_cards::testing::a_card("Lantern", Some(2));
+    let at = crate::play_cards::CardAt {
+        channel: place.channel,
+        message,
+        asker: UserId::new(),
+    };
+    let now = here.client.play_card_now(at, &held);
+    assert_eq!(now.state, crate::play_cards::CardState::Over);
+}
+
+#[tokio::test]
+async fn a_server_without_cards_isnt_asked() {
+    let place = place();
+    let here = with_a_card(place, Arc::new(AtomicU16::new(200))).await;
+    here.client.shared.play_cards.connected(false);
+    here.game_is(place.game, GameNow::Open);
+    let playing = (here.client).begin_game_by_card(place, MessageId::new(), None, no_window());
+    let failed = playing.await;
+    assert!(
+        matches!(failed, Err(ClientError::ServerOutdated)),
+        "{failed:?}"
+    );
+    assert_eq!(here.client.shown_game(), None);
+}
+
 // ---- against a server that answers -----------------------------------------------------
 
 struct Here {
@@ -511,6 +697,10 @@ async fn here_after(wait: Duration, answer: Arc<AtomicU16>) -> Here {
         (200, body)
     })
     .await;
+    here_at(server, me)
+}
+
+fn here_at(server: FakeServer, me: UserId) -> Here {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cache.db");
     let client = ClientHandle::without_tasks(&path, me, server.origin.clone()).unwrap();
