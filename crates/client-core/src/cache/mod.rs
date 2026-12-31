@@ -15,6 +15,7 @@ mod inbox;
 mod link_cards;
 mod order;
 mod people;
+mod play_cards;
 mod played;
 mod polls;
 mod prefs;
@@ -62,7 +63,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 40;
+const SCHEMA_VERSION: i64 = 41;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -525,6 +526,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             docs::add_tables(&tx)?;
             tx.pragma_update(None, "user_version", 40)?;
             tx.commit()?;
+            Ok(())
+        }
+        40 => {
+            // v41: games people are asked to (`games.card.v1`). Messages held from before show
+            // one as text until they're fetched again.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN play TEXT;
+                 ALTER TABLE messages ADD COLUMN play_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 41;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         35 => {
@@ -2776,8 +2789,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             let eventful = channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            let played = play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             let carded = link_cards::take(tx, &id, cards, m.rev)?;
-            if changed == 1 || reacted == 1 || polled || eventful || carded {
+            if changed == 1 || reacted == 1 || polled || eventful || played || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2832,6 +2846,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             )?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
@@ -2875,6 +2890,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }

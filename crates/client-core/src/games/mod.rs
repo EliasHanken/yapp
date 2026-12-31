@@ -738,7 +738,8 @@ impl ClientHandle {
     pub fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
         let is_open = self.game_now(place.game).is_on();
         let has_program = has_program(&self.shared, place.game);
-        is_open && has_program && self.shown_game() != Some(place)
+        let closes = self.shared.game_seats.is_anew(place.game);
+        is_open && has_program && (closes || self.shown_game() != Some(place))
     }
 
     /// Give `game` a window of its own, with its page as it is.

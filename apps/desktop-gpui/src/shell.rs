@@ -117,6 +117,7 @@ pub(crate) enum ModalKind {
     SoundPicker,
     StartTerminal,
     Games,
+    AskToPlay,
     KnowMe,
     Play,
     Camera,
@@ -282,6 +283,7 @@ pub struct Shell {
     pub(crate) soundboard: crate::soundboard::Soundboard,
     /// Who plays what, over the chat.
     pub(crate) game_row: crate::games::row::GameRow,
+    pub(crate) play_cards: crate::games::cards::PlayCards,
     /// The game that stands in this window.
     pub(crate) game_inside: crate::games::inside::GameInside,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
@@ -821,6 +823,7 @@ impl Shell {
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
+            play_cards: crate::games::cards::PlayCards::new(cx),
             game_inside,
             call_figures: Default::default(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -1751,6 +1754,7 @@ impl Shell {
         self.channel_menu.dismiss();
         self.poll_menu.dismiss();
         self.dismiss_event_menu();
+        self.dismiss_play_menu();
         self.header.close_menu();
         self.send_menu.close();
         self.add_menu.close();

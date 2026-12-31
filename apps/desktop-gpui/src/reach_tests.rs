@@ -551,6 +551,14 @@ openings! {
             .pretend_games(vec![crate::games::shell_tests::game("2048")]);
         s.open_games(window, cx)
     },
+    AskToPlay => |s, window, cx| {
+        crate::games::pretend_window(cx);
+        let games = ["Chess", "2048"].map(crate::games::shell_tests::game);
+        s.client.pretend_games(games.to_vec());
+        s.client.pretend_game_seats(vec![]);
+        s.client.pretend_play_cards(true);
+        s.ask_to_play("", window, cx)
+    },
     Play => crate::play::tests::pretend,
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {

@@ -184,6 +184,7 @@ impl Looking<'_> {
                 there.ok_or_else(|| format!("{words:?} never came"))?;
             }
             Step::Playing(tables) => self.in_chat(|shell, cx| games::seat(shell, tables, cx))?,
+            Step::Cards(cards) => self.in_chat(|shell, cx| games::cards(shell, cards, cx))?,
             Step::Yours(game, how) => {
                 self.in_chat(|shell, cx| games::yours(shell, game, *how, cx))?
             }

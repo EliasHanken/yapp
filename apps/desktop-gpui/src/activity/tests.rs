@@ -91,6 +91,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         deleted: false,
         forwarded: None,

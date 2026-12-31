@@ -332,6 +332,7 @@ key escape
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `call-over` | You leave the made-up call, as after some minutes. The app asks how it was, once in a data folder: delete `call-question.json` there to be asked again |
+| `cards waits bob; plays bob you; over; late` | How it stands with the messages in the open channel that ask people to a game, the first first, and who sits there. The messages have to be there: sent with `/play` |
 | `no-games` | As on a system that can't play games |
 | `games-inside` | From now on `yours … open` puts that game in YAPP's own window, with a stand-in for its picture. The real one needs a window on a screen, on a Mac with macOS 27; **Settings › Developer › Play games inside YAPP** turns it off |
 | `wait 500` | That many milliseconds |

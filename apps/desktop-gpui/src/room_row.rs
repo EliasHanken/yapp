@@ -338,6 +338,7 @@ impl Shell {
             || self.row_menu.target().is_some()
             || self.poll_menu.target().is_some()
             || self.event_menu_open()
+            || self.play_menu_open()
             || self.header.menu_open()
             || !self.client.incoming_calls().is_empty()
     }

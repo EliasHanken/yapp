@@ -583,11 +583,9 @@ pub const FEATURES: &[&str] = &[
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
 ///
-/// `games.card.v1`: the app shows such a message as its text until its part is in.
-///
 /// `bots.voice.v1`: the app shows a bot's sound as a person's, and has no page for the rooms a
 /// bot may play in, until its part is in.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, GAMES_CARD, BOTS_VOICE];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, BOTS_VOICE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

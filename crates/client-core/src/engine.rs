@@ -21,8 +21,8 @@ use yapp_protocol::version::{
     AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALL_ANSWERS, CALLS_AGAIN,
     CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
     DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM,
-    FORWARD, FRIENDS, GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP,
-    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK,
+    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
     READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
     THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES,
     VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
@@ -148,6 +148,8 @@ pub(crate) struct Shared {
     pub(crate) games: crate::games::Games,
     /// Who plays what in the channels you read, and where you're seen playing.
     pub(crate) game_seats: crate::games::seats::Seats,
+    /// Games people are asked to.
+    pub(crate) play_cards: crate::play_cards::PlayCards,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -836,6 +838,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             let together = ready.features.iter().any(|f| f == GAMES_TOGETHER);
             sh.game_seats.server_has(together);
+            let cards = ready.features.iter().any(|f| f == GAMES_CARD);
+            sh.play_cards.connected(cards);
             sh.server_panels.store(
                 ready.features.iter().any(|f| f == PANELS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -1387,8 +1391,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // Not what it says: it's from the other person, and may name addresses.
             None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
         },
-        // The app doesn't show cards yet: such a message is its text.
-        ServerFrame::PlayCardChanged(_) => {}
+        ServerFrame::PlayCardChanged(change) => {
+            if let Err(e) = crate::play_cards::changed(sh, *change).await {
+                tracing::warn!(error = %e, "storing a game people were asked to failed");
+                return Some(Outcome::Retry);
+            }
+        }
         ServerFrame::EventChanged(change) => {
             if let Err(e) = crate::channel_events::changed(sh, *change).await {
                 tracing::warn!(error = %e, "storing who's going to an event failed");
