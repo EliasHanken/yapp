@@ -50,8 +50,18 @@ fn is(face: &FaceInfo, called: &str) -> bool {
 }
 
 /// Some computers have no fonts, or one with nothing but emoji: what needs letters isn't tried there.
+/// They say so past the test's own output, which nobody sees of one that passes.
 fn has_no_letters() -> bool {
-    system_fonts().faces().all(|face| is(face, "Emoji"))
+    let none = system_fonts().faces().all(|face| is(face, "Emoji"));
+    if none {
+        let test = std::thread::current();
+        let test = test.name().unwrap_or("a test").to_owned();
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED, no font with letters here: {test}"
+        );
+    }
+    none
 }
 
 /// The AI hears it, and no picture without them is kept as if all were well.
