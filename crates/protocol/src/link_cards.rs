@@ -1,7 +1,8 @@
 //! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md): a link to a public
 //! pull request, issue, workflow run, commit, release or to lines of a file on GitHub, in a
-//! message in a workspace's channel, shows a small card with what it is and its state. The
-//! server asks GitHub; a reader's app never does.
+//! message in a workspace's channel, shows a small card with what it is and its state; a
+//! link to a video on YouTube one with its title and channel. The server asks GitHub and
+//! YouTube; a reader's app never does.
 //!
 //! - The cards are [`MessageDto::link_cards`](crate::http::MessageDto::link_cards) in
 //!   history, a thread's pages and what's replayed on reconnecting. Each change goes live
@@ -33,16 +34,19 @@ use yapp_domain::{ChannelId, MessageId};
 
 /// The most links in one message that get a card.
 pub const MAX_LINK_CARDS: usize = 3;
+/// How long YouTube lets anyone keep what it said about a video without asking again.
+pub const YOUTUBE_KEPT_DAYS: i64 = 30;
 /// The most lines of a file on a card.
 pub const MAX_FILE_LINES: usize = 10;
 
-/// What a link leads to, as GitHub said at `as_of`.
+/// What a link leads to, as GitHub or YouTube said at `as_of`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkCardDto {
-    /// The item's page, `https://github.com/…`, built by the server.
+    /// The item's page, `https://github.com/…` or, for a video, `https://www.youtube.com/…`,
+    /// built by the server.
     pub url: String,
     pub kind: LinkCardKind,
-    /// `owner/name`.
+    /// `owner/name`; empty for a video.
     pub repo: String,
     /// The pull request's or issue's number, or the run's (as GitHub counts a workflow's
     /// runs, not the long id in its address). `0` for what goes by a `name`.
@@ -63,13 +67,14 @@ pub struct LinkCardDto {
     /// a file the branch, tag or commit it's from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Who wrote the commit or made the release.
+    /// Who wrote the commit or made the release, or a video's channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// The lines of the file that were linked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<FileLinesDto>,
-    /// When GitHub last said so. It stays as it was while GitHub can't be asked.
+    /// When GitHub or YouTube last said so. It stays as it was while they can't be asked. A
+    /// video's card isn't kept or shown once this is 30 days ago ([`YOUTUBE_KEPT_DAYS`]).
     #[serde(with = "time::serde::rfc3339")]
     pub as_of: OffsetDateTime,
 }
@@ -106,6 +111,9 @@ pub enum LinkCardKind {
     Release,
     /// Lines of a file.
     File,
+    /// A video on YouTube.
+    #[serde(rename = "youtube")]
+    YouTube,
     /// Something a newer server has cards for: not shown.
     #[serde(other)]
     Unknown,
@@ -134,7 +142,7 @@ pub enum LinkCardState {
     Released,
     /// A release its makers don't call ready.
     PreRelease,
-    /// A commit or a file: it has no state to show.
+    /// A commit, a file or a video: it has no state to show.
     Plain,
     /// One a newer server knows: the card shows without it.
     #[serde(other)]

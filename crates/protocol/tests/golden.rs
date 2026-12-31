@@ -5062,6 +5062,17 @@ fn golden_link_cards() {
             ..link_card()
         },
     );
+    let video = LinkCardDto {
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s".into(),
+        kind: LinkCardKind::YouTube,
+        repo: String::new(),
+        number: 0,
+        title: "Fold a paper boat that really floats".into(),
+        state: LinkCardState::Plain,
+        author: Some("Slow Harbour Crafts".into()),
+        ..link_card()
+    };
+    check("link_card_youtube", &video);
     check(
         "frame_link_card_changed",
         &ServerFrame::LinkCardChanged(LinkCardsChange {

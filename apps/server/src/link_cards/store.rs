@@ -1,13 +1,14 @@
-//! Items and the links to them, as stored: each item once in a workspace, whatever
-//! messages there link to it. Workspaces share nothing, so none learns what another looked
-//! at. What a message shows is always read through its channel's workspace and compared
-//! with its text, so a switch turned off, a link taken out, a deleted message or a hidden
-//! card is gone at the next read.
+//! GitHub's items as stored, and the links to them and to videos
+//! ([`super::youtube::store`]): each once in a workspace, whatever messages there link to
+//! it. Workspaces share nothing, so none learns what another looked at. What a message
+//! shows is always read through its channel's workspace and compared with its text, so a
+//! switch turned off, a link taken out, a deleted message or a hidden card is gone at the
+//! next read.
 
 use std::collections::HashMap;
 
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, Repository, UserId, WorkspaceId};
@@ -15,7 +16,8 @@ use yapp_protocol::link_cards::LinkCardDto;
 
 use super::Cause;
 use super::budget::Need;
-use super::links::{Item, ItemKind, links};
+use super::links::{Item, ItemKind, Link, links};
+use super::youtube::store as videos;
 
 /// An answer isn't asked for again within this.
 const FRESH: Duration = Duration::HOUR;
@@ -36,7 +38,14 @@ pub(super) struct Linking {
     pub(super) on: bool,
     pub(super) author: UserId,
     pub(super) workspace: WorkspaceId,
-    pub(super) items: Vec<Item>,
+    pub(super) links: Vec<Link>,
+}
+
+/// The ids of what's linked to, by where it's from.
+#[derive(Debug, Default)]
+pub(super) struct Held {
+    pub(super) items: Vec<Uuid>,
+    pub(super) videos: Vec<Uuid>,
 }
 
 /// What `message` links to now, if it can have cards: not a bot's or a deleted one, nor
@@ -59,7 +68,7 @@ pub(super) async fn linking(
         on,
         author: UserId::from_uuid(author),
         workspace: WorkspaceId::from_uuid(workspace),
-        items: links(&body),
+        links: links(&body),
     }))
 }
 
@@ -100,39 +109,63 @@ async fn hold(
     .await
 }
 
-/// Hold `items` as what `message` links to, in place of what was held. What was hidden is
-/// held on to, so a link taken out and put back stays hidden. The items' ids, in order.
+/// Hold `links` as what `message` links to, in place of what was held. What was hidden is
+/// held on to, so a link taken out and put back stays hidden.
 pub(super) async fn set_links(
     tx: &mut PgConnection,
     workspace: WorkspaceId,
     channel: ChannelId,
     message: MessageId,
-    items: &[Item],
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    let mut ids = Vec::with_capacity(items.len());
-    for item in items {
-        ids.push(hold(&mut *tx, workspace, item).await?);
+    links: &[Link],
+) -> Result<Held, sqlx::Error> {
+    let mut held = Held::default();
+    let mut places: [Vec<i16>; 2] = Default::default();
+    for (place, link) in (0..).zip(links) {
+        match link {
+            Link::GitHub(item) => {
+                held.items.push(hold(&mut *tx, workspace, item).await?);
+                places[0].push(place);
+            }
+            Link::Video(video) => {
+                (held.videos).push(videos::hold(&mut *tx, workspace, video).await?);
+                places[1].push(place);
+            }
+        }
     }
     sqlx::query(
-        "DELETE FROM message_links \
-         WHERE message_id = $1 AND item_id <> ALL ($2) AND NOT hidden",
+        "DELETE FROM message_links WHERE message_id = $1 AND NOT hidden \
+             AND coalesce(item_id, site_item_id) <> ALL ($2 || $3)",
     )
     .bind(message.as_uuid())
-    .bind(&ids)
+    .bind(&held.items)
+    .bind(&held.videos)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO message_links (message_id, item_id, channel_id, position) \
-         SELECT $1, u.id, $2, (u.ord - 1)::smallint \
-         FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord) \
-         ON CONFLICT (message_id, item_id) DO UPDATE SET position = excluded.position",
-    )
-    .bind(message.as_uuid())
-    .bind(channel.as_uuid())
-    .bind(&ids)
-    .execute(&mut *tx)
-    .await?;
-    Ok(ids)
+    for (insert, ids, places) in [
+        (
+            "INSERT INTO message_links (message_id, item_id, channel_id, position) \
+             SELECT $1, u.id, $2, u.place FROM unnest($3::uuid[], $4::smallint[]) AS u(id, place) \
+             ON CONFLICT (message_id, item_id) DO UPDATE SET position = excluded.position",
+            &held.items,
+            &places[0],
+        ),
+        (
+            "INSERT INTO message_links (message_id, site_item_id, channel_id, position) \
+             SELECT $1, u.id, $2, u.place FROM unnest($3::uuid[], $4::smallint[]) AS u(id, place) \
+             ON CONFLICT (message_id, site_item_id) DO UPDATE SET position = excluded.position",
+            &held.videos,
+            &places[1],
+        ),
+    ] {
+        sqlx::query(insert)
+            .bind(message.as_uuid())
+            .bind(channel.as_uuid())
+            .bind(ids)
+            .bind(places)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(held)
 }
 
 /// Hold nothing `message` linked to but what was hidden: it's gone.
@@ -173,28 +206,43 @@ pub(super) async fn cards(
         Option<String>,
         Option<i64>,
         Option<String>,
+        Option<String>,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT m.id, CASE WHEN i.card IS NOT NULL THEN m.body END, \
-         i.card, i.kind, i.owner, i.repo, i.number, i.name FROM messages m \
+        "SELECT m.id, CASE WHEN coalesce(i.card, s.card) IS NOT NULL THEN m.body END, \
+         coalesce(i.card, s.card), i.kind, i.owner, i.repo, i.number, i.name, s.key \
+         FROM messages m \
          JOIN channels c ON c.id = m.channel_id \
          JOIN workspaces w ON w.id = c.workspace_id \
          LEFT JOIN message_links l ON l.message_id = m.id AND NOT l.hidden \
              AND m.deleted_at IS NULL AND w.link_cards \
          LEFT JOIN github_items i ON i.id = l.item_id \
+         LEFT JOIN site_items s ON s.id = l.site_item_id \
          WHERE m.id = ANY ($1) ORDER BY m.id, l.position",
     )
     .bind(messages)
     .fetch_all(conn)
     .await?;
+    let now = OffsetDateTime::now_utc();
     let mut shown: HashMap<Uuid, Vec<LinkCardDto>> = HashMap::new();
-    for (message, body, card, kind, owner, repo, number, name) in rows {
+    for (message, body, card, kind, owner, repo, number, name, video) in rows {
         let cards = shown.entry(message).or_default();
-        let item = held_item(kind, owner, repo, number, name);
-        if let (Some(body), Some(Json(card)), Some(item)) = (body, card, item)
-            && links(&body).contains(&item)
-        {
-            cards.push(card);
+        let (Some(body), Some(Json(card))) = (body, card) else {
+            continue;
+        };
+        let links = links(&body);
+        match video {
+            Some(key) => {
+                let linked = links.iter().filter_map(|link| match link {
+                    Link::Video(video) => Some(video),
+                    Link::GitHub(_) => None,
+                });
+                cards.extend(videos::shown(card, &key, linked, now));
+            }
+            None => {
+                let item = held_item(kind, owner, repo, number, name).map(Link::GitHub);
+                cards.extend(item.filter(|i| links.contains(i)).map(|_| card));
+            }
         }
     }
     Ok(shown)
@@ -239,20 +287,26 @@ pub(super) async fn due(
         .collect())
 }
 
-/// The items linked in `channel`'s newest messages with links that still show.
+/// What's linked in `channel`'s newest messages with links that still show.
 pub(super) async fn linked_in(
     conn: &mut PgConnection,
     channel: ChannelId,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT newest.item_id FROM \
-         (SELECT l.item_id FROM message_links l WHERE l.channel_id = $1 AND NOT l.hidden \
+) -> Result<Held, sqlx::Error> {
+    let rows: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT DISTINCT newest.item_id, newest.site_item_id FROM \
+         (SELECT l.item_id, l.site_item_id FROM message_links l \
+          WHERE l.channel_id = $1 AND NOT l.hidden \
           ORDER BY l.message_id DESC LIMIT $2) newest",
     )
     .bind(channel.as_uuid())
     .bind(REFRESHED)
     .fetch_all(conn)
-    .await
+    .await?;
+    let (items, videos): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    Ok(Held {
+        items: items.into_iter().flatten().collect(),
+        videos: videos.into_iter().flatten().collect(),
+    })
 }
 
 /// Queue `items` to be looked at, for what `person` did. One that waits already stays as it
@@ -464,38 +518,13 @@ pub(super) async fn answered(
     item: Uuid,
     card: Option<&LinkCardDto>,
 ) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let held = loop {
-        // Channels before the item, as a message's links are read ([`set_links`]).
-        let channels: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM channels WHERE id IN \
-                 (SELECT channel_id FROM message_links WHERE item_id = $1 AND NOT hidden) \
-             ORDER BY id FOR UPDATE",
-        )
-        .bind(item)
-        .fetch_all(&mut *tx)
-        .await?;
-        let held: Option<Json<LinkCardDto>> =
-            sqlx::query_scalar("SELECT card FROM github_items WHERE id = $1 FOR UPDATE")
-                .bind(item)
-                .fetch_optional(&mut *tx)
-                .await?
-                .flatten();
-        // Linked in one more channel meanwhile: that message showed what was held.
-        let one_more: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM message_links \
-             WHERE item_id = $1 AND NOT hidden AND channel_id <> ALL ($2))",
-        )
-        .bind(item)
-        .bind(&channels)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !one_more {
-            break held;
-        }
-        tx.rollback().await?;
-        tx = pool.begin().await?;
-    };
+    let mut tx = locked_with_its_channels(pool, item).await?;
+    let held: Option<Json<LinkCardDto>> =
+        sqlx::query_scalar("SELECT card FROM github_items WHERE id = $1")
+            .bind(item)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     sqlx::query(
         "UPDATE github_items SET card = $2, looked_at = now(), wanted_at = NULL, \
          wanted_by = NULL, wanted_for = NULL, failures = 0 WHERE id = $1",
@@ -510,16 +539,61 @@ pub(super) async fn answered(
         _ => true,
     };
     if news {
-        let messages: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT message_id FROM message_links WHERE item_id = $1 AND NOT hidden",
+        renew_showing(&mut tx, item).await?;
+    }
+    tx.commit().await?;
+    Ok(news)
+}
+
+/// A transaction that holds `item`, GitHub's or a video, and every channel with a message that
+/// shows it, so what it shows and those messages' revisions can change together.
+pub(super) async fn locked_with_its_channels(
+    pool: &PgPool,
+    item: Uuid,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    loop {
+        let mut tx = pool.begin().await?;
+        // Channels before the item, as a message's links are read ([`set_links`]).
+        let channels: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM channels WHERE id IN (SELECT channel_id FROM message_links \
+                 WHERE (item_id = $1 OR site_item_id = $1) AND NOT hidden) \
+             ORDER BY id FOR UPDATE",
         )
         .bind(item)
         .fetch_all(&mut *tx)
         .await?;
-        renew(&mut tx, &messages).await?;
+        for lock in [
+            "SELECT 1 FROM github_items WHERE id = $1 FOR UPDATE",
+            "SELECT 1 FROM site_items WHERE id = $1 FOR UPDATE",
+        ] {
+            sqlx::query(lock).bind(item).execute(&mut *tx).await?;
+        }
+        // Linked in one more channel meanwhile: that message showed what was held.
+        let one_more: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM message_links WHERE (item_id = $1 OR site_item_id = $1) \
+             AND NOT hidden AND channel_id <> ALL ($2))",
+        )
+        .bind(item)
+        .bind(&channels)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !one_more {
+            return Ok(tx);
+        }
+        tx.rollback().await?;
     }
-    tx.commit().await?;
-    Ok(news)
+}
+
+/// Give every message that shows `item`, in channels locked by the caller, a new revision.
+pub(super) async fn renew_showing(tx: &mut PgConnection, item: Uuid) -> Result<(), sqlx::Error> {
+    let messages: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT message_id FROM message_links \
+         WHERE (item_id = $1 OR site_item_id = $1) AND NOT hidden",
+    )
+    .bind(item)
+    .fetch_all(&mut *tx)
+    .await?;
+    renew(tx, &messages).await
 }
 
 /// Give each of `messages`, in channels locked by the caller, its channel's next
@@ -598,7 +672,8 @@ pub(super) async fn shown_on(
         "SELECT l.channel_id, l.message_id FROM message_links l \
          JOIN channels c ON c.id = l.channel_id \
          JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
-         WHERE l.item_id = $1 AND NOT l.hidden ORDER BY l.message_id DESC LIMIT $2",
+         WHERE (l.item_id = $1 OR l.site_item_id = $1) AND NOT l.hidden \
+         ORDER BY l.message_id DESC LIMIT $2",
     )
     .bind(item)
     .bind(MAX_TOLD)
@@ -615,8 +690,10 @@ pub(super) async fn shown_in(
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT l.channel_id, l.message_id FROM message_links l \
          JOIN channels c ON c.id = l.channel_id AND c.workspace_id = $1 \
-         JOIN github_items i ON i.id = l.item_id AND i.card IS NOT NULL \
-         WHERE NOT l.hidden ORDER BY l.message_id DESC LIMIT $2",
+         LEFT JOIN github_items i ON i.id = l.item_id \
+         LEFT JOIN site_items s ON s.id = l.site_item_id \
+         WHERE NOT l.hidden AND coalesce(i.card, s.card) IS NOT NULL \
+         ORDER BY l.message_id DESC LIMIT $2",
     )
     .bind(workspace.as_uuid())
     .bind(MAX_TOLD)
@@ -649,13 +726,14 @@ pub(super) async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
     )
     .execute(pool)
     .await?;
-    Ok(gone.rows_affected())
+    Ok(gone.rows_affected() + videos::sweep(pool).await?)
 }
 
 #[cfg(test)]
 mod tests {
     use sqlx::PgPool;
 
+    use super::super::youtube::Video;
     use super::*;
     use crate::testing::seed_basic;
 
@@ -678,19 +756,23 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn what_nothing_links_to_any_more_is_forgotten(pool: PgPool) {
         let s = seed_basic(&pool).await;
-        let [shared, alone] = [1, 2].map(|number| Item {
-            kind: ItemKind::Pull,
-            owner: "acme".into(),
-            repo: "app".into(),
-            number,
-            name: String::new(),
+        let [shared, alone] = [1, 2].map(|number| {
+            Link::GitHub(Item {
+                kind: ItemKind::Pull,
+                owner: "acme".into(),
+                repo: "app".into(),
+                number,
+                name: String::new(),
+            })
         });
+        let [seen, unseen] = ["dQw4w9WgXcQ", "dQw4w9WgXcR"]
+            .map(|id| Link::Video(Video::at(&format!("https://youtu.be/{id}")).unwrap()));
         let stays = insert_message(&pool, s.a_general, s.alice).await;
         let goes = insert_message(&pool, s.a_general, s.alice).await;
         let mut conn = pool.acquire().await.unwrap();
         for (message, items) in [
-            (stays, vec![shared.clone()]),
-            (goes, vec![shared.clone(), alone]),
+            (stays, vec![shared.clone(), seen.clone()]),
+            (goes, vec![shared.clone(), alone, seen, unseen]),
         ] {
             set_links(&mut conn, s.ws_a, s.a_general, message, &items)
                 .await
@@ -702,7 +784,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(sweep(&pool).await.unwrap(), 1, "the one only it linked to");
+        assert_eq!(sweep(&pool).await.unwrap(), 2, "those only it linked to");
         assert!(has_links(&mut conn, stays).await.unwrap());
         assert!(!has_links(&mut conn, goes).await.unwrap());
     }

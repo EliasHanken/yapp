@@ -1,9 +1,14 @@
-//! Links to GitHub in a message's text. Only checked parts come out of here: whose
-//! repository, its name, and a number or a name in plain characters. Every request and address is built from those, so
-//! nothing someone writes ever picks where this server calls (T89).
+//! Links to GitHub, and to YouTube's videos ([`Video`]), in a message's text. Only checked
+//! parts come out of here: whose repository, its name, and a number or a name in plain
+//! characters. Every request and address is built from those, so nothing someone writes ever
+//! picks where this server calls (T89).
+
+use std::ops::Range;
 
 use yapp_domain::{GITHUB, Repository, address_spans};
 use yapp_protocol::link_cards::MAX_LINK_CARDS;
+
+use super::youtube::{Video, may_hold_videos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ItemKind {
@@ -276,20 +281,53 @@ fn ends_a_number(rest: &str) -> bool {
 
 /// Whether `text` could hold a link at all: cheap, for every message.
 pub(super) fn may_hold_links(text: &str) -> bool {
-    text.contains(GITHUB)
+    text.contains(GITHUB) || may_hold_videos(text)
 }
 
-/// The first items `text` links to, each once, in lower case. Links inside code aren't
-/// links, and neither is one that's part of another address.
-pub(super) fn links(text: &str) -> Vec<Item> {
-    let mut found: Vec<Item> = Vec::new();
+/// Something a message links to that can have a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Link {
+    /// An item on GitHub, in lower case.
+    GitHub(Item),
+    Video(Video),
+}
+
+impl Link {
+    /// What the address at `span` of `prose` leads to, if it's something we know.
+    fn at(prose: &str, span: Range<usize>) -> Option<Link> {
+        let address = &prose[span.clone()];
+        if let Some(item) = Item::at(address) {
+            return Some(Link::GitHub(item.key()));
+        }
+        // An address leaves out what looks like the sentence's own marks after it, but a
+        // video's id may end in `_`: one that's too short without them has them.
+        let marks = prose[span.end..].bytes().take_while(|b| *b == b'_').count();
+        let ends = span.end..=span.end + marks;
+        let video = ends.map(|end| Video::at(&prose[span.start..end]));
+        video.flatten().next().map(Link::Video)
+    }
+
+    /// Whether both lead to the same card.
+    fn is(&self, other: &Link) -> bool {
+        match (self, other) {
+            (Link::GitHub(a), Link::GitHub(b)) => a == b,
+            (Link::Video(a), Link::Video(b)) => a.is(b),
+            _ => false,
+        }
+    }
+}
+
+/// The first things `text` links to, each once. Links inside code aren't links, and neither
+/// is one that's part of another address.
+pub(super) fn links(text: &str) -> Vec<Link> {
+    let mut found: Vec<Link> = Vec::new();
     for prose in outside_code(text) {
         for address in address_spans(prose) {
-            let Some(item) = Item::at(&prose[address]).map(|i| i.key()) else {
+            let Some(link) = Link::at(prose, address) else {
                 continue;
             };
-            if !found.contains(&item) {
-                found.push(item);
+            if !found.iter().any(|f| f.is(&link)) {
+                found.push(link);
             }
             if found.len() == MAX_LINK_CARDS {
                 return found;
@@ -345,9 +383,11 @@ mod tests {
 
     /// What `text` links to, as short pages.
     fn pages(text: &str) -> Vec<String> {
-        links(text)
-            .iter()
-            .map(|i| i.page().strip_prefix(GITHUB).unwrap().to_owned())
+        (links(text).iter())
+            .map(|link| match link {
+                Link::GitHub(item) => item.page().strip_prefix(GITHUB).unwrap().to_owned(),
+                Link::Video(video) => format!("{video:?}"),
+            })
             .collect()
     }
 
@@ -474,7 +514,11 @@ mod tests {
 
     #[test]
     fn a_request_is_made_of_the_checked_parts() {
-        let asks = |link: &str| links(&format!("{GITHUB}acme/app/{link}"))[0].in_api();
+        let asks = |link: &str| {
+            Item::at(&format!("{GITHUB}acme/app/{link}"))
+                .unwrap()
+                .in_api()
+        };
         assert_eq!(asks("pull/7"), "pulls/7");
         assert_eq!(asks("commit/1a2b3c4"), "commits/1a2b3c4?per_page=1");
         assert_eq!(asks("releases/tag/v1"), "releases/tags/v1");
@@ -482,6 +526,43 @@ mod tests {
             asks("blob/v1+x/src/a.rs#L3-L4"),
             "contents/src/a.rs?ref=v1%2Bx"
         );
+    }
+
+    #[test]
+    fn a_video_is_one_of_the_three_wherever_it_stands() {
+        let found = |text: &str| -> Vec<char> {
+            (links(text).iter())
+                .map(|link| match link {
+                    Link::GitHub(_) => 'g',
+                    Link::Video(_) => 'v',
+                })
+                .collect()
+        };
+        let (pull, video) = (
+            "https://github.com/acme/app/pull",
+            "https://youtu.be/dQw-_9WgXc",
+        );
+        let text = format!("{video}Q {pull}/1 {video}Q?t=9 {video}R {pull}/2");
+        assert_eq!(found(&text), ['v', 'g', 'v'], "the same one twice is one");
+        assert!(may_hold_links(&text) && may_hold_links("https://m.youtube.com/shorts/x"));
+        assert!(found(&format!("`{video}Q`")).is_empty());
+        assert!(found(&format!("https://evil.example/?to={video}Q")).is_empty());
+        assert_eq!(found(&format!("[this]({video}Q), or that")), ['v']);
+        // An id may end in what else would be a mark of the sentence.
+        for whole in ["abcdefghij_", "abcdefghi__", "_________-_"] {
+            for text in [
+                format!("https://youtu.be/{whole}"),
+                format!("_https://youtu.be/{whole}_ and"),
+                format!("(https://www.youtube.com/watch?v={whole})."),
+            ] {
+                let Some(Link::Video(found)) = links(&text).pop() else {
+                    panic!("{text}");
+                };
+                let page = format!("https://youtu.be/{whole}");
+                assert!(found.is(&Video::at(&page).unwrap()), "{text}");
+            }
+        }
+        assert_eq!(found(&format!("_{video}Q_")), ['v'], "in italics");
     }
 
     #[test]

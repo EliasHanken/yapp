@@ -142,6 +142,7 @@ mod welcome;
 mod widgets;
 mod word_filter;
 mod workspaces;
+mod youtube_cards;
 
 /// A test file missing above would never run, and nothing else would say so.
 #[test]
