@@ -18,19 +18,26 @@ said. A box adds `messages:write`, for answers that everyone sees.
 - only its maker is offered the command and can use it. Anyone else, owners and admins too, gets the answer they'd get for a
   command that isn't there;
 - it's in no list of people or apps but its maker's, and other bots aren't told of it;
-- what it answers reaches only its maker, and it can't post, edit or react by itself.
+- what it answers reaches only its maker, and it can't post, edit or react by itself;
+- only its maker links a computer to it or gets a new token for it.
 
 Whoever manages apps does see that it's there, by its name, in the list of installed apps and in the audit log, so that they
-can end it. They don't see its command.
+can end it. They don't see its command. Whoever runs the server can read the manifest of every app, the command too.
 
-**Then its maker lets everyone use it.** Nobody else can. The audit log says it once. There's no way back to trying; it can be
+**Then its maker lets everyone use it.** Nobody else can, and not while it's switched off. The audit log says it once. There's no way back to trying; it can be
 switched off or removed.
 
 **It answers while its maker may have it here.** That they may still make and manage apps in that community is asked every
-time the commands are listed and every time one is used, before and after it's open.
+time the commands are listed and every time one is used, before and after it's open, and again at whatever the bot answers,
+posts or edits. A use that still waits for the bot isn't sent any more.
 
 **Its answers call nobody but whoever asked.** An answer often repeats what somebody typed. In one that everyone sees, the
-other names lose their `@`.
+other names lose their `@`. That's about answers to its command: what it posts by itself, if it may, mentions people as
+any bot's messages do.
+
+**One person can't use it up.** The server lets a bot say 30 things a minute and 5,000 a day, to everybody together. The
+helper answers each person 12 times a minute and 300 times a day, and everybody 20 times a minute. Who writes more is told
+once a minute, and otherwise gets no words. A program that takes longer than 30 seconds is stopped.
 
 ## Routes
 
