@@ -267,7 +267,16 @@
         "/Users/mira/agents/shop/*.tfstate",
         "/Users/mira/agents/shop/**/*.tfstate",
         "/Users/mira/agents/shop/*.tfstate.*",
-        "/Users/mira/agents/shop/**/*.tfstate.*"
+        "/Users/mira/agents/shop/**/*.tfstate.*",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
       ],
       "denyWrite": [
         "/Users/mira/agents/shop/.git",
@@ -309,7 +318,16 @@
         "/Users/mira/agents/shop/**/AGENTS.md",
         "/Users/mira/agents/shop/**/GEMINI.md",
         "/Users/mira/agents/shop/**/.cursorrules",
-        "/Users/mira/agents/shop/**/.windsurfrules"
+        "/Users/mira/agents/shop/**/.windsurfrules",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
       ]
     }
   },

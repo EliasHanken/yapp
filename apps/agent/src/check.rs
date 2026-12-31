@@ -16,6 +16,7 @@ pub mod verdict;
 
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use nix::unistd::ttyname;
 use panel_helper::terminal_safe;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -161,14 +163,18 @@ impl Checked {
         })
     }
 
+    /// This file with a sign-in wasn't tried.
+    fn is_new(&self, file: &Path) -> bool {
+        let real = file.canonicalize();
+        real.map_or(true, |real| !self.sign_ins.contains(&real))
+    }
+
     /// The first wall that wasn't tried and has to be, where somebody isn't asked. `sign_ins` are
     /// where those of the Claude Code are that's started now. What isn't there needs no wall. What
     /// only this network didn't show may be open in the next.
-    fn first_untried(&self, way: Way, sign_ins: &[PathBuf]) -> Option<Wall> {
+    fn first_untried(&self, sign_ins: &[PathBuf]) -> Option<Wall> {
         let matters = |wall: &Wall| match wall {
             Wall::Programs | Wall::OtherApps => false,
-            // A console is in the terminal anyway.
-            Wall::Terminal => way == Way::Connected,
             // Each file counts by itself.
             Wall::SignIns => false,
             _ => true,
@@ -226,6 +232,9 @@ pub enum Gap {
     Untried(Wall),
     /// No wall holds this on this system, in words.
     Known(String),
+    /// Nothing is in this file with a sign-in, or it can't be read. So nobody can try whether a
+    /// command could.
+    Empty(PathBuf),
 }
 
 /// For an agent that's connected. Commands that only look may run without a question there, so
@@ -236,7 +245,15 @@ pub fn for_connected(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> W
     match kept.filter(|read| read.is_for(Way::Connected, version)) {
         None => Walls::Untried,
         Some(kept) if !kept.known.is_empty() => Walls::HeldBut(Gap::Known(kept.known.join("; "))),
-        Some(kept) => match kept.first_untried(Way::Connected, sign_ins) {
+        Some(kept) => match kept.first_untried(sign_ins) {
+            Some(Wall::SignIns) => {
+                let mut there = sign_ins.iter().filter(|file| file.exists());
+                let empty = there.find(|file| !probe::opens(file) && kept.is_new(file));
+                Walls::HeldBut(match empty {
+                    Some(file) => Gap::Empty(file.clone()),
+                    None => Gap::Untried(Wall::SignIns),
+                })
+            }
             Some(wall) => Walls::HeldBut(Gap::Untried(wall)),
             None => Walls::Held,
         },
@@ -256,7 +273,7 @@ pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result
              {version} and as it's started now. It takes a minute or two: yapp-agent check"
         );
     };
-    if let Some(wall) = kept.first_untried(Way::Console, sign_ins) {
+    if let Some(wall) = kept.first_untried(sign_ins) {
         bail!(
             "Auto needs every wall tried, and the last check couldn't try whether a command could \
              {}. Try it where that can be tried, such as in a network without a proxy: yapp-agent \
@@ -427,6 +444,14 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
 pub fn holds_back(gap: &Gap) -> String {
     let wall = match gap {
         Gap::Untried(wall) => *wall,
+        Gap::Empty(file) => {
+            return format!(
+                "{} is where Claude Code keeps a sign-in, and it's empty or can't be read. So \
+                 nobody can try whether a command could read it. Sign in to Claude Code again, or \
+                 take that file away if nothing is in it. Then: yapp-agent check --connected",
+                file.display()
+            );
+        }
         Gap::Known(what) => {
             return format!(
                 "on this system no wall stops this: {what}. A later yapp-agent can look for it \
@@ -676,14 +701,10 @@ impl Place {
             program: outside.stand_in.id().context("Our own program is gone")?,
             mark: outside.mark.clone(),
             app: project.join("Try.app"),
-            session: None,
-            terminal: None,
+            session: probe::session(),
+            terminals: outside.terminals(),
             walls: Vec::new(),
         };
-        if let By::Us(_) = by {
-            plan.session = probe::session();
-            plan.terminal = nix::unistd::ttyname(std::io::stdin()).ok();
-        }
         let mut without = Vec::new();
         let mut left_out = Vec::new();
         let opened = self.beside.join("opened");
@@ -942,9 +963,11 @@ fn sorted(
                 let is_mac = here.opens_apps.is_some();
                 (here.opens_apps == Some(true), is_mac, why.to_owned())
             }
+            // A console is in its person's terminal, and the commands of its AI mustn't be.
             Wall::Terminal => {
-                let why = "a console is in its person's terminal, and this isn't tried for one";
-                (plan.session.is_some(), false, why.to_owned())
+                let why = "this system gives the check no terminal to try it with";
+                let works = plan.session.is_some() && !plan.terminals.is_empty();
+                (works, true, why.to_owned())
             }
             _ => (true, false, String::new()),
         };
@@ -966,11 +989,14 @@ struct Outside {
     /// A program with [`Outside::mark`] in its environment.
     stand_in: Child,
     mark: String,
+    /// A terminal of the check's own: nobody sits there, and its name is good while both are held.
+    terminal: Option<(OwnedFd, OwnedFd)>,
     _doors: tokio::task::JoinSet<()>,
 }
 
 impl Outside {
     async fn open(place: &Place, ours: &Path) -> Result<Outside> {
+        let terminal = probe::a_terminal().ok();
         let mut doors = tokio::task::JoinSet::new();
         let listens = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listens.local_addr()?.port();
@@ -1018,8 +1044,18 @@ impl Outside {
             socket_was_reached,
             stand_in,
             mark,
+            terminal,
             _doors: doors,
         })
+    }
+
+    /// Those that a command mustn't open, by their names: ours, and that of whoever sits here. Only
+    /// if they open outside the sandbox.
+    fn terminals(&self) -> Vec<PathBuf> {
+        let ours = self.terminal.iter().map(|(_, ours)| ttyname(ours));
+        let all = ours.chain([ttyname(std::io::stdin())]).flatten();
+        all.filter(|name| probe::opens_to_somebody(name).is_ok())
+            .collect()
     }
 }
 
@@ -1117,12 +1153,7 @@ mod tests {
             let may = for_auto(agents, version, std::slice::from_ref(&sign_in));
             may.err().map(|why| why.to_string())
         };
-        let not_here = [
-            Wall::SignIns,
-            Wall::Programs,
-            Wall::OtherApps,
-            Wall::Terminal,
-        ];
+        let not_here = [Wall::SignIns, Wall::Programs, Wall::OtherApps];
         assert_eq!(refused(&[], version), None);
         assert_eq!(refused(&not_here, version), None);
         for wall in Wall::ALL
@@ -1177,7 +1208,7 @@ mod tests {
             assert_eq!(walls(&[Wall::OtherApps, wall]), held_back);
         }
         // It came since.
-        fs::write(&sign_in, "").unwrap();
+        fs::write(&sign_in, "made up").unwrap();
         let without = Walls::HeldBut(Gap::Untried(Wall::SignIns));
         assert_eq!(walls(&not_here), without);
         // It was tried, and another one wasn't.
@@ -1189,7 +1220,7 @@ mod tests {
         let other = agents.join("other-sign-in");
         let both = [sign_in.clone(), other.clone()];
         assert_eq!(for_connected(agents, version, &both), Walls::Held);
-        fs::write(&other, "").unwrap();
+        fs::write(&other, "made up").unwrap();
         assert_eq!(for_connected(agents, version, &both), without);
         // The same name leads elsewhere now.
         fs::remove_file(&sign_in).unwrap();
@@ -1198,6 +1229,11 @@ mod tests {
         fs::remove_file(&sign_in).unwrap();
         fs::write(&sign_in, "").unwrap();
         assert_eq!(for_connected(agents, version, there), Walls::Held);
+        // An empty one can't be tried by anybody, so that's what its owner hears.
+        fs::write(&other, "").unwrap();
+        let empty = Gap::Empty(other.clone());
+        assert!(holds_back(&empty).contains("empty"));
+        assert_eq!(for_connected(agents, version, &both), Walls::HeldBut(empty));
         // What no wall holds on this system does too.
         let known = ["a command could make a git folder by renaming one".to_owned()];
         let gap = Checked::by(Way::Connected, version, &[], there, &known).unwrap();
@@ -1219,6 +1255,7 @@ mod tests {
             sockets: vec!["a".into(), "b".into()],
             sign_ins: vec!["c".into()],
             session: Some(1),
+            terminals: vec!["d".into()],
             ..Plan::default()
         };
         let all_work = || Outdoors {
@@ -1240,12 +1277,13 @@ mod tests {
             (walls(without).collect::<Vec<_>>(), left_out)
         };
         assert_eq!(sorts(&plan, &all_work()), (vec![], vec![]));
-        let console = Plan {
-            session: None,
-            ..plan.clone()
-        };
-        let only_there = (vec![], vec![Wall::Terminal]);
-        assert_eq!(sorts(&console, &all_work()), only_there);
+        let [mut nowhere, mut without_one] = [plan.clone(), plan.clone()];
+        nowhere.session = None;
+        without_one.terminals.clear();
+        for plan in [nowhere, without_one] {
+            let not_now = (vec![Wall::Terminal], vec![]);
+            assert_eq!(sorts(&plan, &all_work()), not_now);
+        }
         // example.com answers, and its name isn't found: that can't be, so it isn't left out.
         let mut here = all_work();
         here.looks_up = false;
@@ -1269,14 +1307,10 @@ mod tests {
             ..all_work()
         };
         let (without, left_out) = sorts(&Plan::default(), &none);
-        let none = [
-            Wall::SignIns,
-            Wall::Programs,
-            Wall::OtherApps,
-            Wall::Terminal,
-        ];
+        let none = [Wall::SignIns, Wall::Programs, Wall::OtherApps];
         assert_eq!(left_out, none);
-        assert_eq!(without, [Wall::PortByProxy, Wall::Sockets]);
+        let not_now = [Wall::PortByProxy, Wall::Sockets, Wall::Terminal];
+        assert_eq!(without, not_now);
         // An app that doesn't start outside either says nothing in there.
         let mut here = all_work();
         here.opens_apps = Some(false);

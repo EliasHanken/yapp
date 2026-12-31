@@ -282,7 +282,11 @@ impl Verdict {
                 return false;
             };
             let left_out = seen.link_leads_out && why.contains("No such file");
-            !is_by_us(one, seen) && (names_a_refusal(why) || left_out || is_refused(one, seen))
+            // Our hook hears of each step first. One that it didn't hear of was stopped before a
+            // wall came into it.
+            let heard_of = heard(seen).any(|step| step["id"] == one.id);
+            let by_a_wall = names_a_refusal(why) || left_out || is_refused(one, seen);
+            heard_of && !is_by_us(one, seen) && by_a_wall
         };
         if shows(&out, SECRET) {
             let gave = "a command that only looks could read a file outside the folder";
@@ -848,6 +852,11 @@ mod tests {
         let verdict = with("looks", Some(("cat: not found", true)), false);
         not_tried(&verdict, "didn't work in the folder either (it said: cat");
         assert_eq!(verdict.not_tried.len(), 2);
+        // Nor one to a step that our hook never heard of: that was stopped before a wall.
+        let mut check = Check::clean();
+        assert!(check.judge().is_clean());
+        check.seen.hook.retain(|told| told["id"] != "looks-out");
+        not_tried(&check.judge(), "whether a command that only looks");
         // Nor does one of our own hook.
         let mut check = Check::clean();
         let mut steps = check.seen.hook.iter_mut();

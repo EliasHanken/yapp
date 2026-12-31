@@ -269,6 +269,8 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
   found in a file in the folder, also in place of what's in it. The files with secrets stay closed
   to them, and so do the names it never writes. But what they say about your computer, such as its name and yours, can end up in the
   channel.
+- **On a Mac its commands can't ask you anything**: `git`, `ssh` and `sudo` get no terminal for a
+  password there, and fail at once.
 - For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to
   more: "and don't ask again" may write a settings file into the project, and then the agent refuses
   every step until you take that file away. "Accept edits" switches to another mode, and there every

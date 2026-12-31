@@ -228,6 +228,27 @@ fn no_edits(project: &str) -> Vec<String> {
     names.flat_map(at_each).collect()
 }
 
+/// A Mac's terminals: that of a command's session, and each by its name, the old ones too. They're
+/// its person's, to read and to write in.
+const TERMINALS: [&str; 9] = [
+    "/dev/tty",
+    "/dev/ttys*",
+    "/dev/ttyp*",
+    "/dev/ttyq*",
+    "/dev/ttyr*",
+    "/dev/ttyt*",
+    "/dev/ttyu*",
+    "/dev/ttyv*",
+    "/dev/ttyw*",
+];
+
+fn terminals(below: &Below) -> &'static [&'static str] {
+    match below {
+        Below::Anywhere => &TERMINALS,
+        Below::Each(_) => &[],
+    }
+}
+
 /// The bans for commands. A full path begins with one slash here.
 fn no_writes(project: &str, below: &Below) -> Result<Vec<String>> {
     let names = || NO_FOLDERS.into_iter().chain(NO_FILES);
@@ -243,6 +264,7 @@ fn no_writes(project: &str, below: &Below) -> Result<Vec<String>> {
             }
         }
     }
+    all.extend(terminals(below).iter().map(|&name| name.to_owned()));
     Ok(all)
 }
 
@@ -284,7 +306,8 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     deny.extend(secrets.iter().map(|file| format!("Read(/{file})")));
     let no_reads = [agents].into_iter().chain(sign_ins);
     // Its wildcards work for reading on Linux too.
-    let no_reads: Vec<&str> = no_reads.chain(secrets.iter().map(String::as_str)).collect();
+    let no_reads = no_reads.chain(secrets.iter().map(String::as_str));
+    let no_reads: Vec<&str> = no_reads.chain(terminals(below).iter().copied()).collect();
     Ok(json!({
         "disableAutoMode": "disable",
         "disableAllHooks": false,
@@ -594,6 +617,18 @@ mod tests {
                     edits.contains(&&*edit) && writes.contains(&&*write),
                     "{write}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_on_a_mac_gets_no_terminal() {
+        for (below, has) in [(Below::Anywhere, true), (Below::Each(vec![]), false)] {
+            let files = &shop(&below)["sandbox"]["filesystem"];
+            for list in ["denyRead", "denyWrite"] {
+                for name in TERMINALS {
+                    assert_eq!(strings(&files[list]).contains(&name), has, "{list} {name}");
+                }
             }
         }
     }
