@@ -1,3 +1,4 @@
+use yapp_app_manifest::bounds::NAME_CHARS;
 use yapp_protocol::interactions::CommandDto;
 
 use super::*;
@@ -97,6 +98,21 @@ fn what_people_write_is_said_while_its_named(cx: &mut TestAppContext) {
     assert!(o.says("What do people write?") && o.says("its name has none of them"));
     o.name_it("YAPP official");
     assert!(o.says("so that nobody takes it for YAPP's own"));
+}
+
+#[gpui::test]
+fn a_name_too_long_is_said_once_and_not_at_each_key(cx: &mut TestAppContext) {
+    let mut o = to_make_a_bot(cx, Server::default());
+    let mut said = Vec::new();
+    for over in [1, 2, 30] {
+        o.name_it(&"x".repeat(NAME_CHARS + over));
+        assert!(o.says(&format!("That name is {over} too long")));
+        let tree = o.tree();
+        let now = tree.said().into_iter();
+        said.push(now.map(|(_, words)| words.to_owned()).collect::<Vec<_>>());
+    }
+    assert!(said[0].contains(&"Too long".to_owned()), "{said:?}");
+    assert!(said.iter().all(|now| *now == said[0]), "{said:?}");
 }
 
 #[gpui::test]

@@ -10,6 +10,7 @@ use yapp_client_core::ConnectionState;
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
+use crate::ui::say;
 
 /// What the banner says for `state`; `None` when there's nothing to say.
 /// `fixture`: the offline sample data, which never connects.
@@ -31,11 +32,9 @@ pub fn text(fixture: bool, state: &ConnectionState) -> Option<&'static str> {
 pub fn banner(t: &Theme, fixture: bool, state: &ConnectionState) -> Option<AnyElement> {
     let says = text(fixture, state)?;
     let c = t.colors;
+    let line = div().id("offline-banner").role(Role::Status);
     Some(
-        div()
-            .id("offline-banner")
-            .role(Role::Status)
-            .aria_label(says)
+        say::politely(line, says)
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -99,5 +98,6 @@ mod tests {
         let status = tree.one("Status");
         let says = text(false, &ConnectionState::Offline { retry_in_ms: 0 });
         assert_eq!(status.label.as_deref(), says);
+        assert_eq!(status.live.as_deref(), Some("Polite"));
     }
 }

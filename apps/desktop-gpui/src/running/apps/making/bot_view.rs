@@ -20,7 +20,7 @@ use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::in_view::in_view;
-use crate::ui::problem::{not_yet, outcome};
+use crate::ui::problem::{not_yet, outcome, too_long};
 
 impl Making {
     // ---- while it's named ----------------------------------------------------------
@@ -70,7 +70,14 @@ impl Making {
         let name = say.name.read(cx).text().trim().to_owned();
         let refused = naming::refused(&name, self.any_name).filter(|_| !name.is_empty());
         let mut parts: Vec<AnyElement> = Vec::new();
-        parts.extend(refused.map(|why| not_yet(why, &t).id("making-refused").into_any_element()));
+        parts.extend(refused.map(|why| {
+            let line = match naming::too_long(&name) {
+                // Its count changes at each key.
+                Some(_) => too_long(why, &t),
+                None => not_yet(why, &t),
+            };
+            line.id("making-refused").into_any_element()
+        }));
         let command = say.command_now(cx);
         if say.shows_command(cx) {
             let field = form::field("What do people write?", &say.command, &t, window, cx);
