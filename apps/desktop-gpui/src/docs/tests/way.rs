@@ -193,8 +193,7 @@ fn a_name_that_went_out_of_your_sight_leaves_the_path(cx: &mut TestAppContext) {
         title != "Raids" && title != "Bosses"
     });
     drop(kept);
-    let ws = f.ws;
-    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.others_changed_the_list();
     f.gone("Link", "Raids");
     assert_eq!(f.way(), ["Docs"]);
 }

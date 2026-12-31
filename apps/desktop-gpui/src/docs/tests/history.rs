@@ -154,6 +154,7 @@ impl Fx<'_> {
         let watched = self.shell(|s, _, cx| s.docs_page().unwrap().read(cx).watched());
         assert_eq!(watched, [workspace_id], "it isn't told of the list");
         self.said(ServerFrame::DocsChanged { workspace_id });
+        self.o.cx.executor().advance_clock(A_MOMENT);
     }
 
     /// How much is gone through to draw what's on screen once.

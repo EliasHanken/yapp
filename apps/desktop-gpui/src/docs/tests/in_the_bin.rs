@@ -44,12 +44,6 @@ impl Fx<'_> {
         rows.filter(|row| row.contains("Deleted by")).collect()
     }
 
-    /// Someone else did something that this list has to be asked for again.
-    fn hears_of_a_change(&mut self) {
-        let ws = self.ws;
-        self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
-    }
-
     fn ids_in_bin(&self) -> Vec<DocId> {
         let kept = self.kept.lock().unwrap();
         kept.bin.iter().map(|(told, _)| told.doc.id).collect()
@@ -107,7 +101,7 @@ fn a_row_that_comes_above_doesnt_move_the_keys_to_another(cx: &mut TestAppContex
     let id = welcome[0][0].summary.id;
     kept.put_in(id, welcome);
     drop(kept);
-    f.hears_of_a_change();
+    f.others_changed_the_list();
     f.sees("Button", "Restore Welcome");
     assert_eq!(f.binned().len(), 3);
     f.keys("enter");
@@ -133,7 +127,7 @@ fn whats_place_is_gone_says_where_it_comes_back_and_for_whom(cx: &mut TestAppCon
     let id = bosses[0].summary.id;
     kept.put_in(id, vec![bosses]);
     drop(kept);
-    f.hears_of_a_change();
+    f.others_changed_the_list();
     f.sees(
         "ListItem",
         "The first. Page. Deleted by Ada, just now. It can’t go back to where it was: it comes \
@@ -212,7 +206,7 @@ fn the_bin_follows_what_others_delete_and_restore(cx: &mut TestAppContext) {
     f.at_bin();
     f.sees("ListItem", RAIDS_ROW);
     f.kept.lock().unwrap().take_out(1);
-    f.hears_of_a_change();
+    f.others_changed_the_list();
     f.gone("ListItem", RAIDS_ROW);
     assert_eq!(f.binned(), [RULES_ROW]);
 }
@@ -250,7 +244,7 @@ fn whoever_may_change_nothing_isnt_shown_the_bin(cx: &mut TestAppContext) {
     let mut kept = f.kept.lock().unwrap();
     kept.docs[0][0].summary.may_change = Some(true);
     drop(kept);
-    f.hears_of_a_change();
+    f.others_changed_the_list();
     f.sees("Button", "Bin");
 }
 
@@ -294,7 +288,7 @@ fn a_bin_that_couldnt_be_loaded_is_tried_again(cx: &mut TestAppContext) {
     f.sees("ListItem", RAIDS_ROW);
     // What's there stays when it can't be asked for again, and it says that it may be old.
     f.kept.lock().unwrap().bin_broken = true;
-    f.hears_of_a_change();
+    f.others_changed_the_list();
     let old = run_jobs_until(&f.o.rt, f.o.cx, |cx| cx.debug_bounds("bin-retry").is_some());
     assert!(old, "{:#?}", f.named());
     assert_eq!(f.binned().len(), 2);
