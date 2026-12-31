@@ -37,6 +37,7 @@ use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
 use crate::hidden_notes::{StuckFile, name_of, read_to_send};
 use crate::known_servers::KnownServers;
+use crate::marks::List;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
@@ -1036,6 +1037,7 @@ impl ClientHandle {
             state,
             renewing: Default::default(),
             outbox_wake: Notify::new(),
+            marks: Default::default(),
             pending_reads: PendingReads::default(),
             reads_wake: Notify::new(),
             reads_turn: Default::default(),
@@ -1873,19 +1875,55 @@ impl ClientHandle {
     }
 
     /// Save `message` in `channel` to come back to (`on`), or unsave it. Needs a
-    /// connection; kept on the server, so your other devices see it too.
-    pub async fn save_message(
+    /// connection; kept on the server, so your other devices see it too. It
+    /// [is so here](Self::is_saved) from this call on, and goes back if the server
+    /// refuses; the newest change counts, as in [`Self::react`].
+    pub fn save_message(
         &self,
         channel: ChannelId,
         message: MessageId,
         on: bool,
-    ) -> Result<()> {
-        Ok(self.shared.api.save_message(channel, message, on).await?)
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.change_mark(List::Saved, channel, message, on)
+    }
+
+    /// Put `message` in `channel` on `list` (`on`), or take it off.
+    fn change_mark(
+        &self,
+        list: List,
+        channel: ChannelId,
+        message: MessageId,
+        on: bool,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let (sh, look) = (self.shared.clone(), self.shared.clone());
+        let shows = self.shows_at_once().then_some(on);
+        let change = (sh.marks.on_their_way).change((list, message), shows, move || {
+            look.messages_changed(channel);
+        });
+        async move {
+            let ask = async {
+                match list {
+                    List::Saved => sh.api.save_message(channel, message, on).await?,
+                    List::PinnedIn(_) => sh.api.pin_message(channel, message, on).await?,
+                }
+                sh.marks.changed(list, message, on);
+                Ok(())
+            };
+            change.settle(ask).await
+        }
     }
 
     /// Your saved messages you can still read, newest saved first, from the server.
-    pub async fn saved(&self) -> Result<Vec<yapp_protocol::http::MessageDto>> {
-        Ok(self.shared.api.saved().await?)
+    pub async fn saved(&self) -> Result<Vec<MessageDto>> {
+        let begun = self.shared.marks.begin(List::Saved);
+        let messages = self.shared.api.saved().await?;
+        (self.shared.marks).read(List::Saved, begun, messages.iter().map(|m| m.id));
+        Ok(messages)
+    }
+
+    /// Whether you saved `message`, as far as [`Self::saved`] was read.
+    pub fn is_saved(&self, message: MessageId) -> bool {
+        self.shared.marks.has(List::Saved, message)
     }
 
     /// Mute (`on`) or unmute a channel or conversation, on all your devices. While
@@ -1983,19 +2021,29 @@ impl ClientHandle {
     }
 
     /// Pin `message` in `channel` (`on`) or unpin it: owners and admins in a workspace's
-    /// channels, anyone in a conversation. Needs a connection.
-    pub async fn pin_message(
+    /// channels, anyone in a conversation. Needs a connection. Shown and taken back as
+    /// [`Self::save_message`] is.
+    pub fn pin_message(
         &self,
         channel: ChannelId,
         message: MessageId,
         on: bool,
-    ) -> Result<()> {
-        Ok(self.shared.api.pin_message(channel, message, on).await?)
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.change_mark(List::PinnedIn(channel), channel, message, on)
     }
 
     /// `channel`'s pinned messages, newest pinned first, from the server.
-    pub async fn pins(&self, channel: ChannelId) -> Result<Vec<yapp_protocol::http::MessageDto>> {
-        Ok(self.shared.api.pins(channel).await?)
+    pub async fn pins(&self, channel: ChannelId) -> Result<Vec<MessageDto>> {
+        let list = List::PinnedIn(channel);
+        let begun = self.shared.marks.begin(list);
+        let messages = self.shared.api.pins(channel).await?;
+        (self.shared.marks).read(list, begun, messages.iter().map(|m| m.id));
+        Ok(messages)
+    }
+
+    /// Whether `message` is pinned in `channel`, as far as [`Self::pins`] was read.
+    pub fn is_pinned(&self, channel: ChannelId, message: MessageId) -> bool {
+        self.shared.marks.has(List::PinnedIn(channel), message)
     }
 
     /// Messages that mention you across every channel this device holds, newest first,
