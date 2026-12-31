@@ -185,6 +185,32 @@ fn a_name_in_a_folder_cant_answer_for_it() {
     assert!(!helper.wait().unwrap().success());
 }
 
+/// The first thing a beginner tries. It's in a folder that's linked, whose token is in it, and
+/// started where somebody keeps one in the environment: the program is handed neither.
+#[test]
+fn a_check_shows_the_answer_and_hands_over_no_token() {
+    let folder = from_before();
+    std::fs::remove_file(folder.path().join("panel.toml")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text).unwrap();
+    write("bot.toml", "run = [\"sh\", \"bot.sh\"]\n");
+    let script =
+        "(printf '%s\\n' \"$0\" \"$@\"; env; cat) >> given\necho '{\"say\": \"The basil.\"}'\n";
+    write("bot.sh", script);
+    let ran = Command::new(env!("CARGO_BIN_EXE_yapp-panel"))
+        .args(["check", "--say", "who needs water?"])
+        .current_dir(folder.path())
+        .env("HOME", folder.path())
+        .env("YAPP_BOT_TOKEN", "yapp_b_from-the-environment")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(ran.status.success(), "{said}");
+    let gets = "\"who needs water?\" gets: \"The basil.\"";
+    assert!(said.contains(gets), "{said}");
+    let given = std::fs::read_to_string(folder.path().join("given")).unwrap();
+    assert!(given.contains("who needs water?") && !given.contains("yapp_b_"));
+}
+
 /// What the helper writes.
 struct Window {
     said: Arc<Mutex<String>>,

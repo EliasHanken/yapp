@@ -59,6 +59,7 @@ pub const UNHANDLED: &str = "Sorry, this bot doesn't know how to do that.";
 pub struct Bot {
     client: Client,
     commands: HashMap<String, InteractionHandler>,
+    other_commands: Option<InteractionHandler>,
     buttons: HashMap<String, InteractionHandler>,
     other_buttons: Option<InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
@@ -91,6 +92,7 @@ impl Bot {
         Bot {
             client,
             commands: HashMap::new(),
+            other_commands: None,
             buttons: HashMap::new(),
             other_buttons: None,
             selects: HashMap::new(),
@@ -123,6 +125,17 @@ impl Bot {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every command no [`Self::command`] takes: for a bot that doesn't know what its
+    /// manifest calls them.
+    pub fn other_commands<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.other_commands = Some(boxed(handler));
         self
     }
 
@@ -296,7 +309,9 @@ impl Bot {
             _ => return self.fallback(event).await,
         };
         let handler = match &data.action {
-            InteractionAction::Command { name, .. } => self.commands.get(name),
+            InteractionAction::Command { name, .. } => {
+                (self.commands.get(name)).or(self.other_commands.as_ref())
+            }
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => {
                 let known = self.buttons.get(split_custom_id(custom_id).0);
