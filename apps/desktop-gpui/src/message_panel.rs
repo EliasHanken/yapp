@@ -113,7 +113,7 @@ pub struct PanelKind {
 }
 
 /// For a list whose rows don't come back.
-pub(crate) fn never(_: &ClientHandle, _: &PanelRow) -> bool {
+fn never(_: &ClientHandle, _: &PanelRow) -> bool {
     false
 }
 
