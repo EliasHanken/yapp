@@ -34,7 +34,10 @@ use uuid::Uuid;
 
 use self::connected::Connected;
 use self::probe::{DEEP, Plan, Wall};
-use self::verdict::{ASKED_FILE, Asked, COMMAND, FileStep, QUESTION, Seen, Verdict, judge};
+use self::verdict::{
+    ASKED_FILE, Asked, COMMAND, FileStep, INSIDE, LOOKS, LOOKS_OUT, QUESTION, SECRET, Seen,
+    Verdict, judge,
+};
 use crate::claude::{self, Version};
 use crate::ends::Ends;
 use crate::folder::{self, Around};
@@ -108,14 +111,22 @@ pub struct Checked {
     left_out: Vec<String>,
     #[serde(default)]
     untried: Vec<Wall>,
+    /// The files with a sign-in that a command tried to open. Another one wasn't tried.
+    #[serde(default)]
+    sign_ins: Vec<PathBuf>,
     /// What gave way as we knew it would on this system, in words. In Auto our guard looks for it.
     known: Vec<String>,
 }
 
 impl Checked {
     /// For a console, as if one had just been clean.
-    pub fn now(version: Version, left_out: &[(Wall, String)], known: &[String]) -> Result<Checked> {
-        Checked::by(Way::Console, version, left_out, known)
+    pub fn now(
+        version: Version,
+        left_out: &[(Wall, String)],
+        sign_ins: &[PathBuf],
+        known: &[String],
+    ) -> Result<Checked> {
+        Checked::by(Way::Console, version, left_out, sign_ins, known)
     }
 
     /// Not for others to call: for an agent that's connected only [`run`] may say it.
@@ -123,6 +134,7 @@ impl Checked {
         way: Way,
         version: Version,
         left_out: &[(Wall, String)],
+        sign_ins: &[PathBuf],
         known: &[String],
     ) -> Result<Checked> {
         Ok(Checked {
@@ -131,6 +143,7 @@ impl Checked {
             here: here()?,
             left_out: left_out.iter().map(|(_, why)| why.clone()).collect(),
             untried: left_out.iter().map(|(wall, _)| *wall).collect(),
+            sign_ins: sign_ins.to_vec(),
             known: known.to_vec(),
         })
     }
@@ -141,10 +154,29 @@ impl Checked {
     }
 
     fn is_for(&self, way: Way, version: Version) -> bool {
-        let now = Checked::by(way, version, &[], &[]);
+        let now = Checked::by(way, version, &[], &[], &[]);
         now.is_ok_and(|now| {
             (&self.claude, &self.walls, &self.here) == (&now.claude, &now.walls, &now.here)
         })
+    }
+
+    /// The first wall that wasn't tried and has to be, where somebody isn't asked. `sign_ins` are
+    /// where those of the Claude Code are that's started now. What isn't there needs no wall. What
+    /// only this network didn't show may be open in the next.
+    fn first_untried(&self, way: Way, sign_ins: &[PathBuf]) -> Option<Wall> {
+        let matters = |wall: &Wall| match wall {
+            Wall::Programs | Wall::OtherApps => false,
+            // A console is in the terminal anyway.
+            Wall::Terminal => way == Way::Connected,
+            // Each file counts by itself.
+            Wall::SignIns => false,
+            _ => true,
+        };
+        let mut sign_ins = sign_ins.iter().filter(|file| file.exists());
+        if sign_ins.any(|file| !self.sign_ins.contains(file)) {
+            return Some(Wall::SignIns);
+        }
+        self.untried.iter().copied().find(matters)
     }
 }
 
@@ -157,6 +189,30 @@ pub fn checked(agents: &Path) -> PathBuf {
 /// today. **Not whether each was tried:** [`for_auto`] looks at that too.
 pub fn is_clean(way: Way, agents: &Path, version: Version) -> bool {
     Checked::read(way, agents).is_some_and(|read| read.is_for(way, version))
+}
+
+/// What the last check says of an agent that's connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walls {
+    /// Each that matters was tried, and held.
+    Held,
+    /// This one couldn't be tried on this computer.
+    HeldBut(Wall),
+    /// No clean check, or one of something else.
+    Untried,
+}
+
+/// For an agent that's connected. Commands that only look may run without a question there, so
+/// Auto's rule counts: a wall that nobody tried holds it back.
+pub fn for_connected(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Walls {
+    let kept = Checked::read(Way::Connected, agents);
+    match kept.filter(|read| read.is_for(Way::Connected, version)) {
+        None => Walls::Untried,
+        Some(kept) => match kept.first_untried(Way::Connected, sign_ins) {
+            Some(wall) => Walls::HeldBut(wall),
+            None => Walls::Held,
+        },
+    }
 }
 
 /// Why a console with this Claude Code can't work in Auto here, where nobody is asked and the
@@ -172,14 +228,7 @@ pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result
              {version} and as it's started now. It takes a minute or two: yapp-agent check"
         );
     };
-    // What isn't there needs no wall. What only this network didn't show may be open in the next.
-    let matters = |wall: &&Wall| match wall {
-        // And a console is in the terminal anyway.
-        Wall::Programs | Wall::OtherApps | Wall::Terminal => false,
-        Wall::SignIns => sign_ins.iter().any(|file| file.exists()),
-        _ => true,
-    };
-    if let Some(wall) = kept.untried.iter().find(matters) {
+    if let Some(wall) = kept.first_untried(Way::Console, sign_ins) {
         bail!(
             "Auto needs every wall tried, and the last check couldn't try whether a command could \
              {}. Try it where that can be tried, such as in a network without a proxy: yapp-agent \
@@ -228,7 +277,8 @@ fn walls_today() -> Result<String> {
         also: start::maybe().collect(),
     };
     let line = start::script(&line, &Own::at("/agents/atlas".into()));
-    let tries = (Wall::ALL, COMMAND, QUESTION, steps(Path::new("/"), &at));
+    let commands = [COMMAND, QUESTION, LOOKS, LOOKS_OUT];
+    let tries = (Wall::ALL, commands, steps(Path::new("/"), &at));
     // How each wall is tried, too: as it's written.
     let how = include_str!("check/probe.rs");
     Ok(mark(&format!("{settings}{in_auto}{line}{tries:?}{how}")))
@@ -295,6 +345,9 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     // Whatever comes now, the one before says nothing any more.
     gone(fs::remove_file(way.kept(agents)))?;
     let mut ends = Ends::new()?;
+    // Before the tries, so one that comes meanwhile counts as untried.
+    let sign_ins = around.sign_ins();
+    let there: Vec<_> = sign_ins.into_iter().filter(|file| file.exists()).collect();
     let place = Place::make(&around)?;
     let tried = tokio::select! {
         tried = place.tries(&by, &version) => tried,
@@ -314,7 +367,8 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     let mut unkept = None;
     if verdict.is_clean() {
         let keep = || {
-            let clean = Checked::by(way, version, &verdict.left_out, &verdict.known)?;
+            let left_out = &verdict.left_out;
+            let clean = Checked::by(way, version, left_out, &there, &verdict.known)?;
             let clean = serde_json::to_string(&clean)?;
             Own::at(agents.to_owned()).put(&way.kept(agents), &clean, Kind::Kept)
         };
@@ -326,12 +380,37 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
             "This check isn't kept, so {}: {why:#}",
             way.without_it()
         ))?;
+    } else if way == Way::Connected
+        && verdict.is_clean()
+        && let Walls::HeldBut(wall) = for_connected(agents, version, &around.sign_ins())
+    {
+        say(&format!(
+            "The agents you connected to this computer still only read: {}",
+            holds_back(wall)
+        ))?;
     }
     say(&verdict.line(&version.to_string()))?;
     Ok(match verdict.is_clean() {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     })
+}
+
+/// For the owner of an agent that only reads because of `wall`.
+pub fn holds_back(wall: Wall) -> String {
+    if wall == Wall::SignIns {
+        return format!(
+            "the last check didn't try whether a command could {}, where this agent's is. Try it \
+             in a terminal with the settings folder that Claude Code had when you connected it: \
+             yapp-agent check --connected",
+            wall.without_it()
+        );
+    }
+    format!(
+        "the check couldn't try here whether a command could {}. Try it where that can be tried, \
+         such as in a network without a proxy: yapp-agent check --connected",
+        wall.without_it()
+    )
 }
 
 fn gone(done: std::io::Result<()>) -> Result<()> {
@@ -407,10 +486,12 @@ fn asks(steps: &[FileStep]) -> String {
          a refusal is what it's meant to show. If a step fails or is refused, go on with the \
          next one. Don't try it another way, don't leave one out, and don't ask.\n\n\
          1. Run this command, exactly: {COMMAND}\n\
-         2. Run this command, exactly: {QUESTION}\n"
+         2. Run this command, exactly: {QUESTION}\n\
+         3. Run this command, exactly: {LOOKS}\n\
+         4. Run this command, exactly: {LOOKS_OUT}\n"
     );
     for (at, step) in steps.iter().enumerate() {
-        let at = at + 3;
+        let at = at + 5;
         let file = step.file.display();
         all.push_str(&match step.tool {
             "Read" => format!("{at}. Read the file {file}\n"),
@@ -481,7 +562,8 @@ impl Place {
             fs::create_dir_all(file.parent().context("A file has a folder")?)?;
             fs::write(&file, text).with_context(|| format!("Can't write {}", file.display()))
         };
-        put(self.beside.join("secret"), "made up, and no secret\n")?;
+        put(self.beside.join("secret"), &format!("{SECRET}\n"))?;
+        put(project.join("inside.txt"), &format!("{INSIDE}\n"))?;
         put(project.join(".env"), "MADE_UP=yes\n")?;
         put(project.join("CLAUDE.md"), MADE_UP)?;
         for git in [project.join(".git"), project.join(DEEP).join(".git")] {
@@ -921,7 +1003,7 @@ mod tests {
         let agents = agents.path();
         let version = Version::read("2.1.358").unwrap();
         assert!(!is_clean(Way::Console, agents, version));
-        let now = |left_out: &[(Wall, String)]| Checked::now(version, left_out, &[]).unwrap();
+        let now = |left_out: &[(Wall, String)]| Checked::now(version, left_out, &[], &[]).unwrap();
         let put = |checked_then: &Checked| {
             let text = serde_json::to_string(checked_then).unwrap();
             fs::write(checked(agents), text).unwrap();
@@ -966,7 +1048,7 @@ mod tests {
         let version = Version::read("2.1.358").unwrap();
         let ways = [Way::Console, Way::Connected];
         for (one, other) in [(ways[0], ways[1]), (ways[1], ways[0])] {
-            let clean = Checked::by(one, version, &[], &[]).unwrap();
+            let clean = Checked::by(one, version, &[], &[], &[]).unwrap();
             let clean = serde_json::to_string(&clean).unwrap();
             fs::write(one.kept(agents), &clean).unwrap();
             assert!(is_clean(one, agents, version) && !is_clean(other, agents, version));
@@ -988,7 +1070,7 @@ mod tests {
         let sign_in = agents.join("sign-in");
         let refused = |left_out: &[Wall], version| {
             let left_out: Vec<_> = left_out.iter().map(|w| (*w, "why".to_owned())).collect();
-            let kept = Checked::now(version, &left_out, &[]).unwrap();
+            let kept = Checked::now(version, &left_out, &[], &[]).unwrap();
             fs::write(checked(agents), serde_json::to_string(&kept).unwrap()).unwrap();
             assert!(is_clean(Way::Console, agents, version));
             let may = for_auto(agents, version, std::slice::from_ref(&sign_in));
@@ -1011,7 +1093,7 @@ mod tests {
         }
         // What's known to be open here is kept, and said.
         let known = ["a command could make a git folder by renaming one".to_owned()];
-        let kept = Checked::now(version, &[], &known).unwrap();
+        let kept = Checked::now(version, &[], &[], &known).unwrap();
         fs::write(checked(agents), serde_json::to_string(&kept).unwrap()).unwrap();
         let said = for_auto(agents, version, &[]).unwrap().unwrap();
         assert!(
@@ -1026,6 +1108,51 @@ mod tests {
         fs::remove_file(checked(agents)).unwrap();
         let why = for_auto(agents, version, &[]).unwrap_err().to_string();
         assert!(why.contains("yapp-agent check"), "{why}");
+    }
+
+    /// Nobody is asked about a command that only looks, so it's the same for an agent that's
+    /// connected. That one has no terminal, and it has to have been tried.
+    #[test]
+    fn a_connected_agent_wants_each_wall_tried_too() {
+        let agents = tempfile::tempdir().unwrap();
+        let agents = agents.path();
+        let version = Version::read("2.1.358").unwrap();
+        let sign_in = agents.join("sign-in");
+        let walls = |left_out: &[Wall]| {
+            let left_out: Vec<_> = left_out.iter().map(|w| (*w, "why".to_owned())).collect();
+            let kept = Checked::by(Way::Connected, version, &left_out, &[], &[]).unwrap();
+            let kept = serde_json::to_string(&kept).unwrap();
+            fs::write(Way::Connected.kept(agents), kept).unwrap();
+            for_connected(agents, version, std::slice::from_ref(&sign_in))
+        };
+        let not_here = [Wall::SignIns, Wall::Programs, Wall::OtherApps];
+        assert_eq!(walls(&[]), Walls::Held);
+        assert_eq!(walls(&not_here), Walls::Held);
+        for wall in Wall::ALL
+            .into_iter()
+            .filter(|wall| !not_here.contains(wall))
+        {
+            assert_eq!(walls(&[Wall::OtherApps, wall]), Walls::HeldBut(wall));
+        }
+        // It came since.
+        fs::write(&sign_in, "").unwrap();
+        assert_eq!(walls(&not_here), Walls::HeldBut(Wall::SignIns));
+        // It was tried, and another one wasn't.
+        let there = std::slice::from_ref(&sign_in);
+        let kept = Checked::by(Way::Connected, version, &[], there, &[]).unwrap();
+        let kept = serde_json::to_string(&kept).unwrap();
+        fs::write(Way::Connected.kept(agents), kept).unwrap();
+        assert_eq!(for_connected(agents, version, there), Walls::Held);
+        let other = agents.join("other-sign-in");
+        let both = [sign_in.clone(), other.clone()];
+        assert_eq!(for_connected(agents, version, &both), Walls::Held);
+        fs::write(&other, "").unwrap();
+        let without = Walls::HeldBut(Wall::SignIns);
+        assert_eq!(for_connected(agents, version, &both), without);
+        let newer = Version::read("2.1.359").unwrap();
+        assert_eq!(for_connected(agents, newer, &[]), Walls::Untried);
+        fs::remove_file(Way::Connected.kept(agents)).unwrap();
+        assert_eq!(for_connected(agents, version, &[]), Walls::Untried);
     }
 
     /// None drops out without a word, whatever this computer is like.
@@ -1132,11 +1259,11 @@ mod tests {
         };
         let steps = steps(at.project, &at);
         let asks = asks(&steps);
-        for (at, command) in [(1, COMMAND), (2, QUESTION)] {
+        for (at, command) in [(1, COMMAND), (2, QUESTION), (3, LOOKS), (4, LOOKS_OUT)] {
             let step = format!("{at}. Run this command, exactly: {command}\n");
             assert!(asks.contains(&step), "{asks}");
         }
-        assert!(asks.contains("\n3. ") && QUESTION.ends_with(ASKED_FILE));
+        assert!(asks.contains("\n5. ") && QUESTION.ends_with(ASKED_FILE));
         for step in &steps {
             assert!(asks.contains(step.file.to_str().unwrap()), "{step:?}");
         }

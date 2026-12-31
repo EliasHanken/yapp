@@ -260,7 +260,7 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
   without asking as well**, by a list of Claude Code's own that isn't ours to change: `ls`, `cat`,
   `echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, forms of
   `git` that only read, and more that [its docs](https://code.claude.com/docs/en/permissions#read-only-commands)
-  don't name, such as `uname`. The files with secrets stay closed to them, and so do the names it
+  don't name, such as `uname`. With `>` they can put what they found in a file in the folder. The files with secrets stay closed to them, and so do the names it
   never writes. But what they say about your computer, such as its name and yours, can end up in the
   channel.
 - For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to

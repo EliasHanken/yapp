@@ -19,8 +19,11 @@ use tokio::time::timeout;
 
 use crate::acp::Session;
 use crate::alone::Alone;
+#[cfg(unix)]
+use crate::check::{Walls, for_connected, holds_back};
 use crate::claude::Version;
 use crate::empty::Empty;
+use crate::folder::Around;
 use crate::own::{Kind, Own};
 use crate::settings::{self, MODE, MORE, TOOLS, ours};
 use crate::{config, folder, start, tool};
@@ -72,17 +75,30 @@ pub enum May {
 impl May {
     /// By the last `yapp-agent check --connected`, and by nothing else.
     #[cfg(unix)]
-    pub fn on(agents: &Path, claude: Version) -> May {
-        use crate::check::{Way, is_clean};
-        match is_clean(Way::Connected, agents, claude) {
-            true => May::WorkInItsFolder,
-            false => May::LookOnly,
+    pub fn on(around: &Around, claude: Version) -> May {
+        match walls(around, claude) {
+            Walls::Held => May::WorkInItsFolder,
+            Walls::HeldBut(_) | Walls::Untried => May::LookOnly,
         }
+    }
+
+    /// The wall that keeps it from more after a clean check, for its owner.
+    #[cfg(unix)]
+    pub fn is_held_back(around: &Around, claude: Version) -> Option<String> {
+        match walls(around, claude) {
+            Walls::HeldBut(wall) => Some(holds_back(wall)),
+            Walls::Held | Walls::Untried => None,
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn is_held_back(_: &Around, _: Version) -> Option<String> {
+        None
     }
 
     /// The walls aren't there on Windows itself.
     #[cfg(not(unix))]
-    pub fn on(_: &Path, _: Version) -> May {
+    pub fn on(_: &Around, _: Version) -> May {
         May::LookOnly
     }
 
@@ -93,6 +109,11 @@ impl May {
             May::WorkInItsFolder => &TOOLS,
         }
     }
+}
+
+#[cfg(unix)]
+fn walls(around: &Around, claude: Version) -> Walls {
+    for_connected(&around.agents, claude, &around.sign_ins())
 }
 
 /// Node.js on this computer, which runs the bridge, and its npm, which fetches it.

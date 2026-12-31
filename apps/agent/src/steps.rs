@@ -32,6 +32,8 @@ enum How {
     Open,
     Done,
     Failed,
+    /// A command that only looks, and came back with an error: often there's just nothing there.
+    NoAnswer,
     /// Claude Code's check didn't let it run in Auto.
     Stopped,
     /// It's over, and nobody told us how: refused in the console, or cut off.
@@ -59,6 +61,8 @@ pub struct Steps {
     named: HashSet<String>,
     /// How many Auto stopped.
     stopped: u32,
+    /// Those that a question came to us about, which can come before the step itself.
+    questions: HashSet<String>,
 }
 
 impl Steps {
@@ -115,6 +119,24 @@ impl Steps {
         // Of a step with a page we know better how it went.
         if let Some(step) = step.filter(|step| step.how != How::Failed) {
             step.how = how;
+        }
+    }
+
+    /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer.
+    pub fn is_in_question(&mut self, id: &str) {
+        self.questions.insert(id.to_owned());
+    }
+
+    /// The step `id` of an agent that we started failed. **Not for a console**, where a command on
+    /// its owner's list goes unasked too: here only those that look do.
+    pub fn failed(&mut self, id: &str) {
+        self.ended(id, false);
+        if self.questions.contains(id) {
+            return;
+        }
+        let step = self.steps.iter_mut().find(|step| step.id == id);
+        if let Some(step) = step.filter(|step| step.kind == Kind::Run) {
+            step.how = How::NoAnswer;
         }
     }
 
@@ -276,11 +298,14 @@ impl Step {
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };
+        if self.how == How::NoAnswer {
+            return "- Looks something up: no answer".to_owned();
+        }
         let how = match self.how {
             How::Open if self.asked => ": the console asked for a yes",
             How::Open => " …",
             How::Done => " ✓",
-            How::Failed => ": didn't work",
+            How::Failed | How::NoAnswer => ": didn't work",
             How::Stopped => ": Auto stopped it",
             How::Over => ": not finished",
         };
@@ -328,6 +353,25 @@ mod tests {
              - Writes a file: not finished"
         );
         assert!(!steps.is_open());
+    }
+
+    /// "Didn't work" would sound as if the job had failed.
+    #[test]
+    fn a_command_that_only_looked_and_failed_isnt_a_failure() {
+        let mut steps = Steps::default();
+        steps.begins("1", "Bash");
+        steps.failed("1");
+        // We were asked, so it could change something. That can come first.
+        steps.is_in_question("2");
+        steps.begins("2", "Bash");
+        steps.failed("2");
+        steps.begins("3", "Edit");
+        steps.failed("3");
+        assert_eq!(
+            steps.shown(),
+            "- Looks something up: no answer\n- Runs a command: didn't work\n\
+             - Changes a file: didn't work"
+        );
     }
 
     #[test]

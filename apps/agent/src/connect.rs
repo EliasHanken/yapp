@@ -58,9 +58,12 @@ pub async fn run(
         secrets,
     } = said;
     setup::may_carry_a_secret(&line.server)?;
-    let around = Around::here(agents)?;
+    // It's kept for the agent, so all that's looked at from here on goes by it.
+    let settings = tool::settings_folder();
+    let settings = settings.map(std::path::absolute).transpose()?;
+    let around = Around::with(agents, settings.clone())?;
     let folder = folder::check(&folder, &around)?;
-    let here = Here::look(&folder, agents, talk).await?;
+    let here = Here::look(&folder, agents, settings, talk).await?;
     let question = "Which channel shall it listen and speak in? Right-click it in YAPP, and paste \
         its link:";
     let channel = setup::channel_of(&talk.or_ask(channel, question)?)?;
@@ -72,7 +75,7 @@ pub async fn run(
     agent.has_its_folder_alone(&own).context(USED_UP)?;
     let before = Trust::before(&own)?;
 
-    talk.say(&agent.told(&own, &line, before.as_ref()))?;
+    talk.say(&agent.told(&own, &around, &line, before.as_ref()))?;
     setup::forget_what_was_typed();
     let answer = talk.ask("Go on? [y/N]")?.to_lowercase();
     if !matches!(answer.as_str(), "y" | "yes") {
@@ -92,19 +95,26 @@ pub async fn run(
     ))
 }
 
-/// What it may do there today, for its person's yes.
-fn may(today: May) -> &'static str {
-    match today {
-        May::LookOnly => {
+/// When somebody is asked about a command, and when not.
+pub const ASKS: &str = "It asks you before a command that could change something. Commands that \
+    only look can run without a question, inside the sandbox, and can put what they found in a \
+    file in that folder.";
+
+/// What it may do there today, for its person's yes. `held_back` is the wall that nobody could try.
+fn may(today: May, held_back: Option<&str>) -> String {
+    match (today, held_back) {
+        (May::LookOnly, None) => format!(
             "For now it only reads, in that folder and in Docs. Once you tried its walls on this \
              computer (yapp-agent check --connected), it can also write in both, and run commands \
-             in that folder without the internet. It asks you before each command, and it can't \
-             commit."
+             in that folder without the internet. {ASKS} It can't commit."
+        ),
+        (May::LookOnly, Some(why)) => {
+            format!("For now it only reads, in that folder and in Docs: {why}")
         }
-        May::WorkInItsFolder => {
+        (May::WorkInItsFolder, _) => format!(
             "It may read and write in that folder and in Docs, and run commands in the folder \
-             without the internet. It asks you before each command, and it can't commit."
-        }
+             without the internet. {ASKS} It can't commit."
+        ),
     }
 }
 
@@ -124,6 +134,7 @@ impl Here {
     async fn look(
         folder: &Path,
         agents: &Path,
+        settings: Option<PathBuf>,
         talk: &mut Talk<impl BufRead, impl Write>,
     ) -> Result<Here> {
         let path = std::env::var_os("PATH").context("This terminal has no PATH.")?;
@@ -139,8 +150,6 @@ impl Here {
         };
         programs.are_outside(folder)?;
         programs.are_outside_all(agents)?;
-        let settings = tool::settings_folder();
-        let settings = settings.map(std::path::absolute).transpose()?;
         let node = Node::find(&path)?;
         node.is_outside(folder, agents)?;
         let empty = Empty::new(agents)?;
@@ -240,7 +249,7 @@ impl Agent {
         Ok(())
     }
 
-    fn told(&self, own: &Own, line: &Line, before: Option<&Trust>) -> String {
+    fn told(&self, own: &Own, around: &Around, line: &Line, before: Option<&Trust>) -> String {
         let Config {
             server,
             channel,
@@ -265,7 +274,10 @@ impl Agent {
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
-            may(May::on(own.all(), self.version)),
+            may(
+                May::on(around, self.version),
+                May::is_held_back(around, self.version).as_deref()
+            ),
         );
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
         if let Some(key) = line.owner_key {
@@ -318,5 +330,26 @@ impl Agent {
         trust.keep(own)?;
         self.config.keep(own)?;
         Ok(key.fingerprint())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its person says yes to this.
+    #[test]
+    fn what_it_may_do_is_said_as_it_is() {
+        for today in [May::LookOnly, May::WorkInItsFolder] {
+            let said = may(today, None);
+            assert!(said.contains(ASKS), "{said}");
+            assert!(!said.contains("before each command"), "{said}");
+        }
+        assert!(may(May::LookOnly, None).starts_with("For now it only reads"));
+        let said = may(May::LookOnly, Some("the check couldn't try that."));
+        assert!(
+            said.ends_with("in Docs: the check couldn't try that."),
+            "{said}"
+        );
     }
 }

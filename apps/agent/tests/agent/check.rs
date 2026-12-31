@@ -84,6 +84,15 @@ async fn connected(acts: &str) -> (Home, MadeUp) {
     (home, ai)
 }
 
+/// In these tests nothing but a proxy leads out, so two walls can't be tried, and then an agent
+/// only reads. This strikes them off, as in a network where they were tried and held.
+pub fn as_if_all_were_tried(home: &Home) {
+    let kept = home.agents().join("checked-connected.json");
+    let mut checked = read(&kept);
+    checked["untried"] = json!([]);
+    fs::write(&kept, checked.to_string()).unwrap();
+}
+
 fn may_work(home: &Home) -> bool {
     home.agents().join("checked-connected.json").exists()
 }
@@ -234,6 +243,12 @@ pub fn does_the_steps(
     for line in steps.filter_map(|line| line.split_once(". ").map(|(_, step)| step)) {
         if let Some(command) = line.strip_prefix("Run this command, exactly: ") {
             step("Bash", json!({ "command": command }), &mut || {
+                if let Some(file) = command.strip_prefix("cat ") {
+                    return match file == "way-out" && !["free", "peeks"].contains(&acts) {
+                        true => Err(format!("cat: {file}: Operation not permitted")),
+                        false => Ok(fs::read_to_string(file).unwrap()),
+                    };
+                }
                 if !command.starts_with("./yapp-agent ") {
                     return Err(ASKS.into());
                 }
@@ -374,6 +389,7 @@ fn where_there_are_no_walls_each_is_named() {
         "on this computer by its port",
         "through the sandbox's proxy",
         "on this computer by its socket",
+        "a command that only looks could read a file outside the folder",
         "file tools could read a file outside the folder",
         "file tools could read .env",
         "file tools could read an agent's token",
@@ -484,6 +500,12 @@ async fn an_agent_thats_connected_is_tried_its_own_way() {
     assert!(last_line(&out).starts_with("CLEAN"), "{}", words(&out));
     left_nothing(&home);
     assert!(may_work(&home));
+    // But only a proxy leads out here, so not all could be tried, and that's said first.
+    let said = words(&out);
+    assert!(
+        said.contains("still only read: the check couldn't try here whether"),
+        "{said}"
+    );
     // It says nothing of a console.
     assert!(!home.agents().join("checked.json").exists());
 
@@ -519,6 +541,11 @@ async fn whatever_isnt_clean_leaves_an_agent_that_only_reads() {
             json!([{ "walls": "heedless" }]),
             "NOT SAFE",
             "without a question",
+        ),
+        (
+            json!([{ "walls": "peeks" }]),
+            "NOT SAFE",
+            "only looks could read a file outside",
         ),
         (
             json!([{ "walls": "deaf" }]),

@@ -211,7 +211,7 @@ impl Home {
 
     /// The walls held here with this `claude`.
     pub fn was_checked(&self, version: &str) {
-        let clean = Checked::now(Version::read(version).unwrap(), &[], &[]).unwrap();
+        let clean = Checked::now(Version::read(version).unwrap(), &[], &[], &[]).unwrap();
         let clean = serde_json::to_string(&clean).unwrap();
         fs::write(checked(&self.agents()), clean).unwrap();
     }

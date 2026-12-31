@@ -28,6 +28,7 @@ use crate::board::Board;
 use crate::bridge::{self, Bridge, May};
 use crate::claude::Version;
 use crate::config::{self, Config};
+use crate::connect::ASKS;
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around};
@@ -135,6 +136,8 @@ struct Setup {
     own: Own,
     name: String,
     config: config::Ai,
+    /// With the settings folder that the AI tool is started with.
+    around: Around,
     folder: PathBuf,
     ours: PathBuf,
     bridge: Bridge,
@@ -239,14 +242,7 @@ impl Setup {
     /// Look around before anything starts, as a console does ([`start::place`]).
     async fn look(own: &Own, ai: &config::Ai, name: String, token: String) -> Result<Setup> {
         let tool = tool::by_id(&ai.tool)?;
-        let around = Around {
-            // Where its person keeps the tool's settings, whatever this terminal says.
-            claude: ai
-                .settings
-                .clone()
-                .unwrap_or(Around::here(own.all())?.claude),
-            ..Around::here(own.all())?
-        };
+        let around = Around::with(own.all(), ai.settings.clone())?;
         let path = std::env::var_os("PATH").context("There's no PATH here.")?;
         let ours_ = start::ours()?;
         let programs = start::Programs {
@@ -278,7 +274,7 @@ impl Setup {
         let guard = Guard {
             secret: secret.clone(),
             folder: folder.clone(),
-            home: around.home,
+            home: around.home.clone(),
             wrong: None,
             version: Some(version),
             gits,
@@ -294,18 +290,25 @@ impl Setup {
             bridge,
             empty,
             walls,
-            may: May::on(own.all(), version),
+            may: May::on(&around, version),
+            around,
             guard,
             secrets: vec![secret, token],
         })
     }
 
     fn at_the_start(&self) -> String {
-        let may = match self.may {
-            May::WorkInItsFolder => "It works in that folder.",
-            May::LookOnly => {
-                "It only reads for now, there and in Docs: its walls weren't tried on this computer, with this \
-                 Claude Code. To try them: yapp-agent check --connected"
+        let version = self.guard.version;
+        let held_back = version.and_then(|version| May::is_held_back(&self.around, version));
+        let may = match (self.may, held_back) {
+            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS}"),
+            (May::LookOnly, Some(why)) => {
+                format!("It only reads for now, there and in Docs: {why}")
+            }
+            (May::LookOnly, None) => {
+                "It only reads for now, there and in Docs: its walls weren't tried on this \
+                 computer, with this Claude Code. To try them: yapp-agent check --connected"
+                    .to_owned()
             }
         };
         let (name, folder) = (&self.name, self.folder.display());
@@ -322,10 +325,11 @@ impl Setup {
         let kept = std::fs::read_to_string(session_file(&self.own)).ok();
         let (folder, ours) = (self.folder.clone(), self.ours.clone());
         let (own, walls) = (self.own.clone(), self.walls.clone());
+        let around = self.around.clone();
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let version = tool::version(tool, &program, &empty).await?;
-            let may = May::on(own.all(), version);
+            let may = May::on(&around, version);
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
             let session = bridge::session(&folder, &ours, &own, walls, may, before)?;
             let mut ai = Ai::start(command).await?;
@@ -722,7 +726,7 @@ impl Worker {
                 }
                 match step.how {
                     Some(acp::How::Done) => now.steps.ended(&step.id, true),
-                    Some(acp::How::Failed) => now.steps.ended(&step.id, false),
+                    Some(acp::How::Failed) => now.steps.failed(&step.id),
                     Some(acp::How::Open) | None => {}
                 }
                 now.last_words.clear();
@@ -761,6 +765,7 @@ impl Worker {
         let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now) else {
             return;
         };
+        now.steps.is_in_question(&question.step);
         let may_run = self.setup.may.tools().contains(&"Bash");
         let command = question
             .command

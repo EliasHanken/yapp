@@ -15,7 +15,7 @@ use yapp_agent::own::Own;
 use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
-use crate::check::{PROXY, check_connected, outside};
+use crate::check::{PROXY, as_if_all_were_tried, check_connected, outside};
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{OURS, words};
@@ -52,6 +52,7 @@ impl Work {
         ai.plays(&[json!([{ "walls": "walled" }])]);
         let checked = check_connected(&env.home);
         assert!(checked.status.success(), "{}", words(&checked));
+        as_if_all_were_tried(&env.home);
         ai.forgets();
         let mut work = Work {
             own: env.own_of("forge-bot"),
@@ -335,6 +336,32 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     assert_eq!(picked, ["no", "yes", "no", "no"]);
 }
 
+/// "Didn't work" is for one that its person was asked about. One that only looks often finds nothing.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_look_that_finds_nothing_is_no_failure(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let failed = |id: &str| {
+        json!({ "update": { "sessionUpdate": "tool_call", "toolCallId": id,
+            "title": "Bash", "kind": "execute", "status": "failed" } })
+    };
+    let ask = json!({ "ask": { "call": { "toolCallId": "1", "kind": "execute",
+        "rawInput": { "command": "make it" } } } });
+    work.ai
+        .plays(&[json!([ask, failed("1"), failed("2"), { "say": "Not made." }])]);
+    let order = work.write("@forge make it").await;
+    work.says_here("make it").await;
+    work.types("y");
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("Not made."));
+    work.until(&pool, &order, over).await;
+    let order = work.write("@forge show the work").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    let told = work.until(&pool, &order, one).await;
+    assert!(
+        told[0].contains("- Runs a command: didn't work\n- Looks something up: no answer"),
+        "{told:?}"
+    );
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn one_that_dies_or_leaves_its_mode_says_so(pool: PgPool) {
     let work = Work::new(&pool).await;
@@ -424,6 +451,53 @@ async fn walls_that_werent_tried_and_signatures_hold_it_back(pool: PgPool) {
     let told = work.until(&pool, &order, one).await;
     assert!(told[0].contains("signed orders only"), "{told:?}");
     assert_eq!(work.ai.asked("session/prompt").len(), before);
+}
+
+/// Commands that only look may go unasked, so a wall that nobody could try counts: here the way
+/// around the proxy.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let says = work.says_here("It works in that folder").await;
+    assert!(
+        says.contains("only look can run without a question"),
+        "{says}"
+    );
+    work.cut_off();
+    work.ai.plays(&[json!([{ "walls": "walled" }])]);
+    assert!(check_connected(&work.env.home).status.success());
+    work.ai.forgets();
+    work.start().await;
+    let says = work.says_here("only reads for now").await;
+    assert!(says.contains("around the sandbox's proxy"), "{says}");
+    work.ai.plays(&[json!([{ "say": "Looked." }])]);
+    let order = work.write("@forge look").await;
+    work.until(&pool, &order, |answers| !answers.is_empty())
+        .await;
+    let options = &work.ai.asked("session/new")[0]["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["tools"], json!(["Read"]));
+}
+
+/// The check was in a terminal with another settings folder than the one that the agent is
+/// started with, so a command never tried to open the sign-in that's really used.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_sign_in_that_wasnt_tried_holds_it_back(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.says_here("It works in that folder").await;
+    work.cut_off();
+    let elsewhere = work.env.home.path.join(".claude-work");
+    fs::create_dir(&elsewhere).unwrap();
+    let mut config = Config::read(&work.own).unwrap();
+    config.ai.as_mut().unwrap().settings = Some(elsewhere.clone());
+    config.keep(&work.own).unwrap();
+    // Nothing is there yet that could be read.
+    work.start().await;
+    work.says_here("It works in that folder").await;
+    work.cut_off();
+    fs::write(elsewhere.join(".credentials.json"), "another sign-in").unwrap();
+    work.start().await;
+    let says = work.says_here("only reads for now").await;
+    assert!(says.contains("open Claude Code's sign-in"), "{says}");
 }
 
 /// Nobody could say stop then.
