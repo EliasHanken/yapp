@@ -18,15 +18,20 @@
 pub mod acp;
 pub mod alone;
 pub mod board;
+pub mod bridge;
 pub mod channel;
 // The walls it tries aren't there on Windows itself.
 #[cfg(unix)]
 pub mod check;
 pub mod claude;
 pub mod config;
-mod empty;
+pub mod connect;
+pub mod empty;
 pub mod folder;
 pub mod guard;
+pub mod keep;
+pub mod key;
+pub mod line;
 pub mod list;
 pub mod look;
 pub mod marks;
@@ -41,5 +46,7 @@ pub mod steps;
 pub mod talk;
 pub mod together;
 pub mod tokens;
+pub mod tool;
+pub mod trust;
 pub mod words;
 pub mod yapp;

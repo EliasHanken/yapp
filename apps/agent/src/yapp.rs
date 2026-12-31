@@ -284,6 +284,7 @@ mod tests {
             channel: ChannelId::new(),
             folder: "/shop".into(),
             list: List::default(),
+            ai: None,
             works_with: None,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });

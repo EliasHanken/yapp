@@ -9,11 +9,13 @@ use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
 use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
+use yapp_agent::keep::Place;
+use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
 use yapp_agent::{alone, check, claude};
-use yapp_agent::{look, mcp, setup, start, together};
+use yapp_agent::{connect, look, mcp, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
 #[derive(Parser)]
@@ -43,6 +45,23 @@ enum Todo {
         /// A command it may run without asking, such as "cargo test *". Can be given again.
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
+    },
+    /// Connect this computer to an agent that you made in YAPP, with the line from there. Run it in
+    /// the project's folder. For now it only sets the agent up: nothing starts one like this yet.
+    #[command(hide = true)]
+    Connect {
+        /// The line's last word, such as yapp.example/K7QM-4M2B
+        line: String,
+        /// The folder it works in, if it isn't the one you're in.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// The channel it listens and speaks in: its link, from a right click in YAPP.
+        #[arg(long)]
+        channel: Option<String>,
+        /// Keep its token and key in files that only you can read, and not in the keychain. For a
+        /// computer where nobody sits. Off a Mac it's always so.
+        #[arg(long)]
+        keep_in_a_file: bool,
     },
     /// For `run` and `check`: becomes this program, away from the terminal.
     #[cfg(unix)]
@@ -139,6 +158,27 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         }
         Todo::Apart { agent } => {
             println!("{}", together::part(&Own::of_all()?, &agent)?);
+        }
+        Todo::Connect {
+            line,
+            folder,
+            channel,
+            keep_in_a_file,
+        } => {
+            let said = connect::Said {
+                line: Line::read(&line)?,
+                folder: folder.unwrap_or_else(|| PathBuf::from(".")),
+                channel,
+                secrets: match keep_in_a_file {
+                    true => Place::File,
+                    false => Place::usual(),
+                },
+            };
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            connect::run(said, &Own::of_all()?, &mut talk).await?;
         }
         Todo::Prepare {
             agent,

@@ -12983,9 +12983,12 @@ name = "yapp-agent"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "apple-native-keyring-store",
  "clap",
  "dirs 7.0.0",
+ "keyring-core",
  "nix 0.31.4",
+ "ring",
  "serde",
  "serde_json",
  "sqlx",

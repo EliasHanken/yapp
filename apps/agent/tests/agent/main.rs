@@ -5,6 +5,7 @@
 mod acp;
 mod channel;
 mod check;
+mod connect;
 mod console;
 mod made_up_ai;
 mod made_up_console;

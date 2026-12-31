@@ -10,7 +10,9 @@ use url::Url;
 use yapp_domain::{ChannelId, UserId};
 
 use crate::folder::is_there;
+use crate::keep::Place;
 use crate::own::{Kind, Own};
+use crate::tool::Pays;
 
 /// What it doesn't know it refuses: a setting that's passed over in silence is one its owner
 /// believes in.
@@ -26,9 +28,39 @@ pub struct Config {
     pub folder: PathBuf,
     #[serde(default)]
     pub list: List,
+    /// How we start its AI, if `connect` made it. One from `setup` is started by its person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<Ai>,
     /// The one other agent it may ask, and that may ask it. Only `yapp-agent together` writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub works_with: Option<Partner>,
+}
+
+/// The AI tool of an agent that we start ourselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ai {
+    /// Which one ([`crate::tool::by_id`]).
+    pub tool: String,
+    /// Where it was when the agent was connected.
+    pub program: PathBuf,
+    /// Its person's settings folder for it, if they keep it elsewhere than usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<PathBuf>,
+    /// Who pays, as it was then. The tool is asked again at each start, and this counts only if it
+    /// doesn't say.
+    pub pays: Pays,
+    /// Where the agent's token and key lie.
+    pub secrets: Place,
+    /// Pause the AI once the server wasn't heard for so many minutes, since no Stop could come
+    /// through either.
+    #[serde(default = "pause_without_server")]
+    pub pause_without_server: u32,
+}
+
+/// Unless its owner wrote something else.
+pub fn pause_without_server() -> u32 {
+    10
 }
 
 /// Another agent of the same owner, as the server named it when its owner put the two together.
@@ -69,6 +101,12 @@ impl Config {
 /// Where each agent that's set up in `agents` works, by its real path. One whose settings can't be
 /// read could work anywhere, so that's an error, which says how to go on.
 pub fn folders(agents: &Path) -> Result<Vec<PathBuf>> {
+    let all = all(agents)?.into_iter();
+    Ok(all.map(|(_, folder)| folder).collect())
+}
+
+/// The same, with whose it is.
+pub fn all(agents: &Path) -> Result<Vec<(Own, PathBuf)>> {
     let entries = match std::fs::read_dir(agents) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries.with_context(|| format!("Can't read {}", agents.display()))?,
@@ -86,9 +124,28 @@ pub fn folders(agents: &Path) -> Result<Vec<PathBuf>> {
                 own.path().display()
             )
         })?;
-        folders.push(config.folder.canonicalize().unwrap_or(config.folder));
+        let folder = config.folder.canonicalize().unwrap_or(config.folder);
+        folders.push((own, folder));
     }
     Ok(folders)
+}
+
+/// The agent called `name`, or the only one that `connect` made here.
+pub fn one(agents: &Path, name: Option<&str>) -> Result<Own> {
+    if let Some(name) = name {
+        return Own::named(agents, name.trim_start_matches('@'));
+    }
+    let mut ours = Vec::new();
+    for (own, _) in all(agents)? {
+        if Config::read(&own)?.ai.is_some() {
+            ours.push(own);
+        }
+    }
+    match (ours.pop(), ours.is_empty()) {
+        (Some(own), true) => Ok(own),
+        (Some(_), false) => anyhow::bail!("There's more than one agent here. Say which."),
+        (None, _) => anyhow::bail!("No agent was connected on this computer yet."),
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +185,19 @@ mod tests {
         };
         config.keep(&own).unwrap();
         assert_eq!(Config::read(&own).unwrap(), config);
+    }
+
+    #[test]
+    fn how_its_ai_is_started_reads_back() {
+        let ai = "\n[ai]\ntool = \"claude\"\nprogram = \"/opt/claude\"\npays = \"key\"\n\
+            secrets = \"keychain\"\npause_without_server = 5\n";
+        let config = read(&format!("{ATLAS}{ai}")).unwrap();
+        assert_eq!(toml::to_string(&config).unwrap(), format!("{ATLAS}{ai}"));
+        // Its owner took the line away, or it's from before there was one.
+        let without = ai.replace("pause_without_server = 5\n", "");
+        let config = read(&format!("{ATLAS}{without}")).unwrap();
+        assert_eq!(config.ai.unwrap().pause_without_server, 10);
+        assert!(read(&format!("{ATLAS}{ai}may = \"all\"\n")).is_err());
     }
 
     #[test]

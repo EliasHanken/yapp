@@ -1,0 +1,305 @@
+//! `yapp-agent connect HOST/CODE-FINGERPRINT`, run in a project's folder: the one line that joins
+//! this computer to an agent made in YAPP. Everything that can be looked at without the server comes
+//! first, since the code is good once. Then what it found, one "Go on?", and the agent's own folder.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use panel_helper::computer::Computer;
+use panel_helper::{link, shown};
+use yapp_bot::{BotToken, Client};
+use yapp_domain::ChannelId;
+
+use crate::bridge::{self, Node};
+use crate::claude::Version;
+use crate::config::{Ai, Config, List};
+use crate::empty::Empty;
+use crate::folder::{self, Around};
+use crate::keep::{Keep, Place};
+use crate::key::{Fingerprint, KeyPair};
+use crate::line::Line;
+use crate::own::Own;
+use crate::setup::{self, Found, Talk};
+use crate::tool::{self, Pays, Tool};
+use crate::trust::Trust;
+use crate::{config, start};
+
+const USED_UP: &str = "The line is used up. Get a new one in YAPP";
+
+/// What was said on the command line.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub line: Line,
+    /// The folder it works in.
+    pub folder: PathBuf,
+    /// The channel's link, or its id. Asked for if it isn't there: the server doesn't say it yet.
+    pub channel: Option<String>,
+    pub secrets: Place,
+}
+
+/// Connect the agent of `said.line`, or say why not. Agents have their folders in `agents`.
+pub async fn run(
+    said: Said,
+    agents: &Path,
+    talk: &mut Talk<impl BufRead, impl Write>,
+) -> Result<()> {
+    if cfg!(windows) {
+        bail!(
+            "An AI has no sandbox on Windows itself, so an agent isn't started there. Connect it \
+             in WSL 2, with the project in WSL's own disk."
+        );
+    }
+    let Said {
+        line,
+        folder,
+        channel,
+        secrets,
+    } = said;
+    setup::may_carry_a_secret(&line.server)?;
+    let around = Around::here(agents)?;
+    let folder = folder::check(&folder, &around)?;
+    let here = Here::look(&folder, agents, talk).await?;
+    let question = "Which channel shall it listen and speak in? Right-click it in YAPP, and paste \
+        its link:";
+    let channel = setup::channel_of(&talk.or_ask(channel, question)?)?;
+
+    let traded = link::trade(&line.server, &line.code, &Computer::name_of_this()).await?;
+    let agent = Agent::look(&line, traded.token, channel, folder, here, secrets).await;
+    let agent = agent.context(USED_UP)?;
+    let own = Own::named(agents, &agent.found.agent)?;
+    agent.has_its_folder_alone(&own).context(USED_UP)?;
+    let before = Trust::before(&own)?;
+
+    talk.say(&agent.told(&own, &line, before.as_ref()))?;
+    setup::forget_what_was_typed();
+    let answer = talk.ask("Go on? [y/N]")?.to_lowercase();
+    if !matches!(answer.as_str(), "y" | "yes") {
+        bail!("Nothing was set up. {USED_UP} for another try.");
+    }
+    // Before anything of the agent is written: without it nothing works.
+    if !bridge::is_here(agents) {
+        talk.say("Fetching …")?;
+        let fetched = bridge::fetch(agents, &agent.node).await;
+        fetched.context(USED_UP)?;
+    }
+    let key = agent.write(&own, before, line.owner_key)?;
+    talk.say(&format!(
+        "{} is connected.\nIts own key: {key}. YAPP doesn't show that one yet. Once it does, the \
+         two have to be the same.",
+        agent.found.name
+    ))
+}
+
+/// The AI tool that this computer has, and how it's signed in.
+struct Here {
+    tool: &'static dyn Tool,
+    program: PathBuf,
+    version: Version,
+    settings: Option<PathBuf>,
+    pays: Pays,
+    node: Node,
+}
+
+impl Here {
+    /// The first that's here, if it may be started. Nothing starts before it's sure that no agent
+    /// can change it.
+    async fn look(
+        folder: &Path,
+        agents: &Path,
+        talk: &mut Talk<impl BufRead, impl Write>,
+    ) -> Result<Here> {
+        let path = std::env::var_os("PATH").context("This terminal has no PATH.")?;
+        let Some((tool, program)) = tool::installed(&path).into_iter().next() else {
+            let names = tool::ALL.map(Tool::name).join(" or ");
+            bail!("No AI tool is installed here, or not on the PATH. It works with {names}.");
+        };
+        let ours = start::ours()?;
+        let programs = start::Programs {
+            ours: &ours,
+            claude: &program,
+            path: Some(&path),
+        };
+        programs.are_outside(folder)?;
+        programs.are_outside_all(agents)?;
+        let settings = tool::settings_folder();
+        let settings = settings.map(std::path::absolute).transpose()?;
+        let node = Node::find(&path)?;
+        node.is_outside(folder, agents)?;
+        let empty = Empty::new(agents)?;
+        node.check(&empty).await?;
+        let version = tool::version(tool, &program, &empty).await?;
+        let pays = match tool::pays(tool, &program, settings.as_deref(), &empty).await? {
+            Some(pays) => pays,
+            None => ask_who_pays(tool, talk)?,
+        };
+        tool::may_start(tool, pays, tool::own_plan_is_on())?;
+        Ok(Here {
+            tool,
+            program,
+            version,
+            settings,
+            pays,
+            node,
+        })
+    }
+}
+
+fn ask_who_pays(tool: &dyn Tool, talk: &mut Talk<impl BufRead, impl Write>) -> Result<Pays> {
+    let question = format!(
+        "{} doesn't say how it's signed in. With an API key, or with your own plan? [key/plan]",
+        tool.name()
+    );
+    match talk.ask(&question)?.to_lowercase().as_str() {
+        "key" => Ok(Pays::Key),
+        "plan" => Ok(Pays::Plan),
+        _ => bail!("That's neither of the two. Nothing was set up."),
+    }
+}
+
+/// Everything that's shown before the yes, and written after it.
+struct Agent {
+    found: Found,
+    token: BotToken,
+    config: Config,
+    tool: &'static dyn Tool,
+    version: Version,
+    secrets: Place,
+    node: Node,
+}
+
+impl Agent {
+    /// Who it is, by the server's word, and whether it hears `channel`.
+    async fn look(
+        line: &Line,
+        token: String,
+        channel: ChannelId,
+        folder: PathBuf,
+        here: Here,
+        secrets: Place,
+    ) -> Result<Agent> {
+        let token = BotToken::new(token).context("The server gave a token that can't be used")?;
+        let client = Client::new(line.server.as_str(), token.clone())?;
+        let found = setup::look_up(&client).await?;
+        let config = Config {
+            server: line.server.clone(),
+            owner: found.owner,
+            channel,
+            folder,
+            list: List::default(),
+            ai: Some(Ai {
+                tool: here.tool.id().to_owned(),
+                program: here.program,
+                settings: here.settings,
+                pays: here.pays,
+                secrets,
+                pause_without_server: config::pause_without_server(),
+            }),
+            works_with: None,
+        };
+        setup::can_read(&client, &config).await?;
+        Ok(Agent {
+            found,
+            token,
+            config,
+            tool: here.tool,
+            version: here.version,
+            secrets,
+            node: here.node,
+        })
+    }
+
+    /// Two in one folder would write over each other, and each could steer the other.
+    fn has_its_folder_alone(&self, own: &Own) -> Result<()> {
+        let mine = &self.config.folder;
+        for (whose, theirs) in config::all(own.all())? {
+            if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
+                bail!(
+                    "Another of your agents works in {}. Give this one a folder of its own.",
+                    theirs.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn told(&self, own: &Own, line: &Line, before: Option<&Trust>) -> String {
+        let Config {
+            server,
+            channel,
+            folder,
+            ..
+        } = &self.config;
+        let found = &self.found;
+        let mut told = format!(
+            "{} (@{}) on {}\n\
+             Works for: {} (@{})\n\
+             {}\
+             In the folder: {}\n\
+             With: {} {}\n\
+             Listens and speaks in: channel {channel}, where everybody reads what it says\n\
+             {}",
+            found.name,
+            found.agent,
+            shown(server),
+            found.owner_name,
+            found.owner_username,
+            setup::hears(&found.agent),
+            folder.display(),
+            self.tool.name(),
+            self.version,
+            "For now it only reads, in that folder and in Docs.",
+        );
+        told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
+        if let Some(key) = line.owner_key {
+            told += &format!(
+                "\nYour key, by the line: {key}. The server can't show it yet, so nothing was \
+                 compared. It's kept for when it can."
+            );
+            let was = before.and_then(|before| before.owner_key.as_deref());
+            if was.is_some_and(|was| was != key.to_string()) {
+                told += "\nCareful: that's another key than the last time. Go on only if you know \
+                         why.";
+            }
+        }
+        if !bridge::is_here(own.all()) {
+            told += &format!("\nFetches once: {}", bridge::WHAT);
+        }
+        if own.config().exists() {
+            told += &format!("\nThis replaces what's in {}", own.path().display());
+        }
+        told
+    }
+
+    /// The fingerprint of the key that it made.
+    fn write(
+        &self,
+        own: &Own,
+        before: Option<Trust>,
+        owner_key: Option<Fingerprint>,
+    ) -> Result<Fingerprint> {
+        own.make()?;
+        // Not under one that's running.
+        let _held = own.hold()?;
+        let before = before.unwrap_or_default();
+        // A line without a key takes none away, and no line makes an agent trust more.
+        let trust = Trust {
+            owner_key: owner_key.map(|key| key.to_string()).or(before.owner_key),
+            ..before
+        };
+        // What an agent from `setup` had: it's started another way, and its token is no good now.
+        for old in [own.start(), own.token()] {
+            match std::fs::remove_file(&old) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("Can't take away {}", old.display()));
+                }
+                _ => {}
+            }
+        }
+        let key = KeyPair::new()?;
+        Keep::at(own, self.secrets)?.put(&self.token, &key)?;
+        trust.keep(own)?;
+        self.config.keep(own)?;
+        Ok(key.fingerprint())
+    }
+}
