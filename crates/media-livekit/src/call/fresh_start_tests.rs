@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use yapp_client_core::call::MicrophoneState;
 
+use super::microphone::{Microphone, On, Turn};
 use super::microphone_tests::{Heard, heard_through};
 use super::reconnect_tests::{T, Video};
 use super::relay::Relay;
@@ -71,22 +72,36 @@ async fn a_microphone_a_stuck_connection_doesnt_send_is_heard_again() {
     heard.over().await;
 }
 
-/// Nobody misses it while it's muted, and a reconnect is a gap in what you hear.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stuck_connection_is_left_alone_while_youre_muted() {
+/// Nobody misses it while the room isn't to hear you, and a reconnect is a gap in what you
+/// hear. Once it is again, `open` says so.
+async fn a_stuck_connection_is_left_alone_meanwhile(
+    shut: impl Fn(&Microphone),
+    open: impl Fn(&Microphone),
+) {
     let Some((mut heard, relay)) = through_a_relay().await else {
         return;
     };
-    heard.send(false);
+    shut(&heard.you.call.microphone);
     heard.jams_without_the_microphone(&relay).await;
     // Longer than it takes to find out, and to try the other way first.
     tokio::time::sleep(Duration::from_secs(9)).await;
     assert_eq!(reconnects(&heard.said()), 0);
 
-    heard.send(true);
+    open(&heard.you.call.microphone);
     assert!(heard.comes_through().await);
     assert_eq!(reconnects(&heard.said()), 1);
     heard.over().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_connection_is_left_alone_while_youre_muted() {
+    a_stuck_connection_is_left_alone_meanwhile(|it| it.send(false), |it| it.send(true)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_connection_is_left_alone_while_you_talk_aside() {
+    let aside = |it: &Microphone| it.take_turn(Turn::silent(On::Aside));
+    a_stuck_connection_is_left_alone_meanwhile(aside, Microphone::room_hears).await;
 }
 
 /// A muted track has its line all the same, in a new connection too. If libwebrtc didn't
