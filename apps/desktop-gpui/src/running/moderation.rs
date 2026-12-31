@@ -444,6 +444,10 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} gave the webhook {} a new URL", entry.detail)
         }
         AuditAction::WebhookDeleted => format!("{actor} deleted the webhook {}", entry.detail),
+        AuditAction::WebhookEnded => format!(
+            "{actor} ended the address of the webhook {}: it needs a new one",
+            entry.detail
+        ),
         // Voice: the detail of a move is "out of <room>" or "into <room>".
         AuditAction::VoiceMoved => format!("{actor} moved {target} {}", entry.detail),
         AuditAction::VoiceDisconnected => {
@@ -632,6 +636,9 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppDisabled => format!("{actor} disabled {target}"),
         AuditAction::AppEnabled => format!("{actor} enabled {target}"),
         AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppTokenEnded => {
+            format!("{actor} ended {target}'s token: it's silent until it has a new one")
+        }
         AuditAction::AppLinked => format!("{actor} linked {target} to a computer"),
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),

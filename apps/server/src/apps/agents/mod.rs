@@ -192,16 +192,20 @@ async fn link(
     Ok(code)
 }
 
-/// `owner`'s password changed, or they lost it: whoever had it may have made an agent, or linked
-/// a computer to one. Or they asked for their account to be deleted. So no computer has any of them now, and no code links one. The agents stay,
-/// and where they were let in, and their owner links them anew. The caller has `owner`'s row
-/// locked, which making a code and using one wait for, and has the agents looked at once it's
+/// `owner`'s password changed or was reset, or they asked for their account to be deleted: no
+/// computer has any of their agents now, and no code links one. The agents stay, and where they
+/// were let in, and their owner links them anew. The caller has `owner`'s row
+/// locked, which making a code and using one wait for, and has the connections looked at once it's
 /// committed ([`AppState::agents_look_again`]).
+///
+/// With them go the unused codes for the apps the server made for them, which nobody misses. What
+/// those have stays here ([`super::tokens`]).
 pub(crate) async fn unlink_all_of(tx: &mut PgConnection, owner: UserId) -> Result<u64, AppError> {
+    super::tokens::hold_all_of(&mut *tx, owner).await?;
     let mut tokens = 0;
     for gone in [
-        "DELETE FROM app_link_codes c USING agents g \
-         WHERE g.installation_id = c.installation_id AND g.owner_id = $1",
+        "DELETE FROM app_link_codes c USING app_installations i, apps a \
+         WHERE i.id = c.installation_id AND a.id = i.app_id AND a.made AND a.developer_id = $1",
         "DELETE FROM app_linked_computers l USING agents g \
          WHERE g.installation_id = l.installation_id AND g.owner_id = $1",
         "DELETE FROM bot_tokens t USING agents g \

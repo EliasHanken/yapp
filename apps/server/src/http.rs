@@ -685,6 +685,7 @@ pub async fn recover(
         state
             .agents_look_again(|owner, _| owner == recovered.user.id)
             .await;
+        crate::apps::tokens::ended(&state, &recovered.bots_ended).await;
         // The account's sign-in delay was for its old password.
         state
             .login_backoff
@@ -738,7 +739,7 @@ pub async fn confirm_recovery_codes(
     body: Result<Json<ConfirmRecoveryCodesRequest>, JsonRejection>,
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
-    crate::recovery::confirm(&state.pool, session.user.id, req.batch).await?;
+    crate::recovery::confirm(&state.pool, session.signed(), req.batch).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

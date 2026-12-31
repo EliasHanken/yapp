@@ -73,6 +73,7 @@ fn installation() -> InstallationDto {
         needs_newer_server: false,
         official: false,
         made_by: None,
+        needs_token: false,
     }
 }
 
@@ -95,6 +96,14 @@ fn a_waiting_version_says_what_it_asks_a_yes_for() {
         serde_json::from_value::<PendingUpgradeDto>(wire).unwrap(),
         waiting
     );
+}
+
+#[test]
+fn an_app_without_a_token_says_so_and_no_other_says_anything() {
+    let mut app = installation();
+    assert_eq!(serde_json::to_value(&app).unwrap().get("needs_token"), None);
+    app.needs_token = true;
+    check("app_installation_needs_token", &app);
 }
 
 #[test]

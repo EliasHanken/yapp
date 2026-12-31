@@ -34,6 +34,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, 
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
+use yapp_server::recovery::by_operator;
 use yapp_server::two_factor;
 
 impl Agents {
@@ -316,6 +317,8 @@ async fn an_agent_asks_for_its_owners_password_and_code(pool: PgPool) {
 enum Way {
     NewPassword,
     RecoveryCode,
+    /// One made with `yapp-server admin recovery-code`.
+    OperatorsCode,
     /// `yapp-server admin two-factor-off`.
     Operator,
 }
@@ -339,22 +342,25 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
             assert_eq!(r.status(), StatusCode::NO_CONTENT);
             new
         }
-        Way::RecoveryCode => {
-            let ask = a.c.http.post(a.c.url("/v1/account/recovery-codes"));
-            let ask = ask
-                .bearer_auth(&token)
-                .header("yapp-features", "onboarding.v1");
-            let body = json!({ "password": support::PW });
-            let codes: Value = ok(ask.json(&body).send().await.unwrap()).await;
-            let path = "/v1/account/recovery-codes/confirm";
-            let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
-            let ask = ask.header("yapp-features", "onboarding.v1");
-            let r = ask.json(&json!({ "batch": codes["batch"] })).send().await;
-            assert!(r.unwrap().status().is_success());
-            let body = json!({
-                "username": "cy", "recovery_code": codes["recovery_codes"][0],
-                "new_password": new,
-            });
+        Way::RecoveryCode | Way::OperatorsCode => {
+            let code = if let Way::OperatorsCode = way {
+                let cy = Username::parse("cy").unwrap();
+                by_operator::make(&a.c.pool, &cy).await.unwrap().shown
+            } else {
+                let ask = async |path: &str, body: Value| {
+                    let ask = a.c.http.post(a.c.url(path)).bearer_auth(&token);
+                    let ask = ask.header("yapp-features", "onboarding.v1").json(&body);
+                    let r = ask.send().await.unwrap();
+                    assert!(r.status().is_success(), "{path}");
+                    r
+                };
+                let password = json!({ "password": support::PW });
+                let codes: Value = ok(ask("/v1/account/recovery-codes", password).await).await;
+                let batch = json!({ "batch": codes["batch"] });
+                ask("/v1/account/recovery-codes/confirm", batch).await;
+                codes["recovery_codes"][0].as_str().unwrap().to_owned()
+            };
+            let body = json!({ "username": "cy", "recovery_code": code, "new_password": new });
             let ask = a.c.http.post(a.c.url("/v1/account/recover")).json(&body);
             let _: Value = ok(ask.send().await.unwrap()).await;
             new
@@ -377,15 +383,14 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     assert_eq!(a.c.bot_me(&others.token).await.status(), StatusCode::OK);
 
-    let token = match way {
-        Way::Operator => token,
-        _ => {
-            let body = json!({ "username": "cy", "password": password });
-            let ask = a.c.http.post(a.c.url("/v1/sessions")).json(&body);
-            let session: LoginResponse = ok(ask.send().await.unwrap()).await;
-            session.token
-        }
-    };
+    // The operator's way and a recovery code sign every device out.
+    let old = a.c.get(&token, "/v1/workspaces").await.status();
+    let over = !matches!(way, Way::NewPassword);
+    assert_eq!(old == StatusCode::UNAUTHORIZED, over, "{way:?}");
+    let body = json!({ "username": "cy", "password": password });
+    let ask = a.c.http.post(a.c.url("/v1/sessions")).json(&body);
+    let session: LoginResponse = ok(ask.send().await.unwrap()).await;
+    let token = session.token;
     let seen = a.seen(&token, agent.bot()).await;
     assert_eq!((seen.owner.id, seen.places.len()), (cy, 1));
     let link: LinkCodeDto = ok(a.code_for(&token, agent.bot(), password).await).await;
@@ -397,6 +402,25 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     assert_eq!(a.pages(&anew, &[page]).await, ["Plan"]);
 }
 
+/// An admin removes an agent in the moment its owner changes their password: both happen.
+#[sqlx::test]
+async fn a_new_password_as_an_admin_removes_the_agent(pool: PgPool) {
+    let c = Ctx::on_pool(yapp_server::testing::server_pool_of(&pool, 12), config()).await;
+    let a = Agents::on(c).await;
+    let agent = a.linked(&a.alice, "claude").await;
+    let id = agent.dto.installation_id;
+    let _: LinkCodeDto = ok(a.code_for(&a.alice, agent.bot(), support::PW).await).await;
+    let token = "SELECT 1 FROM bot_tokens WHERE installation_id = ANY($1) FOR UPDATE";
+    let held = a.c.hold(token, &[id.as_uuid()]).await;
+    let removing = format!("/v1/installations/{id}");
+    let new = json!({ "current_password": support::PW, "new_password": "another password" });
+    let changing = a.c.post_json(&a.alice, "/v1/account/password", &new);
+    let removing = a.ask(Method::DELETE, &a.bob, &removing, None);
+    let (gone, changed) = a.c.one_behind_the_other(held, removing, changing).await;
+    assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+}
+
 #[sqlx::test]
 async fn a_new_password_takes_your_agents_their_computers(pool: PgPool) {
     agents_lose_their_computers(&Agents::new(pool).await, Way::NewPassword).await;
@@ -405,6 +429,11 @@ async fn a_new_password_takes_your_agents_their_computers(pool: PgPool) {
 #[sqlx::test]
 async fn a_recovery_code_takes_your_agents_their_computers(pool: PgPool) {
     agents_lose_their_computers(&Agents::new(pool).await, Way::RecoveryCode).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_recovery_code_from_the_operator_unlinks_your_agents(pool: PgPool) {
+    agents_lose_their_computers(&Agents::new(pool).await, Way::OperatorsCode).await;
 }
 
 /// A code is used at the very moment the password changes: whichever comes first, no computer has

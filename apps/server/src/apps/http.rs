@@ -258,7 +258,7 @@ pub async fn install(
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
         let (installation, token) =
-            installs::install(&state.pool, session.user.id, workspace, &req).await?;
+            installs::install(&state.pool, session.signed(), workspace, &req).await?;
         state.members_changed(workspace);
         Ok(Json(InstallAppResponse {
             installation,
@@ -353,7 +353,7 @@ pub async fn rotate_token(
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
         let (token, another_holder) =
-            installs::rotate_token(&state.pool, session.user.id, installation).await?;
+            installs::rotate_token(&state.pool, session.signed(), installation).await?;
         // The bot is kept out with whoever holds its token: it may be in other channels now.
         if let Some(workspace) = another_holder {
             state.members_changed(workspace);
@@ -372,7 +372,7 @@ pub async fn uninstall(
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
         let (workspace, bot, panels) =
-            installs::uninstall(&state.pool, session.user.id, installation).await?;
+            installs::uninstall(&state.pool, session.signed(), installation).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         state.members_changed(workspace);

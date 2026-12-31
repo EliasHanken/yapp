@@ -166,6 +166,10 @@ pub struct InstallationDto {
     /// The server made it for this person ([`crate::making`]): they link its computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_by: Option<UserId>,
+    /// Its bot has no token: that was ended, or no computer is linked to an app the server made.
+    /// It hears and says nothing until it has a new one. Never for an official app's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_token: bool,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.

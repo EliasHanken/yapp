@@ -259,6 +259,8 @@ pub struct Config {
     /// How often deleted accounts past their grace period are emptied, and their
     /// messages deleted if they asked (beta slice 7).
     pub account_every: Duration,
+    /// How often apps that are open are looked at whose session another process ended.
+    pub sessions_every: Duration,
     /// Where exports of people's data are built and kept, and how often (beta slice 7).
     pub exports: crate::account::export::ExportConfig,
     /// Tests only: holds joins of conversations' calls between their checks and the hub.
@@ -421,6 +423,7 @@ impl Default for Config {
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
+            sessions_every: Duration::from_secs(10),
             exports: Default::default(),
             call_join_pause: None,
             two_factor_key: random_two_factor_key(),
@@ -2119,6 +2122,7 @@ async fn spawn_inner(
     crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
+    crate::auth::spawn_looker(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
     crate::old_sign_ins::spawn_sweeper(state.clone());

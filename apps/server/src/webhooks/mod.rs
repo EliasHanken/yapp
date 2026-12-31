@@ -23,12 +23,12 @@ use yapp_protocol::webhooks::{
     WebhookSecrets,
 };
 
-use crate::auth::{random_token, token_hash};
+use crate::auth::{Signed, random_token, token_hash};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::two_factor::Key;
 use crate::two_factor::sealed::Sealed;
-use crate::{authz, moderation, standing, workspaces};
+use crate::{account, authz, moderation, standing, workspaces};
 
 /// The start of every URL token, so a leaked one is recognizable.
 pub const TOKEN_PREFIX: &str = "yapp_wh_";
@@ -82,15 +82,17 @@ impl Fresh {
 pub async fn create(
     pool: &PgPool,
     sealing: Sealing<'_>,
-    actor: UserId,
+    who: Signed,
     workspace: WorkspaceId,
     req: &CreateWebhookRequest,
 ) -> Result<WebhookCreatedResponse, AppError> {
+    let actor = who.user;
     let name =
         DisplayName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let mut tx = pool.begin().await?;
     // One at a time, so two makers can't both take the last place.
     standing::take_turn(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
+    account::hold_signed_in(&mut tx, who).await?;
     let channel: Option<(String, String)> =
         sqlx::query_as("SELECT kind, medium FROM channels WHERE id = $1 AND workspace_id = $2")
             .bind(req.channel_id.as_uuid())
@@ -225,6 +227,7 @@ struct Row {
     creator_bot: Option<bool>,
     created_at: OffsetDateTime,
     last_used_at: Option<OffsetDateTime>,
+    needs_address: bool,
 }
 
 /// The query for [`Row`]s, ending in `$where`.
@@ -235,7 +238,8 @@ macro_rules! select_rows {
             "b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_name, ",
             "b.avatar_id AS bot_avatar, u.id AS creator_id, u.username AS creator_username, ",
             "u.display_name AS creator_name, u.avatar_id AS creator_avatar, ",
-            "u.kind = 'bot' AS creator_bot, w.created_at, w.last_used_at ",
+            "u.kind = 'bot' AS creator_bot, w.created_at, w.last_used_at, ",
+            "w.token_hash IS NULL AS needs_address ",
             "FROM webhooks w JOIN channels c ON c.id = w.channel_id ",
             "JOIN users b ON b.id = w.bot_id LEFT JOIN users u ON u.id = w.created_by ",
             $where
@@ -290,6 +294,7 @@ impl Row {
             created_by,
             created_at: self.created_at,
             last_used_at: self.last_used_at,
+            needs_address: self.needs_address,
         }
     }
 }
@@ -337,10 +342,11 @@ pub(crate) async fn posts_into(
     .await?)
 }
 
-/// Lock webhook `id` for a change by `actor`, who must manage its workspace's webhooks
+/// Lock webhook `id` for a change by `who`, who must be signed in, manage its workspace's webhooks
 /// and read its channel: renewing hands out a URL that posts there (T72). Its workspace
-/// first ([`standing::take_turn`]).
-async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<Row, AppError> {
+/// first ([`standing::take_turn`]), then `who`, then the webhook.
+async fn managed(db: &mut PgConnection, who: Signed, id: WebhookId) -> Result<Row, AppError> {
+    let actor = who.user;
     let workspace: Option<Uuid> =
         sqlx::query_scalar("SELECT workspace_id FROM webhooks WHERE id = $1")
             .bind(id.as_uuid())
@@ -348,6 +354,7 @@ async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<
             .await?;
     let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
     standing::take_turn(db, actor, workspace, Power::ManageWebhooks).await?;
+    account::hold_signed_in(db, who).await?;
     sqlx::query("SELECT 1 FROM webhooks WHERE id = $1 FOR UPDATE")
         .bind(id.as_uuid())
         .execute(&mut *db)
@@ -363,15 +370,16 @@ async fn managed(db: &mut PgConnection, actor: UserId, id: WebhookId) -> Result<
 pub async fn regenerate(
     pool: &PgPool,
     sealing: Sealing<'_>,
-    actor: UserId,
+    who: Signed,
     id: WebhookId,
 ) -> Result<WebhookCreatedResponse, AppError> {
+    let actor = who.user;
     let mut tx = pool.begin().await?;
-    let row = managed(&mut tx, actor, id).await?;
+    let mut row = managed(&mut tx, who, id).await?;
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
         "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4, \
-         secrets_holder = $5 WHERE id = $1",
+         secrets_holder = $5, address_at = now() WHERE id = $1",
     )
     .bind(id.as_uuid())
     .bind(&fresh.token_hash)
@@ -380,6 +388,7 @@ pub async fn regenerate(
     .bind(actor.as_uuid())
     .execute(&mut *tx)
     .await?;
+    row.needs_address = false;
     row.record(&mut tx, actor, AuditAction::WebhookRegenerated)
         .await?;
     tx.commit().await?;
@@ -389,11 +398,35 @@ pub async fn regenerate(
     })
 }
 
+/// End the address of every webhook that `person` has it of. The webhooks stay, silent until they
+/// get a new one, and the audit log says so. The caller has `person`'s row locked, which renewing
+/// one waits for. Answers how many.
+pub(crate) async fn end_addresses_of(
+    tx: &mut PgConnection,
+    person: UserId,
+) -> Result<u64, AppError> {
+    let ended: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE webhooks SET token_hash = NULL \
+         WHERE secrets_holder = $1 AND token_hash IS NOT NULL RETURNING id",
+    )
+    .bind(person.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in &ended {
+        if let Some(row) = row(&mut *tx, WebhookId::from_uuid(*id)).await? {
+            row.record(&mut *tx, person, AuditAction::WebhookEnded)
+                .await?;
+        }
+    }
+    Ok(ended.len() as u64)
+}
+
 /// Delete webhook `id`: its URL stops, its bot leaves the workspace and its channels.
 /// The bot's user stays, so its messages keep an author. Answers the bot.
-pub async fn delete(pool: &PgPool, actor: UserId, id: WebhookId) -> Result<UserId, AppError> {
+pub async fn delete(pool: &PgPool, who: Signed, id: WebhookId) -> Result<UserId, AppError> {
+    let actor = who.user;
     let mut tx = pool.begin().await?;
-    let row = managed(&mut tx, actor, id).await?;
+    let row = managed(&mut tx, who, id).await?;
     let (workspace, bot) = (
         WorkspaceId::from_uuid(row.workspace_id),
         UserId::from_uuid(row.bot_id),

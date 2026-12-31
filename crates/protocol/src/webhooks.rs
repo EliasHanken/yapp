@@ -45,6 +45,9 @@ pub struct WebhookDto {
     /// When it last posted; `None` if never.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub last_used_at: Option<OffsetDateTime>,
+    /// Its address was ended: nothing posts through it until it's given a new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_address: bool,
 }
 
 /// `GET /v1/workspaces/{id}/webhooks`: oldest first.
