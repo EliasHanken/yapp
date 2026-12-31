@@ -14,9 +14,12 @@
 //! - `GET /v1/channels/{id}/messages/{message_id}/link-cards/pictures/{picture_id}`: a
 //!   card's picture ([`LinkCardDto::picture`]), a small JPEG, for whoever may read the
 //!   message and as long as it shows that card.
-//! - `PUT /v1/workspaces/{id}/link-cards` ([`SetLinkCardsRequest`]): a workspace's switch,
-//!   for its owner and admins; off shows in
+//! - `PUT /v1/workspaces/{id}/link-cards` ([`SetLinkCardsRequest`]): a workspace's switch for
+//!   GitHub's, for its owner and admins; off shows in
 //!   [`WorkspaceDto::link_cards_off`](crate::http::WorkspaceDto::link_cards_off).
+//! - `PUT /v1/workspaces/{id}/link-cards/youtube` (`link_cards.youtube.v1`): the same for
+//!   YouTube's, and
+//!   [`WorkspaceDto::youtube_cards_off`](crate::http::WorkspaceDto::youtube_cards_off).
 //!
 //! A channel may have a repository (`channel.repository.v1`): `#123` in its messages, by
 //! anyone, is then a link to that issue or pull request. The app finds the numbers itself
@@ -199,7 +202,7 @@ pub struct NumberResponse {
     pub card: Option<LinkCardDto>,
 }
 
-/// Body and answer of `PUT /v1/workspaces/{id}/link-cards`.
+/// Body and answer of `PUT /v1/workspaces/{id}/link-cards`, and of the same for YouTube.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetLinkCardsRequest {

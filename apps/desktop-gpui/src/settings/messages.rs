@@ -1,5 +1,6 @@
 //! Messages on this device (beta slice 9): how long a message waits before it goes,
-//! so it can be taken back (Undo Send). A sample message on top shows how yours go.
+//! so it can be taken back (Undo Send), with a sample message on top that shows how yours
+//! go; and whether links in messages show cards.
 
 use gpui::{
     Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
@@ -7,6 +8,7 @@ use gpui::{
 };
 use yapp_client_core::UndoSend;
 
+use super::check::Check;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::avatar::avatar_in;
 use crate::errors;
@@ -15,6 +17,8 @@ use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+
+pub(super) const SHOW_CARDS: &str = "Show cards under links";
 
 /// What each choice is called here, and what it does.
 pub(crate) fn choice_text(choice: UndoSend) -> (&'static str, &'static str) {
@@ -58,6 +62,30 @@ impl SettingsPanel {
             });
         }));
         cx.notify();
+    }
+
+    pub(super) fn show_cards(&mut self, shows: bool, cx: &mut Context<Self>) {
+        let kept = self.client.set_shows_link_cards(shows);
+        self.undo_send_result = kept.err().map(|e| errors::user_message(&e, "this device"));
+        // The messages behind this follow too.
+        cx.refresh_windows();
+    }
+
+    /// Whether links show cards, for you alone.
+    fn render_link_cards(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let cards = Check {
+            id: "show-link-cards",
+            label: SHOW_CARDS,
+            detail: "What a link leads to, such as a video's title and picture. Without them \
+                you see only the link.",
+            checked: self.client.shows_link_cards(),
+            enabled: true,
+        };
+        choice_card(&t)
+            .child(section_label("Links", &t))
+            .child(self.check_row(cards, Self::show_cards, cx))
+            .child(helper_text("Kept on this device only.", &t))
     }
 
     pub(super) fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -134,6 +162,7 @@ impl SettingsPanel {
                         &t,
                     )),
             )
+            .child(self.render_link_cards(cx))
             .children(
                 self.undo_send_result
                     .clone()

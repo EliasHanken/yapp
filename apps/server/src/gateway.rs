@@ -177,7 +177,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     }
     // Nor link cards when the operator runs without them (`--no-link-cards`).
     if state.config.link_cards.is_none() {
-        features.retain(|f| f != version::LINK_CARDS);
+        let theirs = [version::LINK_CARDS, version::YOUTUBE_CARDS];
+        features.retain(|f| !theirs.contains(&f.as_str()));
     }
     // Listed only when the operator named a domain for them (`--passkey-domain`).
     if state.config.passkeys.is_none() {

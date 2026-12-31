@@ -1617,6 +1617,7 @@ struct WorkspaceRow {
     room_makers: String,
     event_makers: String,
     link_cards: bool,
+    youtube_cards: bool,
     games: bool,
     tone: String,
     soundboard: bool,
@@ -1672,7 +1673,7 @@ pub async fn list_workspaces(
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
          m.rules_accepted_version AS rules_accepted, m.welcome_waits AND ",
         crate::welcome::has_words!("w"),
-        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.games, w.tone, \
+        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.youtube_cards, w.games, w.tone, \
          w.soundboard, ",
         looks::look_columns!("k"),
         ", \
@@ -1809,6 +1810,7 @@ pub async fn list_workspaces(
                 everyone_starts_rooms: room_makers == Some(RoomMakers::Everyone),
                 everyone_makes_events: event_makers == Some(EventMakers::Everyone),
                 link_cards_off: !w.link_cards,
+                youtube_cards_off: !w.youtube_cards,
                 games_off: !w.games,
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).

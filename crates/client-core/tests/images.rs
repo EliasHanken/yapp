@@ -136,6 +136,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         everyone_starts_rooms: false,
         everyone_makes_events: false,
         link_cards_off: false,
+        youtube_cards_off: false,
         games_off: false,
         kept_out: Vec::new(),
         soundboard: false,

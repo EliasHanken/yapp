@@ -226,6 +226,11 @@ pub const EVENTS: &str = "events.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Cards for links to videos on YouTube ([`crate::link_cards`]), with a switch of their own in
+/// each workspace: `youtube_cards_off` on `WorkspaceDto` and
+/// `PUT /v1/workspaces/{id}/link-cards/youtube`. Listed only along with [`LINK_CARDS`].
+pub const YOUTUBE_CARDS: &str = "link_cards.youtube.v1";
+
 /// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
 /// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
 /// a `#123` there leads to. Older apps show the number as text.
@@ -544,6 +549,7 @@ pub const FEATURES: &[&str] = &[
     ROOMS,
     MESSAGE_CARDS,
     LINK_CARDS,
+    YOUTUBE_CARDS,
     CHANNEL_REPOSITORY,
     OFFICIAL_APPS,
     VOICE_MESSAGES,

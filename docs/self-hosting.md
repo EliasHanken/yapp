@@ -182,8 +182,9 @@ In a channel that has a repository, a number like `#123` is a link to its issue 
 request, and resting the pointer on it asks for the title, if it isn't held already: 10 an
 hour for one person and 20 for a workspace. Writing numbers asks nothing.
 
-A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
-it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
+A workspace's owner or admins turn each site off under Run … in its menu, on Link cards;
+where GitHub's cards were off, YouTube's start off. Anyone can turn all cards off for
+themselves in Settings, under Messages. To turn them off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 Numbers stay links then, without titles.
 
 ### Docs

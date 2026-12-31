@@ -1023,6 +1023,7 @@ impl ClientHandle {
         let friends = crate::friends::Friends::restored(&cache);
         let channel_events = crate::channel_events::ChannelEvents::restored(&cache);
         let passkeys = crate::passkeys::Passkeys::restored(&cache);
+        let link_cards = crate::link_cards::LinkCards::restored(&cache);
         let cancel = CancellationToken::new();
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
@@ -1059,7 +1060,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             doings: Default::default(),
-            link_cards: Default::default(),
+            link_cards,
             repositories: Default::default(),
             kept_out: Default::default(),
             access: Default::default(),

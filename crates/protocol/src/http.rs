@@ -560,9 +560,13 @@ pub struct WorkspaceDto {
     /// Everyone may make an event here, in a channel they may write in; for the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub everyone_makes_events: bool,
-    /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
+    /// The workspace's owner or an admin turned cards for links to GitHub off
+    /// (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// And those for links to YouTube (`link_cards.youtube.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub youtube_cards_off: bool,
     /// The workspace's owner or an admin turned playing together off (`games.together.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub games_off: bool,
@@ -1517,9 +1521,14 @@ pub enum AuditAction {
     /// channel, never what the event says.
     EventChanged,
     EventCancelled,
-    /// A workspace's link cards were turned on or off (`link_cards.v1`).
+    /// A workspace's cards for links to GitHub were turned on or off (`link_cards.v1`).
     LinkCardsEnabled,
     LinkCardsDisabled,
+    /// And those for links to YouTube (`link_cards.youtube.v1`).
+    #[serde(rename = "youtube_cards_enabled")]
+    YouTubeCardsEnabled,
+    #[serde(rename = "youtube_cards_disabled")]
+    YouTubeCardsDisabled,
     /// A moderator left only the links on someone's message; `target` is its author,
     /// `detail` the channel.
     LinkCardsHidden,

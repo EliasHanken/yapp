@@ -1,7 +1,7 @@
-//! Link cards from the client (`link_cards.v1`): where they show, showing only the links
-//! on a message, asking for a channel's old ones to be looked at again, and a workspace's
-//! switch. The server asks GitHub and YouTube, and has the pictures; this app never asks
-//! them.
+//! Link cards from the client (`link_cards.v1`): where they show, showing only the links on
+//! a message, asking for a channel's old ones to be looked at again, a workspace's switch
+//! for each site, and your own for this device. The server asks GitHub and YouTube, and has
+//! the pictures; this app never asks them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, LinkPictureId, MessageId, WorkspaceId};
 use yapp_protocol::http::ListWorkspacesResponse;
-use yapp_protocol::link_cards::{LinkCardsChange, SetLinkCardsRequest};
+use yapp_protocol::link_cards::{LinkCardKind, LinkCardsChange, SetLinkCardsRequest};
 
 use crate::api::transport;
 use crate::cache::Cache;
@@ -28,7 +28,27 @@ const TIDY_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// What the files of cards' pictures are called, before their id.
 const PICTURE: &str = "link-picture-";
 
-/// Where link cards show, as the server last said.
+/// The preference that keeps your switch: `off`, or anything else for on.
+const MINE: &str = "link_cards";
+
+/// A site whose links get cards, each with a switch of its own in a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Site {
+    GitHub,
+    YouTube,
+}
+
+impl Site {
+    /// Whose card one of `kind` is.
+    fn of(kind: LinkCardKind) -> Site {
+        match kind {
+            LinkCardKind::YouTube => Site::YouTube,
+            _ => Site::GitHub,
+        }
+    }
+}
+
+/// Where link cards show, as the server last said, and whether you want them.
 #[derive(Default)]
 pub(crate) struct LinkCards(Mutex<Known>);
 
@@ -36,8 +56,12 @@ pub(crate) struct LinkCards(Mutex<Known>);
 struct Known {
     /// Whether the server has them; until it has said, cards held from before still show.
     server: Option<bool>,
-    /// The workspaces that turned them off.
-    off: HashSet<WorkspaceId>,
+    /// Whether it has YouTube's, with their switch.
+    youtube: bool,
+    /// The workspaces that turned a site's off.
+    off: HashSet<(WorkspaceId, Site)>,
+    /// You turned them off on this device.
+    mine_off: bool,
     /// When each channel was last asked about.
     asked: HashMap<ChannelId, Instant>,
 }
@@ -47,26 +71,43 @@ impl LinkCards {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The server said whether it has them, on connecting.
-    pub(crate) fn connected(&self, server: bool) {
-        self.lock().server = Some(server);
+    /// As they were when this device was last used.
+    pub(crate) fn restored(cache: &Cache) -> LinkCards {
+        let kept = cache.pref(MINE).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "whether cards show couldn't be read");
+            None
+        });
+        let links = LinkCards::default();
+        links.lock().mine_off = kept.as_deref() == Some("off");
+        links
+    }
+
+    /// The server said whether it has them, and YouTube's, on connecting.
+    pub(crate) fn connected(&self, server: bool, youtube: bool) {
+        let mut known = self.lock();
+        (known.server, known.youtube) = (Some(server), youtube);
     }
 
     /// Take what the workspace list says.
     pub(crate) fn take_directory(&self, dir: &ListWorkspacesResponse) {
-        let off = dir.workspaces.iter().filter(|w| w.link_cards_off);
-        self.lock().off = off.map(|w| w.id).collect();
+        let off = dir.workspaces.iter().flat_map(|w| {
+            let github = w.link_cards_off.then_some((w.id, Site::GitHub));
+            github
+                .into_iter()
+                .chain(w.youtube_cards_off.then_some((w.id, Site::YouTube)))
+        });
+        self.lock().off = off.collect();
     }
 
-    fn show_in(&self, workspace: WorkspaceId) -> bool {
+    fn on(&self, workspace: WorkspaceId, site: Site) -> bool {
         let known = self.lock();
-        known.server != Some(false) && !known.off.contains(&workspace)
+        known.server != Some(false) && !known.off.contains(&(workspace, site))
     }
 
     /// Whether to ask about `channel` at `now`, and note that it was.
     fn ask_again(&self, channel: ChannelId, now: Instant) -> bool {
         let mut known = self.lock();
-        if known.server != Some(true) {
+        if known.server != Some(true) || known.mine_off {
             return false;
         }
         (known.asked).retain(|_, at| now.duration_since(*at) < LOOK_AGAIN_AFTER);
@@ -84,21 +125,49 @@ impl ClientHandle {
         self.shared.link_cards.lock().server == Some(true)
     }
 
-    /// Whether messages in `workspace` show their cards: not where it turned them off, or
-    /// on a server without them.
-    pub fn link_cards_show_in(&self, workspace: WorkspaceId) -> bool {
-        self.shared.link_cards.show_in(workspace)
+    /// Whether it has cards for videos on YouTube too (`link_cards.youtube.v1`), and a switch
+    /// for them.
+    pub fn server_has_youtube_cards(&self) -> bool {
+        self.shared.link_cards.lock().youtube
     }
 
-    /// `channel`, in `workspace`, was opened (or is open on connecting): have the server look again at the cards that
-    /// are old. What it finds arrives as any change does, so nothing waits for this.
+    /// Whether links to `site` get cards in `workspace`: not where it turned them off, or on
+    /// a server without them.
+    pub fn link_cards_on(&self, workspace: WorkspaceId, site: Site) -> bool {
+        self.shared.link_cards.on(workspace, site)
+    }
+
+    /// Whether a card of `kind` shows in `workspace` on this device.
+    pub fn link_card_shows(&self, workspace: WorkspaceId, kind: LinkCardKind) -> bool {
+        self.shows_link_cards() && self.link_cards_on(workspace, Site::of(kind))
+    }
+
+    /// Whether you want cards under links, on this device.
+    pub fn shows_link_cards(&self) -> bool {
+        !self.shared.link_cards.lock().mine_off
+    }
+
+    /// Show cards under links on this device, or only the links. At once; kept for the next
+    /// start.
+    pub fn set_shows_link_cards(&self, shows: bool) -> Result<()> {
+        self.shared.link_cards.lock().mine_off = !shows;
+        let kept = if shows { "on" } else { "off" };
+        self.shared.cache.queue_pref(MINE, kept)
+    }
+
+    /// `channel`, in `workspace`, was opened (or is open on connecting): have the server
+    /// look again at the cards that are old. What it finds arrives as any change does, so
+    /// nothing waits for this.
     pub async fn look_again_at_links(
         &self,
         workspace: WorkspaceId,
         channel: ChannelId,
     ) -> Result<()> {
         let links = &self.shared.link_cards;
-        if !links.show_in(workspace) || !links.ask_again(channel, Instant::now()) {
+        let any = [Site::GitHub, Site::YouTube]
+            .into_iter()
+            .any(|site| links.on(workspace, site));
+        if !any || !links.ask_again(channel, Instant::now()) {
             return Ok(());
         }
         let path = format!("/v1/channels/{channel}/link-cards/refresh");
@@ -146,9 +215,18 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Turn link cards on or off for everyone in `workspace` (its owner and admins).
-    pub async fn set_link_cards(&self, workspace: WorkspaceId, enabled: bool) -> Result<()> {
-        let path = format!("/v1/workspaces/{workspace}/link-cards");
+    /// Turn the cards of links to `site` on or off for everyone in `workspace` (its owner and
+    /// admins).
+    pub async fn set_link_cards(
+        &self,
+        workspace: WorkspaceId,
+        site: Site,
+        enabled: bool,
+    ) -> Result<()> {
+        let mut path = format!("/v1/workspaces/{workspace}/link-cards");
+        if site == Site::YouTube {
+            path.push_str("/youtube");
+        }
         self.shared
             .api
             .send_json(
@@ -235,9 +313,9 @@ mod tests {
         let links = LinkCards::default();
         let (here, there, now) = (ChannelId::new(), ChannelId::new(), Instant::now());
         assert!(!links.ask_again(here, now), "it hasn't said");
-        links.connected(false);
+        links.connected(false, false);
         assert!(!links.ask_again(here, now));
-        links.connected(true);
+        links.connected(true, true);
         assert!(links.ask_again(here, now));
         assert!(!links.ask_again(here, now + LOOK_AGAIN_AFTER / 2));
         assert!(links.ask_again(there, now));
@@ -248,10 +326,22 @@ mod tests {
     fn cards_held_show_until_the_server_says_it_has_none() {
         let links = LinkCards::default();
         let workspace = WorkspaceId::new();
-        assert!(links.show_in(workspace));
-        links.connected(true);
-        assert!(links.show_in(workspace));
-        links.connected(false);
-        assert!(!links.show_in(workspace));
+        assert!(links.on(workspace, Site::GitHub));
+        links.connected(true, true);
+        assert!(links.on(workspace, Site::YouTube));
+        links.connected(false, false);
+        assert!(!links.on(workspace, Site::GitHub));
+    }
+
+    #[tokio::test]
+    async fn your_own_switch_outlives_the_app_and_asks_for_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("c.sqlite3")).unwrap();
+        assert!(!LinkCards::restored(&cache).lock().mine_off);
+        cache.set_pref(MINE, "off").await.unwrap();
+        let links = LinkCards::restored(&cache);
+        assert!(links.lock().mine_off);
+        links.connected(true, true);
+        assert!(!links.ask_again(ChannelId::new(), Instant::now()));
     }
 }
