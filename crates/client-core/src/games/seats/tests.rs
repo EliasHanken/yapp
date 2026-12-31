@@ -777,12 +777,16 @@ fn asks_first(
 #[test]
 fn a_place_thats_not_wanted_any_more_is_given_back() {
     let (me, place, message) = (UserId::new(), place(), MessageId::new());
-    let (seats, _, mut answer) = asks_first(me, place, message);
-    seats.show(None);
-    assert!(answer.try_recv().is_err(), "nothing begins");
-    let yes = Ok(Some(seat(me, place, 11)));
-    seats.lock().placed(me, place, message, false, yes);
-    assert_eq!(seats.lock().next(), Some(Ask::GetUp));
+    // Back to your own game: the server moved you, and hears again where you are.
+    for back in [false, true] {
+        let (seats, lantern, mut answer) = asks_first(me, place, message);
+        seats.show(back.then_some(lantern));
+        assert!(answer.try_recv().is_err(), "nothing begins");
+        let yes = Ok(Some(seat(me, place, 11)));
+        seats.lock().placed(me, place, message, false, yes);
+        let next = if back { Ask::Sit(lantern) } else { Ask::GetUp };
+        assert_eq!(seats.lock().next(), Some(next));
+    }
     // Nobody waits for the answer.
     let (seats, _, answer) = asks_first(me, place, message);
     drop(answer);
