@@ -141,8 +141,9 @@ impl Shell {
                 let root = |m: &Arc<MessageView>| !blocked(m.author.id) && m.id.is_none_or(held);
                 place && about.as_ref().is_none_or(root)
             }
+            // It says what became of the request.
+            InboxAbout::FriendRequest { from } => !blocked(from.id),
             InboxAbout::MessageRequest { .. }
-            | InboxAbout::FriendRequest { .. }
             | InboxAbout::Requests { .. }
             | InboxAbout::Reports { .. }
             | InboxAbout::DocMention { .. } => false,

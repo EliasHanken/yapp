@@ -9,9 +9,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use time::OffsetDateTime;
+use yapp_client_core::friends::{FriendState, REQUEST_GONE};
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow};
+use yapp_domain::UserId;
 
+use super::answering::asker;
 use super::words::Words;
+use crate::blocking::shown_name;
+use crate::friends::FriendAction;
 
 /// The page's groups, in the order shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,7 +63,8 @@ pub(super) struct Listed {
     pub(super) row: InboxRow,
     /// Which group it belongs to, whichever it's drawn in.
     pub(super) group: Group,
-    /// You opened it, and that was all it needed: it says what it did, and is over.
+    /// You opened it, and that was all it needed: it says what it did, and is over. Or it was a
+    /// friend request: it says what became of that.
     over: bool,
     pub(super) words: Words,
 }
@@ -83,6 +89,25 @@ impl Listed {
         !self.over && matches!(self.group, Group::New | Group::AlsoNew)
     }
 
+    /// If it's a friend request that's no longer listed, it says what became of that: you stand
+    /// so with whoever asked (`now`).
+    fn ends_as(&mut self, now: Option<&FriendState>) {
+        let Some(from) = asker(&self.row) else {
+            return;
+        };
+        let said = match now {
+            // It waits still: more of them are listed as one row that counts them.
+            Some(FriendState::AsksYou) => return,
+            Some(FriendState::Friends) => FriendAction::Accept.done(shown_name(from), None),
+            _ => REQUEST_GONE.to_owned(),
+        };
+        // Known better already, if it was answered here.
+        if !self.over {
+            self.words = Words::of_answered(from, said);
+            self.over = true;
+        }
+    }
+
     /// It's of later today.
     pub(super) fn later(&self) -> bool {
         self.group == Group::Later
@@ -102,6 +127,8 @@ pub(super) struct Board {
     rows: HashMap<InboxKey, Option<Listed>>,
     /// Rows you finished, until client-core answered: it may still list them.
     leaving: HashSet<InboxKey>,
+    /// Where you stand with those who asked to be friends, as last looked up.
+    pub(super) friends: HashMap<UserId, FriendState>,
     /// Rows you opened since everything was put where it belongs.
     opened: HashSet<InboxKey>,
     waiting: usize,
@@ -245,7 +272,8 @@ impl Board {
     }
 
     /// Client-core has `inbox` now. `still`: you're looking, so rows keep their places
-    /// and new ones wait; with nothing here that needs you, there's nothing to hold.
+    /// and new ones wait; with nothing here that needs you, there's nothing to hold but what
+    /// became of a request.
     pub(super) fn take(&mut self, inbox: Arc<Inbox>, still: bool) -> Change {
         self.inbox = inbox;
         let mut now: HashMap<InboxKey, (Group, &InboxRow)> = HashMap::new();
@@ -257,17 +285,25 @@ impl Board {
                     .map(|r| (r.key(), (group, r))),
             );
         }
+        // A request you answered may be made again, once this one is no longer listed.
+        let asked = |key: &InboxKey| matches!(key, InboxKey::FriendRequest(_));
+        (self.leaving).retain(|key| !asked(key) || now.contains_key(key));
         now.retain(|key, _| !self.leaving.contains(key));
         let needs_you = |key| {
             now.get(key)
                 .is_some_and(|(group, _)| *group != Group::Later)
         };
-        if !still || !self.rows.keys().any(needs_you) {
+        let mut held = self.rows.iter();
+        if !still || !held.any(|(key, held)| needs_you(key) || (asked(key) && held.is_some())) {
             return self.bring_in();
         }
         for (key, held) in &mut self.rows {
             match now.remove(key) {
                 None => match held {
+                    Some(held) if asked(key) => {
+                        let from = asker(&held.row).map(|from| from.id);
+                        held.ends_as(from.and_then(|id| self.friends.get(&id)));
+                    }
                     Some(held) if self.opened.contains(key) => held.over = true,
                     _ => *held = None,
                 },
@@ -307,6 +343,25 @@ impl Board {
     pub(super) fn leave(&mut self, keys: &[InboxKey]) -> Change {
         self.leaving.extend(keys);
         self.keep_rows(|key, _| !keys.contains(key))
+    }
+
+    /// The friend request `key` is over, and `said` is what became of it. It keeps its place.
+    /// Says whether it's listed.
+    pub(super) fn settle(&mut self, key: InboxKey, said: String) -> bool {
+        let Some(held) = self.rows.get_mut(&key).and_then(Option::as_mut) else {
+            return false;
+        };
+        let Some(from) = asker(&held.row) else {
+            return false;
+        };
+        held.words = Words::of_answered(from, said);
+        held.over = true;
+        // Client-core may list it a moment longer.
+        if self.inbox.row(key).is_some() {
+            self.leaving.insert(key);
+        }
+        self.look_over();
+        true
     }
 
     /// Client-core has finished `keys`: what it lists of them from now on is news.

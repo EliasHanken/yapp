@@ -251,6 +251,10 @@ impl Shell {
             // You've gone on since: it's only listed.
             RequestsEvent::Accepted(_) => self.reload_workspaces(),
             RequestsEvent::Failed(_) => {}
+            RequestsEvent::Answered(from, action) => {
+                let said = action.done(shown_name(from), None);
+                self.friend_answered(from.id, Ok(said), cx);
+            }
             RequestsEvent::AddFriend => self.add_friend(window, cx),
             RequestsEvent::Friends { tab, keys } => self.open_friends_on(*tab, *keys, window, cx),
             RequestsEvent::Confirm(confirmation) => self.ask(confirmation.clone(), window, cx),

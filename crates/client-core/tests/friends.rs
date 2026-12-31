@@ -121,10 +121,15 @@ async fn declining_and_cancelling_reach_every_device_and_tell_the_sender_nothing
 
     alice.cancel_friend_request(id).await.unwrap();
     assert!(alice.friend_lists().outgoing.is_empty());
-    assert!(matches!(
+    for gone in [
         desk.accept_friend_request(env.s.alice).await,
-        Err(ClientError::NotFound)
-    ));
+        desk.decline_friend_request(env.s.alice).await,
+    ] {
+        assert!(
+            matches!(&gone, Err(ClientError::Refused(why)) if why == REQUEST_GONE),
+            "{gone:?}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

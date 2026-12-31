@@ -11,6 +11,7 @@
 //!
 //! On a server without it none of it shows, and "Your mentions" stays where it was.
 
+mod answering;
 mod beside;
 mod board;
 mod page;
@@ -379,6 +380,12 @@ impl Shell {
             ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
             ActivityEvent::CatchUp => self.catch_up(window, cx),
             ActivityEvent::Join(room) => self.join_voice(*room, cx),
+            ActivityEvent::Answer(from, action) => {
+                self.answer_from_for_you(*action, from.clone(), cx)
+            }
+            ActivityEvent::PersonMenu(user, at) => {
+                self.open_person_menu_at(user.clone(), *at, window, cx)
+            }
             ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
         }
     }
