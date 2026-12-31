@@ -32,6 +32,7 @@ use yapp_domain::UserId;
 
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::note::note;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::ui::tooltip::Tooltip;
@@ -650,10 +651,8 @@ impl Shell {
             .child(section_label("Delay to you", &t))
             .child(list)
             .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child("Network and buffer. Microphones and speakers add more."),
+                note("Network and buffer. Microphones and speakers add more.", &t)
+                    .text_size(px(t.size.caption)),
             );
         Some(element.into_any_element())
     }

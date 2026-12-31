@@ -31,6 +31,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::in_view::{in_view, in_view_with};
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
@@ -441,9 +442,10 @@ impl RunPanel {
             .track_focus(keys)
             .focus_visible(|s| s.border_color(c.focus_ring))
             .child(section_label(title, &t))
-            .child(div().text_color(c.muted).child(
+            .child(note(
                 "They can still read, but can't post, react, vote or start conversations \
                  until it ends.",
+                &t,
             ))
             .child(in_view("time-out-for-part", lengths))
             .child(
@@ -484,6 +486,11 @@ impl RunPanel {
         }
         let t = self.theme;
         let c = t.colors;
+        let line = |words: &str| note(words.to_owned(), &t).flex_1().min_w_0();
+        let since = |at: time::OffsetDateTime| {
+            let at = moment_label(at.unix_timestamp() * 1000, &self.tz);
+            format!("Locked down since {at}.")
+        };
         let lockdown = powers
             .lockdown
             .then(|| match self.client.lockdown(self.target.workspace) {
@@ -491,10 +498,7 @@ impl RunPanel {
                     .flex()
                     .items_center()
                     .gap(Theme::space(3))
-                    .child(div().flex_1().min_w_0().child(format!(
-                        "Locked down since {}.",
-                        moment_label(l.since.unix_timestamp() * 1000, &self.tz)
-                    )))
+                    .child(line(&since(l.since)).text_color(c.text))
                     .child(
                         button::secondary_button("members-lift-lockdown", "Lift lockdown", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.lift_lockdown(cx))),
@@ -505,7 +509,7 @@ impl RunPanel {
                     .gap(Theme::space(3))
                     // `min_w_0` lets the sentence wrap beside the button instead of
                     // pushing it out of the sheet.
-                    .child(div().flex_1().min_w_0().text_color(c.muted).child(
+                    .child(line(
                         "If a raid starts: pause invites, make newcomers read-only and slow \
                          every channel, until you lift it.",
                     ))
@@ -518,7 +522,7 @@ impl RunPanel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child("No one is timed out.")
+                div().child(note("No one is timed out.", &t))
             }
             Remote::Loaded(list) => {
                 div()
@@ -582,9 +586,7 @@ impl RunPanel {
         let body = match held {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child("Nothing is held.")
-            }
+            Remote::Loaded(list) if list.is_empty() => div().child(note("Nothing is held.", &t)),
             Remote::Loaded(list) => {
                 div()
                     .flex()
@@ -668,9 +670,10 @@ impl RunPanel {
         let body = match filter {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(f) if f.entries.is_empty() => div().text_color(c.muted).child(
+            Remote::Loaded(f) if f.entries.is_empty() => div().child(note(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",
-            ),
+                &t,
+            )),
             Remote::Loaded(f) => {
                 div()
                     .flex()
@@ -732,13 +735,12 @@ impl RunPanel {
                 ))
                 .child(in_view("filter-action-part", actions))
                 .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(c.muted)
-                        .child(
-                            "Matches whole words, whatever their case, accents or look-alike \
-                             letters. Moderators, admins and the owner aren't filtered.",
-                        ),
+                    note(
+                        "Matches whole words, whatever their case, accents or look-alike \
+                         letters. Moderators, admins and the owner aren't filtered.",
+                        &t,
+                    )
+                    .text_size(px(t.size.caption)),
                 )
                 .child(
                     div()

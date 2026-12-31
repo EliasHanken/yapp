@@ -28,6 +28,7 @@ pub const THREADS: PanelKind = PanelKind {
     from_a_message: true,
     removable: true,
     remove_label: "Unfollow",
+    still_there: crate::message_panel::never,
 };
 
 /// The followed threads' unread replies, as last read from the cache.

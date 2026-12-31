@@ -17,11 +17,11 @@ use crate::new_item::NewItem;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::note::note;
 
 impl Shell {
     pub(crate) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         div()
             .size_full()
             .flex()
@@ -37,14 +37,13 @@ impl Shell {
                     .child("You're not in a workspace yet"),
             )
             .child(
-                div()
-                    .max_w(px(420.0))
-                    .text_color(c.muted)
-                    .text_center()
-                    .child(
-                        "Start one for your team or friends, or join one with an invite link \
-                         someone sent you.",
-                    ),
+                note(
+                    "Start one for your team or friends, or join one with an invite link \
+                     someone sent you.",
+                    &t,
+                )
+                .max_w(px(420.0))
+                .text_center(),
             )
             .child(
                 div()

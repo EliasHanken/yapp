@@ -182,7 +182,8 @@ impl Shell {
         let chip = composer.command().map(|command| {
             div()
                 .id("command-chip")
-                .aria_label(SharedString::from(format!(
+                .role(Role::Label)
+                .aria_value(SharedString::from(format!(
                     "Command /{}. Backspace turns it back into text",
                     command.name
                 )))

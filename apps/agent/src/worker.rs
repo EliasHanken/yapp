@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
 use yapp_bot::Client;
-use yapp_bot::types::BotMessageDto;
+use yapp_bot::types::{BotMessageDto, JobHow};
 use yapp_domain::MessageId;
 
 use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
@@ -48,6 +48,7 @@ use crate::settings::{
     BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, SHOW, TOOLS,
 };
 use crate::steps::Steps;
+use crate::tab::{Tabs, Yes};
 use crate::tools::{Call, Desk};
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
@@ -130,9 +131,21 @@ struct Now {
     no: Option<&'static str>,
     /// Its owner said stop, and by then it's ended.
     stops: Option<Instant>,
+    /// The AI or this program ended in the middle.
+    is_cut_off: bool,
 }
 
 impl Now {
+    /// As far as we know it, and never better than what the chat says of the result.
+    fn how_it_ended(&self) -> JobHow {
+        match &self.job.result {
+            _ if self.stops.is_some() => JobHow::Stopped,
+            Some(outcome) if shown::begins(outcome, self.no).is_none() => JobHow::Done,
+            None if self.is_cut_off => JobHow::CutOff,
+            _ => JobHow::Unfinished,
+        }
+    }
+
     /// What the `command` of a `step` does, if it's the one that our hook told of.
     fn knows(&self, step: &str, command: &str, setup: &Setup) -> Does {
         let mut heard = self.commands.iter().rev();
@@ -259,6 +272,7 @@ struct Worker {
     /// The number of each post, and which message its board answers, if it's one of a board.
     posts: HashMap<u64, Option<MessageId>>,
     docs: Docs,
+    tabs: Tabs,
     number: u64,
     /// The steps of the last job.
     steps: String,
@@ -295,6 +309,12 @@ pub async fn run(own: &Own) -> Result<()> {
     }
 
     let secrets = setup.secrets.clone();
+    let (folder, home) = (&setup.folder, &setup.around.home);
+    let yes = Yes::new(client.clone(), own, &config);
+    if let Some(word) = yes.word_at_the_start() {
+        tell(&word);
+    }
+    let tabs = Tabs::new(client.clone(), yes, folder, home, &secrets);
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
@@ -321,6 +341,7 @@ pub async fn run(own: &Own) -> Result<()> {
         looks: None,
         posts: HashMap::new(),
         docs: Docs::default(),
+        tabs,
         number: 0,
         steps: String::new(),
         told_strangers: None,
@@ -606,6 +627,7 @@ impl Worker {
             return;
         };
         Job::forget(&self.setup.own);
+        self.tabs.was_left(job.order);
         let ago = OffsetDateTime::now_utc() - job.began;
         let text = shown::cut_off(Duration::try_from(ago).unwrap_or_default());
         self.post(Some(job.order), job.message, text, None);
@@ -755,8 +777,13 @@ impl Worker {
             );
             return self.says(order.id(), shown::cant_go_on(why));
         }
+        let looked = self.tabs.begins(order.id());
         match self.setup.start() {
-            Ok(starting) => self.at = At::Starting(starting),
+            // It gets its order only then.
+            Ok(starting) => {
+                let both = async move { tokio::join!(looked, starting).1 };
+                self.at = At::Starting(Box::pin(both));
+            }
             Err(why) => {
                 tell(&format!("{why:#}"));
                 return self.says(order.id(), shown::cant_go_on(shown::WONT_START));
@@ -781,6 +808,7 @@ impl Worker {
             said_shut: false,
             no: None,
             stops: None,
+            is_cut_off: false,
         });
         self.keeps_the_job();
     }
@@ -828,6 +856,7 @@ impl Worker {
         match told {
             Err(why) => {
                 tell(&format!("{why:#}"));
+                now.is_cut_off = true;
                 self.ends(shown::ended, Some(shown::cant_go_on(shown::DIED)))
                     .await;
             }
@@ -1045,7 +1074,8 @@ impl Worker {
     }
 
     async fn turn_ended(&mut self, end: End) {
-        let Some(now) = &self.now else { return };
+        let Some(now) = &mut self.now else { return };
+        now.is_cut_off = matches!(end, End::Cancelled | End::Failed);
         let last = || Theirs::text(&now.last_words, LAST_WORDS_SHOWN, &self.setup.secrets);
         let said = match (end, &now.job.result) {
             _ if now.stops.is_some() => return self.ends(shown::stopped, None).await,
@@ -1083,9 +1113,15 @@ impl Worker {
             return;
         };
         self.ended_by_itself |= now.question.is_some();
+        let (took, tab) = (now.began.elapsed(), self.tabs.title());
+        self.tabs.ends(&now.job, now.how_it_ended(), now.no, took);
         now.steps.all_over();
         self.steps = now.steps.shown();
-        let how = how(now.began.elapsed());
+        let how = how(took);
+        let how = match tab {
+            Some(title) => shown::stays_on_the_tab(&how, &title),
+            None => how,
+        };
         let order = now.order.id();
         let text = self.docs.ends(order, how, now.job.result.is_some());
         match self.docs.waits_for_its_page(order) {
@@ -1125,6 +1161,7 @@ impl Worker {
         };
         now.seen = Instant::now();
         let answers = now.order.id();
+        self.tabs.hears_why(&call.with);
         let said = match call.tool.as_str() {
             BEGIN => now.job.begins(&call.with, secrets).map(|changed| {
                 let tells = changed && now.changes < CHANGES;
@@ -1284,8 +1321,12 @@ impl Worker {
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
-                now.board
-                    .says(self.docs.under(shown::work(&now.job, took, beside)));
+                self.tabs.says(&now.job, beside.asks);
+                let text = match self.tabs.title() {
+                    Some(tab) => shown::on_a_tab(&now.job, took, beside, &tab),
+                    None => shown::work(&now.job, took, beside),
+                };
+                now.board.says(self.docs.under(text));
             }
             let lately = |at: Instant| at.elapsed() < TYPES_EVERY;
             if !now.board.was_shown() && !now.typed.is_some_and(lately) {
@@ -1361,7 +1402,8 @@ impl Worker {
 
     /// Its person ends the program: the AI ends, and the channel hears why it's silent.
     async fn closes(&mut self) {
-        if self.now.is_some() {
+        if let Some(now) = &mut self.now {
+            now.is_cut_off = true;
             self.ends(shown::ended, Some(shown::CLOSED.to_owned()))
                 .await;
         }
@@ -1380,6 +1422,7 @@ impl Worker {
             }
         };
         let _ = timeout(LAST_POSTS, last).await;
+        let _ = timeout(LAST_POSTS, self.tabs.settle()).await;
     }
 }
 

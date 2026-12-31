@@ -1,6 +1,6 @@
 //! Saved messages on the desktop: a Save action on each sent message, and a panel
 //! listing them (from the server, so every device sees the same list). Which messages
-//! are saved is kept here to show the action's state, refreshed on each connection.
+//! are saved is client-core's to know, and read on each connection.
 
 use gpui::{Context, Window};
 use yapp_domain::{ChannelId, MessageId};
@@ -9,25 +9,15 @@ use crate::errors;
 use crate::message_panel::{self, SAVED};
 use crate::shell::{ModalKind, Shell};
 
-/// The saved messages' ids, as last heard from the server.
-pub(crate) type SavedIds = crate::id_set::IdSet;
-
 impl Shell {
     /// Ask the server which messages are saved.
     pub(crate) fn load_saved_ids(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let mark = self.saved_ids.mark();
         let job = self.rt.spawn(async move { client.saved().await });
         cx.spawn(async move |this, cx| {
             let saved = job.await;
-            let _ = this.update(cx, |this, cx| match saved {
-                Ok(Ok(messages)) => {
-                    let ids = messages.iter().map(|m| m.id).collect();
-                    if !this.saved_ids.apply_loaded(mark, ids) {
-                        return this.load_saved_ids(cx); // you saved meanwhile
-                    }
-                    cx.notify();
-                }
+            let _ = this.update(cx, |_, cx| match saved {
+                Ok(Ok(_)) => cx.notify(),
                 Ok(Err(e)) => log::warn!("loading saved messages: {e}"),
                 Err(e) => log::warn!("loading saved messages: {e}"),
             });
@@ -36,10 +26,10 @@ impl Shell {
     }
 
     pub(crate) fn is_saved(&self, message: MessageId) -> bool {
-        self.saved_ids.contains(message)
+        self.client.is_saved(message)
     }
 
-    /// Save or unsave: shown at once, undone if the server refuses.
+    /// Save or unsave: shown at once, and back as it was if the server refuses.
     pub(crate) fn set_saved(
         &mut self,
         channel: ChannelId,
@@ -47,22 +37,17 @@ impl Shell {
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        self.saved_ids.set(message, on);
+        let job = (self.rt).spawn(self.client.save_message(channel, message, on));
         cx.notify();
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.save_message(channel, message, on).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 let what = if on { "Not saved" } else { "Not unsaved" };
                 match result {
-                    Ok(Ok(())) => return,
+                    Ok(Ok(())) => {}
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
                 }
-                this.saved_ids.set(message, !on);
                 cx.notify();
             });
         })
