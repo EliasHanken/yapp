@@ -14,7 +14,7 @@ use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, database_now, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, MessageId, PollChoice, PollOptionId};
 use yapp_protocol::gateway::ServerFrame;
@@ -303,7 +303,7 @@ async fn an_ended_poll_refuses_votes_and_its_author_may_close_it_early(pool: PgP
     timed["ends_in_secs"] = json!(3600);
     let m = c.poll_message(&alice, ch, timed).await;
     let ends_at = m.poll.as_ref().unwrap().ends_at.unwrap();
-    let from_now = ends_at - time::OffsetDateTime::now_utc();
+    let from_now = ends_at - database_now(&c.pool).await;
     assert!(from_now > time::Duration::minutes(59) && from_now <= time::Duration::hours(1));
     let [pizza, sushi, _] = options(&m)[..] else {
         panic!()

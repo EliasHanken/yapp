@@ -36,6 +36,13 @@ pub fn day_ahead() -> Date {
     *DAY.get_or_init(|| (OffsetDateTime::now_utc() + time::Duration::days(30)).date())
 }
 
+/// The time by the clock of the database, which may be another computer's than this one. A time
+/// the database wrote is held against this, not against `now_utc`.
+pub async fn database_now(pool: &PgPool) -> OffsetDateTime {
+    let now = sqlx::query_scalar("SELECT clock_timestamp()");
+    now.fetch_one(pool).await.unwrap()
+}
+
 /// Whether `check` comes true within [`PATIENCE`].
 pub async fn comes_true(mut check: impl AsyncFnMut() -> bool) -> bool {
     let give_up = Instant::now() + PATIENCE;
