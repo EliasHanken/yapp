@@ -448,19 +448,28 @@ impl Shell {
         if self.modal_is(ModalKind::SharePicker) {
             return self.close_modal(window, cx);
         }
+        let room = self.call_to_share_into();
+        let call = room.0;
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| SharePickerDialog::new(slot, instead, rt, client, theme, cx));
+        let dialog =
+            cx.new(|cx| SharePickerDialog::new(slot, instead, rt, client, room, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
             move |this, _, event: &SharePickerEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let SharePickerEvent::Picked { source, with_sound } = event {
-                    let title = Some(source.title.clone());
-                    match instead {
-                        Some(_) => this.start_switch(slot, source.target, title, *with_sound, cx),
-                        None => this.start_share(slot, source.target, title, *with_sound, cx),
+                match (event, call) {
+                    (SharePickerEvent::Picked { source, with_sound }, _) => {
+                        let (target, title) = (source.target, Some(source.title.clone()));
+                        match instead {
+                            Some(_) => this.start_switch(slot, target, title, *with_sound, cx),
+                            None => this.start_share(slot, target, title, *with_sound, cx),
+                        }
                     }
+                    (SharePickerEvent::OnlySound(program), Some(call)) => {
+                        this.share_sound_of(program.clone(), call, cx);
+                    }
+                    (SharePickerEvent::OnlySound(_), None) | (SharePickerEvent::Dismiss, _) => {}
                 }
             },
         );
