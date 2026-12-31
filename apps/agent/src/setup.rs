@@ -12,7 +12,7 @@ use yapp_bot::{BotToken, Client};
 use yapp_domain::{ChannelId, UserId};
 
 use crate::claude::{self, Version};
-use crate::config::{Config, List};
+use crate::config::{Before, Config, List};
 use crate::folder::{self, Around};
 use crate::own::{Kind, Own};
 use crate::{list, start, yapp};
@@ -156,6 +156,7 @@ pub async fn run(
         ai: None,
         works_with: None,
         pages_in: None,
+        tabs: Before::of(&own).tabs,
     };
     can_read(&client, &config).await?;
     let agent = Agent {
@@ -294,6 +295,7 @@ impl Agent {
             ai: _,
             works_with: _,
             pages_in: _,
+            tabs: _,
         } = &self.config;
         let runs = match list.runs.is_empty() {
             true => "nothing".to_owned(),
@@ -334,6 +336,7 @@ impl Agent {
                 told += ". Its jobs make no page any more: choose again with yapp-agent pages-in";
             }
         }
+        told.extend(Before::of(own).word.map(|word| format!("\n{word}")));
         told
     }
 
@@ -341,13 +344,13 @@ impl Agent {
     fn write(&self, own: &Own, around: &Around, ours: &Path) -> Result<Option<String>> {
         own.make()?;
         // Not under a console that's open.
-        drop(own.hold()?);
+        let held = own.hold()?;
         own.put(
             &own.token(),
             &format!("{}\n", self.token.expose()),
             Kind::Kept,
         )?;
-        self.config.keep(own)?;
+        Before::kept_in(own, &self.config).keep(own)?;
         let line = start::Line {
             folder: &self.config.folder,
             ours,
@@ -355,6 +358,8 @@ impl Agent {
             also: self.also.clone(),
         };
         own.put(&own.start(), &start::script(&line, own), Kind::Runs)?;
+        // The start holds it itself.
+        drop(held);
         let path = std::env::var_os("PATH");
         let programs = start::Programs {
             ours,
