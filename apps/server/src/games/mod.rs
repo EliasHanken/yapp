@@ -5,10 +5,11 @@
 //! in channels, so that others see it and play too ([`seats`]), and their
 //! games' pages talk to each other at a table ([`tables`], [`table_line`]). A game's own program,
 //! on its host's computer, may be there too ([`programs`], [`program_line`]), and knows people
-//! by numbers of its own ([`players`]).
+//! by numbers of its own ([`players`]). A message can ask people to one ([`play_cards`]).
 
 pub mod http;
 pub mod operator;
+pub mod play_cards;
 pub mod players;
 pub mod program_line;
 pub mod programs;
@@ -38,6 +39,7 @@ struct Row {
     version: String,
     licence: String,
     by_keyboard: bool,
+    places: Option<i16>,
     size: i64,
     digest: String,
     app_id: Option<Uuid>,
@@ -61,6 +63,7 @@ impl TryFrom<Row> for GameDto {
             version: label(&row.version)?,
             licence: label(&row.licence)?,
             by_keyboard: row.by_keyboard,
+            places: read_places(row.places)?,
             size: u64::try_from(row.size).map_err(|_| odd("size"))?,
             digest: GameDigest::parse(&row.digest).map_err(|_| odd("digest"))?,
             program: row.app_id.map(AppId::from_uuid),
@@ -71,13 +74,19 @@ impl TryFrom<Row> for GameDto {
     }
 }
 
+/// How many can play at one table, as stored.
+fn read_places(stored: Option<i16>) -> Result<Option<u8>, AppError> {
+    let places = stored.map(u8::try_from).transpose();
+    places.map_err(|e| AppError::Internal(e.into()))
+}
+
 /// The games `person` may play, by name. Those that come with the server only where they're in a
 /// community that added its bot, and `only_in` is those where it runs. That may be none, while an
 /// instance admin or the community's switched it off: apps delete what a game kept once it isn't
 /// on their list, and it may come back.
 pub async fn list_for(state: &AppState, person: UserId) -> Result<Vec<GameDto>, AppError> {
     let rows: Vec<Row> = sqlx::query_as(concat!(
-        "SELECT g.id, g.name, g.maker, g.version, g.licence, g.by_keyboard, g.size, g.digest, \
+        "SELECT g.id, g.name, g.maker, g.version, g.licence, g.by_keyboard, g.places, g.size, g.digest, \
                 g.app_id, \
                 CASE WHEN a.official THEN ARRAY( \
                     SELECT i.workspace_id FROM app_installations i \
@@ -114,7 +123,7 @@ pub async fn list_for(state: &AppState, person: UserId) -> Result<Vec<GameDto>, 
 /// Every game, by name, for whoever runs the server.
 pub async fn list(pool: &PgPool) -> Result<Vec<GameDto>, AppError> {
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, name, maker, version, licence, by_keyboard, size, digest, app_id, \
+        "SELECT id, name, maker, version, licence, by_keyboard, places, size, digest, app_id, \
          NULL::uuid[] AS only_in, NULL::text AS official FROM games \
          ORDER BY lower(name)",
     )

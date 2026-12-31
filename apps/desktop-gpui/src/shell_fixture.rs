@@ -374,6 +374,7 @@ pub(crate) fn message(channel: ChannelId, n: i64, author: &UserDto, body: &str) 
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }

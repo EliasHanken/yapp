@@ -958,6 +958,10 @@ pub struct MessageDto {
     /// copy of the message, as a poll is, and gone once deleted. Older apps ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Box<crate::channel_events::EventDto>>,
+    /// The game its author asks people to (`games.card.v1`); its text says it in one line. On
+    /// every copy of the message, and gone once deleted. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<Box<crate::play_cards::PlayCardDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.

@@ -58,6 +58,7 @@ pub mod panels;
 pub mod passkeys;
 pub mod peace;
 pub mod ping;
+pub mod play_cards;
 pub mod polls;
 pub mod profile;
 pub mod recovery;

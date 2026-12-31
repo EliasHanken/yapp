@@ -29,12 +29,14 @@
 //! - [`note`]: a sentence that explains, which a screen reader finds too.
 //! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
+//! - [`above`]: a card over what it belongs to, no higher than there's room for.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
 //! - [`keycap`]: a key in a small frame, beside what it does.
 //! - [`tooltip`]: the hint that appears over a control.
 //! - [`qr_code`]: a QR code drawn as squares on white.
 
+pub(crate) mod above;
 pub mod avatar;
 pub mod button;
 pub(crate) mod card_parts;
