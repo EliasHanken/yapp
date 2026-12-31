@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 
+use super::Moved;
+
 /// From here on the shortest way from one to the other isn't looked for any more: a file that changed
 /// that much counts by which lines it has.
 const FAR: usize = 1500;
@@ -11,13 +13,6 @@ const FAR: usize = 1500;
 /// The lines of a file, each by its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lines(Vec<u64>);
-
-/// So many came and so many went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Moved {
-    pub new: usize,
-    pub gone: usize,
-}
 
 impl Lines {
     /// Nothing if it's no text.

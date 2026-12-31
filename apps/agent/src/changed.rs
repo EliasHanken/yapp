@@ -18,6 +18,7 @@ mod as_git;
 mod gits;
 #[cfg(unix)]
 mod ignored;
+#[cfg(unix)]
 mod lines;
 #[cfg(unix)]
 mod walk;
@@ -29,8 +30,6 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-pub use lines::Moved;
-
 /// A file that's another than when the job began.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
@@ -39,6 +38,13 @@ pub struct Changed {
     pub is: Is,
     /// Not known for what's no text, too long, or was changing while we looked.
     pub lines: Option<Moved>,
+}
+
+/// So many came and so many went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub new: usize,
+    pub gone: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
