@@ -316,6 +316,8 @@ its loudness is on both sides, a shared window by its colour, its place and its 
 gh workflow run try-call.yml --ref my-branch                                # a call
 gh workflow run try-call.yml --ref my-branch -F steps=in-view               # the picture in the corner
 gh workflow run try-call.yml --ref my-branch -F steps=cost -F profile=dist  # what that costs
+gh workflow run try-call.yml --ref my-branch -F steps=cameras               # whoever talks, in the corner
+gh workflow run try-call.yml --ref my-branch -F steps=camera-cost -F profile=dist
 gh run download <run> --dir /tmp/call                                       # pictures, logs, numbers
 ```
 
@@ -327,6 +329,13 @@ gh run download <run> --dir /tmp/call                                       # pi
 - **`cost`**: the watcher's processor time on the call's page, in a channel with the corner
   and without. Only the difference between them says something: the machine has no graphics
   card, so the processor draws. That part is given by itself.
+- **`cameras`**: three in a call, and one of them reads a channel and a Doc. The corner shows
+  the camera of whoever talks and doesn't jump; the one it shows goes off; only one's own is
+  on; a share comes and goes; X. The other two are a small program with drawn cameras
+  (`crates/media-livekit/examples/on_camera.rs`), and one's own is `YAPP_TEST_CAMERA`. What
+  the app asks the media server for is read on the way (`asked.py`): one camera, small, and
+  none while it can't be seen.
+- **`camera-cost`**: as `cost`, with a camera in the corner.
 
 Run it before a release, and when a change touches the call, shares or what's drawn of them.
 The branch needs the workflow's file: an older one merges main first. New steps go in
