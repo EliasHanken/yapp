@@ -644,7 +644,9 @@ impl DocsPage {
             .when(!about.is_empty(), |d| {
                 d.aria_description(SharedString::from(about.join(" ")))
             })
-            .when(is_cut && shown.is_none(), |d| d.tooltip(Tooltip::builder(title, t)))
+            .when(is_cut && shown.is_none(), |d| {
+                d.tooltip(Tooltip::builder(title, t))
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.press_in_tree(pressed.clone(), cx)))
             .when(has_menu, |d| {
                 d.on_mouse_down(

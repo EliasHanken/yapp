@@ -393,16 +393,22 @@ fn a_name_thats_cut_is_told_in_full(cx: &mut TestAppContext) {
     let whole = at(&mut f, "tree-House rules");
     f.o.cx.simulate_mouse_move(whole, None, Modifiers::none());
     assert!(!tooltip(&mut f), "it's there already");
-    let cut = at(&mut f, "tree-What everyone should have read before the first evening");
+    let cut = at(
+        &mut f,
+        "tree-What everyone should have read before the first evening",
+    );
     f.o.cx.simulate_mouse_move(cut, None, Modifiers::none());
     assert!(tooltip(&mut f));
     f.o.cx.simulate_mouse_move(whole, None, Modifiers::none());
     f.o.cx.run_until_parked();
     f.o.cx.simulate_mouse_move(cut, None, Modifiers::none());
-    f.o.cx.simulate_mouse_down(cut, MouseButton::Right, Modifiers::none());
-    f.o.cx.simulate_mouse_up(cut, MouseButton::Right, Modifiers::none());
+    f.o.cx
+        .simulate_mouse_down(cut, MouseButton::Right, Modifiers::none());
+    f.o.cx
+        .simulate_mouse_up(cut, MouseButton::Right, Modifiers::none());
     let beside_it = cut - point(px(1.0), px(0.0));
-    f.o.cx.simulate_mouse_move(beside_it, None, Modifiers::none());
+    f.o.cx
+        .simulate_mouse_move(beside_it, None, Modifiers::none());
     assert!(!tooltip(&mut f) && f.has("Menu", LONG), "{:#?}", f.named());
 }
 
