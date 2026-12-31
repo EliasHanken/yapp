@@ -21,6 +21,7 @@ use crate::ui::check_box::check_row;
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui::scrollbar::Scrolls as _;
 
 /// What it says has so much room, and scrolls.
 const SAYS_HEIGHT: f32 = 180.0;
@@ -189,8 +190,6 @@ impl Making {
             .aria_value(said.clone())
             .w_full()
             .max_h(px(SAYS_HEIGHT))
-            .overflow_y_scroll()
-            .track_scroll(&here.scroll)
             .px(Theme::space(3))
             .py(Theme::space(2))
             .rounded(px(t.radius.md))
@@ -205,7 +204,7 @@ impl Making {
             .flex_col()
             .items_start()
             .gap(Theme::space(2))
-            .child(scrolls(reachable(rows), &here.scroll))
+            .child(scrolls(reachable(rows), &here.scroll).scrolls_with(&here.scroll, &t))
             .child(
                 secondary_button("making-copy-said", copy, &t)
                     .debug_selector(|| "making-copy-said".into())
