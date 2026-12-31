@@ -44,6 +44,7 @@ use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ContextMenu;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::way_back::GoBack;
 use attempt::{Attempt, Unclaimed};
@@ -827,11 +828,10 @@ impl Render for SignIn {
                     d.child(div().text_color(c.muted).child(notice))
                 })
                 .when(code, |d| {
-                    d.child(
-                        div()
-                            .text_color(c.muted)
-                            .child("Enter the 6-digit code from your authenticator app."),
-                    )
+                    d.child(note(
+                        "Enter the 6-digit code from your authenticator app.",
+                        &t,
+                    ))
                     .child(form::field("Code", &self.code, &t, window, cx))
                 })
                 .when(register, |d| d.children(self.render_joining(window, cx)))

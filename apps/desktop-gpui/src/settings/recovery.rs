@@ -75,6 +75,11 @@ pub(super) fn needs_codes(left: &Remote<Option<u8>>) -> bool {
 }
 
 impl RecoveryCodesState {
+    #[cfg(test)]
+    pub(super) fn pretend_left(&mut self, codes: u8) {
+        self.left = Remote::Loaded(Some(codes));
+    }
+
     pub(super) fn needs_codes(&self) -> bool {
         needs_codes(&self.left)
     }
@@ -160,7 +165,6 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
-        let c = t.colors;
         let state = &self.recovery;
         if let Some((sheet, _)) = &state.sheet {
             return section(&t, "Recovery codes").child(sheet.clone());
@@ -185,7 +189,7 @@ impl SettingsPanel {
             "Make new codes"
         };
         section(&t, "Recovery codes")
-            .child(div().text_color(c.muted).child(left))
+            .child(crate::ui::note::note(left, &t))
             .when(offered, |d| {
                 d.child(form::field("Password", &state.password, &t, window, cx))
                     .child(div().flex().child(

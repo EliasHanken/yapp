@@ -43,6 +43,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::waiting::waiting;
@@ -1010,7 +1011,6 @@ impl Render for ProfileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
         let t = self.theme;
-        let c = t.colors;
         let profile = match &self.profile {
             Remote::Loading => {
                 let place = (profile_card::WIDTH, 260.0);
@@ -1053,11 +1053,10 @@ impl Render for ProfileEditor {
             .flex()
             .flex_col()
             .gap(Theme::space(3))
-            .child(
-                div()
-                    .text_color(c.muted)
-                    .child("Click anything on your card to change it. This is how others see you."),
-            )
+            .child(note(
+                "Click anything on your card to change it. This is how others see you.",
+                &t,
+            ))
             .children(old)
             .child(
                 div()
@@ -1201,6 +1200,10 @@ mod tests {
         let (_view, cx, _rt) = with_extras(cx, false);
         let tree = a11y_tree::tree(cx);
         assert_eq!(tree.labelled("None, chosen").role, "Button");
+        tree.explains(&[
+            "Click anything on your card to change it. This is how others see you.",
+            "Your card's band, and your picture when you have none, take it on.",
+        ]);
         for name in [
             "Amber", "Teal", "Blue", "Violet", "Rose", "Green", "Slate", "Coral",
         ] {

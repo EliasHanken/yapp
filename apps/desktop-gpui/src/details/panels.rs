@@ -12,12 +12,15 @@ use yapp_domain::ChannelId;
 use yapp_protocol::panels::PanelDto;
 
 use crate::icons::Icon;
+use crate::settings::{drawn_helper_text, helper_text};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::ghost_button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::section_label::section_label;
+
+const A_PANEL: &str = "Pages that apps keep beside the chat.";
 
 impl Shell {
     /// Nothing for those who can't manage `channel`: they have its tabs.
@@ -34,10 +37,13 @@ impl Shell {
         let rows: Vec<AnyElement> = (panels.iter().enumerate())
             .map(|(i, panel)| self.render_panel_kept(i, panel, cx))
             .collect();
-        let none = panels.is_empty().then(|| {
-            let line = div().text_size(px(t.size.small)).text_color(t.colors.muted);
-            line.child("Pages that apps keep beside the chat.")
-        });
+        // Drawn at once, but said only when it's known that there are none.
+        let none = panels
+            .is_empty()
+            .then(|| match self.knows_panels_of(channel) {
+                true => helper_text(A_PANEL, &t).into_any_element(),
+                false => drawn_helper_text(A_PANEL, &t).into_any_element(),
+            });
         let add = ghost_button("details-add-panel", "Add a panel", &t)
             .debug_selector(|| "details-add-panel".into())
             // Its words stand under the list's.

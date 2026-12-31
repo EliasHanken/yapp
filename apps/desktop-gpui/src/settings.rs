@@ -961,11 +961,10 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(
-                    div()
-                        .text_color(c.muted)
-                        .child(format!("People can only join with an invite link.{joins}")),
-                )
+                .child(note(
+                    format!("People can only join with an invite link.{joins}"),
+                    &t,
+                ))
                 .child(
                     div().flex().child(
                         button::primary_button("create-invite", "Copy a new invite link", true, &t)
@@ -1299,7 +1298,8 @@ impl Paged for SettingsPanel {
             SettingsTab::Account if self.recovery.needs_codes() => Some(
                 div()
                     .id("settings-account-dot")
-                    .aria_label("No saved recovery codes")
+                    .role(Role::Label)
+                    .aria_value("No saved recovery codes")
                     .size(px(6.0))
                     .rounded_full()
                     .bg(self.theme.colors.accent)
@@ -1546,6 +1546,57 @@ mod tests {
             let tree = a11y_tree::tree(cx);
             assert!(tree.has("Note", tab.description()), "{tab:?}");
             assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
+    }
+
+    /// And what a page says once it knows more: that there's nothing, or what to do.
+    #[gpui::test]
+    fn and_what_it_says_where_there_is_nothing(cx: &mut TestAppContext) {
+        type Filled = fn(&mut SettingsPanel);
+        let pages: [(SettingsTab, Filled, &[&str]); 4] = [
+            (
+                SettingsTab::Blocked,
+                |p| p.blocked = Remote::Loaded(Vec::new()),
+                &[
+                    "You haven't blocked anyone.",
+                    "People you block can't message you one-to-one, and their messages in \
+                     channels stay collapsed. In voice they're muted for you, but they can still \
+                     hear you. They aren't told.",
+                ],
+            ),
+            (
+                SettingsTab::RateLimits,
+                |p| p.rate_limits = Some(Remote::Loaded(Vec::new())),
+                &[
+                    "No one has hit a limit since the server started.",
+                    "Who was slowed down lately, newest first. Kept in memory until the server \
+                     restarts.",
+                ],
+            ),
+            (
+                SettingsTab::Invites,
+                |p| p.invites = Some(Remote::Loaded(Vec::new())),
+                &["People can only join with an invite link."],
+            ),
+            (
+                SettingsTab::Account,
+                |p| p.recovery.pretend_left(0),
+                &["None left. Make new ones so you can set a new password if you forget it."],
+            ),
+        ];
+        for (tab, fill, says) in pages {
+            let (view, cx, _rt, _client) = panel(cx, tab);
+            view.update(cx, |p, cx| {
+                fill(p);
+                p.select_tab(tab, cx);
+                cx.notify();
+            });
+            let tree = a11y_tree::tree(cx);
+            tree.explains(says);
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+            // The dot beside Account.
+            let dot = "No saved recovery codes";
+            assert_eq!(tree.has("Label", dot), tab == SettingsTab::Account);
         }
     }
 

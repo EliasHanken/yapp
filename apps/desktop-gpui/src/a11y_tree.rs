@@ -125,6 +125,19 @@ impl A11yTree {
         notes.iter().copied().filter(said_twice).collect()
     }
 
+    /// Fails unless each of `sentences` is a note (`ui::note`), and nothing else says it.
+    #[track_caller]
+    pub fn explains(&self, sentences: &[&str]) {
+        for words in sentences {
+            assert!(
+                self.has("Note", words),
+                "{words:?} in {:#?}",
+                self.with_role("Note")
+            );
+            assert_eq!(self.times_said(words), 1, "{words:?}");
+        }
+    }
+
     /// The names of the buttons right in the node labelled `label`, in order. A part of the
     /// window can have the name of its title and of the button that leads there: those have none.
     pub fn buttons_in(&self, label: &str) -> Vec<String> {

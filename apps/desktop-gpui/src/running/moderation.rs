@@ -22,6 +22,7 @@ use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
@@ -279,9 +280,7 @@ impl RunPanel {
         let body = match bans {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child("No one is banned.")
-            }
+            Remote::Loaded(list) if list.is_empty() => div().child(note("No one is banned.", &t)),
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
                     .iter()
@@ -342,9 +341,11 @@ impl RunPanel {
         let body = match log {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(log) if log.entries.is_empty() => div()
-                .text_color(c.muted)
-                .child("Nothing yet. Removals, bans, role changes, deleted messages and join links show up here."),
+            Remote::Loaded(log) if log.entries.is_empty() => div().child(note(
+                "Nothing yet. Removals, bans, role changes, deleted messages and join links show \
+                 up here.",
+                &t,
+            )),
             Remote::Loaded(log) => {
                 let rows: Vec<_> = log
                     .entries

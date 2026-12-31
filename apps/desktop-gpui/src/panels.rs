@@ -189,7 +189,12 @@ impl Shell {
         panels.map_or(&[], Vec::as_slice)
     }
 
-    /// The same, for the search.
+    /// Whether it's known which panels `channel` has: until then there may be some.
+    pub(crate) fn knows_panels_of(&self, channel: ChannelId) -> bool {
+        self.panels.lists.contains_key(&channel)
+    }
+
+    /// The open channel's panels, for the search.
     pub(crate) fn panel_entries(&self) -> Vec<PanelEntry> {
         let place = self.channel.and_then(|here| self.panel_place(here));
         let place = place.unwrap_or_default();

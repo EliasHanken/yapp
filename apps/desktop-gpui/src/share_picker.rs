@@ -486,7 +486,10 @@ impl Render for SharePickerDialog {
         let choices = self.listing.of(self.tab);
         self.grid
             .holds(choices.map_or(0, |choices| choices.sources.len()));
-        let note = |text: String, color| div().py(Theme::space(2)).text_color(color).child(text);
+        let note = |text: String, color| {
+            let line = crate::ui::note::note(text, &t);
+            line.py(Theme::space(2)).text_color(color)
+        };
         let (list, can_share) = match &self.listing {
             Listing::Loading => (
                 vec![note("Looking for screens and windows…".into(), c.muted).into_any_element()],
@@ -570,7 +573,7 @@ impl Render for SharePickerDialog {
             return dialog.child(sound.clone());
         }
         dialog
-            .child(div().text_color(c.muted).child(about))
+            .child(crate::ui::note::note(about, &t))
             .child(
                 self.grid
                     .frame(
@@ -708,6 +711,14 @@ mod tests {
         });
         cx.run_until_parked();
         (dialog, said, cx)
+    }
+
+    #[gpui::test]
+    fn who_sees_it_is_there_for_a_screen_reader(cx: &mut gpui::TestAppContext) {
+        let (_dialog, _said, cx) = dialog(cx);
+        let tree = crate::a11y_tree::tree(cx);
+        assert_eq!(tree.with_role("Note").len(), 1, "{:#?}", tree.nodes);
+        assert_eq!(tree.notes_said_twice(), Vec::<&str>::new());
     }
 
     #[gpui::test]
