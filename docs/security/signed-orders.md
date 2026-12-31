@@ -235,6 +235,7 @@ owner is told which one wasn't.
 **No means no.** An order that the owner was told isn't done is never done later, whatever a clock
 says. That goes for one that's reported as missing and for one that was refused after its
 signatures were found good (from step 4 on). To have it done after all, the owner sends it anew.
+There's one exception, a number used twice on purpose: see "What's left".
 
 If its certificate was over by this computer's clock, and that clock was wrong, the certificate
 stays over once the clock is right. The owner then needs a new one, with a new day key.
@@ -265,6 +266,10 @@ and the agent's computer remembers more:
 ahead, every order is older than that one for a year. The newest order taken is never set back, as
 all the older ones would work again. The way out is to **connect the agent anew**, which gives it a
 new key: no order to the old key counts for the new one.
+
+The same goes for a certificate that was refused as over while both clocks were ahead: every one
+that ends before it is over too. If a new day key is refused as over as well, connect the agent
+anew.
 
 All of it is saved in two places, first the one and then the other, before anything is done. If the
 computer stops before that's finished, an order is lost and never done twice. If that one named
@@ -306,6 +311,10 @@ that a clock may be the reason.
   order later than the last one (see below), so the ones before are older than the one taken and
   are refused. An app that doesn't, after its clock was set back, could have an earlier one done
   after a later one.
+- **A number used twice on purpose.** Somebody who has a day key that still holds, together with the
+  server, can sign an order with the number of one of the owner's that was held back. If the
+  owner's is then refused or missing, that may be forgotten, and it can be done within its 10
+  minutes. With such a key they could have signed the same order themselves.
 
 In the app, for what an agent says: the form, the signature by the key that was kept, the place,
 the raw text, and the files with their names. **What's hashed is the raw text, and not what's
@@ -367,8 +376,10 @@ The crate has no network, disk, clock or randomness, so these are for the progra
   when its clock was set back. If that would be more than a few minutes ahead of the clock, tell
   the owner that the clock is wrong, and don't sign.
 - Give each day key **one certificate only**, and make a new key for the next. The agent's computer
-  goes by that when it says that an order can never pass.
+  goes by that when it says that an order can never pass: with two, an order that was refused under
+  the first could pass under the second.
 - When the agent's computer says that a day key is spent or its certificate is over, make a new one.
+  If the new one is over too, a clock was ahead before, and the agent has to be connected anew.
 - Keep which message has which number, to show which order is missing.
 - Show an order as "not taken yet" until the agent's signed answer to it is there, whatever the
   server says about it.
