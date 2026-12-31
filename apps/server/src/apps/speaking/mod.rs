@@ -91,6 +91,29 @@ impl Look {
     }
 }
 
+/// What keeps a bot from joining a room and speaking there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kept {
+    /// The first of all there is.
+    why: Option<CantPlay>,
+    /// It isn't in the room, which is private, whatever else there is.
+    private: bool,
+    /// A lockdown holds it back, whatever else there is.
+    lockdown: bool,
+}
+
+impl Kept {
+    /// What someone is told who may not see who is kept out or banned. Its roles and a ban are both
+    /// left unsaid: with only one of them, that would say which.
+    fn without_bans(self) -> Option<CantPlay> {
+        match self {
+            Kept { private: true, .. } => Some(CantPlay::Private),
+            Kept { lockdown: true, .. } => Some(CantPlay::Lockdown),
+            _ => None,
+        }
+    }
+}
+
 #[derive(FromRow)]
 struct LookRow {
     runs: bool,
@@ -136,9 +159,9 @@ async fn look_at_each(
     Ok(each
         .map(|(row, kept)| Look {
             runs: row.runs,
-            sees: row.room && !matches!(kept, Some(CantPlay::Private | CantPlay::KeptOut)),
+            sees: row.room && !matches!(kept.why, Some(CantPlay::Private | CantPlay::KeptOut)),
             allowed: row.allowed,
-            kept,
+            kept: kept.why,
         })
         .collect())
 }
@@ -147,9 +170,11 @@ async fn look_at_each(
 async fn kept_from(
     conn: &mut PgConnection,
     who: &[(UserId, ChannelId)],
-) -> Result<Vec<Option<CantPlay>>, AppError> {
+) -> Result<Vec<Kept>, AppError> {
     const KEPT_OUT: &str = concat!(
-        "SELECT ",
+        "SELECT coalesce(",
+        authz::belongs_predicate!("s.bot"),
+        ", false), ",
         authz::kept_out_predicate!("s.bot"),
         // By its token they'd still learn who is there, and say something.
         " OR EXISTS (SELECT 1 FROM bot_keepers k JOIN workspace_bans b ON b.user_id = k.user_id \
@@ -161,7 +186,7 @@ async fn kept_from(
         .iter()
         .map(|(bot, room)| (bot.as_uuid(), room.as_uuid()));
     let (bots, rooms): (Vec<_>, Vec<_>) = ids.unzip();
-    let kept_out: Vec<bool> = sqlx::query_scalar(KEPT_OUT)
+    let kept_out: Vec<(bool, bool)> = sqlx::query_as(KEPT_OUT)
         .bind(bots)
         .bind(rooms)
         .fetch_all(&mut *conn)
@@ -171,16 +196,21 @@ async fn kept_from(
     let rights = authz::media_rights_of_each(conn, who).await?;
     let each = kept_out.into_iter().zip(uses).zip(gates).zip(rights);
     Ok(each
-        .map(|(((kept_out, uses), gate), rights)| match uses {
-            _ if kept_out => Some(CantPlay::KeptOut),
-            None => Some(CantPlay::Private),
-            Some(uses) if !(uses.has(ChannelUse::Join) && uses.has(ChannelUse::Speak)) => {
-                Some(CantPlay::Role)
-            }
-            _ if gate.locked_down() => Some(CantPlay::Lockdown),
-            // Muted or blocked, which a bot can't be: what people's calls go by has the last word.
-            _ if !(rights.join && rights.speak) => Some(CantPlay::KeptOut),
-            _ => None,
+        .map(|((((belongs, kept_out), uses), gate), rights)| Kept {
+            why: match uses {
+                _ if kept_out => Some(CantPlay::KeptOut),
+                None => Some(CantPlay::Private),
+                Some(uses) if !(uses.has(ChannelUse::Join) && uses.has(ChannelUse::Speak)) => {
+                    Some(CantPlay::Role)
+                }
+                _ if gate.locked_down() => Some(CantPlay::Lockdown),
+                // Muted or blocked, which a bot can't be: what people's calls go by has the last
+                // word.
+                _ if !(rights.join && rights.speak) => Some(CantPlay::KeptOut),
+                _ => None,
+            },
+            private: !belongs,
+            lockdown: gate.locked_down(),
         })
         .collect())
 }

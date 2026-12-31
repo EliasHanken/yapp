@@ -56,6 +56,8 @@ struct Room {
     allowed: bool,
     /// What keeps the bot from playing there, if something does and you may know it.
     kept: Option<CantPlay>,
+    /// Whoever may see bans is told what that is, and you aren't.
+    others_see_why: bool,
     /// You could take the bot out again: you manage channels, or it's your temporary room.
     you_take_out: bool,
 }
@@ -234,13 +236,15 @@ impl VoiceRooms {
                 let room = rooms.iter().find(|r| r.channel_id == channel.id)?;
                 let access = self.client.access_in(channel.id);
                 let maker = self.client.room(channel.id).and_then(|r| r.made_by);
+                let kept = kept(room);
                 Some(Room {
                     id: channel.id,
                     name: channel.name,
                     private: channel.kind != ChannelKind::Public,
                     limited: access.limits.iter().any(|l| l.what == ChannelUse::Join),
                     allowed: room.allowed,
-                    kept: kept(room),
+                    kept,
+                    others_see_why: kept == Some(CantPlay::Unknown) && !sees_bans,
                     you_take_out: me.may(Power::ManageChannels) || maker == Some(my_id),
                 })
             })

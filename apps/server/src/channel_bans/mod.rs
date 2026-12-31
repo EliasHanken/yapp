@@ -257,7 +257,7 @@ pub(crate) async fn kept_out_of(
 }
 
 /// Whether someone keeps `user` out of `channel` now, or of a bot, whoever holds it.
-pub(crate) async fn is_kept_out(
+async fn is_kept_out(
     conn: &mut PgConnection,
     user: UserId,
     channel: ChannelId,
@@ -271,6 +271,25 @@ pub(crate) async fn is_kept_out(
     .bind(user.as_uuid())
     .fetch_one(conn)
     .await?)
+}
+
+/// Refuse to add `person` to `channel` while they're kept out of it. Whoever stands at `standing`
+/// is told why only if they may see who is.
+pub(crate) async fn ensure_not_kept_out(
+    conn: &mut PgConnection,
+    standing: &Standing,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    if !is_kept_out(conn, person, channel).await? {
+        return Ok(());
+    }
+    Err(AppError::Conflict(
+        match standing.who().may(Power::BanFromChannel) {
+            true => "a moderator is keeping them out of this channel",
+            false => "they can't be added here",
+        },
+    ))
 }
 
 /// The workspace of `channel`, which `actor` can read; the channel stays until the

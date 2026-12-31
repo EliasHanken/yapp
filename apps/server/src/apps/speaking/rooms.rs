@@ -53,7 +53,10 @@ pub(super) async fn list(
 ) -> Result<AppVoiceRoomsResponse, AppError> {
     let mut conn = state.pool.acquire().await?;
     let app = installed(&mut conn, installation).await?;
-    standing::ensure_may_view(&mut conn, me, app.workspace, Power::ManageApps).await?;
+    let who = standing::ensure_may_view(&mut conn, me, app.workspace, Power::ManageApps).await?;
+    // Either kind may be what keeps the bot out, and it isn't said which.
+    let bans = [Power::BanFromChannel, Power::BanMember];
+    let sees_bans = bans.into_iter().all(|power| who.who().may(power));
     let rooms: Vec<(Uuid, bool)> = sqlx::query_as(concat!(
         "SELECT c.id, EXISTS (SELECT 1 FROM bot_voice_rooms r \
            WHERE r.installation_id = $3 AND r.channel_id = c.id) \
@@ -66,20 +69,28 @@ pub(super) async fn list(
     .bind(installation.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
-    let who: Vec<_> = (rooms.iter())
+    let bot_in: Vec<_> = (rooms.iter())
         .map(|(room, _)| (app.bot, ChannelId::from_uuid(*room)))
         .collect();
-    let kept = kept_from(&mut conn, &who).await?;
+    let kept = kept_from(&mut conn, &bot_in).await?;
     let rooms = rooms.into_iter().zip(kept);
-    let rooms = rooms.map(|((room, allowed), why_not)| AppVoiceRoomDto {
+    let rooms = rooms.map(|((room, allowed), kept)| AppVoiceRoomDto {
         channel_id: ChannelId::from_uuid(room),
         allowed,
-        bot_can_enter: why_not.is_none(),
-        why_not,
+        bot_can_enter: kept.why.is_none(),
+        why_not: match sees_bans {
+            true => kept.why,
+            false => kept.without_bans(),
+        },
     });
+    // Beside a bot that can't play anywhere, that would say who is banned.
+    let token_holder_gone = match sees_bans {
+        true => token_holder_gone(&mut conn, installation).await?,
+        false => None,
+    };
     Ok(AppVoiceRoomsResponse {
         rooms: rooms.collect(),
-        token_holder_gone: token_holder_gone(&mut conn, installation).await?,
+        token_holder_gone,
     })
 }
 
