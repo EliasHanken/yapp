@@ -23,6 +23,7 @@ use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{MadeBotDto, MadeBotResponse, MakeBotRequest};
 
 use super::{code_for, ensure_made_by, let_in, manifest, put_in, turn, was_let_in};
+use crate::account::Proven;
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::developers::Developer;
@@ -30,7 +31,6 @@ use crate::apps::installs::{self, Arrival};
 use crate::apps::outbox;
 use crate::apps::panels::Whose;
 use crate::apps::registry::{self, Origin};
-use crate::auth::Signed;
 use crate::error::AppError;
 use crate::{moderation, standing};
 
@@ -93,20 +93,21 @@ pub(in crate::apps) async fn may_be_asked(pool: &PgPool, id: Uuid) -> anyhow::Re
     }
 }
 
-/// `POST /v1/channels/{id}/bots/make`: a bot that `who` alone can use, in `channel` and wherever
+/// `POST /v1/channels/{id}/bots/make`: a bot that whoever is `proven` alone can use, in
+/// `channel` and wherever
 /// else it reads, and a code that links a computer to it. All of it, or nothing.
 pub(super) async fn make(
     state: &AppState,
-    who: Signed,
+    proven: &Proven,
     channel: ChannelId,
     req: &MakeBotRequest,
 ) -> Result<MadeBotResponse, AppError> {
-    let actor = who.user;
+    let actor = proven.user();
     let config = &state.config;
     // The hub won't let what's gained below undo a loss of access after this.
     let as_of = Instant::now();
     let mut tx = state.pool.begin().await?;
-    let (workspace, maker) = turn(&mut tx, config, who, channel).await?;
+    let (workspace, maker) = turn(&mut tx, config, proven, channel).await?;
     let name = manifest::name(&req.name, &maker, &config.official_bots)?;
     let command = match &req.command {
         Some(command) => command.clone(),

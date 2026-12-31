@@ -176,6 +176,7 @@ mod palette;
 mod panel_helper;
 mod panels;
 mod passkey_added;
+mod password_sheet;
 mod peace;
 mod people;
 mod person_menu;

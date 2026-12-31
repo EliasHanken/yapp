@@ -23,12 +23,13 @@ use yapp_protocol::webhooks::{
     WebhookSecrets,
 };
 
+use crate::account::{self, Proven};
 use crate::auth::{Signed, random_token, token_hash};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::two_factor::Key;
 use crate::two_factor::sealed::Sealed;
-use crate::{account, authz, moderation, standing, workspaces};
+use crate::{authz, moderation, standing, workspaces};
 
 /// The start of every URL token, so a leaked one is recognizable.
 pub const TOKEN_PREFIX: &str = "yapp_wh_";
@@ -79,20 +80,20 @@ impl Fresh {
 
 /// Make a webhook in `workspace` as `actor`, who manages its webhooks and can read the
 /// channel. Answers it and its secrets, which are never said again.
-pub async fn create(
+pub(crate) async fn create(
     pool: &PgPool,
     sealing: Sealing<'_>,
-    who: Signed,
+    proven: &Proven,
     workspace: WorkspaceId,
     req: &CreateWebhookRequest,
 ) -> Result<WebhookCreatedResponse, AppError> {
-    let actor = who.user;
+    let actor = proven.user();
     let name =
         DisplayName::parse(&req.name).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     let mut tx = pool.begin().await?;
     // One at a time, so two makers can't both take the last place.
     standing::take_turn(&mut tx, actor, workspace, Power::ManageWebhooks).await?;
-    account::hold_signed_in(&mut tx, who).await?;
+    proven.lock(&mut tx, sealing.key).await?;
     let channel: Option<(String, String)> =
         sqlx::query_as("SELECT kind, medium FROM channels WHERE id = $1 AND workspace_id = $2")
             .bind(req.channel_id.as_uuid())
@@ -344,8 +345,14 @@ pub(crate) async fn posts_into(
 
 /// Lock webhook `id` for a change by `who`, who must be signed in, manage its workspace's webhooks
 /// and read its channel: renewing hands out a URL that posts there (T72). Its workspace
-/// first ([`standing::take_turn`]), then `who`, then the webhook.
-async fn managed(db: &mut PgConnection, who: Signed, id: WebhookId) -> Result<Row, AppError> {
+/// first ([`standing::take_turn`]), then `actor`, with what they showed
+/// for a new address, then the webhook.
+async fn managed(
+    db: &mut PgConnection,
+    who: Signed,
+    id: WebhookId,
+    proven: Option<(&Proven, &Key)>,
+) -> Result<Row, AppError> {
     let actor = who.user;
     let workspace: Option<Uuid> =
         sqlx::query_scalar("SELECT workspace_id FROM webhooks WHERE id = $1")
@@ -354,7 +361,10 @@ async fn managed(db: &mut PgConnection, who: Signed, id: WebhookId) -> Result<Ro
             .await?;
     let workspace = WorkspaceId::from_uuid(workspace.ok_or(AppError::NotFound)?);
     standing::take_turn(db, actor, workspace, Power::ManageWebhooks).await?;
-    account::hold_signed_in(db, who).await?;
+    match proven {
+        Some((proven, key)) => proven.lock(db, key).await?,
+        None => account::hold_signed_in(db, who).await?,
+    }
     sqlx::query("SELECT 1 FROM webhooks WHERE id = $1 FOR UPDATE")
         .bind(id.as_uuid())
         .execute(&mut *db)
@@ -367,15 +377,15 @@ async fn managed(db: &mut PgConnection, who: Signed, id: WebhookId) -> Result<Ro
 }
 
 /// Give webhook `id` a new URL and GitHub secret; the old ones stop at once.
-pub async fn regenerate(
+pub(crate) async fn regenerate(
     pool: &PgPool,
     sealing: Sealing<'_>,
-    who: Signed,
+    proven: &Proven,
     id: WebhookId,
 ) -> Result<WebhookCreatedResponse, AppError> {
-    let actor = who.user;
+    let actor = proven.user();
     let mut tx = pool.begin().await?;
-    let mut row = managed(&mut tx, who, id).await?;
+    let mut row = managed(&mut tx, proven.who(), id, Some((proven, sealing.key))).await?;
     let fresh = Fresh::new(id, sealing)?;
     sqlx::query(
         "UPDATE webhooks SET token_hash = $2, secret_ct = $3, secret_nonce = $4, \
@@ -398,18 +408,21 @@ pub async fn regenerate(
     })
 }
 
-/// End the address of every webhook that `person` has it of. The webhooks stay, silent until they
-/// get a new one, and the audit log says so. The caller has `person`'s row locked, which renewing
-/// one waits for. Answers how many.
+/// End the address of every webhook that `person` has it of, or of `only` that one. The webhooks
+/// stay, silent until they get a new one, and the audit log says so. The caller has `person`'s row
+/// locked, which renewing one waits for. Answers how many.
 pub(crate) async fn end_addresses_of(
     tx: &mut PgConnection,
     person: UserId,
+    only: Option<WebhookId>,
 ) -> Result<u64, AppError> {
     let ended: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE webhooks SET token_hash = NULL \
-         WHERE secrets_holder = $1 AND token_hash IS NOT NULL RETURNING id",
+         WHERE secrets_holder = $1 AND token_hash IS NOT NULL AND ($2::uuid IS NULL OR id = $2) \
+         RETURNING id",
     )
     .bind(person.as_uuid())
+    .bind(only.map(|id| id.as_uuid()))
     .fetch_all(&mut *tx)
     .await?;
     for id in &ended {
@@ -426,7 +439,7 @@ pub(crate) async fn end_addresses_of(
 pub async fn delete(pool: &PgPool, who: Signed, id: WebhookId) -> Result<UserId, AppError> {
     let actor = who.user;
     let mut tx = pool.begin().await?;
-    let row = managed(&mut tx, who, id).await?;
+    let row = managed(&mut tx, who, id, None).await?;
     let (workspace, bot) = (
         WorkspaceId::from_uuid(row.workspace_id),
         UserId::from_uuid(row.bot_id),

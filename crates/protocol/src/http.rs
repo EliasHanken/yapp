@@ -72,6 +72,10 @@ pub struct LoginResponse {
     /// account may have added one. Only to apps with `passkeys.v1`, which say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passkeys_removed: bool,
+    /// A recovery code was used: how many bots' tokens and webhooks' addresses this person made
+    /// ended with it, without their agents. Only to apps with `keys.v1`, which say so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bots_and_webhooks_ended: u64,
 }
 
 impl std::fmt::Debug for LoginResponse {
@@ -85,6 +89,7 @@ impl std::fmt::Debug for LoginResponse {
             .field("deletion_cancelled", &self.deletion_cancelled)
             .field("two_factor_turned_off", &self.two_factor_turned_off)
             .field("passkeys_removed", &self.passkeys_removed)
+            .field("bots_and_webhooks_ended", &self.bots_and_webhooks_ended)
             .finish()
     }
 }

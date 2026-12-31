@@ -186,6 +186,7 @@ pub async fn login(
         deletion_cancelled: cancelled && features.account,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -613,6 +614,7 @@ pub async fn register(
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     }))
 }
 
@@ -685,6 +687,10 @@ pub async fn recover(
             deletion_cancelled: cancelled && features.account,
             two_factor_turned_off: recovered.two_factor_turned_off && features.two_factor,
             passkeys_removed: recovered.passkeys_removed && features.passkeys,
+            bots_and_webhooks_ended: match features.keys {
+                true => recovered.bots_ended.len() as u64 + recovered.webhooks_ended,
+                false => 0,
+            },
         }))
     })
     .await

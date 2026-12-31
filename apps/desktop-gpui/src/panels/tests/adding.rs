@@ -690,9 +690,9 @@ fn trying_in_private(cx: &mut TestAppContext, let_in: bool) -> (Opened<'_>, Pane
 }
 
 fn asked(o: &mut Opened<'_>) -> String {
-    o.shell(|s, _, cx| {
+    o.shell(|s, _, _| {
         let asking = s.confirming.as_ref().expect("a question");
-        let ask = asking.dialog.read(cx).asks().clone();
+        let ask = asking.asks().clone();
         format!("{} {} [{}]", ask.title, ask.detail, ask.action)
     })
 }

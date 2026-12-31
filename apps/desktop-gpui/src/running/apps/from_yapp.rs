@@ -282,8 +282,12 @@ impl AppsPage {
         self.busy = true;
         self.notice = None;
         let (client, workspace) = (self.client.clone(), self.workspace);
-        let job = (self.rt)
-            .spawn(async move { client.install_app(workspace, app, approval).await.map(drop) });
+        let job = (self.rt).spawn(async move {
+            client
+                .install_app(workspace, app, approval, None)
+                .await
+                .map(drop)
+        });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {

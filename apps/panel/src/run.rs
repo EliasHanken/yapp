@@ -340,8 +340,8 @@ pub(crate) async fn keep_going(
     }
     out(match ended {
         e if is_refused(&e) && window.app.is_some() => format!(
-            "This computer isn't linked to {} any more. Another one was linked, or the app was \
-             removed. Press Start to link this one again.",
+            "This computer isn't linked to {} any more. Another one was linked, its link was \
+             ended, or the app was removed. Press Start to link this one again.",
             link.name
         ),
         e if is_refused(&e) => no_longer_linked(&link.name),

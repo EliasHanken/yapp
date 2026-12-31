@@ -34,6 +34,7 @@
   "scopes": [
     "messages:read"
   ],
+  "sends_to": "bots.example.com",
   "version": "1.0.0",
   "workspace_id": "01900000-0000-7000-8000-000000000002"
 }

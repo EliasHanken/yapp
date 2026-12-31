@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::going_here;
+use crate::password_sheet::testing;
 
 /// A helper that says what the file `looked` does, writes down what it's `told` to start, says
 /// `says`, and stays until it's told to stop.
@@ -374,6 +375,67 @@ fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) 
     m.says_yes();
     m.until("started", |m| m.told().len() == 2);
     assert_eq!(m.told()[1]["code"], "K7QM-4M2B");
+}
+
+/// The code that links this computer takes your password, after the yes to what's started. With
+/// no password nothing starts, and starting it again takes none.
+#[gpui::test]
+fn starting_it_with_a_new_code_takes_your_password(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let asked = |m: &Made<'_>| m.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(m.asked().0, 2);
+    let title = "Link this computer to Plants in Friends?";
+    assert_eq!(asked(&m).ask.title, title);
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
+
+    let sheet = testing::give(&asked(&m), "wrong", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let says = testing::says(&sheet, m.o.cx);
+    assert_eq!(says.as_deref(), Some("That password is wrong."));
+    assert_eq!(m.wrote("told"), "");
+    testing::again(&sheet, "right", m.o.cx);
+    m.o.comes_to_say("Running");
+    let sent = m.o.server.asked("POST", "/link");
+    assert_eq!(sent.last().unwrap(), r#"{"proof":{"password":"right"}}"#);
+    assert_eq!((sent.len(), m.asked().0, m.told().len()), (2, 2, 1));
+    assert_eq!(m.told()[0]["code"], "QQQQ-2222");
+
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.finds_linked(&["python3", "bot.py"]);
+    m.o.comes_to_say("Start");
+    m.starts();
+    m.until("started again", |m| m.told().len() == 2);
+    assert_eq!(
+        (m.asked().0, m.o.server.asked("POST", "/link").len()),
+        (2, 2)
+    );
+}
+
+/// Somebody links another computer while the password is typed: no code cuts that one off unsaid.
+#[gpui::test]
+fn a_computer_linked_while_you_type_your_password_is_asked_about(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    let client = m.o.page.read_with(m.o.cx, |page, _| page.client.clone());
+    client.pretend_server_has_keys(true);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    let sheet = m.asked.lock().unwrap().last().unwrap().clone();
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    let _sheet = testing::give(&sheet, "right", &m.o.rt, &client, m.o.cx);
+    m.settles();
+    let (times, question) = m.asked();
+    assert_eq!(times, 3);
+    assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
 }
 
 #[gpui::test]

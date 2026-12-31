@@ -17,6 +17,15 @@ use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-e2e-123";
 
+/// What somebody shows before a server makes a token for them.
+#[allow(dead_code)]
+pub fn proof() -> Option<yapp_client_core::keys::Proof> {
+    Some(yapp_client_core::keys::Proof {
+        password: PW.to_owned(),
+        code: None,
+    })
+}
+
 pub struct Env {
     pub srv: Option<RunningServer>,
     /// The running server's hub, to send its connections what a test needs.

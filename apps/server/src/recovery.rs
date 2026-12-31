@@ -199,6 +199,8 @@ pub struct Recovered {
     pub passkeys_removed: bool,
     /// Whose bots have no token now.
     pub bots_ended: Vec<InstallationId>,
+    /// How many webhooks have no address now.
+    pub webhooks_ended: u64,
 }
 
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
@@ -307,5 +309,6 @@ pub async fn recover(
         two_factor_turned_off,
         passkeys_removed: passkeys_removed > 0,
         bots_ended: gone.bots,
+        webhooks_ended: gone.webhooks,
     })
 }

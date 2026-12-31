@@ -22,7 +22,7 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::AuditAction;
 
-use crate::account;
+use crate::account::{self, Proven};
 use crate::apps::live::{app_live, installation_live};
 use crate::apps::outbox;
 use crate::apps::panels::{self, Placed};
@@ -34,6 +34,7 @@ use crate::error::AppError;
 use crate::moderation;
 use crate::profiles::user_dto;
 use crate::standing;
+use crate::two_factor::Key;
 use crate::workspaces;
 
 /// Installations with their app, approved version, latest version and bot, filtered by
@@ -49,7 +50,7 @@ macro_rules! installations_where {
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
             "CASE WHEN a.made THEN a.developer_id END AS made_by, ",
             "NOT a.official AND NOT EXISTS (SELECT 1 FROM bot_tokens t ",
-            "WHERE t.installation_id = i.id) AS needs_token ",
+            "WHERE t.installation_id = i.id) AS needs_token, a.webhook_url ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
             "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes FROM app_versions lv ",
@@ -102,15 +103,21 @@ pub(super) async fn latest_version(
 /// knowing its id isn't enough, since ids show in every installation list. Returns the
 /// installation and its bot's token, which is never shown again; for an official app the
 /// token is empty, since only the bots' process gets one ([`super::official`]).
-pub async fn install(
+///
+/// Only for a token does `actor` have to be `proven`.
+pub(crate) async fn install(
     pool: &PgPool,
-    who: Signed,
+    key: &Key,
+    (who, proven): (Signed, Option<&Proven>),
     workspace: WorkspaceId,
     request: &InstallAppRequest,
 ) -> Result<(InstallationDto, String), AppError> {
     let mut tx = pool.begin().await?;
-    // The person before the app, as where a token is replaced or the app removed.
-    account::hold_signed_in(&mut tx, who).await?;
+    // The person before the app and its installations.
+    match proven {
+        Some(proven) => proven.lock(&mut tx, key).await?,
+        None => account::hold_signed_in(&mut tx, who).await?,
+    }
     let actor = who.user;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
     // Shared with other installs, exclusive with uploads, the kill switch and pausing:
@@ -131,6 +138,9 @@ pub async fn install(
         return Err(AppError::Conflict(
             "an agent is in one community: make another one for this one",
         ));
+    }
+    if !official {
+        Proven::needed(proven)?;
     }
     match (live, killed) {
         (true, _) => {}
@@ -576,14 +586,15 @@ pub async fn set_enabled(
 
 /// Replace `installation`'s bot token. The old one stops working at once. Returns the
 /// workspace too if the token has another holder now: the bot may be in other channels there.
-pub async fn rotate_token(
+pub(crate) async fn rotate_token(
     pool: &PgPool,
-    who: Signed,
+    key: &Key,
+    proven: &Proven,
     installation: InstallationId,
 ) -> Result<(String, Option<WorkspaceId>), AppError> {
     let mut tx = pool.begin().await?;
-    account::hold_signed_in(&mut tx, who).await?;
-    let actor = who.user;
+    let actor = proven.user();
+    proven.lock(&mut tx, key).await?;
     if managed(&mut tx, actor, installation).await?.agent {
         return Err(AppError::Conflict(
             "nobody holds an agent's token but its computer: its owner links one with a code",
@@ -787,6 +798,7 @@ struct InstallationRow {
     last_delivery_error: Option<String>,
     made_by: Option<Uuid>,
     needs_token: bool,
+    webhook_url: Option<String>,
 }
 
 impl InstallationRow {
@@ -827,6 +839,13 @@ impl InstallationRow {
             official: self.official,
             made_by: self.made_by.map(UserId::from_uuid),
             needs_token: self.needs_token,
+            // The rest of the address is for its developer alone.
+            sends_to: (self.webhook_url.filter(|_| self.needs_token)).and_then(|url| {
+                reqwest::Url::parse(&url)
+                    .ok()?
+                    .host_str()
+                    .map(str::to_owned)
+            }),
         })
     }
 }

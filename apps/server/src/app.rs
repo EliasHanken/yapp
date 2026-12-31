@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
+use crate::account::keys as account_keys;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
@@ -1068,6 +1069,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/account/threads", get(http::followed_threads))
         .route("/v1/account/password", post(http::change_password))
+        .route(
+            "/v1/account/keys",
+            get(account_keys::list).delete(account_keys::end_all),
+        )
+        .route(
+            "/v1/account/keys/bots/{installation}",
+            delete(account_keys::end_bot),
+        )
+        .route(
+            "/v1/account/keys/webhooks/{id}",
+            delete(account_keys::end_webhook),
+        )
         .route(
             "/v1/account/profile",
             axum::routing::patch(http::update_profile),

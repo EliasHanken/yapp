@@ -105,6 +105,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -121,6 +122,7 @@ fn golden_login() {
             deletion_cancelled: false,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     check(
@@ -523,7 +525,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_TAB),
+        Some(&yapp_protocol::version::KEYS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -762,6 +764,7 @@ fn secrets_never_appear_in_debug_output() {
         deletion_cancelled: false,
         two_factor_turned_off: false,
         passkeys_removed: false,
+        bots_and_webhooks_ended: 0,
     };
     let recover = RecoverRequest {
         username: "alice".into(),
@@ -3258,6 +3261,7 @@ fn account_deletion() {
             deletion_cancelled: true,
             two_factor_turned_off: false,
             passkeys_removed: false,
+            bots_and_webhooks_ended: 0,
         },
     );
     // Off unless asked, and nothing it doesn't know.
@@ -3594,6 +3598,7 @@ fn webhook_types() {
     let req = CreateWebhookRequest {
         name: "GitHub".into(),
         channel_id: ChannelId::from_uuid(uid(3)),
+        proof: None,
     };
     check("create_webhook_request", &req);
     assert!(

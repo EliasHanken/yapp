@@ -313,6 +313,7 @@ mod tests {
             official: false,
             made_by: None,
             needs_token: false,
+            sends_to: None,
         }
     }
 

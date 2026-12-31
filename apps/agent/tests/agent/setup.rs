@@ -194,7 +194,7 @@ impl Env {
             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = [\"members:read\"]\n";
         let app = self.ask("/v1/apps", &json!({ "manifest": manifest })).await;
         let install = json!({ "app_id": app["app"]["id"], "version": "1.0.0",
-            "scopes": ["members:read"] });
+            "scopes": ["members:read"], "proof": { "password": PW } });
         let apps = format!("/v1/workspaces/{}/apps", self.ws);
         self.ask(&apps, &install).await["token"].clone()
     }

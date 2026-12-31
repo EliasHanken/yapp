@@ -404,7 +404,8 @@ still shows the answer when it comes.
 ## Webhooks instead of the gateway
 
 A bot on a server with a public address can take its events as signed webhooks
-instead: set the app's webhook address (`PUT /v1/apps/{id}/webhook`, as its developer)
+instead: set the app's webhook address (`PUT /v1/apps/{id}/webhook`, as its developer, with
+`{"url": "https://…", "proof": {"password": "…", "code": "…"}}`; leave out `code` if two-step sign-in is off)
 and the server stops using the gateway for it. Each webhook is signed with the app's
 webhook secret (`.yapp/webhook-secret`); check it before trusting the body:
 

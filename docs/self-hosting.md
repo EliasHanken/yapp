@@ -630,8 +630,8 @@ with; if they should set a new one, make them a recovery code (below) instead of
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
 
-Someone who forgot their password uses one of their recovery codes. If they have none left,
-you can make them one:
+Someone who forgot their password uses one of their recovery codes. The others they have stay
+usable. If they have none left, you can make them one:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'

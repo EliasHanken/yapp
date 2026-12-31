@@ -31,21 +31,25 @@ pub(super) async fn hold_all_of(tx: &mut PgConnection, person: UserId) -> Result
     Ok(())
 }
 
-/// End every bot's token that `person` made, and unlink the computers that have one. The bots
-/// stay, and where they are; they're silent until somebody makes a new token. Each community's
-/// audit log says that `person` did it, not why. The caller has `person`'s row locked, which
-/// making a token waits for, and calls [`ended`] once it's committed.
+/// End every bot's token that `person` made, or `only` that one's, and unlink the computers that
+/// have one. The bots stay, and where they are; they're silent until somebody makes a new token.
+/// Each community's audit log says that `person` did it, not why. The caller holds `person`'s row,
+/// locked if making a token is to wait for it, and calls [`ended`] once it's committed.
 pub(crate) async fn end_made_by(
     tx: &mut PgConnection,
     person: UserId,
+    only: Option<InstallationId>,
 ) -> Result<Vec<InstallationId>, AppError> {
     hold_all_of(&mut *tx, person).await?;
     // By what the token itself says: one that somebody else makes meanwhile is theirs.
-    let gone: Vec<Uuid> =
-        sqlx::query_scalar("DELETE FROM bot_tokens WHERE made_by = $1 RETURNING installation_id")
-            .bind(person.as_uuid())
-            .fetch_all(&mut *tx)
-            .await?;
+    let gone: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM bot_tokens WHERE made_by = $1 \
+             AND ($2::uuid IS NULL OR installation_id = $2) RETURNING installation_id",
+    )
+    .bind(person.as_uuid())
+    .bind(only.map(|id| id.as_uuid()))
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM app_linked_computers WHERE installation_id = ANY($1)")
         .bind(&gone)
         .execute(&mut *tx)
@@ -64,6 +68,25 @@ pub(crate) async fn end_made_by(
         ended.push(InstallationId::from_uuid(installation));
     }
     Ok(ended)
+}
+
+/// End the codes nobody used yet for the apps the server made for `person`, their agents' too, or
+/// for `only` that one, whose installations [`end_made_by`] has locked. Answers how many.
+pub(crate) async fn end_codes_of(
+    tx: &mut PgConnection,
+    person: UserId,
+    only: Option<InstallationId>,
+) -> Result<u64, AppError> {
+    let ended = sqlx::query(
+        "DELETE FROM app_link_codes c USING app_installations i, apps a \
+         WHERE i.id = c.installation_id AND a.id = i.app_id AND a.made \
+         AND a.developer_id = $1 AND ($2::uuid IS NULL OR i.id = $2)",
+    )
+    .bind(person.as_uuid())
+    .bind(only.map(|id| id.as_uuid()))
+    .execute(tx)
+    .await?;
+    Ok(ended.rows_affected())
 }
 
 /// The tokens of `installations` were ended, and that's committed: what they have open here ends.
