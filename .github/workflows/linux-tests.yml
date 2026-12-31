@@ -23,6 +23,9 @@ on:
         description: Whether main's caches fit, for the time limits
         type: boolean
         required: true
+      break:
+        type: string
+        default: ""
       save:
         description: Whether this part saves the caches (.github/actions/cargo-setup)
         type: boolean
@@ -86,6 +89,7 @@ jobs:
           MACHINES: ${{ inputs.machines }}
         run: |
           scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
+          scripts/look-break.py "${{ inputs.break }}"
           for files in shares/files-*.txt; do
             who="$(basename "$files" .txt)"
             tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
@@ -94,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
         with:
-          name: programs-linux-${{ inputs.part }}-1
+          name: programs-linux-${{ inputs.break }}${{ inputs.part }}-1
           path: shares/1.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -103,7 +107,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
         with:
-          name: programs-linux-${{ inputs.part }}-2
+          name: programs-linux-${{ inputs.break }}${{ inputs.part }}-2
           path: shares/2.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -112,7 +116,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
         with:
-          name: programs-linux-${{ inputs.part }}-3
+          name: programs-linux-${{ inputs.break }}${{ inputs.part }}-3
           path: shares/3.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -121,7 +125,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[3]
         with:
-          name: programs-linux-${{ inputs.part }}-4
+          name: programs-linux-${{ inputs.break }}${{ inputs.part }}-4
           path: shares/4.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -130,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: contains(env.TESTS, '--test impaired')
         with:
-          name: programs-linux-${{ inputs.part }}-bad-network
+          name: programs-linux-${{ inputs.break }}${{ inputs.part }}-bad-network
           path: shares/bad-network.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -139,7 +143,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != ''
         with:
-          name: plan-linux-${{ inputs.part }}
+          name: plan-linux-${{ inputs.break }}${{ inputs.part }}
           path: shares/plan.json
           if-no-files-found: error
           retention-days: 1
@@ -177,7 +181,7 @@ jobs:
         uses: ./.github/actions/livekit
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-${{ matrix.machine }}}"
+          pattern: "{plan-linux-${{ inputs.break }}${{ inputs.part }},programs-linux-${{ inputs.break }}${{ inputs.part }}-${{ matrix.machine }}}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
@@ -195,11 +199,12 @@ jobs:
         env:
           MACHINE: ${{ matrix.machine }}
           PART: ${{ inputs.part }}
+        if: inputs.break != 'a machine that never ran' || matrix.machine != 2
         run: scripts/test-shares.py run shares "$MACHINE" "report/linux-$PART-$MACHINE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: report-linux-${{ inputs.part }}-${{ matrix.machine }}
+          name: report-linux-${{ inputs.break }}${{ inputs.part }}-${{ matrix.machine }}
           path: report
           retention-days: 1
           overwrite: true # by this machine, if it runs again
@@ -249,7 +254,7 @@ jobs:
           docker exec livekit-netem tc qdisc show dev eth0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{plan-linux-${{ inputs.part }},programs-linux-${{ inputs.part }}-bad-network}"
+          pattern: "{plan-linux-${{ inputs.break }}${{ inputs.part }},programs-linux-${{ inputs.break }}${{ inputs.part }}-bad-network}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
@@ -292,10 +297,10 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: plan-linux-${{ inputs.part }}
+          name: plan-linux-${{ inputs.break }}${{ inputs.part }}
           path: shares
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: report-linux-${{ inputs.part }}-*
+          pattern: report-linux-${{ inputs.break }}${{ inputs.part }}-*
           path: reports
       - run: scripts/test-shares.py check shares reports

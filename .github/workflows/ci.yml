@@ -59,314 +59,33 @@ env:
   YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
 
 jobs:
-  changes:
-    name: What changed
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      pull-requests: read
-    outputs:
-      code: ${{ steps.diff.outputs.code }}
-      cached: ${{ steps.diff.outputs.cached }}
-      files: ${{ steps.diff.outputs.files }}
-    steps:
-      - id: diff
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          # The nightly run builds only if main changed in the last day; by hand, always.
-          # A pull request builds unless it only touches docs.
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            since=$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-            n=$(gh api "repos/$GH_REPO/commits?sha=main&since=$since" --jq length)
-            if [ "$n" -gt 0 ]; then code=true; else code=false; fi
-            echo "code=$code" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if [ -z "$PR" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          # Where a moved file came from counts too.
-          files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
-            --jq '.[] | .filename, (.previous_filename // empty)')
-          if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          # Whether main's caches fit: then the jobs have a short time limit. What the
-          # caches are made from is the list at the top, for a push to main.
-          if printf '%s\n' "$files" \
-            | grep -qE '^(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/(ci|[a-z]+-tests)\.yml|\.github/actions/)'
-          then cached=false; else cached=true; fi
-          echo "cached=$cached" >> "$GITHUB_OUTPUT"
-          # The jobs get the list in an environment variable, which can't be long on
-          # Windows. Without one they run every test.
-          if [ "${#files}" -lt 20000 ]; then
-            end="end-$RANDOM$RANDOM$RANDOM"
-            printf 'files<<%s\n%s\n%s\n' "$end" "$files" "$end" >> "$GITHUB_OUTPUT"
-          fi
-
-  # The time limits only stop a job that hangs or whose machine was lost, which nothing else
-  # may say for an hour (2026-12-31). A pull request whose dependencies are in main's caches
-  # gets the short ones, over the slowest of about 300 good runs in the last days of December
-  # with room to spare: the lints took up to 22 and 13 minutes, the tests on Linux 46 (media),
-  # 25 (server) and 19 (app), and on Windows 41 (server) and 47 (media app). All others may
-  # have to build everything first.
-
-  # The checks that need no test built, so that what they find shows in minutes.
-  linux-lint:
-    name: Linux lint
-    needs: changes
-    # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 35 || 60 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
-        uses: ./.github/actions/linux-desktop-deps
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
-      - name: libwebrtc, checked against its SHA-256
-        run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: linux-lint
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-deny
-      # A part of affected-tests.sh that no job names would be tested nowhere.
-      - name: Every part of the tests runs on Linux and on Windows
-        run: |
-          parts="$(scripts/affected-tests.sh --parts | sort | xargs)"
-          for system in linux windows; do
-            here="$(system=$system yq '.jobs | to_entries | map(select(.key | test("^" + strenv(system) + "-"))) | .[].value | (.with.part // .env.PARTS // "")' .github/workflows/ci.yml | sort | xargs)"
-            echo "$system: $here"
-            [ "$here" = "$parts" ]
-          done
-      - run: cargo fmt --all --check
-      - run: cargo deny check
-      - name: Desktop release files, offline checks (packaging/)
-        run: packaging/check.sh
-      - name: Deployment files, offline checks (deployment/)
-        run: deployment/hetzner/check.sh && deployment/self-host/check.sh
-      # With the app's drawing benchmark, which nothing else here compiles.
-      - run: cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
-
-  # The tests, in parts beside each other (scripts/affected-tests.sh says what's in each). The
-  # long ones are built once and run on several machines, which prove that every test ran.
-  linux-media:
-    name: Linux tests (media)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    uses: ./.github/workflows/linux-tests.yml
-    with:
-      part: media
-      machines: 4
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
-
-  linux-server:
-    name: Linux tests (server)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+  missing:
+    name: a test missing
     uses: ./.github/workflows/linux-tests.yml
     with:
       part: server
       machines: 2
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
+      files: ""
+      cached: true
+      break: a test missing
 
-  linux-app:
-    name: Linux tests (app)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+  twice:
+    name: a test twice
     uses: ./.github/workflows/linux-tests.yml
     with:
-      part: app
+      part: server
       machines: 2
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
-      save: true
+      files: ""
+      cached: true
+      break: a test twice
 
-  # What needs cargo itself, or the app as people run it.
-  linux-window:
-    name: Linux documentation tests, and the app's window
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 35 || 60 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
-        uses: ./.github/actions/linux-desktop-deps
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
-      - name: libwebrtc, checked against its SHA-256
-        run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: linux
-          save: "false"
-      - name: Run the tests in the documentation
-        run: cargo test --workspace --doc
-      - name: Build the desktop app
-        run: cargo build --locked --workspace --bin yapp-gpui --test hand_over
-      - name: The desktop app opens its window (X11 and Wayland)
-        uses: ./.github/actions/linux-window-smoke
-        with:
-          app: target/debug/yapp-gpui
-      - name: Disk left
-        if: always()
-        run: df -h . && du -sh target || true # there is none when nothing was built
-
-  windows-lint:
-    name: Windows lint
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: windows-2025
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 25 || 75 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
-      # here with +crt-static (GPUI's own home, Zed, does the same).
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
-      - name: libwebrtc, checked against its SHA-256
-        shell: bash
-        run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: windows-lint
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  windows-media:
-    name: Windows tests (media)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    uses: ./.github/workflows/windows-tests.yml
-    with:
-      part: media
-      machines: 4
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
-
-  windows-server:
-    name: Windows tests (server)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    uses: ./.github/workflows/windows-tests.yml
+  never:
+    name: a machine that never ran
+    uses: ./.github/workflows/linux-tests.yml
     with:
       part: server
-      machines: 3
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
-
-  windows-app:
-    name: Windows tests (app)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    uses: ./.github/workflows/windows-tests.yml
-    with:
-      part: app
       machines: 2
-      files: ${{ needs.changes.outputs.files }}
-      cached: ${{ needs.changes.outputs.cached == 'true' }}
-      save: true
+      files: ""
+      cached: true
+      break: a machine that never ran
 
-  # They need cargo itself.
-  windows-documentation:
-    name: Windows documentation tests
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: windows-2025
-    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 50 || 75 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
-      # here with +crt-static (GPUI's own home, Zed, does the same).
-      - name: libwebrtc download (cached by its tag)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .libwebrtc/downloads
-          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
-      - name: libwebrtc, checked against its SHA-256
-        shell: bash
-        run: scripts/libwebrtc.sh
-      - name: Rust toolchain, and what earlier runs compiled
-        uses: ./.github/actions/cargo-setup
-        with:
-          cache: windows
-          save: "false"
-      - name: Run the tests in the documentation
-        run: cargo test --workspace --doc
-
-  # What branch protection waits for, under the names it knows. It always reports, and
-  # passes only if every job of that system passed or a docs-only change had none: a job
-  # that failed, was cancelled, was skipped or isn't there isn't a success. A draft gets
-  # another name instead: branch protection then goes on waiting for the real check, which
-  # the run that starts with "ready for review" reports.
-  required:
-    name: ${{ github.event.pull_request.draft && format('Draft, not checked - {0}', matrix.name) || matrix.name }}
-    needs:
-      - changes
-      - linux-lint
-      - linux-media
-      - linux-server
-      - linux-app
-      - linux-window
-      - windows-lint
-      - windows-media
-      - windows-server
-      - windows-app
-      - windows-documentation
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions: {}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux (fmt, clippy, deny, test)
-            system: linux
-            more: linux-window
-          - name: Windows (clippy, test)
-            system: windows
-            more: windows-documentation
-    steps:
-      - env:
-          DRAFT: ${{ github.event.pull_request.draft }}
-          CHANGES: ${{ needs.changes.result }}
-          CODE: ${{ needs.changes.outputs.code }}
-          # A job on several machines has one result: success only if all passed.
-          LINT: ${{ needs[format('{0}-lint', matrix.system)].result }}
-          MEDIA: ${{ needs[format('{0}-media', matrix.system)].result }}
-          SERVER: ${{ needs[format('{0}-server', matrix.system)].result }}
-          APP: ${{ needs[format('{0}-app', matrix.system)].result }}
-          MORE: ${{ needs[matrix.more].result }}
-        run: |
-          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP, more: $MORE"
-          if [ "$DRAFT" = true ]; then exit 0; fi
-          if [ "$CHANGES" != success ]; then exit 1; fi
-          if [ "$CODE" = false ]; then exit 0; fi
-          for result in "$LINT" "$MEDIA" "$SERVER" "$APP" "$MORE"; do
-            [ "$result" = success ] || exit 1
-          done
