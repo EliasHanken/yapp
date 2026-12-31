@@ -925,6 +925,80 @@ fn refused_after_sitting_there_for_a_moment_you_go_back() {
     }
 }
 
+/// The same with a seat asked for as any other is.
+#[test]
+fn a_seat_you_went_back_from_doesnt_end_your_game_when_it_turns_up() {
+    let (me, lantern, other) = (UserId::new(), place(), place());
+    let refused = || status(ErrorCode::Forbidden, 403, "forbidden");
+    for (answer, seated) in [
+        (ApiError::Transport("gone".into()), true),
+        (refused(), false),
+    ] {
+        let mut state = sitting(me, lantern);
+        state.wish(Some(other));
+        assert_eq!(state.next(), Some(Ask::Sit(other)));
+        state.wish(Some(lantern));
+        assert_eq!(state.sat(me, other, Err(answer)), None);
+        state.left(me, me, lantern.channel);
+        state.joined(me, seat(me, other, 11), true);
+        if !seated {
+            state.left(me, me, other.channel);
+        }
+        assert_eq!(state.shown, Some(lantern), "{seated}");
+        assert_eq!(state.next(), Some(Ask::Sit(lantern)), "{seated}");
+    }
+}
+
+/// The server gave the place and took it back, and its answer comes last.
+#[test]
+fn a_place_that_ended_before_its_answer_came_is_none() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let (seats, lantern, mut answer) = asks_first(me, place, message);
+    let mut state = seats.lock();
+    let given = seat(me, place, 11);
+    state.asking = Some(Ask::Sit(place));
+    state.left(me, me, lantern.channel);
+    state.joined(me, given.clone(), true);
+    state.left(me, me, place.channel);
+    state.asking = None;
+    state.placed(me, place, message, NOT_OPEN, Ok(Some(given)));
+    assert_eq!(answer.try_recv().unwrap().unwrap_err(), NotShown::NoPlace);
+    assert_eq!(state.shown, Some(lantern));
+    assert_eq!(state.next(), Some(Ask::Sit(lantern)));
+}
+
+/// Play on a card gets no answer, you press another one's, and the server carries out the first
+/// after the second. It's all in one channel, where only the new seat is told.
+#[test]
+fn an_earlier_request_carried_out_after_the_place_you_got_doesnt_end_it() {
+    let (me, first, message) = (UserId::new(), place(), MessageId::new());
+    let (seats, _, _answer) = asks_first(me, first, message);
+    seats.lock().placed(me, first, message, NOT_OPEN, lost());
+    let (second, message) = (
+        GamePlace {
+            game: GameId::new(),
+            ..first
+        },
+        MessageId::new(),
+    );
+    let mut answer = seats.ask_first(second, message);
+    let mut state = seats.lock();
+    let late = seat(me, first, 12);
+    state.asking = Some(Ask::Sit(second));
+    state.joined(me, seat(me, second, 11), true);
+    state.joined(me, late.clone(), true);
+    state.asking = None;
+    let yes = Ok(Some(seat(me, second, 11)));
+    state.placed(me, second, message, NOT_OPEN, yes);
+    assert_eq!(answer.try_recv().unwrap().unwrap().place, second);
+    assert_eq!(state.shown, Some(second));
+    assert_eq!(state.next(), Some(Ask::Sit(second)), "said again");
+    // The same seat, heard of once more.
+    state.snapshot(me, vec![late], false);
+    assert_eq!(state.shown, Some(second));
+    assert_eq!(state.next(), Some(Ask::Sit(second)));
+}
+
 /// The server doesn't say which device a seat is from.
 #[test]
 fn another_device_at_the_same_place_is_taken_for_this_one_once_and_not_for_long() {
@@ -1025,8 +1099,11 @@ impl World {
                 self.held = Some((place, since, device));
                 return since;
             }
-            Some((there, ..)) => self.frames.push_back(Frame::Left(there.channel)),
-            None => {}
+            // Within a channel only the new seat is told.
+            Some((there, ..)) if there.channel != place.channel => {
+                self.frames.push_back(Frame::Left(there.channel));
+            }
+            _ => {}
         }
         self.second += 1;
         self.held = Some((place, self.second, device));
@@ -1048,6 +1125,13 @@ impl World {
                 self.get_up();
                 None
             }
+        }
+    }
+
+    fn carry_out_late(&mut self) {
+        if let Some(ask) = self.late.pop() {
+            self.done.push(format!("late: {ask:?}"));
+            self.carry_out(ask);
         }
     }
 
@@ -1115,8 +1199,12 @@ impl World {
             }
             _ => self.carry_out(ask),
         };
+        // An earlier request may get there while the answer is on its way.
+        if !late && fastrand::bool() {
+            self.carry_out_late();
+        }
         // Some of the frames are quicker than the answer.
-        for _ in 0..fastrand::usize(0..3) {
+        for _ in 0..fastrand::usize(0..4) {
             self.hear();
         }
         let gone = || ApiError::Transport("gone".into());
@@ -1160,8 +1248,15 @@ impl World {
 fn whatever_order_it_comes_in_no_game_is_lost_and_none_is_shown_without_a_place() {
     for seed in 0..20_000 {
         fastrand::seed(seed);
-        let (me, lantern, cards) = (UserId::new(), place(), [place(), place()]);
+        let (me, lantern, mut cards) = (UserId::new(), place(), [place(), place()]);
         let phone = place();
+        // Half of the time it's all in one channel.
+        if seed % 8 < 4 {
+            cards = cards.map(|card| GamePlace {
+                channel: lantern.channel,
+                ..card
+            });
+        }
         let seats = Seats::default();
         *seats.lock() = sitting(me, lantern);
         let mut world = World {
@@ -1179,7 +1274,15 @@ fn whatever_order_it_comes_in_no_game_is_lost_and_none_is_shown_without_a_place(
         };
         let with_phone = seed % 4 == 0;
         for _ in 0..14 {
-            match fastrand::u8(0..12) {
+            // What's pressed is mostly asked for next, and what's asked mostly ends: the orders
+            // that matter are of several requests.
+            let pressed = world.seats.lock().first.is_some();
+            let step = match (world.asked.is_some(), pressed) {
+                (true, _) if fastrand::bool() => 5,
+                (false, true) if fastrand::bool() => 3,
+                _ => fastrand::u8(0..12),
+            };
+            match step {
                 0 | 1 => {
                     let place = cards[fastrand::usize(0..2)];
                     // A card at your own game is pressed another way.
@@ -1195,7 +1298,7 @@ fn whatever_order_it_comes_in_no_game_is_lost_and_none_is_shown_without_a_place(
                     world.seats.show(Some(lantern));
                 }
                 3 | 4 => _ = world.ask(),
-                5 | 6 => world.answer(fastrand::u8(0..6)),
+                5 | 6 => world.answer(*fastrand::choice(&[0, 1, 2, 2, 3, 4, 5, 5]).unwrap()),
                 7 | 8 => world.hear(),
                 9 => {
                     world.done.push("cut off".into());
@@ -1208,12 +1311,7 @@ fn whatever_order_it_comes_in_no_game_is_lost_and_none_is_shown_without_a_place(
                     world.sit(phone, Device::Phone);
                     world.phone_sat = true;
                 }
-                _ => {
-                    if let Some(ask) = world.late.pop() {
-                        world.done.push(format!("late: {ask:?}"));
-                        world.carry_out(ask);
-                    }
-                }
+                _ => world.carry_out_late(),
             }
             world.holds();
         }

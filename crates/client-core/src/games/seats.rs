@@ -22,9 +22,9 @@
 //! | Your seat anywhere else, newer than this device's | Another device of yours: it wins |
 //! | Your seat at Y ended | It's over; while X is unsure Y is said again, as X may be why |
 //!
-//! Which device a seat is from isn't said. If another one of yours sits down at X while that is
-//! unsure, it's taken for this one's, once: Y gets the seat back, and the other device's game goes
-//! on, only yours. It's unsure for a minute ([`UNSURE`]).
+//! Which device a seat is from isn't said. X is unsure for a minute ([`UNSURE`]), after a plain
+//! refusal too. If another device of yours sits down at X in that time, it's taken for this one's:
+//! Y gets the seat back, and the other device loses its place, once. Its game goes on, only yours.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -499,7 +499,7 @@ impl State {
                 self.heard_meanwhile = false;
                 (self.unanswered, self.overtaken) = (0, 0);
                 self.seat = Seat::Here(place);
-                self.taken = Some(seat.since);
+                let known = self.taken.replace(seat.since);
                 self.answers += 1;
                 self.table = seat.table.map(|table| {
                     let (game, answer) = (place.game, self.answers);
@@ -513,6 +513,10 @@ impl State {
                 // While this was on its way another device sat down, or it ended again.
                 let newer = self.all.get(&me).filter(|s| s.since > seat.since).cloned();
                 match newer {
+                    // This device's own, from an earlier request: [`Self::placed`] saw that.
+                    Some(newer) if known == Some(newer.since) => {
+                        (self.taken, self.seat) = (known, Seat::Unclear);
+                    }
                     Some(newer) if !self.turned_up(&newer) => {
                         (self.shown, self.seat) = (None, Seat::Unclear);
                     }
