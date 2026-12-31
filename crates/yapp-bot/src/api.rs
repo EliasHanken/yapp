@@ -18,8 +18,8 @@ use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::agents::{
-    AgentDocDto, AgentDocResponse, AgentDocsResponse, ChangeDocRequest, ChangedDocResponse,
-    MakePageRequest,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
+    ChangedDocResponse, MakePageRequest,
 };
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
@@ -337,6 +337,19 @@ impl Client {
         decode(check(sent).await?).await
     }
 
+    /// For an agent (`docs:read`): how many people see one of those pages. A server knows this and
+    /// [`Self::channel_readers`] if it names
+    /// [`AGENTS_READERS`](yapp_protocol::version::AGENTS_READERS) among its features.
+    pub async fn doc_readers(&self, doc: DocId) -> Result<AgentReadersDto> {
+        self.get(&["docs", &doc.to_string(), "readers"]).await
+    }
+
+    /// For an agent (`messages:read`): how many people read `channel`.
+    pub async fn channel_readers(&self, channel: ChannelId) -> Result<AgentReadersDto> {
+        let channel = channel.to_string();
+        self.get(&["channels", &channel, "readers"]).await
+    }
+
     /// Set what widget `widget_id` (from the manifest) shows in `channel` (`widgets`).
     pub async fn set_widget(
         &self,
@@ -592,7 +605,7 @@ impl Client {
     }
 
     /// `/v1/bot/` and `segments`, each percent-encoded.
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base.clone();
         url.set_query(None);
         url.path_segments_mut()
@@ -621,7 +634,7 @@ impl Client {
         self.url(&segments)
     }
 
-    async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
         decode(
             self.send(Method::GET, self.url(segments), None::<&()>)
                 .await?,
@@ -634,7 +647,7 @@ impl Client {
         request.bearer_auth(self.inner.token.expose())
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: Method,
         url: Url,
@@ -694,7 +707,7 @@ async fn check(resp: Response) -> Result<Response> {
     })
 }
 
-async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
+pub(crate) async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
     serde_json::from_slice(&body(resp).await?).map_err(|e| Error::Decode(e.to_string()))
 }
 

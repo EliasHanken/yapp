@@ -181,6 +181,11 @@ Six scopes in M3, `games` since 2026-12-27 `docs:read` and `docs:write` since 20
 `GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
 bot's answer has it.
 
+An agent also hears how many people see a page or read a channel, and a digest that changes when
+they do, never who, and of a page the ones above it that the agent sees (`agents.readers.v1`):
+`GET /v1/bot/docs/{id}/readers` with `docs:read`, and `GET /v1/bot/channels/{id}/readers` with what
+reading the channel takes. It has to read that page or channel itself. Other bots get neither.
+
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.
 
 **Scopes only narrow, never widen.** A bot may do something only when all of these hold,
@@ -789,3 +794,28 @@ let people follow a log as it's written, on a sheet of a panel's page.
 - **A person says who may look**, never the bot or its manifest: those who may manage channels, until one of them opens
   that sheet to everyone who reads the channel.
 - **Those who look see each other**, and are told so before they do.
+
+## Amendment 2026-12-30: bots that play in a voice room
+
+From the [plan](../plans/2026-12-30-bots-that-speak.md), with `bots.voice.v1`. A bot can send one stereo sound into a voice
+room, with the scope `voice:speak`.
+
+- **The scope isn't enough.** Whoever manages apps also says yes for each room (`bot_voice_rooms`), and the bot has to be
+  able to join and speak there itself. A row there means that it may play, and nothing else: another right would get a row
+  or a table of its own.
+- **It has a place and no seat.** So it takes nobody's room, keeps nothing open, and has none of what people get by being in
+  a call. Its sound is listed as an only-sound share, so each person chooses to hear it.
+- **A bot's pass for the call never subscribes, also later.** The media port has a call of its own for that pass, without a
+  switch for hearing, and what tells the media server about people's rights is never used for a bot. The server's own look
+  takes out one that could hear all the same. If a bot may hear somebody one day, that's another right and a decision of its
+  own, and it won't be by this pass.
+- **Everything is asked again**, not only as it joins: at each change of the app, its token, the yes or the bot's rights, and
+  every 15 seconds.
+- **A lockdown reaches it here.** A bot goes on writing in one, as before. It isn't heard if its app came in the hour before
+  or since, as people aren't.
+- **Agents ([ADR-0022](0022-agents.md)) can't have it.** Their scopes are a short list, and this isn't on it.
+- **Such bots run where their maker runs them**, never beside the server.
+
+Checked against four uses: music (long, stereo, changes its words), radio (never ends), game sounds (short and often: the bot
+keeps its place and is silent between) and spoken notices (rare: join, speak, leave; who didn't press Listen misses it, so
+it's no alarm). Nothing in the interfaces is about music.

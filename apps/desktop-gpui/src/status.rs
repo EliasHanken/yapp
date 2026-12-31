@@ -43,6 +43,14 @@ pub fn choice_label(presence: Presence) -> &'static str {
     }
 }
 
+/// How someone who chose `presence` looks to others.
+pub fn shape(presence: Presence) -> Status {
+    match presence {
+        Presence::Invisible => Status::Offline,
+        presence => presence.shown(true),
+    }
+}
+
 /// What choosing `presence` does, in a few words.
 pub fn choice_hint(presence: Presence) -> &'static str {
     match presence {

@@ -30,9 +30,19 @@ impl NextLook {
         cx: &mut Context<V>,
     ) {
         let date = event.dates.first();
-        let Some(at) = date.and_then(|d| words::next_change(d, event.minutes, now, tz)) else {
-            return;
-        };
+        if let Some(at) = date.and_then(|d| words::next_change(d, event.minutes, now, tz)) {
+            self.at(at, now, look, cx);
+        }
+    }
+
+    /// What was drawn at `now` is no longer right at `at`: call `look` then.
+    pub(crate) fn at<V: 'static>(
+        &self,
+        at: OffsetDateTime,
+        now: OffsetDateTime,
+        look: fn(&mut V, &mut Context<V>),
+        cx: &mut Context<V>,
+    ) {
         if self.soonest.get().is_some_and(|soonest| soonest <= at) {
             return;
         }

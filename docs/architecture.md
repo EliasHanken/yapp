@@ -89,6 +89,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guide to them for people's AI | domain, protocol |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
+| `crates/yapp-bot-voice` | Apache-2.0 OR MIT | For bots that play sound in a voice room, and never hear it: one stereo sound through LiveKit, sent evenly, and coming back when the connection is lost | yapp-bot, domain, protocol |
 | `crates/lab` | the repository's | Seeds the test lab and the showcase (`scripts/lab.sh`, `scripts/showcase.sh`) through the public API, and is their made-up people | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
 | `examples/machine` | Apache-2.0 OR MIT | For bots: asks a machine how its programs are, reads their logs, does what its list has, and keeps all that on a panel | yapp-bot |
@@ -96,6 +97,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `examples/harbor` | Apache-2.0 OR MIT | A bot with a panel to copy from: a rented server, what runs on it, and new versions | yapp-bot, examples/machine |
 | `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
 | `examples/tour` | Apache-2.0 OR MIT | A bot with a panel to copy from: a list of things to try, ticked when done | yapp-bot |
+| `examples/music` | Apache-2.0 OR MIT | A bot to change in a copy of the repository: plays songs and radio in a voice room | yapp-bot, yapp-bot-voice |
 | `examples/mission-control` | Apache-2.0 OR MIT | A bot with a panel to copy from: a crew launches a pretend rocket | yapp-bot |
 | `examples/workshop` | Apache-2.0 OR MIT | A bot with a panel to copy from: a pretend printer, lamps, a door and a heater | yapp-bot |
 | `examples/build-line` | Apache-2.0 OR MIT | A bot with a panel to copy from: pretend builds, what's red and who fixes it | yapp-bot |

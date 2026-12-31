@@ -1,6 +1,9 @@
 //! Listening together (#714, #716): someone in your call shares only the sound of a program,
 //! and you press Listen to hear it. It never plays by itself. Everyone in the call reads who
 //! listens, and that is said before you do. How you share one is `only_sound.rs`.
+//!
+//! A bot that plays (#742) is among them, and is marked as one wherever its sound is named: with
+//! the badge, or in words where there are only words. Only the server says who is a bot.
 
 use gpui::{AnyElement, App, Context, Window, actions, point, px};
 use time::OffsetDateTime;
@@ -10,6 +13,7 @@ use crate::icons::Icon;
 use crate::only_sound::the_sound_of;
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
+use crate::voice_host::send_out;
 use crate::watchers::{Doing, Watchers, YOU, listed};
 
 mod drawn;
@@ -41,6 +45,8 @@ pub(crate) struct Sharer {
     pub since: OffsetDateTime,
     /// You hear it now.
     pub heard: bool,
+    /// A bot plays it: the server says so, never its name.
+    pub bot: bool,
 }
 
 impl Sharer {
@@ -50,14 +56,37 @@ impl Sharer {
         format!("{}'s {of}", self.name)
     }
 
+    /// The same where only words can say that it's a bot's: "Night Drive from the bot Music".
+    pub(crate) fn sound_told(&self) -> String {
+        if !self.bot {
+            return self.sound();
+        }
+        let of = self.from.as_deref().unwrap_or("The sound");
+        format!("{of} from the bot {}", self.name)
+    }
+
     /// "Ada shares Spotify".
     pub(crate) fn line(&self) -> String {
         let of = self.from.as_deref().unwrap_or("a program's sound");
         format!("{} shares {of}", self.name)
     }
 
-    /// For a screen reader, as it begins.
+    /// What a bot does, under its name: "Plays Night Drive".
+    pub(crate) fn plays_line(&self) -> String {
+        format!("Plays {}", self.from.as_deref().unwrap_or("something"))
+    }
+
+    /// The same after its name.
+    fn plays(&self) -> String {
+        format!("plays {}", self.from.as_deref().unwrap_or("something"))
+    }
+
+    /// For a screen reader, as it begins. That it's a bot comes before its name, and people
+    /// share where bots play: nobody can call themselves something that sounds the same.
     pub(crate) fn said(&self) -> String {
+        if self.bot {
+            return format!("The bot {} {}", self.name, self.plays());
+        }
         format!(
             "{} shares {}",
             self.name,
@@ -78,6 +107,8 @@ pub(crate) struct Hearing {
 pub(crate) enum ListenChoice {
     Listen(UserId),
     Stop,
+    /// This bot, out of the call.
+    SendOut(UserId),
 }
 
 /// The list, for as long as it's open.
@@ -100,8 +131,15 @@ impl Shell {
             from: sound.from,
             since: sound.since,
             heard: heard == Some(sound.user_id),
+            bot: sound.bot,
         };
         others.map(sharer).collect()
+    }
+
+    /// The bots that play in your call.
+    pub(crate) fn bots_that_play(&self) -> Vec<UserId> {
+        let bots = self.client.only_sounds().into_iter().filter(|s| s.bot);
+        bots.map(|sound| sound.user_id).collect()
     }
 
     /// Hear what `user` shares, or no longer.
@@ -122,17 +160,23 @@ impl Shell {
     }
 
     /// From the keys or the search: listen to the one who shares, or stop. With several you
-    /// choose; with none, it says so. It never shares anything.
+    /// choose, and so you do with a bot you blocked that you may send out, as the list is the
+    /// only place in the call that has it; with none, it says so. It never shares anything.
     pub(crate) fn listen_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.voice_here().is_none() {
             return;
         }
-        match &self.sharers()[..] {
+        let sharers = self.sharers();
+        let unheard = |bot: &UserId| !sharers.iter().any(|sharer| sharer.user == *bot);
+        if self.bots_to_send_out().iter().any(unheard) {
+            return self.open_sharers(window, cx);
+        }
+        match &sharers[..] {
             [] => self.show_toast("Nobody else shares only a sound here now.", None, cx),
             [only] => {
                 let says = match only.heard {
-                    true => format!("You stopped listening to {}.", only.sound()),
-                    false => format!("Listening to {}. {YOUR_NAME_SHOWS}", only.sound()),
+                    true => format!("You stopped listening to {}.", only.sound_told()),
+                    false => format!("Listening to {}. {YOUR_NAME_SHOWS}", only.sound_told()),
                 };
                 let (user, on) = (only.user, !only.heard);
                 self.hear_sound_of(user, on, cx);
@@ -142,7 +186,7 @@ impl Shell {
         }
     }
 
-    /// The list of those who share a sound; open, it closes.
+    /// The list of those who share a sound, and of the bots to send out; open, it closes.
     pub(crate) fn open_sharers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.listen_menu.target().is_some() {
@@ -154,9 +198,14 @@ impl Shell {
         self.listen_menu.open_at((), at, window, cx);
     }
 
+    /// Whether the list would have a row.
+    fn has_sharers_to_list(&self) -> bool {
+        !(self.sharers().is_empty() && self.bots_to_send_out().is_empty())
+    }
+
     /// Before each draw: the list closes once nobody is left in it.
     pub(crate) fn settle_listen_menu(&mut self, window: &mut Window, cx: &mut App) {
-        if self.listen_menu.target().is_some() && self.sharers().is_empty() {
+        if self.listen_menu.target().is_some() && !self.has_sharers_to_list() {
             self.listen_menu.dismiss();
         }
         self.listen_menu.settle(window, cx);
@@ -166,16 +215,52 @@ impl Shell {
         self.listen_menu.target()?;
         let muted = self.theme.colors.muted;
         let sharers = self.sharers();
-        let mut menu = Menu::new("listen-menu", "Listen to")
-            .width(2.0 * HALF_LIST)
-            .note(YOUR_NAME_SHOWS, muted);
+        let name = match sharers.is_empty() {
+            true => "Bots in the call",
+            false => "Listen to",
+        };
+        let mut menu = Menu::new("listen-menu", name).width(2.0 * HALF_LIST);
+        if !sharers.is_empty() {
+            menu = menu.note(YOUR_NAME_SHOWS, muted);
+        }
         for sharer in &sharers {
             let row = MenuItem::new(ListenChoice::Listen(sharer.user), sharer.sound());
-            menu = menu.item(row.icon(Icon::Sounds).checked(sharer.heard));
+            let row = row.icon(Icon::Sounds).checked(sharer.heard);
+            menu = menu.item(match sharer.bot {
+                // Under the words, so a long name leaves it whole, and it's read aloud.
+                true => row.detail(match self.username_to_tell(sharer.user) {
+                    Some(username) => format!("Bot · {username}"),
+                    None => "Bot".to_owned(),
+                }),
+                false => row,
+            });
         }
         if sharers.iter().any(|sharer| sharer.heard) {
             let stop = MenuItem::new(ListenChoice::Stop, STOP).icon(Icon::Silent);
             menu = menu.separator().item(stop);
+        }
+        // For whoever may take people out of the call.
+        for (nth, bot) in self.bots_to_send_out().into_iter().enumerate() {
+            let label = send_out(&self.name_in_call(bot));
+            let row = MenuItem::new(ListenChoice::SendOut(bot), label);
+            let row = row.icon(Icon::LeaveVoice).danger();
+            if nth == 0 && !sharers.is_empty() {
+                menu = menu.separator();
+            }
+            // Why there's nothing of it to listen to, and which of two it is.
+            let blocked = self
+                .client
+                .is_blocked(bot)
+                .then(|| "You blocked it".to_owned());
+            let told: Vec<String> = self
+                .username_to_tell(bot)
+                .into_iter()
+                .chain(blocked)
+                .collect();
+            menu = menu.item(match told.is_empty() {
+                true => row,
+                false => row.detail(told.join(" · ")),
+            });
         }
         self.listen_menu.render(
             menu,
@@ -187,6 +272,10 @@ impl Shell {
                         this.hear_sound_of(user, true, cx)
                     }
                     MenuEvent::Chose(ListenChoice::Stop) => this.stop_hearing(cx),
+                    MenuEvent::Chose(ListenChoice::SendOut(user)) => {
+                        let bot = this.person_in_call(user);
+                        this.chose_to_send_out(&bot, window, cx);
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -214,12 +303,16 @@ impl Shell {
             let mut same = sounds.iter().filter(|s| s.user_id == before.user);
             let goes_on = same.any(|s| s.since == before.since);
             let says = match self.client.company_known() && !goes_on {
+                true if before.bot => {
+                    let what = before.from.as_deref().unwrap_or("its sound");
+                    format!("The bot {} stopped playing {what}.", before.name)
+                }
                 true => {
                     let what = the_sound_of(before.from.as_deref());
                     format!("{} stopped sharing {what}.", before.name)
                 }
                 // The server says no. Why isn't told, so neither is it guessed here.
-                false => format!("{} can't be listened to now.", before.sound()),
+                false => format!("{} can't be listened to now.", before.sound_told()),
             };
             self.show_toast(says, None, cx);
         }

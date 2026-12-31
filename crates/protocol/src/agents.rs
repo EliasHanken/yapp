@@ -213,6 +213,24 @@ pub struct AgentDocResponse {
     pub text: String,
 }
 
+/// `GET /v1/bot/docs/{id}/readers` and `GET /v1/bot/channels/{id}/readers`: who reads that now. Only
+/// how many and whether it's the same ones, never who.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReadersDto {
+    /// People, without bots.
+    pub people: u32,
+    /// It's open to everybody in the workspace, and to whoever comes later. A channel that somebody is
+    /// kept out of isn't.
+    pub everyone: bool,
+    /// The same for this agent as long as the same people read this very page or channel. It says
+    /// nothing about them, nor that two pages or channels have the same.
+    pub digest: String,
+    /// Of a page: those it's in that the agent sees too, from the inside out. Whoever sees a page sees
+    /// all of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<DocId>,
+}
+
 /// `POST /v1/bot/docs/{id}/edits`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

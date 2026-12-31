@@ -44,7 +44,7 @@ impl<B: Copy + PartialEq + 'static> Toolbar<B> {
                 self.known.push((*button, cx.focus_handle()));
             }
         }
-        let on = self.focused(window);
+        let on = self.on(window);
         self.order = buttons;
         let there = |button: &B| self.order.contains(button);
         let next = [
@@ -72,9 +72,17 @@ impl<B: Copy + PartialEq + 'static> Toolbar<B> {
     }
 
     /// The button the keys are on.
-    fn focused(&self, window: &Window) -> Option<B> {
+    pub(crate) fn on(&self, window: &Window) -> Option<B> {
         let mut known = self.known.iter();
         known.find(|(_, f)| f.is_focused(window)).map(|(b, _)| *b)
+    }
+
+    /// The keys go to `button`, as Tab does.
+    #[cfg(test)]
+    pub(crate) fn focus<V>(&self, button: B, window: &mut Window, cx: &mut Context<V>) {
+        if let Some(focus) = self.handle(button).cloned() {
+            window.focus(&focus, cx);
+        }
     }
 
     /// `el` as the bar.
@@ -120,7 +128,7 @@ impl<B: Copy + PartialEq + 'static> Toolbar<B> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let on = self.focused(window);
+        let on = self.on(window);
         let Some(i) = self.order.iter().position(|b| Some(*b) == on) else {
             return cx.propagate();
         };

@@ -157,7 +157,13 @@ impl Here {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(operator::NOTE), note).unwrap();
         std::fs::write(dir.path().join("index.html"), page).unwrap();
-        operator::add(&self.c.pool, &self.store, dir.path()).await
+        operator::add(
+            &self.c.pool,
+            &self.store,
+            dir.path(),
+            operator::NoUse::Refuse,
+        )
+        .await
     }
 
     async fn removes(&self, name: &str) -> Option<operator::Removed> {

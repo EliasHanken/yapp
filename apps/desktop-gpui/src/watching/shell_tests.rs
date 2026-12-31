@@ -207,6 +207,7 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
         "Hide for me",
         SWITCH,
         "Stop sharing",
+        "Pop out",
     ];
     assert_eq!(menu_items(&mut o), small);
     o.cx.simulate_keystrokes("escape");
@@ -227,6 +228,7 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
             "Hide for me",
             SWITCH,
             "Stop sharing",
+            "Pop out",
         ]
     };
     assert_eq!(menu_items(&mut o), large("Only the picture"));
@@ -328,7 +330,8 @@ fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContex
             "Move the tile",
             "Hide for me",
             SWITCH,
-            "Stop sharing"
+            "Stop sharing",
+            "Pop out",
         ]
     );
     o.cx.simulate_keystrokes("escape shift-tab");

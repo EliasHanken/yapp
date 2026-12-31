@@ -91,6 +91,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         deleted: false,
         forwarded: None,
@@ -126,6 +127,7 @@ fn thread(about: Option<MessageView>, yours: bool, replies: u32) -> InboxRow {
         about: about.map(Arc::new),
         replies,
         yours,
+        in_channel: false,
     };
     row(about, place("design"))
 }

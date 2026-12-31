@@ -34,23 +34,41 @@ pub const SAY: &str = "say";
 pub const READ_PAGE: &str = "read_page";
 pub const EDIT_PAGE: &str = "edit_page";
 pub const TAKE_TASK: &str = "take_task";
-pub const PAGES: [&str; 3] = [READ_PAGE, EDIT_PAGE, TAKE_TASK];
+pub const MAKE_PAGE: &str = "make_page";
+pub const ADD_PICTURE: &str = "add_picture";
+pub const PAGES: [&str; 5] = [READ_PAGE, EDIT_PAGE, TAKE_TASK, MAKE_PAGE, ADD_PICTURE];
+/// Says how a job stands. The program writes it down, in the page of that job.
+pub const SHOW: &str = "show";
 /// And those to work with the other agent of the same owner: to ask it, to read what it asks or
 /// answers, and to read what was said in the channel.
 pub const ASK: &str = "ask";
 pub const READ_REQUEST: &str = "read_request";
 pub const READ_CHANNEL: &str = "read_channel";
-pub const OURS: [&str; 9] = [
+pub const OURS: [&str; 12] = [
     HELLO,
     REPLY,
     SAY,
     READ_PAGE,
     EDIT_PAGE,
     TAKE_TASK,
+    MAKE_PAGE,
+    ADD_PICTURE,
+    SHOW,
     ASK,
     READ_REQUEST,
     READ_CHANNEL,
 ];
+/// Of ours, what the console asks its person about as it does about a command: a page that they
+/// didn't choose a place for. The page of a job is made where they did. In Auto our hook asks once
+/// another agent's words may be behind it.
+pub const ASKED_ABOUT: [&str; 1] = [MAKE_PAGE];
+/// Those that only an agent has that we start ourselves ([`crate::tools`]): its promise, where it
+/// is, something to look at, and the result.
+pub const BEGIN: &str = "begin";
+pub const NOW: &str = "now";
+pub const READY: &str = "ready";
+pub const FINISH: &str = "finish";
+pub const MORE: [&str; 4] = [BEGIN, NOW, READY, FINISH];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
@@ -221,6 +239,27 @@ fn no_edits(project: &str) -> Vec<String> {
     names.flat_map(at_each).collect()
 }
 
+/// A Mac's terminals: that of a command's session, and each by its name, the old ones too. They're
+/// its person's, to read and to write in.
+const TERMINALS: [&str; 9] = [
+    "/dev/tty",
+    "/dev/ttys*",
+    "/dev/ttyp*",
+    "/dev/ttyq*",
+    "/dev/ttyr*",
+    "/dev/ttyt*",
+    "/dev/ttyu*",
+    "/dev/ttyv*",
+    "/dev/ttyw*",
+];
+
+fn terminals(below: &Below) -> &'static [&'static str] {
+    match below {
+        Below::Anywhere => &TERMINALS,
+        Below::Each(_) => &[],
+    }
+}
+
 /// The bans for commands. A full path begins with one slash here.
 fn no_writes(project: &str, below: &Below) -> Result<Vec<String>> {
     let names = || NO_FOLDERS.into_iter().chain(NO_FILES);
@@ -236,6 +275,7 @@ fn no_writes(project: &str, below: &Below) -> Result<Vec<String>> {
             }
         }
     }
+    all.extend(terminals(below).iter().map(|&name| name.to_owned()));
     Ok(all)
 }
 
@@ -261,7 +301,8 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     // With a path it's for each tool that writes, new files too. `Edit(*)` is for the tool Edit
     // alone, and then the console asks before it makes a file.
     let mut allow = vec![format!("Edit(/{project}/**)")];
-    allow.extend(OURS.map(ours));
+    let unasked = OURS.into_iter().filter(|tool| !ASKED_ABOUT.contains(tool));
+    allow.extend(unasked.map(ours));
     allow.extend(runs.iter().map(|command| format!("Bash({command})")));
     let agents = text(at.agents)?;
     let sign_ins = at.sign_ins.iter().map(|file| text(file));
@@ -277,7 +318,8 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     deny.extend(secrets.iter().map(|file| format!("Read(/{file})")));
     let no_reads = [agents].into_iter().chain(sign_ins);
     // Its wildcards work for reading on Linux too.
-    let no_reads: Vec<&str> = no_reads.chain(secrets.iter().map(String::as_str)).collect();
+    let no_reads = no_reads.chain(secrets.iter().map(String::as_str));
+    let no_reads: Vec<&str> = no_reads.chain(terminals(below).iter().copied()).collect();
     Ok(json!({
         "disableAutoMode": "disable",
         "disableAllHooks": false,
@@ -587,6 +629,18 @@ mod tests {
                     edits.contains(&&*edit) && writes.contains(&&*write),
                     "{write}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_on_a_mac_gets_no_terminal() {
+        for (below, has) in [(Below::Anywhere, true), (Below::Each(vec![]), false)] {
+            let files = &shop(&below)["sandbox"]["filesystem"];
+            for list in ["denyRead", "denyWrite"] {
+                for name in TERMINALS {
+                    assert_eq!(strings(&files[list]).contains(&name), has, "{list} {name}");
+                }
             }
         }
     }

@@ -510,8 +510,25 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove <name>'
 ```
 
-`add` prints what it left out: hidden files, links, and kinds a page has no use for. A game has at most 64 MB and 2,000
-files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
+**What Unity and Godot export goes in as it is.** Put `yapp-game.toml` beside the `index.html` and name that folder:
+
+| Made with | What to set |
+|---|---|
+| **Unity** | Nothing: its default, Gzip, works, and so does Disabled. Brotli works only with Decompression Fallback on (all three are in Player, Publishing Settings). Build into a folder with a plain name, without spaces, as Unity calls its files after it |
+| **Godot 4** | Name the page `index.html`. Thread Support stays off (Export, Web), as it is from the start |
+
+Unity's own page shows the game at a fixed 960 × 600, and a smaller window cuts it off. To fill the window, change two lines
+in the exported `index.html`: `fullscreenContainer.style.width` from `"960px"` to `"100vw"`, and `.height` from `"600px"` to
+`"calc(100vh - 38px)"`, which leaves room for the bar below. Or use a template of your own that fills the window.
+
+`add` unpacks `.gz` files, and they keep their names, as the page asks for them. **A game has at most 64 MB and 2,000 files,
+counted unpacked,** and a server 50 games. `.unityweb` files stay packed and count as they are: the game unpacks them itself.
+If something can't work, `add` says what to change, and nothing is added or replaced. That goes for any file a web game can't
+use, too: take it out of the folder, or say `--leave-out` to go on without all of them, and `add` prints which.
+Hidden files and links always stay out. An app from before servers took `.gz` and `.unityweb` files can't open such a game:
+it says "Couldn't get it from the server", and fetches all of it again at each press on Play. Update the app.
+
+Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
 

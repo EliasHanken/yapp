@@ -2,10 +2,16 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod acp;
 mod channel;
 mod check;
+mod connect;
 mod console;
+mod job;
+mod made_up_ai;
 mod made_up_console;
 mod pages;
 mod setup;
 mod together;
+mod worker;
+mod worker_pages;

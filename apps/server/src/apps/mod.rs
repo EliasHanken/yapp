@@ -33,6 +33,7 @@ pub mod registry;
 pub mod rules;
 pub mod secrets;
 pub mod signing;
+pub mod speaking;
 pub mod storage;
 pub mod widgets;
 
@@ -41,10 +42,11 @@ pub use installs::is_bot;
 use crate::app::AppState;
 use crate::games::{programs, seats};
 
-/// What `whose` apps may do, or where, has changed: people at their games and the games'
-/// programs are held to it before
-/// this returns ([`programs`]), and those who see their panels are told.
+/// What `whose` apps may do, or where, has changed: bots that play in voice rooms
+/// ([`speaking`]), people at their games and the games' programs ([`programs`]) are held to it
+/// before this returns, and those who see their panels are told.
 pub async fn changed(state: &AppState, whose: panels::Whose) {
+    speaking::changed(state).await;
     if !matches!(whose, panels::Whose::Keeper(..)) {
         seats::leave_gone(state).await;
     }

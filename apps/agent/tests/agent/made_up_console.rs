@@ -44,9 +44,37 @@ impl Home {
         let claude = path.join("bin/claude");
         let script = "#!/bin/sh\nhere=$(dirname \"$0\")\n\
             if [ \"$1\" = --version ]; then cat \"$here/version\"; exit; fi\n\
+            if [ \"$1 $2\" = \"auth status\" ]; then cat \"$here/signed-in\"; exit; fi\n\
             pwd > \"$here/folder\"; env > \"$here/env\"; printf '%s\\n' \"$@\" > \"$here/args\"\n";
         fs::write(&claude, script).unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        // Node.js, which becomes the made-up AI tool, and its npm, which fetches an empty bridge.
+        let bridge = "node_modules/@agentclientprotocol/claude-agent-acp/dist";
+        for (name, script) in [
+            (
+                "node",
+                "if [ \"$1\" = --version ]; then cat \"$here/node-version\"; exit; fi\n\
+                 exec \"$here/../ai/made-up-ai\"\n"
+                    .to_owned(),
+            ),
+            (
+                "npm",
+                format!(
+                    "env > \"$here/npm-env\"; printf '%s\\n' \"$@\" > \"$here/npm-args\"\n\
+                     if [ -e \"$here/npm-fails\" ]; then echo 'EINTEGRITY: other bytes' >&2; \
+                     exit 1; fi\nmkdir -p {bridge} .cache; : > {bridge}/index.js\n"
+                ),
+            ),
+        ] {
+            let program = path.join("bin").join(name);
+            fs::write(
+                &program,
+                format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}"),
+            )
+            .unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(path.join("bin/node-version"), "v24.1.0\n").unwrap();
         let home = Home { _dir: dir, path };
         home.claude_is("2.1.358 (Claude Code)");
         home
@@ -54,6 +82,11 @@ impl Home {
 
     pub fn claude_is(&self, version: &str) {
         fs::write(self.path.join("bin/version"), format!("{version}\n")).unwrap();
+    }
+
+    /// What it says of how it's signed in.
+    pub fn claude_is_signed_in(&self, says: &str) {
+        fs::write(self.path.join("bin/signed-in"), says).unwrap();
     }
 
     /// What `claude` wrote down of its last start, or nothing if it never was.
@@ -141,7 +174,9 @@ impl Home {
             list: List {
                 runs: vec!["cargo test *".into()],
             },
+            ai: None,
             works_with: None,
+            pages_in: None,
         };
         config.keep(&own).unwrap();
         let line = start::Line {
@@ -156,10 +191,14 @@ impl Home {
     }
 
     pub fn prepare(&self, own: &Own) -> Output {
+        self.prepares(own).output().unwrap()
+    }
+
+    pub fn prepares(&self, own: &Own) -> Command {
         let mut run = self.terminal(OURS);
         run.arg("prepare").arg("--agent").arg(own.path());
         run.arg("--claude").arg(self.path.join("bin/claude"));
-        run.output().unwrap()
+        run
     }
 
     /// The same after a clean check, by a person who wrote `start --auto`.
@@ -177,7 +216,7 @@ impl Home {
 
     /// The walls held here with this `claude`.
     pub fn was_checked(&self, version: &str) {
-        let clean = Checked::now(Version::read(version).unwrap(), &[], &[]).unwrap();
+        let clean = Checked::now(Version::read(version).unwrap(), &[], &[], &[]).unwrap();
         let clean = serde_json::to_string(&clean).unwrap();
         fs::write(checked(&self.agents()), clean).unwrap();
     }
@@ -358,24 +397,37 @@ impl Console {
     /// code.claude.com/docs/en/hooks: with `onFailure: "block"` a server that's gone, an error,
     /// and an answer that isn't `{}` or a hook's own form are a no.
     pub fn step(&mut self, tool: &str, mode: &str) -> Result<(), String> {
+        match self.takes(tool, mode) {
+            Does::GoesOn => Ok(()),
+            Does::Asks => Err("its person is asked".into()),
+            Does::Refuses(why) => Err(why),
+        }
+    }
+
+    /// The same, for a step that its person may be asked about.
+    pub fn takes(&mut self, tool: &str, mode: &str) -> Does {
         self.steps += 1;
         let group = &self.settings["hooks"]["PreToolUse"][0];
         assert_eq!(group["matcher"], "*");
         let hook = group["hooks"][0].clone();
         let blocks = hook["onFailure"] == "block";
-        let failed = |why: &str| if blocks { Err(why.to_owned()) } else { Ok(()) };
+        let failed = |why: &str| match blocks {
+            true => Does::Refuses(why.to_owned()),
+            false => Does::GoesOn,
+        };
         let Some(said) = self.hook(&hook, tool, mode, "") else {
             return failed("the hook failed");
         };
         if said == json!({}) {
-            return Ok(());
+            return Does::GoesOn;
         }
         let said = &said["hookSpecificOutput"];
         match said["permissionDecision"].as_str() {
-            Some("deny") => Err(said["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .to_owned()),
+            Some("ask") => Does::Asks,
+            Some("deny") => {
+                let why = said["permissionDecisionReason"].as_str();
+                Does::Refuses(why.unwrap().to_owned())
+            }
             _ => failed("the hook said something else"),
         }
     }

@@ -282,9 +282,12 @@ impl ClientHandle {
     }
 
     /// Your friends (by username), the requests waiting on you and the ones you sent
-    /// (newest first), as last heard.
+    /// (newest first), as last heard; no requests from someone you blocked.
     pub fn friend_lists(&self) -> FriendsResponse {
-        self.shared.friends.lock().clone()
+        let mut lists = self.shared.friends.lock().clone();
+        let blocked = self.shared.blocks.all();
+        lists.incoming.retain(|r| !blocked.contains(&r.user.id));
+        lists
     }
 
     /// Where you stand with `user`, from the lists held.

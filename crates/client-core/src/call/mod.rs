@@ -803,6 +803,9 @@ struct CallsInner {
     microphone: MicrophoneState,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
+    /// Whether [`Self::devices`] are pretended, which no listing replaces.
+    #[cfg(feature = "testing")]
+    devices_pretended: bool,
     /// Why the call couldn't switch the microphone, and the speakers.
     switch_failed: [Option<String>; 2],
     /// Why the engine couldn't restart the microphone, and the speakers.
@@ -905,6 +908,10 @@ impl Calls {
     /// Returns whether they changed.
     pub(crate) fn set_device_lists(&self, lists: AudioDeviceLists) -> bool {
         let mut inner = self.lock();
+        #[cfg(feature = "testing")]
+        if inner.devices_pretended {
+            return false;
+        }
         let changed = inner.devices.as_ref() != Some(&lists);
         inner.devices = Some(lists);
         changed
@@ -1278,11 +1285,13 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
-    /// Pretend these are the microphones and speakers there are, for an app's tests
-    /// without an engine.
+    /// Pretend these are the microphones and speakers there are, for an app's tests:
+    /// from now on, whatever the engine lists.
     #[cfg(feature = "testing")]
     pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
-        self.shared.calls.set_device_lists(lists);
+        let mut inner = self.shared.calls.lock();
+        inner.devices = Some(lists);
+        inner.devices_pretended = true;
     }
 
     /// Pretend these people speak in your call now, for an app's tests without one.

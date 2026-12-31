@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::claude::Version;
 use crate::folder::{Gits, New, TooLong, bans_below, no_settings_of_its_own};
-use crate::settings::{AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours};
+use crate::settings::{
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours,
+};
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
 /// refuses the step without a word why.
@@ -30,6 +32,10 @@ pub struct Guard {
     /// Each `.git` further down when the console was started, where the sandbox can't keep a
     /// command from making another ([`crate::settings::Below::Each`]).
     pub gits: Option<Gits>,
+    /// Tools of ours that it has besides [`OURS`].
+    pub more: &'static [&'static str],
+    /// We started it ourselves, over ACP.
+    pub connected: bool,
     /// Its person started it at the computer for Auto.
     pub auto: Option<Auto>,
 }
@@ -69,6 +75,14 @@ struct Step<'a> {
 }
 
 impl Guard {
+    /// What the AI runs in, for its person. An agent that we started has no console.
+    fn runs_in(&self) -> &'static str {
+        match self.connected {
+            true => "program",
+            false => "console",
+        }
+    }
+
     /// Look at the step that `asked` tells of. What's missing or unknown is a no.
     pub fn look(&self, asked: &Value) -> Verdict {
         let word = |name: &str| asked[name].as_str().unwrap_or_default();
@@ -145,6 +159,14 @@ impl Guard {
         }
     }
 
+    /// A tool of ours that a console in "Ask me" asks about. In Auto it does so with `asks`.
+    pub fn look_at_ours(&self, tool: &str, asks: bool) -> Verdict {
+        match self.auto.is_some() && asks && ASKED_ABOUT.map(ours).contains(&tool.to_owned()) {
+            true => Verdict::Ask,
+            false => Verdict::GoesOn,
+        }
+    }
+
     /// The file that `asked` tells of. In Auto, with `asks`, a write is asked about where a console
     /// started in "Ask me" would ask: by the name, and by where a link on the way leads.
     pub fn look_at_file(&self, asked: &Value, asks: bool) -> Verdict {
@@ -177,7 +199,11 @@ impl Guard {
 
     fn new_git_by(&self, until: Instant) -> Option<(String, &'static str)> {
         let before = self.gits.as_ref()?;
-        let now = match bans_below(&self.folder, Some(until), self.auto.is_some()) {
+        let now = match bans_below(
+            &self.folder,
+            Some(until),
+            self.auto.is_some() || self.connected,
+        ) {
             Ok(now) => now,
             Err(why) if why.is::<TooLong>() => {
                 let why = format!(
@@ -191,10 +217,11 @@ impl Guard {
             }
             Err(why) => return Some((format!("{why:#}"), CLOSED)),
         };
+        let runs = self.runs_in();
         Some(match now.new_since(before)? {
             New::Git(git) => {
                 let why = format!(
-                    "{} is new since this console was started. Git takes the programs it starts \
+                    "{} is new since this {runs} was started. Git takes the programs it starts \
                      from there. Tell your person: don't run git in this folder, look what's in \
                      it, and take it away.",
                     git.display()
@@ -203,19 +230,19 @@ impl Guard {
             }
             New::Name(name) => {
                 let why = format!(
-                    "{} is new since this console was started, and it can start or steer other \
+                    "{} is new since this {runs} was started, and it can start or steer other \
                      tools. Tell your person: look what's in it, and take it away, or start the \
-                     console again if it's yours.",
+                     {runs} again if it's yours.",
                     name.display()
                 );
                 (why, NEW_NAME)
             }
             New::Closed(folder) => {
                 let why = format!(
-                    "{} can't be read, and that's new since this console was started. A git \
+                    "{} can't be read, and that's new since this {runs} was started. A git \
                      folder could be in there, and git takes the programs it starts from one. \
                      Tell your person: don't run git in this folder, and look what's in there. If you \
-                     know it, start the console again.",
+                     know it, start the {runs} again.",
                     folder.display()
                 );
                 (why, CLOSED)
@@ -246,9 +273,10 @@ impl Guard {
         let real = cwd.is_absolute().then(|| cwd.canonicalize().ok()).flatten();
         let Some(cwd) = real.filter(|cwd| cwd.starts_with(&self.folder)) else {
             let why = format!(
-                "This agent works in {}, and the console is somewhere else. Tell your person: \
+                "This agent works in {}, and the {} is somewhere else. Tell your person: \
                  close it and start it again.",
-                self.folder.display()
+                self.folder.display(),
+                self.runs_in()
             );
             return shut(why, ELSEWHERE);
         };
@@ -258,6 +286,11 @@ impl Guard {
         }
         if let Some((why, told)) = self.new_git() {
             return shut(why, told);
+        }
+        if mode != MODE && self.connected {
+            let why = "This agent works only in the mode that asks its person, and it's in another \
+                       one. Tell your person: end yapp-agent and start it again.";
+            return shut(why.to_owned(), ITS_MODE_IS_ANOTHER);
         }
         if mode != MODE && (mode != AUTO || self.auto.is_none()) {
             let (works, bar) = match self.auto {
@@ -269,7 +302,7 @@ impl Guard {
             );
             return shut(why, MODE_IS_ANOTHER);
         }
-        if !TOOLS.contains(&tool) && !OURS.iter().any(|name| tool == ours(name)) {
+        if !TOOLS.contains(&tool) && !OURS.iter().chain(self.more).any(|name| tool == ours(name)) {
             return no("This tool isn't on the agent's list. Do without it.");
         }
         None
@@ -315,6 +348,9 @@ const TOO_LONG: &str = "I couldn't look through my folder for new git folders, a
 const MODE_IS_ANOTHER: &str = "My console is in another mode, so it refuses each of my steps. Press \
     Shift+Tab there until the bar says the mode it had at the start, and write again.";
 
+const ITS_MODE_IS_ANOTHER: &str = "The AI on my computer is in another way of working, so my program \
+    refuses each of my steps. End my program and start it again.";
+
 /// Where `file` really is, or will be: what isn't there yet, behind what is. A link that leads
 /// nowhere can't be told.
 fn really(file: &Path) -> Option<PathBuf> {
@@ -358,6 +394,8 @@ mod tests {
             wrong: None,
             version: Version::read("2.1.358"),
             gits: None,
+            more: &[],
+            connected: false,
             auto: None,
         };
         (home, guard)
@@ -504,6 +542,23 @@ mod tests {
         assert_eq!(guard.look_at_command(&guessed, false), Verdict::NotTheHook);
     }
 
+    /// The same for a page that the AI makes where nobody chose a place. The page of the job and what
+    /// goes into pages it was let into aren't asked about in "Ask me" either.
+    #[test]
+    fn a_page_for_another_agent_isnt_made_unasked() {
+        let (_home, guard) = in_auto();
+        for tool in OURS.map(ours) {
+            let asked = tool == "mcp__yapp__make_page";
+            let verdict = if asked { Verdict::Ask } else { Verdict::GoesOn };
+            assert_eq!(guard.look_at_ours(&tool, true), verdict, "{tool}");
+            assert_eq!(guard.look_at_ours(&tool, false), Verdict::GoesOn, "{tool}");
+        }
+        // Claude Code asks by itself there.
+        let (_home, guard) = super::tests::guard();
+        let page = guard.look_at_ours("mcp__yapp__make_page", true);
+        assert_eq!(page, Verdict::GoesOn);
+    }
+
     /// What a console started in "Ask me" asks about, this one does too, by whatever name.
     #[test]
     fn what_steers_a_tool_isnt_written_unasked() {
@@ -577,6 +632,52 @@ mod tests {
             assert!(!guard.is_right());
             std::fs::remove_dir_all(&new).unwrap();
         }
+    }
+
+    /// In a console that asks, a person is asked about each step that makes one.
+    #[test]
+    fn for_a_connected_agent_a_new_name_ends_it_too() {
+        let (_home, guard) = guard();
+        let guard = Guard {
+            connected: true,
+            gits: Some(bans_below(&guard.folder, None, true).unwrap()),
+            ..guard
+        };
+        assert_eq!(guard.look(&step(&guard, "Read", MODE)), Verdict::GoesOn);
+        std::fs::write(guard.folder.join("src/AGENTS.md"), "").unwrap();
+        let verdict = guard.look(&step(&guard, "Read", MODE));
+        assert!(matches!(&verdict, Verdict::Shut(why, _) if why.contains("is new since")));
+        assert!(!guard.is_right());
+        // It has no console, and no keys to press in one.
+        let says = |mode: &str, part: &str| {
+            let Verdict::Shut(why, told) = guard.look(&step(&guard, "Read", mode)) else {
+                panic!("it went on");
+            };
+            assert!(why.contains(part), "{why}");
+            assert!(!why.contains("console"), "{why}");
+            assert!(!format!("{why}{told}").contains("Shift+Tab"), "{told}");
+        };
+        says(MODE, "is new since this program");
+        let new = guard.folder.join("src/AGENTS.md");
+        std::fs::remove_file(&new).unwrap();
+        // Its files keep their names.
+        let its = guard.folder.join("src/console");
+        std::fs::create_dir(&its).unwrap();
+        std::fs::write(its.join("AGENTS.md"), "").unwrap();
+        let named = its
+            .join("AGENTS.md is new since this program")
+            .display()
+            .to_string();
+        let verdict = guard.look(&step(&guard, "Read", MODE));
+        assert!(matches!(&verdict, Verdict::Shut(why, _) if why.contains(&named)));
+        std::fs::remove_dir_all(&its).unwrap();
+        says("plan", "start it again");
+        std::fs::write(&new, "").unwrap();
+        let console = Guard {
+            connected: false,
+            ..guard
+        };
+        assert_eq!(console.look(&step(&console, "Read", MODE)), Verdict::GoesOn);
     }
 
     #[test]

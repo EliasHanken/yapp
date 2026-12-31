@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelUse, ChannelUses, DmRequest, Seq, UserId, WorkspaceId};
 use yapp_protocol::voice_host::HeldBackBy;
 
+use crate::apps::agents::readers::Readers;
 use crate::error::AppError;
 
 /// SQL predicate over a `channels c` row: a role of the person of the `memberships` row `$m`
@@ -127,6 +128,26 @@ pub(crate) async fn readers_of(
         .fetch_all(conn)
         .await?;
     Ok(readers.into_iter().map(UserId::from_uuid).collect())
+}
+
+/// The people, bots aside, who may read `channel` now, and whether it's open to everybody in its
+/// workspace: a conversation never is, and neither is one that somebody is kept out of.
+pub(crate) async fn people_who_read(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<Readers, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT ARRAY(SELECT u.id FROM users u WHERE u.kind <> 'bot' AND u.id IN (",
+        readers!("$1"),
+        ")), c.kind = 'public' AND NOT EXISTS (SELECT 1 FROM channel_bans kb \
+         JOIN users u ON u.id = kb.user_id WHERE kb.channel_id = c.id AND u.kind <> 'bot' \
+         AND (kb.until IS NULL OR kb.until > now())) FROM channels c WHERE c.id = $1"
+    );
+    let (people, everyone) = sqlx::query_as(SQL)
+        .bind(channel.as_uuid())
+        .fetch_one(conn)
+        .await?;
+    Ok(Readers { people, everyone })
 }
 
 /// Those of `people` who may read `channel` now, in their order.

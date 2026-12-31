@@ -1611,6 +1611,10 @@ pub enum AuditAction {
     /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
     /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
     DocCommentDeleted,
+    /// An app's bot was allowed to play sound in a voice room (`bots.voice.v1`), or is no longer;
+    /// `target` is the bot, `detail` the room. Only those who can read the room see it.
+    AppVoiceAllowed,
+    AppVoiceStopped,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

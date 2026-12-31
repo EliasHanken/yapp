@@ -16,6 +16,7 @@ use yapp_domain::UserId;
 use yapp_protocol::apps::WorkspaceAppDto;
 use yapp_protocol::games::GameDto;
 
+use super::Sitting;
 use super::dialog::GamesDialog;
 use super::showing::shortened;
 use crate::confirm::{Ask, Confirmation};
@@ -357,14 +358,16 @@ impl Shell {
     /// know you there, you say first who you'd be to it.
     pub(super) fn play_in_channel(
         &mut self,
-        place: GamePlace,
+        sitting: impl Into<Sitting>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sitting = sitting.into();
+        let place = sitting.place;
         let client = self.client.clone();
         let said = |there| client.is_known_to(there) || client.is_guest_of(there);
         if client.program_at(place).is_none_or(said) {
-            return self.play_now(place, cx);
+            return self.play_now(sitting, cx);
         }
         let from_the_list = self.modal_is(ModalKind::Games);
         let job = self.rt.spawn(async move {
@@ -380,18 +383,21 @@ impl Shell {
                     return;
                 }
                 match asks {
-                    Some((there, app)) => this.ask_who_you_are(place, there, app, true, window, cx),
-                    None => this.play_now(place, cx),
+                    Some((there, app)) => {
+                        this.ask_who_you_are(sitting, there, app, true, window, cx)
+                    }
+                    None => this.play_now(sitting, cx),
                 }
             });
         }));
     }
 
     /// Play it, from the list of games if that's open: it says there how it goes.
-    fn play_now(&mut self, place: GamePlace, cx: &mut Context<Self>) {
-        match self.modal_view::<GamesDialog>(ModalKind::Games) {
-            Some(list) => list.update(cx, |list, cx| list.play_in(place, cx)),
-            None => self.start_in_channel(place, cx),
+    fn play_now(&mut self, sitting: Sitting, cx: &mut Context<Self>) {
+        let list = self.modal_view::<GamesDialog>(ModalKind::Games);
+        match list.filter(|_| sitting.card.is_none()) {
+            Some(list) => list.update(cx, |list, cx| list.play_in(sitting.place, cx)),
+            None => self.start_in_channel(sitting, cx),
         }
     }
 
@@ -406,7 +412,7 @@ impl Shell {
             return;
         };
         self.with_its_app(there, window, cx, move |this, app, window, cx| {
-            this.ask_who_you_are(place, there, app, false, window, cx);
+            this.ask_who_you_are(place.into(), there, app, false, window, cx);
         });
     }
 
@@ -428,7 +434,7 @@ impl Shell {
 
     fn ask_who_you_are(
         &mut self,
-        place: GamePlace,
+        sitting: Sitting,
         there: ProgramThere,
         app: Option<WorkspaceAppDto>,
         to_play: bool,
@@ -436,7 +442,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let games = self.client.games();
-        let Some(game) = games.iter().find(|g| g.id == place.game) else {
+        let Some(game) = games.iter().find(|g| g.id == sitting.place.game) else {
             return self.show_toast(errors::sentence(super::row::GONE), None, cx);
         };
         let whose = Whose::of(game, app.as_ref(), self.client.user_id());
@@ -460,7 +466,7 @@ impl Shell {
                 this.close_modal(window, cx);
                 match (said, to_play) {
                     (Said::NotNow, _) => {}
-                    (Said::Yes | Said::Guest, true) => this.play_now(place, cx),
+                    (Said::Yes | Said::Guest, true) => this.play_now(sitting, cx),
                     (Said::Yes | Said::Guest, false) => {
                         let said = format!("{name} knows you here from the next time you open it.");
                         this.show_toast(said, None, cx);
@@ -527,7 +533,7 @@ impl Shell {
             app: yapp_domain::AppId::new(),
         };
         self.client.pretend_games(vec![game]);
-        self.ask_who_you_are(place, there, None, true, window, cx);
+        self.ask_who_you_are(place.into(), there, None, true, window, cx);
     }
 }
 

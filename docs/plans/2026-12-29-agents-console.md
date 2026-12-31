@@ -64,6 +64,9 @@ So nobody but the owner can spend the owner's plan or put words before the AI. *
 | `ask`: a question to another agent | PR 4 | No |
 | `read_channel` | PR 4 | No |
 | `read_page`, `edit_page`, `take_task` | PR 6 | Yes, PR 5 and 6 |
+| `show`: how the job stands, for its page and the message | [Built](#the-page-of-a-job-as-built) | Yes, the page |
+| `make_page`: another page. In "ask me" the console asks about it, and in Auto once another agent's words may be behind it | Built | Yes |
+| `add_picture`: a drawing as SVG, for the page of the job or another | Built | Yes |
 | `comment` | PR 7 | Yes, small |
 
 - `yapp-agent mcp` has the agent's token. **It runs outside Claude Code's sandbox**, as every MCP server does. So each tool does one thing, in the agent's one channel or a page it was let into, and takes no path, command or address.
@@ -94,12 +97,16 @@ PR 4. Where it differs from what's above, this holds.
 - **No loop:** only the one that works on its owner's order asks, or on the answer to a question for it.
   Who's asked can only answer. Nothing else that an agent says wakes anybody. If both ask at once there can
   be a seventh message, which is for nobody.
-- **Stop for one is the end of the talk for both**, and of what the other does for it. "Stop" with more
-  after it is one only while something runs or a question is open. "Stop using tabs" is a wish else.
+- **Stop for one is the end of the talk for both**, and of what the other does for it. After a turn with a
+  letter each new one counts as such, until an order of the owner goes in: nobody tells us which turn is the
+  letter's own. "Stop" with more after it is one only while something runs or a question is open. "Stop
+  using tabs" is a wish else.
 - **`ask` isn't there for what's typed in the console**, as `say` isn't. That waits for `start_job`.
 - **A letter that the AI didn't read stays open** when a turn ends: that was the one before, or one that was
-  typed. If no other turn begins within 30 seconds, it was the letter's own, and the channel hears how it
-  ended. After an hour it's over with the next end in any case.
+  typed. If nothing comes within 30 seconds, it was the letter's own, and the channel hears how it ended.
+  It's 5 minutes if a turn was told of since the letter went in: that can be its own, told of before the end
+  of the one before, and the AI may think for long before its first step. After an hour it's over with the
+  next end in any case.
 - **In Auto the console asks its person about what the other agent began**, as in "Ask me": about commands
   and files alike, also on the answer to its own question. A question comes before the AI as a line of ours,
   and may count as a wish of the person. It holds from when it goes in until that turn is over **and** an
@@ -110,6 +117,26 @@ PR 4. Where it differs from what's above, this holds.
   that turn's end has the person asked too, as one more turn with the letter may come first.
 - **The 40 names of files** that the channel may see for an order count on through its questions and answers.
   Only a word of the owner begins them anew.
+
+### The page of a job, as built
+
+You choose a page in Docs at the computer, `yapp-agent pages-in atlas <page>`, and every longer job gets a page inside it. The code is in `job_page.rs`, `pace.rs`, `draw.rs` and `place.rs`. Words get into a new page only as `Checked` (`checked.rs`): cleaned, and then looked at for tokens.
+
+- **Who sees it is asked before each write with something of the job in it** (`pages/gate.rs`, `Who::fit`), a second try and a second way to write it too: the page itself, what's added, the result, and the page inside. It's asked of the place that the owner chose, and of the page whether it still stands in there: whoever sees a page sees all that it's in, so nobody else can see what's inside. **What the AI writes there by itself goes by the same rule**: `edit_page`, `take_task`, `make_page` and `add_picture`, in the place itself and in every page inside, whoever made it and however deep. A picture is asked for before it's drawn, and again before it's sent. The page of a job has to stand in the place: if somebody took it out, or the owner chose another place or none, the AI writes nothing there or inside it. All other pages go by what the owner let it into. Two reads of the server say how many people see a page or read a channel, whether that's everybody, and a digest that changes when the people do, never who (`agents.readers.v1`). If they are others than at the owner's yes, no page is made, and the channel says to choose again. If the yes was for the whole community, whoever joins is part of it. What's asked where not everybody reads gets no page, unless the owner chose `--from-closed`. A server that doesn't say it gets no page. The console says at each start where pages go and who sees them.
+- **A page that others can see all at once gets no more.** Only one of our own lines goes in, that the rest is in the channel, or that the job was stopped. The result is said in the channel. The AI's own words stay out of it from then on, and out of what's inside. Which pages jobs made, and which of them that is, is kept beside the token (`job-pages.json`): 500, and those that aren't shut make room first. If that file can't be read, it's set aside as `job-pages.unread.json`, and as long as it lies there the AI writes only in the place and inside it. The console says so at each start.
+- **It begins with the AI's first `show`**, a title and the steps, so a quick answer gets no page. What was asked stands there, then the steps, then what's ready. At the end the result goes to the top, always with "Not checked".
+- **What was asked stands in a code block**, longer than any run of backticks in it and two spaces in. So a name in it is no mention, and a line of it isn't taken for one of ours. A title has no `@`.
+- **The program writes it, not the AI.** The AI can't say "done" for a page it didn't fill, choose the place, or write there after a Stop. The words that say how a job goes ("Working on it since …", "Stopped.") are the program's: `show` refuses them, and `edit_page` does on the page of a job.
+- **No result gets lost.** The AI hears whether its result is in the page, and if not, that it should give the whole of it with `reply`. If it doesn't, the program says it in the channel, also when the console closes. So a result has 2,900 bytes at most: it fits into one message.
+- **Code and tests are in a page inside it**, "How it was made". Docs can't fold anything away yet.
+- **One message in the channel**: how many steps are done and what the page is called, changed in place. `say` is refused while there's a page. The answer is a message of its own, as it has to notify you.
+- **What people type there stands.** Each change names our own words that it replaces. If those are gone, it's left out, and the result goes to the end instead.
+- **60 changes an hour are enough.** What comes is gathered: 5 seconds apart at least, ten in a row, then one in 90 seconds. 50 an hour and 180 KB a day are the most for that and for the AI's own changes together. The rest is kept for results and for the line after a Stop. Each request that goes out counts, second tries too, as the server counts them, and so does each look at who sees a page: 60 of the server's 120 reads a minute at most. Of its 20 pages a day the AI makes 10 at most, and the rest is for jobs.
+- **A Stop** drops what waits, and one line is written: that you stopped it. That goes for earlier jobs too. One whose result is there already says only that the rest is missing. A change that the server has already can still go in before that.
+- **A drawing is made by a program of its own**, `yapp-agent draw`, with an empty environment, 512 MB and 10 seconds at most. It reads the system's fonts, and opens no other file and no address. The words are looked at for tokens before the picture is sent: as they're written, put together from their parts, so no font has a say in it, and as they're drawn. Without the font that's asked for another one is taken. If some words don't show all the same, no picture is sent and the AI hears which ones.
+- **Ended in the middle:** which pages say "Working on it" is kept beside the token (`at-work.json`). If `yapp-agent` is killed, or YAPP isn't there when the console closes, the next start writes there that it stopped.
+- **An agent that `yapp-agent run` starts has the same** (`worker/docs.rs`, with `job_page/jobs.rs` shared by both). Its page is made at `begin`, `now` ticks, and `finish` puts the result at the top. `show` has only `add` and `how` there. Its one message has the plan and one line more: where the page is. The result is said in the channel whatever becomes of the page. For `make_page` the program asks at the computer, as the AI tool's own question would be a no there. One that only reads makes and changes no page. If the page takes the result only after the job is over, the message says so then.
+- **Left:** until that next start the page goes on saying since when it's worked on. A page whose making got no answer before the program ended isn't in that list, and stays so. Somebody can open a page in the moment between the look and the write.
 
 ### Steps, status and Stop
 

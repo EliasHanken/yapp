@@ -3,13 +3,13 @@
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
-use yapp_agent::pages::{Ask, Off, What, serve};
+use yapp_agent::checked::Checked;
+use yapp_agent::job_page::Made;
+use yapp_agent::pages::{Ask, NewPage, Off, What, serve};
 use yapp_agent::words::Me;
 use yapp_agent::yapp::Heard;
-use yapp_bot::types::{DocEditId, DocId, MakePageRequest};
+use yapp_bot::types::{DocEditId, DocId};
 use yapp_domain::{ChannelId, UserId};
-use yapp_picture_notes::Kind;
-use yapp_picture_notes::samples::plain;
 
 use crate::channel::Team;
 use crate::setup::Env;
@@ -299,7 +299,13 @@ async fn done(env: &Env, what: What) -> Result<String, String> {
     let (heard, mut hears) = mpsc::channel(1);
     let (asks, mut asked) = mpsc::channel(1);
     let (id, off) = (1, Off::default());
-    asks.send(Ask { id, off, what }).await.unwrap();
+    let ask = Ask {
+        id,
+        off,
+        what,
+        made: Made::default(),
+    };
+    asks.send(ask).await.unwrap();
     drop(asks);
     // Only what's said in a channel goes by who it is.
     let me = Me {
@@ -309,35 +315,35 @@ async fn done(env: &Env, what: What) -> Result<String, String> {
         owner_name: "Alice".to_owned(),
         channel: ChannelId::new(),
         partner: None,
+        pages_in: None,
     };
-    serve(&env.client(), &me, &heard, &mut asked).await;
+    serve(&env.client(), &me, &[], &heard, &mut asked).await;
     match hears.recv().await {
-        Some(Heard::Page(1, came)) => came,
+        Some(Heard::Page(1, came, _)) => came.map(|got| got.text),
         other => panic!("{other:?}"),
     }
 }
 
-/// The page of a job: made once however often it's asked for, with a picture that shows in it.
+/// The same request makes a page once, however often it's asked for.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn it_makes_a_page_with_a_picture(pool: PgPool) {
+async fn it_makes_a_page_once(pool: PgPool) {
     let env = Env::new(&pool).await;
     let trips = env.page("Trips", "").await;
     let parent: DocId = trips.parse().unwrap();
-    let page = MakePageRequest {
+    let checked = |text: &str| Checked::new(text, &[]).unwrap();
+    let page = NewPage {
         request_id: DocEditId::new(),
         parent,
-        title: "A weekend".to_owned(),
-        text: "Five people".to_owned(),
+        title: checked("A weekend"),
+        text: checked("Five people"),
+        told: None,
     };
-    let png = || plain(Kind::Png).to_vec();
     // It says why not, and that nothing is there.
     let why = done(&env, What::Make(page.clone())).await.unwrap_err();
     assert!(
         why.starts_with("No page was made. There's no such page"),
         "{why}"
     );
-    let why = done(&env, What::Picture(parent, png())).await.unwrap_err();
-    assert!(why.starts_with("The picture wasn't added."), "{why}");
 
     env.let_in(&trips, "write").await;
     let made = done(&env, What::Make(page.clone())).await.unwrap();
@@ -348,7 +354,4 @@ async fn it_makes_a_page_with_a_picture(pool: PgPool) {
         (&there["title"], &there["text"], &there["parent"]),
         (&json!("A weekend"), &json!("Five people"), &json!(trips))
     );
-    let kept = done(&env, What::Picture(id.parse().unwrap(), png())).await;
-    let kept = kept.unwrap();
-    assert!(kept.contains("![what it shows](yapp:"), "{kept}");
 }

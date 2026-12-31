@@ -847,6 +847,7 @@ mod tests {
             thread: None,
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,

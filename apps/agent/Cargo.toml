@@ -18,6 +18,12 @@ yapp-server-address = { path = "../../crates/server-address" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
+keyring-core = "1"
+# The agent's own key, and fingerprints. The updater has it already.
+ring = "0.17"
+# Draws the pictures that an agent adds to pages. Without its readers for photos: nothing in a
+# drawing is opened. The app has it already, through GPUI.
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = "0.3"
@@ -28,8 +34,20 @@ url = { version = "2", features = ["serde"] }
 # The secret of each start.
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+# How much a drawing may take.
+libc = "0.2"
+# Starts an AI tool away from the terminal, ends it with all it started, and forgets what was typed before a question. A safe wrapper, so there's no `unsafe` here.
+nix = { version = "0.31", default-features = false, features = ["process", "signal", "term"] }
+
+# Where the app keeps its session, too.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
-yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 # The server itself (AGPL), for `setup` against the real one.
 yapp-server = { path = "../server", features = ["testing"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }

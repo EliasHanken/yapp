@@ -102,6 +102,15 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
     }
 }
 
+/// The same for popping out `tile`: not watched yet, that opens it.
+pub(crate) fn pop_out_named(tile: &Brings) -> (Icon, &'static str) {
+    let (glyph, label) = named(TileAction::PopOut);
+    match (tile.shown, tile.kind) {
+        (Shown::Closed, Kind::Share) => (glyph, "Watch and pop out"),
+        _ => (glyph, label),
+    }
+}
+
 /// `action`'s row in a menu, which then hears what `chosen` makes of it.
 pub(crate) fn item<A: Clone + PartialEq + 'static>(
     action: TileAction,
@@ -150,6 +159,10 @@ fn where_to<A: Clone + PartialEq + 'static>(moves: Moves, chosen: fn(TileAction)
 fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
     let (glyph, _) = named(action);
     match (action, &tile.sound) {
+        (TileAction::PopOut, _) => {
+            let (glyph, label) = pop_out_named(tile);
+            (MenuItem::new(action, label).icon(glyph)).enabled(tile.pops_out)
+        }
         (TileAction::ShareAnother, _) => match tile.another {
             Some(another) => another.row(action),
             None => item(action, |action| action),
@@ -187,7 +200,7 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
 /// The menu of `tile`.
 fn menu(tile: &Brings, notes: Vec<String>, muted: gpui::Hsla) -> Menu<TileAction> {
     let mut menu = Menu::new("tile-menu", tile.name.clone());
-    if !notes.is_empty() {
+    if !notes.is_empty() || tile.stays_in.is_some() {
         menu = menu.width(MENU_WIDE);
     }
     for (i, group) in tile.rows().into_iter().enumerate() {
@@ -205,6 +218,7 @@ fn menu(tile: &Brings, notes: Vec<String>, muted: gpui::Hsla) -> Menu<TileAction
             let says = match action {
                 TileAction::Watch => tile.described(),
                 TileAction::StopWatching => tile.watched_by.as_ref().map(|by| by.words(None)),
+                TileAction::PopOut => tile.stays_in.map(|stays| stays.why.to_owned()),
                 _ => None,
             };
             if let Some(words) = says {
@@ -394,7 +408,12 @@ impl Shell {
                 self.keys_after_you_closed(window, cx);
             }
             (TileAction::Back, _) => self.back_beside_the_others(cx),
-            (TileAction::PopOut, TileId::Share(share)) => self.pop_out(Target::Share(share), cx),
+            (TileAction::PopOut, TileId::Share(share)) => {
+                self.pop_out(Target::Share(share), cx);
+                if self.popped_out(Target::Share(share)) {
+                    self.stage_look.watched(id);
+                }
+            }
             (TileAction::PopOut, TileId::Person(_)) => self.pop_out(Target::Person(user), cx),
             (TileAction::OnlyThis | TileAction::TheRestToo, _) => self.toggle_only_picture(cx),
             (TileAction::Show, TileId::Share(share)) => self.hide_your_share(share.slot, false, cx),

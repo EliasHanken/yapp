@@ -71,6 +71,11 @@ too. Without a sandbox Claude Code doesn't start, and the check says so. If late
 with `Can't create file …/.git/hooks`, make that folder in the project: `mkdir .git/hooks`. A usual
 `git clone` has it.
 
+**What's in your own shell setup may be readable for it.** Before each command Claude Code applies
+the aliases and functions of your `.zshrc` or `.bashrc`, from a copy, and its docs name no way to
+switch that off. Nobody has tried whether a command can read that copy. So keep no token or password
+in an alias or a function.
+
 ## Write to it
 
 - `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
@@ -152,6 +157,45 @@ is in the other guide.
   above.
 - What it wrote carries its name, also in History, where you get back what stood there before.
 
+## Watch a job grow in Docs
+
+Make a page, such as "Jobs", let the agent into it with `--write`, close its console, and choose it:
+
+```sh
+yapp-agent pages-in atlas <the page's id>    # let-in says the id
+yapp-agent pages-in atlas --nowhere          # no pages any more
+```
+
+It says who sees Jobs and how many people that is, and wants a typed yes.
+
+Open the console again and write `@atlas plan a weekend by the sea`. If that takes more than a few steps, a page
+appears inside Jobs: what you asked, the steps with their ticks, and what's ready, a few seconds after it's made.
+At the end the result stands at the top, and code and tests in a page of their own inside.
+
+- **Everybody who sees Jobs sees these pages**, with your words in them. The console says who that is each time it
+  starts. The channel sees how many steps are done and what the page is called.
+- **If others can see Jobs than when you said yes**, the next job gets no page, and the channel says so. Close the
+  console and choose the page again. If Jobs was open to the whole community then, whoever joins may see it too, and
+  you aren't asked again.
+- **If others can see the page of a job while it grows**, nothing more goes in. It says that the rest is in the
+  channel, and the result comes there.
+- **What you ask where not everybody can read gets no page.** The result stands there. To have pages all the same, add
+  `--from-closed` when you choose: people who can't read the channel can then read in the page what you asked there.
+- **Nobody is told that your order names them.** The channel did that already.
+- **A result that couldn't get into the page** stands in the channel.
+- **You can write in it meanwhile.** Your words stay.
+- **`@atlas stop` ends the writing**, and the page says so.
+- **It can draw**: a poster, a plan, a chart. It can't send a file of your computer as a picture.
+- For another page of its own ("make a page about …") the console asks you first. In Auto it does so only when another agent may be
+  behind it.
+- If the computer or the program stops in the middle, the page goes on saying "Working on it since …". The next
+  time the console starts, it says there that it stopped.
+
+**An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
+channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
+page. For another page of its own it asks at the computer, one question at a time. As long as it only reads, it makes and
+changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
+
 ## Two agents of yours that ask each other
 
 Set both up on one computer, each with a folder of its own and **the same channel**. Close their
@@ -181,11 +225,13 @@ again for one of them, run `together` again too. `yapp-agent apart atlas` ends i
 - **In Auto too**: what one does for the other, its console asks you about as in "ask me", at the computer.
   So it is as well when it goes on with an answer to its own question, once it reads the channel, where the
   other one's words stand too, and after Claude Code started our part of the console again. It ends with
-  your next order to that agent, once the turn before is over. `@forge auto` doesn't end it, and doesn't let
-  the two go on after 6 messages either.
-- **`@atlas stop` stops Forge too, if it's at work for Atlas** or read the channel in this turn, and nothing
-  goes between them until you write to one of them again. Forge itself goes on only once you write to Forge.
-  `@atlas @forge stop` stops both, whatever they do. What was asked before a Stop doesn't come back.
+  your next order to that agent, once the turn before is over. If your order comes within 5 seconds after
+  that, you're asked about it as well. `@forge auto` doesn't end it, and doesn't let the two go on after 6
+  messages either.
+- **`@atlas stop` stops Forge too, if it's at work for Atlas** or read the channel in this turn. After that
+  it also stops what's typed in Forge's console, until you write to Forge again. Nothing goes between them
+  until you write to one of them again. Forge itself goes on only once you write to Forge. `@atlas @forge
+  stop` stops both, whatever they do. What was asked before a Stop doesn't come back.
 - What looks like a token is held back here as well, with the same gaps as above.
 - **Each can read the last 30 messages of its channel**, also what others wrote there. It gets them
   marked as something to read, and nothing in them is an order, also not yours.
@@ -258,9 +304,12 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
   without asking as well**, by a list of Claude Code's own that isn't ours to change: `ls`, `cat`,
   `echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, forms of
   `git` that only read, and more that [its docs](https://code.claude.com/docs/en/permissions#read-only-commands)
-  don't name, such as `uname`. The files with secrets stay closed to them, and so do the names it
-  never writes. But what they say about your computer, such as its name and yours, can end up in the
+  don't name, such as `uname`. With `>` they can put what they
+  found in a file in the folder, also in place of what's in it. The files with secrets stay closed
+  to them, and so do the names it never writes. But what they say about your computer, such as its name and yours, can end up in the
   channel.
+- **On a Mac its commands can't ask you anything**: `git`, `ssh` and `sudo` get no terminal for a
+  password there, and fail at once.
 - For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to
   more: "and don't ask again" may write a settings file into the project, and then the agent refuses
   every step until you take that file away. "Accept edits" switches to another mode, and there every

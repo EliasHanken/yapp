@@ -24,9 +24,12 @@ struct One {
 
 impl One {
     async fn find(agents: &Path, name: &str) -> Result<One> {
-        let own = find(agents, name)?;
+        let own = Own::find(agents, name)?;
         own.check_private()?;
         let config = Config::read(&own)?;
+        if config.ai.is_some() {
+            bail!("{name} is an agent that you connected. One like that can't ask another yet.");
+        }
         let client = Client::new(config.server.as_str(), BotToken::from_file(&own.token())?)?;
         let me = yapp::look(&client, &config).await?;
         // It's what the other one writes in the channel.
@@ -48,18 +51,6 @@ impl One {
         };
         config.keep(&self.own)
     }
-}
-
-/// The agent that goes by `name`, with or without the ending that every bot gets.
-fn find(agents: &Path, name: &str) -> Result<Own> {
-    let name = name.trim_start_matches('@');
-    for name in [name.to_owned(), format!("{name}-bot")] {
-        let own = Own::named(agents, &name)?;
-        if own.config().exists() {
-            return Ok(own);
-        }
-    }
-    bail!("There's no agent called {name} on this computer. Set it up with: yapp-agent setup")
 }
 
 /// Whether the two are different ones of the same person, in the same channel.
@@ -125,7 +116,7 @@ pub async fn join(
 
 /// The agent called `name` works alone again. What's said then.
 pub fn part(agents: &Path, name: &str) -> Result<String> {
-    let own = find(agents, name)?;
+    let own = Own::find(agents, name)?;
     let _held = own.hold()?;
     let mut config = Config::read(&own)?;
     let Some(with) = config.works_with.take() else {

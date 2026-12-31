@@ -411,6 +411,10 @@ enum GamesCommand {
         /// It comes back, and with it the server's own updates of it.
         #[arg(long, value_name = "GAME")]
         shipped: Option<String>,
+        /// Go on without the files that a web game can't use. Else they stop the adding, as a
+        /// game often can't start without them.
+        #[arg(long, conflicts_with = "shipped")]
+        leave_out: bool,
     },
     /// List the approved games.
     List,
@@ -953,10 +957,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             match what {
-                GamesCommand::Add { folder, shipped } => {
+                GamesCommand::Add {
+                    folder,
+                    shipped,
+                    leave_out,
+                } => {
+                    let no_use = match leave_out {
+                        true => operator::NoUse::LeaveOut,
+                        false => operator::NoUse::Refuse,
+                    };
                     let from_folder = folder.is_some();
                     let added = match (folder, shipped) {
-                        (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
+                        (Some(folder), _) => {
+                            Some(operator::add(&pool, &store, &folder, no_use).await?)
+                        }
                         (None, name) => {
                             let name = name.unwrap_or_default();
                             shipped::switch_on(&pool, &store, &pages, &name).await?

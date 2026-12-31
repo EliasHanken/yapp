@@ -2,21 +2,31 @@
 //! the open channel. A bot has no status (bots aren't online or away), so there's no
 //! dot and no dimming. Pressing one opens its app card, or its profile card while the
 //! workspace's apps aren't here (or it's in no workspace).
+//!
+//! Whoever manages apps also has "Voice rooms for Music" there, for an app that plays sound:
+//! it leads to the rooms it may play in ([`crate::voice_rooms`]), on the page for apps.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Window,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::WorkspaceId;
+use yapp_domain::{Power, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use super::listed;
+use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
+use crate::running::RunPage;
 use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::focus::reachable;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::section_label::section_label;
+use crate::voice_rooms::{self, speaks};
 
 impl Shell {
     /// The workspace the open channel is in; `None` in a conversation.
@@ -84,7 +94,106 @@ impl Shell {
             .frame("details-apps", "Apps", window, cx, hears)
             .children(rows);
         let title = section_label(format!("Apps · {}", bots.len()), &t);
-        Some(listed(title, rows))
+        let playing = self.render_voice_rooms(&bots, cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
+                .child(listed(title, rows))
+                .children(playing)
+                .into_any_element(),
+        )
+    }
+
+    /// For each of `bots` that plays sound, the way to the voice rooms it may play in. Only for
+    /// whoever manages apps, on a server where bots can play.
+    fn render_voice_rooms(&self, bots: &[UserDto], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let manages = (self.standing_here()).is_some_and(|me| me.may(Power::ManageApps));
+        if !manages || !self.client.server_has_bot_voice() {
+            return None;
+        }
+        let t = self.theme;
+        let c = t.colors;
+        let apps = bots.iter().filter_map(|b| self.workspace_apps.of_bot(b.id));
+        let ways: Vec<_> = apps
+            .filter(|app| speaks(&app.scopes))
+            .map(|app| {
+                let (bot, name) = (app.bot.id, app.bot.display_name.clone());
+                let label = SharedString::from(voice_rooms::title(&name));
+                let way = div()
+                    .id(SharedString::from(format!("details-voice-rooms-{bot}")))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .map(reachable)
+                    .debug_selector(|| "details-voice-rooms".into())
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .px(Theme::space(2))
+                    .py(px(6.0))
+                    // Its words line up with what's around it.
+                    .mx(-Theme::space(2))
+                    .rounded(px(t.radius.md))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .focus_visible(|s| s.bg(c.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_voice_rooms(bot, name.clone(), window, cx)
+                    }))
+                    .child(icon(Icon::Voice, 16.0, c.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
+                    .child(icon(Icon::Disclose, 14.0, c.muted));
+                in_view(
+                    SharedString::from(format!("details-voice-rooms-part-{bot}")),
+                    way,
+                )
+            })
+            .collect();
+        if ways.is_empty() {
+            return None;
+        }
+        let follow = follow(&self.details_scroll);
+        let ways = div()
+            // Tab may come to one below what's seen of Details. What others ask to have in
+            // view, such as where you're writing, isn't in here.
+            .on_children_prepainted(move |parts, window, cx| {
+                let Some(asked) = window.take_autoscroll() else {
+                    return;
+                };
+                window.request_autoscroll(asked);
+                if parts.iter().any(|part| part.intersects(&asked)) {
+                    follow(parts, window, cx);
+                }
+            })
+            .flex()
+            .flex_col()
+            .children(ways);
+        Some(ways.into_any_element())
+    }
+
+    /// The voice rooms the app `name`, whose bot is `bot`, may play in.
+    fn open_voice_rooms(
+        &mut self,
+        bot: UserId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.open_channel_workspace();
+        let Some(at) = self.workspaces.iter().position(|w| Some(w.id) == here) else {
+            return;
+        };
+        if let Some(run) = self.open_run(at, RunPage::Apps, window, cx) {
+            run.update(cx, |run, cx| run.show_voice_rooms(bot, name, cx));
+        }
     }
 
     fn listed_app_pressed(

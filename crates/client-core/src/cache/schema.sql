@@ -101,6 +101,10 @@ CREATE TABLE messages (
     -- yours), and the revision it's from, versioned as a poll is.
     event             TEXT,
     event_rev         INTEGER NOT NULL DEFAULT 0,
+    -- The game it asks people to (`games.card.v1`; JSON, the protocol's PlayCardDto), and
+    -- the revision it's from, versioned as a poll is.
+    play              TEXT,
+    play_rev          INTEGER NOT NULL DEFAULT 0,
     -- The cards of its links (JSON, a list of the protocol's LinkCardDto; NULL: none),
     -- and the revision they're from, versioned as a poll is.
     link_cards        TEXT,
