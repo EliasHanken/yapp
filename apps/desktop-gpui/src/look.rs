@@ -21,6 +21,7 @@ use hands::{FRAME, Hands};
 use steps::{At, Step};
 
 mod call;
+mod desktop;
 mod games;
 mod hands;
 mod steps;
@@ -60,6 +61,9 @@ pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
     let (_, links) = tokio::sync::mpsc::unbounded_channel();
     let text = gpui_platform::current_platform(true).text_system();
     let hands = Hands::on(text, size(px(1200.0), px(800.0)), |window, cx| {
+        if std::env::var_os("YAPP_LOOK_NO_POP_OUT").is_none() {
+            desktop::install(cx);
+        }
         if let Source::Live { servers } = &source {
             crate::panel_helper::install(servers.data_dir().to_owned(), cx);
             cx.set_global(crate::call_question::kept::Kept::in_dir(servers.data_dir()));
@@ -126,6 +130,7 @@ impl Looking<'_> {
                 return Ok(());
             }
             Step::Picture(name) => return self.picture(name),
+            Step::Desktop(name) => return self.desktop(name),
             Step::Frames(name, count, step) => {
                 self.act(step)?;
                 let digits = count.to_string().len();
@@ -190,8 +195,16 @@ impl Looking<'_> {
                 crate::games::pretend_none(cx);
                 Ok(())
             })?,
+            Step::PicturesCome => self.in_chat(|shell, cx| {
+                call::pictures_come(shell, cx);
+                Ok(())
+            })?,
             Step::CallOver => call::over(hands)?,
-            Step::Wait(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
+            Step::Wait(_)
+            | Step::Names
+            | Step::Picture(_)
+            | Step::Desktop(_)
+            | Step::Frames(..) => {
                 unreachable!("nothing done to the app")
             }
         }
@@ -250,6 +263,16 @@ impl Looking<'_> {
             At::Point(at) => self.hands.inside(*at).map(|()| *at),
             At::Selector(name) => self.hands.middle_of(name),
         }
+    }
+
+    /// The made-up display with the popped-out tiles where they stand on it.
+    fn desktop(&mut self, name: &str) -> Result<(), String> {
+        let mut screen = desktop::empty();
+        for (window, at) in self.hands.update(|_, _, cx| desktop::tiles(cx))? {
+            desktop::put(&mut screen, &self.hands.picture_of(window)?, at);
+        }
+        let saved = screen.save(self.out.join(name));
+        saved.map_err(|e| format!("{name}: {e}"))
     }
 
     fn picture(&mut self, name: &str) -> Result<(), String> {

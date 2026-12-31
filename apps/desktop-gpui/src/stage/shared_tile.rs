@@ -4,14 +4,14 @@
 //! ([`Brings`]); only the picture is its kind's own.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::YourTerminal;
 
-use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
-use super::tile_menu::{MenuOf, named};
+use super::kinds::{Brings, Kind, Shown, StaysIn, TileAction, TileId};
+use super::tile_menu::{MenuOf, named, pop_out_named};
 use super::{Detail, LABEL_INSET, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::one_sign::{LEAST, Said};
@@ -26,7 +26,18 @@ use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
 use crate::ui::tooltip::Tooltip;
-use crate::watchers::{SHOWS_SHORT, Watchers, render_beside, render_while_it_has_keys};
+use crate::watchers::{
+    SHOWS_SHORT, Watchers, YOUR_NAME_SHOWS, render_beside, render_while_it_has_keys,
+};
+
+/// The tile of something shared, pointed at.
+const SHARED: &str = "shared-tile";
+
+/// What popping out a share you don't watch yet does.
+const IN_ITS_OWN: &str = "Watch it in a window of its own";
+
+/// Why a terminal stays in the call.
+const NO_TERMINAL_OUT: &str = "A shared terminal can't be popped out yet.";
 
 /// What your own share's tile says while you've hidden it.
 pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
@@ -74,6 +85,18 @@ pub(crate) fn said_over(inset: f32, tile: &Brings, t: &Theme) -> Option<Div> {
         .items_start()
         .gap(px(2.0));
     (!tile.said.is_empty()).then(|| all.children(tile.said.iter().map(each)))
+}
+
+/// The button named `id` that pops `tile` out, or says why it can't be done now: there a
+/// press says so too.
+pub(crate) fn pop_out_button(id: impl Into<ElementId>, tile: &Brings) -> IconButton {
+    let (glyph, label) = pop_out_named(tile);
+    let button = IconButton::new(id, glyph, label);
+    match (tile.stays_in, tile.shown) {
+        (Some(stays), _) => button.hint(stays.why).not_yet(),
+        (None, Shown::Closed) => button.hint(IN_ITS_OWN),
+        (None, _) => button,
+    }
 }
 
 impl GreyTile {
@@ -177,6 +200,7 @@ impl Shell {
                         _ => shown(large, share.watching),
                     },
                     pops_out: self.can_pop_out(out),
+                    stays_in: self.stays_in(out),
                     another: (share.yours).then(|| self.another_share()).flatten(),
                     switches: share.yours && self.may_switch(id.slot),
                     said: match share.yours && !share.picking {
@@ -208,6 +232,7 @@ impl Shell {
                         false => name(),
                     },
                     shown: shown(large, self.has_open_terminal(user)),
+                    stays_in: Some(StaysIn::always(NO_TERMINAL_OUT)),
                     watched_by: watchers.map(|users| {
                         Watchers::named(users.iter().map(|u| self.name_of_watcher(*u)).collect())
                     }),
@@ -370,6 +395,7 @@ impl Shell {
         let frame = self
             .frame(tile.id, size)
             .overflow_hidden()
+            .group(SHARED)
             .bg(t.colors.rail);
         let label = (detail != Detail::Sign).then(|| self.render_shared_label(tile, size));
         let by_keys = (tile.described()).map(|words| {
@@ -377,7 +403,9 @@ impl Shell {
             render_while_it_has_keys(words, keys, size, &t)
         });
         // Opened, its buttons have hints of their own, and its label says who watches.
+        // And closed, nothing that stands on it already.
         let hint = tile.described().filter(|_| tile.shown == Shown::Closed);
+        let hint = hint.filter(|words| words != YOUR_NAME_SHOWS || !size.has_a_line());
         self.pressed(frame, tile, size, cx)
             .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
             .child(inside)
@@ -484,7 +512,16 @@ impl Shell {
         buttons.retain(|action| {
             !matches!(action, TileAction::Sound(_)) || size.width >= ROOM_FOR_SOUND
         });
-        if buttons.is_empty() {
+        let comes = tile.comes(size).map(|_| {
+            let button = pop_out_button(id.part("Pop out"), tile);
+            // Where nothing else is in its way, in words.
+            let button = match (tile.shown, detail) {
+                (Shown::Closed, Detail::All) => button.words("Pop out"),
+                _ => button,
+            };
+            self.pops_out_by(button, tile, cx)
+        });
+        if buttons.is_empty() && comes.is_none() {
             return None;
         }
         let mut drawn: Vec<AnyElement> = Vec::new();
@@ -493,6 +530,11 @@ impl Shell {
                 let button = self.render_sound_switch(id.part("sound"), &sound.icon_alone(), cx);
                 let button = button.tab_stop(self.stage_look.is_stop(id));
                 drawn.push(button.into_any_element());
+                continue;
+            }
+            if action == TileAction::PopOut {
+                let button = pop_out_button(id.part("Pop out"), tile);
+                drawn.push(self.pops_out_by(button, tile, cx).into_any_element());
                 continue;
             }
             let (glyph, label) = named(action);
@@ -510,9 +552,28 @@ impl Shell {
                 }));
             drawn.push(button.into_any_element());
         }
-        if detail == Detail::All {
+        if detail == Detail::All && tile.shown == Shown::Small {
             drawn.push(self.render_tile_more(tile, cx));
         }
+        let backed = || {
+            div()
+                .flex()
+                .gap(px(2.0))
+                .rounded(px(t.radius.sm))
+                .bg(t.colors.bg.opacity(0.9))
+        };
+        // Not seen, it can't be pressed either: a pointer on it is on the tile.
+        let comes = comes.map(|button| {
+            backed()
+                .id(id.part("comes"))
+                // Seen too while the keys are on what's in it.
+                .focusable()
+                .map(keeps_focus)
+                .opacity(0.0)
+                .group_hover(SHARED, |s| s.opacity(1.0))
+                .in_focus(|s| s.opacity(1.0))
+                .child(button)
+        });
         Some(
             div()
                 .absolute()
@@ -520,12 +581,28 @@ impl Shell {
                 .right(Theme::space(1))
                 .flex()
                 .gap(px(2.0))
-                .rounded(px(t.radius.sm))
-                .bg(t.colors.bg.opacity(0.9))
                 // Pressed, not dragged.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(drawn),
+                .children(comes)
+                .children((!drawn.is_empty()).then(|| backed().children(drawn))),
         )
+    }
+
+    /// `button`, on the tile of `tile`, pops it out.
+    fn pops_out_by(
+        &self,
+        button: IconButton,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = tile.id;
+        button
+            .build(&self.theme)
+            .tab_stop(self.stage_look.is_stop(id))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.tile_does(id, TileAction::PopOut, window, cx)
+            }))
     }
 
     /// More, which opens the tile's menu under itself.

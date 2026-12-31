@@ -265,6 +265,33 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     Ok(())
 }
 
+/// A picture of each share of others that you watch, and of each camera of theirs, on its
+/// tile or in its own window.
+pub(super) fn pictures_come(shell: &mut Shell, cx: &mut gpui::Context<Shell>) {
+    let client = shell.client.clone();
+    let me = client.user_id();
+    for share in client.watched_shares() {
+        if share.user == me {
+            continue;
+        }
+        let picture = match share.slot.is_second() {
+            true => notes(),
+            false => desktop(),
+        };
+        client.pretend_share_frame(share, picture);
+        shell.on_event(Some(ClientEvent::ShareFrame { share }), cx);
+    }
+    let seats = client.voice_here().map(|room| client.voice_in(room));
+    let seats = seats.into_iter().flatten();
+    let on = seats.filter(|seat| seat.camera && seat.user_id != me);
+    let on: Vec<UserId> = on.map(|seat| seat.user_id).collect();
+    client.pretend_cameras_received(on.iter().copied());
+    for (nth, user_id) in on.into_iter().enumerate() {
+        client.pretend_camera_frame(user_id, picture(nth));
+        shell.on_event(Some(ClientEvent::CameraFrame { user_id }), cx);
+    }
+}
+
 /// Two of `others` throw a reaction at the first one's tile and at your share or theirs, and
 /// one at yours: from the last on, so that who throws isn't whom it lands on.
 fn throw_some(

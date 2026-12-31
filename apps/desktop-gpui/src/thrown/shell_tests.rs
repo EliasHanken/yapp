@@ -40,7 +40,11 @@ fn rows(o: &mut Opened<'_>) -> Vec<String> {
 
 /// In the open menu, go to the row that opens the reactions, and into it.
 fn open_reactions(o: &mut Opened<'_>) {
-    let rows = rows(o);
+    // The keys pass what can't be chosen.
+    let tree = tree(o.cx);
+    let rows = tree.nodes.iter();
+    let rows = rows.filter(|n| n.role.starts_with("MenuItem") && !n.disabled);
+    let rows: Vec<_> = rows.filter_map(|n| n.label.clone()).collect();
     let nth = rows.iter().position(|row| row == ROW);
     let nth = nth.unwrap_or_else(|| panic!("not in {rows:?}"));
     o.cx.simulate_keystrokes("home");

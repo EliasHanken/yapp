@@ -55,14 +55,14 @@ mod tile_menu;
 mod tile_size;
 
 use arrange::LaidOut;
-pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
+pub(crate) use kinds::{Brings, InGame, Kind, Shown, StaysIn, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
 pub(crate) use ring_again::Again;
 use ring_again::RingingAgain;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
-pub(crate) use shared_tile::said_over;
+pub(crate) use shared_tile::{pop_out_button, said_over};
 use shown_size::{Next, ShownSize};
 use signs::Sign;
 pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
