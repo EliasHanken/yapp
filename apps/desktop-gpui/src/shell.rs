@@ -1756,6 +1756,8 @@ impl Shell {
         self.add_menu.close();
         self.format_menu.close();
         self.call_bar.menu.dismiss();
+        self.status_menu.dismiss();
+        self.aside.menu.dismiss();
     }
 
     /// Put away what belongs to the channel being left.

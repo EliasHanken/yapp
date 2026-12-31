@@ -75,9 +75,8 @@ pub(crate) struct Asides {
     holds: key::Holds,
     /// The next key pressed is the one to hold from now on.
     setting_key: bool,
-    /// The chip's menu.
     /// The chip's menu, in the box it was opened in.
-    menu: ContextMenu<CallBox>,
+    pub(crate) menu: ContextMenu<CallBox>,
     _keys: Subscription,
 }
 

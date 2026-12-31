@@ -145,6 +145,14 @@ impl Shell {
         self.ask(ask.or_stay(stay), window, cx);
     }
 
+    /// The box of your call that you use now, as [`Self::uses_box`] says of each.
+    pub(crate) fn box_in_use(&self, window: &Window) -> CallBox {
+        match self.settings_popup() {
+            Some(_) => box_in_settings(window),
+            None => CallBox::Sidebar,
+        }
+    }
+
     /// Your call at the foot of the settings' list, as it is at the foot of the sidebar, which
     /// they lie over. In a small window it's in short.
     pub(crate) fn render_call_in_settings(
@@ -152,12 +160,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let room = window.viewport_size();
-        let place = match paged::is_narrow(room) || room.height < px(LOW) {
-            true => CallBox::SettingsInShort,
-            false => CallBox::Settings,
-        };
-        let call = self.render_call_on_bar(place, None, window, cx);
+        let call = self.render_call_on_bar(box_in_settings(window), None, window, cx);
         let t = self.theme;
         div()
             .when_some(call, |d, call| {
@@ -167,6 +170,15 @@ impl Shell {
                 d.p(Theme::space(2)).child(frame)
             })
             .into_any_element()
+    }
+}
+
+/// How much of your call there's room for at the foot of the settings' list.
+fn box_in_settings(window: &Window) -> CallBox {
+    let room = window.viewport_size();
+    match paged::is_narrow(room) || room.height < px(LOW) {
+        true => CallBox::SettingsInShort,
+        false => CallBox::Settings,
     }
 }
 
