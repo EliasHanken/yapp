@@ -7,6 +7,24 @@
 //! A seat is known by when it was taken (`since`), as the server's frames and its answers come
 //! over two connections, in any order. The server's word is final: a seat it ends without being
 //! asked isn't taken again, and the game goes on, only yours.
+//!
+//! **You never lose a game you didn't leave, and are never shown at one you have no place in.**
+//! At Y, with a place at X asked for ([`First`]) or a request for it that got no answer
+//! ([`State::unsure`]), in whatever order it comes:
+//!
+//! | What comes | What becomes of it |
+//! |---|---|
+//! | Yes, and X is still wanted | You're at X. Nothing else brings you there |
+//! | Yes, but you went back, or it ended again | Y, which is said to the server again |
+//! | No | Y, as it was |
+//! | No answer, or a refusal that may have come after you sat there | Y, said again; X is unsure |
+//! | Your seat at X, by frame or snapshot, while X is unsure | This device's own: Y, said again |
+//! | Your seat anywhere else, newer than this device's | Another device of yours: it wins |
+//! | Your seat at Y ended | It's over; while X is unsure Y is said again, as X may be why |
+//!
+//! Which device a seat is from isn't said. If another one of yours sits down at X while that is
+//! unsure, it's taken for this one's, once: Y gets the seat back, and the other device's game goes
+//! on, only yours. It's unsure for a minute ([`UNSURE`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,6 +59,9 @@ const TOGETHER: Duration = Duration::from_millis(250);
 /// Waits before asking again when no answer came, doubling up to the longest.
 const AGAIN_FIRST: Duration = Duration::from_millis(500);
 const AGAIN_LONGEST: Duration = Duration::from_secs(60);
+/// How long a request that got no answer may still have sat you down: the server holds the seat
+/// of a device that's gone for half as long.
+const UNSURE: Duration = Duration::from_secs(60);
 /// How often in a row a request may be overtaken before it counts as refused.
 const OVERTAKEN_MOST: u32 = 5;
 
@@ -118,6 +139,8 @@ struct ByCard {
     message: MessageId,
     /// It gave you a place. From then on you're there whatever becomes of the message.
     sat: bool,
+    /// You were at that game already, at another table: refused, you stay.
+    had: bool,
 }
 
 type PlaceAnswer = std::result::Result<PlaceGiven, NotShown>;
@@ -212,7 +235,10 @@ struct State {
     /// When this device last took a seat: what the frames say of an earlier one of yours is old.
     taken: Option<OffsetDateTime>,
     /// The last seat of yours the server ended: its answer to taking it may come later.
-    ended: Option<OffsetDateTime>,
+    ended: Option<(OffsetDateTime, GamePlace)>,
+    /// The places asked for by requests nobody knows the end of, and when that was: a seat of
+    /// yours that turns up there is this device's.
+    unsure: Vec<(GamePlace, Instant)>,
     /// What was asked and isn't answered yet: the next goes only after that.
     asking: Option<Ask>,
     /// How long to wait before the next one.
@@ -287,10 +313,14 @@ impl State {
 
     /// The same, led there by Play on `card` if there's one.
     fn wish_by(&mut self, place: GamePlace, card: Option<MessageId>) {
+        let had = self.shown == Some(place)
+            && self.seat != Seat::None
+            && self.card.is_none_or(|card| card.sat || card.had);
         self.wish(Some(place));
         self.card = card.map(|message| ByCard {
             message,
             sat: false,
+            had,
         });
         // You're at that game already, and maybe at another table.
         if card.is_some() && self.seat == Seat::Here(place) {
@@ -298,20 +328,76 @@ impl State {
         }
     }
 
+    /// What to ask of the server next, and the message to ask with; `true`: before you leave
+    /// where you are.
+    fn request(&self, game: GameNow, idle: bool) -> (Option<Ask>, Option<(MessageId, bool)>) {
+        match self.first.as_ref().filter(|_| self.connected) {
+            Some(first) => (Some(Ask::Sit(first.place)), Some((first.message, true))),
+            None => (
+                ask(self.situation(game, idle)),
+                self.card.map(|card| (card.message, false)),
+            ),
+        }
+    }
+
+    /// Nobody knows whether the server sat you down at `place`.
+    fn unsure_of(&mut self, place: GamePlace) {
+        self.unsure.push((place, Instant::now()));
+    }
+
+    fn is_unsure(&mut self) -> bool {
+        self.unsure.retain(|(_, since)| since.elapsed() < UNSURE);
+        !self.unsure.is_empty()
+    }
+
+    /// Whether `seat` of yours, newer than the one this device has, is this device's: from a
+    /// request nobody knew the end of, which is known by now.
+    fn turned_up(&mut self, seat: &GameSeatDto) -> bool {
+        if !self.is_unsure() {
+            return false;
+        }
+        let at = (self.unsure.iter()).position(|(place, _)| *place == place_of(seat));
+        let Some(at) = at else {
+            return false;
+        };
+        self.unsure.remove(at);
+        self.taken = Some(seat.since);
+        self.seat = Seat::Unclear;
+        true
+    }
+
     /// What `seat` of yours, heard of while nothing is being asked, says about this device's.
     /// `open`: the game you want to be seen at is.
     fn heard_of_yours(&mut self, seat: &GameSeatDto, open: bool) {
-        let place = place_of(seat);
         // Older than the one this device has: the frames are behind.
         let old = self.taken.is_some_and(|taken| seat.since <= taken);
-        let known = self.shown == Some(place) && self.seat != Seat::None;
-        if old || known {
+        if old || self.turned_up(seat) {
             return;
         }
-        if open && self.shown != Some(place) {
-            self.shown = None;
+        let place = place_of(seat);
+        if self.shown == Some(place) && self.seat != Seat::None {
+            return;
+        }
+        if self.shown != Some(place) {
+            match self.early {
+                // What's about to open there doesn't.
+                true => self.wish(None),
+                false if open => self.shown = None,
+                false => {}
+            }
         }
         // Another device's, or one this device asked for once and doesn't want any more.
+        self.seat = Seat::Unclear;
+    }
+
+    /// The same of what was heard while something was being asked, now that it's answered.
+    fn hear_what_came(&mut self, me: UserId) {
+        if !std::mem::take(&mut self.heard_meanwhile) {
+            return;
+        }
+        if let Some(seat) = self.all.get(&me).cloned() {
+            self.heard_of_yours(&seat, true);
+        }
         self.seat = Seat::Unclear;
     }
 
@@ -362,11 +448,35 @@ impl State {
         if user != me {
             return;
         }
-        self.ended = Some(seat.since);
-        // The server took you out: the game is only yours from here on.
+        self.ended = Some((seat.since, place_of(&seat)));
         if self.asking.is_none() && self.taken == Some(seat.since) && self.seat != Seat::None {
-            self.seat = Seat::None;
+            self.taken_out(place_of(&seat));
+        }
+    }
+
+    /// This device's seat at `place` ended, and it didn't ask for that.
+    fn taken_out(&mut self, place: GamePlace) {
+        self.seat = Seat::None;
+        // Maybe by a request of its own that nobody knows the end of.
+        if self.is_unsure() {
+            self.seat = Seat::Unclear;
+        } else if self.shown == Some(place) {
+            // The server took you out: the game is only yours from here on.
             self.shown = None;
+        }
+    }
+
+    /// Whether the seat that ended last was taken at `since`.
+    fn has_ended(&self, since: Option<OffsetDateTime>) -> bool {
+        since.is_some() && self.ended.map(|(ended, _)| ended) == since
+    }
+
+    /// This device's seat may have ended while something was being asked.
+    fn see_what_ended(&mut self) {
+        if self.has_ended(self.taken)
+            && let Some((_, place)) = self.ended
+        {
+            self.taken_out(place);
         }
     }
 
@@ -384,9 +494,9 @@ impl State {
         place: GamePlace,
         answer: std::result::Result<GameSeatDto, ApiError>,
     ) -> Option<NotShown> {
-        let heard_meanwhile = std::mem::take(&mut self.heard_meanwhile);
         let refused = match answer {
             Ok(seat) => {
+                self.heard_meanwhile = false;
                 (self.unanswered, self.overtaken) = (0, 0);
                 self.seat = Seat::Here(place);
                 self.taken = Some(seat.since);
@@ -401,44 +511,59 @@ impl State {
                     (place, seated)
                 });
                 // While this was on its way another device sat down, or it ended again.
-                let newer = (self.all.get(&me)).is_some_and(|s| s.since > seat.since);
-                if newer || self.ended == Some(seat.since) {
-                    self.shown = None;
-                    self.seat = if newer { Seat::Unclear } else { Seat::None };
+                let newer = self.all.get(&me).filter(|s| s.since > seat.since).cloned();
+                match newer {
+                    Some(newer) if !self.turned_up(&newer) => {
+                        (self.shown, self.seat) = (None, Seat::Unclear);
+                    }
+                    None if self.has_ended(Some(seat.since)) => self.taken_out(place),
+                    _ => {}
                 }
                 return None;
             }
             Err(e) if !e.is_refusal() || self.may_be_overtaken_again(&e) => {
-                self.overtaken += u32::from(overtaken(&e));
+                match overtaken(&e) {
+                    true => self.overtaken += 1,
+                    false => self.unsure_of(place),
+                }
                 self.no_answer();
                 self.seat = Seat::Unclear;
                 // Somebody's back, and that alone doesn't bring the seat back.
                 self.left_alone &= self.idle;
                 // Another device of yours that sat down meanwhile keeps its seat.
-                let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
-                if let Some(seat) = newer {
-                    self.heard_of_yours(&seat, true);
-                }
+                self.hear_what_came(me);
                 return None;
             }
             // Said again too often: the seat is there all the same.
             Err(e) if too_often(&e) && self.holds(me, place) => {
-                self.unanswered = 0;
+                (self.unanswered, self.heard_meanwhile) = (0, false);
                 self.seat = Seat::Here(place);
                 return None;
             }
             Err(e) => e,
         };
         (self.unanswered, self.overtaken) = (0, 0);
-        if heard_meanwhile || overtaken(&refused) {
+        if overtaken(&refused) {
             self.seat = Seat::Unclear;
         }
-        // Wanted somewhere else, or not at all, by now.
-        if self.shown != Some(place) {
-            return None;
+        if self.shown == Some(place) {
+            self.shown = None;
+            self.hear_what_came(me);
+            return Some(NotShown::from(refused));
         }
-        self.shown = None;
-        Some(NotShown::from(refused))
+        // Wanted somewhere else, or not at all, by now.
+        self.may_have_sat(place, &refused);
+        self.hear_what_came(me);
+        None
+    }
+
+    /// `refused`: what the server says to asking for `place`. What you may do is looked at once
+    /// more after you sat down, so some refusals come too late for the seat you had.
+    fn may_have_sat(&mut self, place: GamePlace, refused: &ApiError) {
+        if !overtaken(refused) && !too_often(refused) {
+            self.unsure_of(place);
+            self.seat = Seat::Unclear;
+        }
     }
 
     /// The answer to Play on `message`, at `place`; `Ok(None)`: there's no place to have.
@@ -454,10 +579,16 @@ impl State {
         let card = self.card.filter(|card| card.message == message);
         let card = card.filter(|_| self.shown == Some(place));
         let sat = card.is_some_and(|card| card.sat);
+        let had = card.is_some_and(|card| card.had);
         let none = match answer {
             Ok(Some(seat)) => {
-                if let Some(card) = &mut self.card {
-                    card.sat |= card.message == message;
+                let still = self.shown == Some(place);
+                if let Some(card) = self.card.as_mut().filter(|_| still) {
+                    match card.message == message {
+                        true => card.sat = true,
+                        // Another one was pressed there meanwhile.
+                        false => card.had = true,
+                    }
                 }
                 return self.sat(me, place, Ok(seat));
             }
@@ -468,85 +599,107 @@ impl State {
             Err(e) if card.is_some() && !sat && too_often(&e) && self.holds(me, place) => {
                 NotShown::from(e)
             }
+            // This table isn't for you. The one you were at is asked for again.
+            Err(e) if had && !sat && e.is_refusal() && !overtaken(&e) => {
+                self.may_have_sat(place, &e);
+                NotShown::from(e)
+            }
             Err(e) => return self.sat(me, place, Err(e)),
         };
         (self.unanswered, self.overtaken) = (0, 0);
-        let heard_meanwhile = std::mem::take(&mut self.heard_meanwhile);
-        self.seat = Seat::Unclear;
         // Something else is wanted by now, and is asked for next.
-        card?;
-        self.card = None;
-        if sat {
-            // Asked for as any other seat is, from here on, unless you sat down on another
-            // device meanwhile.
-            let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
-            if let Some(seat) = newer {
-                self.heard_of_yours(&seat, true);
-            }
+        self.seat = Seat::Unclear;
+        if card.is_none() {
+            self.hear_what_came(me);
             return None;
         }
-        match self.holds(me, place) && !heard_meanwhile {
-            true => self.seat = Seat::Here(place),
-            false => self.shown = None,
+        self.card = None;
+        self.see_what_ended();
+        // Unless you sat down on another device meanwhile.
+        self.hear_what_came(me);
+        if sat {
+            // Asked for as any other seat is, from here on.
+            return None;
+        }
+        if self.shown == Some(place) {
+            match self.holds(me, place) {
+                true => self.seat = Seat::Here(place),
+                false if had => {}
+                false => self.shown = None,
+            }
         }
         Some(none)
     }
 
     /// The answer to asking for a place first ([`First`]). Only with one do you leave where you
-    /// are. `afresh`: the game there is open, and has to begin anew.
+    /// are. `now`: how it goes with the game there; one that `has_program` begins anew if it's on.
     fn placed(
         &mut self,
         me: UserId,
         place: GamePlace,
         message: MessageId,
-        afresh: bool,
+        (now, has_program): (GameNow, bool),
         answer: std::result::Result<Option<GameSeatDto>, ApiError>,
     ) {
+        // `None`: something else is wanted by now, and is asked for next.
         let first = self.first.take_if(|first| first.message == message);
-        let Some(first) = first else {
-            // Something else is wanted by now, and is asked for next.
-            self.heard_meanwhile = false;
-            self.seat = Seat::Unclear;
-            return;
-        };
         let why = match answer {
             Ok(Some(seat)) => {
-                self.wish(Some(place));
-                self.card = Some(ByCard { message, sat: true });
-                self.early = true;
-                self.anew = afresh.then_some(place.game);
-                self.sat(me, place, Ok(seat));
+                let theirs = self.all.get(&me).filter(|s| s.since > seat.since).cloned();
+                let theirs = theirs.is_some_and(|newer| !self.turned_up(&newer));
+                let ended = self.has_ended(Some(seat.since));
+                let afresh = has_program && now.is_on();
                 let given = PlaceGiven {
                     place,
                     afresh,
-                    wish: self.wishes,
+                    wish: self.wishes + 1,
                 };
-                // It ended again already, or nobody waits for it any more.
-                if self.shown.is_none() || first.answer.send(Ok(given)).is_err() {
-                    self.wish(None);
+                let moves = first.filter(|_| !theirs).is_some_and(|first| {
+                    let answer = if ended {
+                        Err(NotShown::NoPlace)
+                    } else {
+                        Ok(given)
+                    };
+                    first.answer.send(answer).is_ok() && !ended
+                });
+                if moves {
+                    self.wish(Some(place));
+                    self.card = Some(ByCard {
+                        message,
+                        sat: true,
+                        had: false,
+                    });
+                    self.early = afresh || now != GameNow::Open;
+                    self.anew = afresh.then_some(place.game);
+                    self.sat(me, place, Ok(seat));
+                    return;
                 }
+                // The server moved you: it hears again where you are.
+                self.taken = self.taken.max(Some(seat.since));
+                self.seat = Seat::Unclear;
+                self.hear_what_came(me);
                 return;
             }
             Ok(None) => NotShown::NoPlace,
-            Err(e) if e.is_refusal() && !overtaken(&e) => NotShown::from(e),
-            // It may have given you the place all the same: where you are is said again.
-            Err(_) => {
+            Err(e) if e.is_refusal() && !overtaken(&e) => {
+                self.may_have_sat(place, &e);
+                NotShown::from(e)
+            }
+            Err(e) => {
+                if !overtaken(&e) {
+                    self.unsure_of(place);
+                }
                 self.no_answer();
                 self.seat = Seat::Unclear;
                 NotShown::NoAnswer
             }
         };
-        let newer = self.all.get(&me).cloned();
-        if std::mem::take(&mut self.heard_meanwhile)
-            && let Some(seat) = newer
-        {
-            self.heard_of_yours(&seat, true);
+        self.see_what_ended();
+        self.hear_what_came(me);
+        match first {
+            Some(first) => _ = first.answer.send(Err(why)),
+            None => self.seat = Seat::Unclear,
         }
-        // The server took you out where you were, meanwhile.
-        if self.ended.is_some() && self.ended == self.taken && self.seat != Seat::Unclear {
-            (self.seat, self.shown) = (Seat::None, None);
-        }
-        let _ = first.answer.send(Err(why));
     }
 
     /// Whether `e` says that a request was overtaken, and it's worth another one.
@@ -850,9 +1003,11 @@ fn shown_now(sh: &Shared) -> GameNow {
     playing.map(|p| p.now).unwrap_or_default()
 }
 
-fn is_open_with_a_program(sh: &Shared, game: GameId) -> bool {
+/// How it goes with `game`, and whether it was opened as one that has a program.
+fn its_window(sh: &Shared, game: GameId) -> (GameNow, bool) {
     let held = sh.games.lock();
-    (held.plays.get(&game)).is_some_and(|p| p.has_program && p.now.is_on())
+    let playing = held.plays.get(&game);
+    playing.map_or((GameNow::Closed, false), |p| (p.now, p.has_program))
 }
 
 /// Keeps the server in step with what [`ask`] says, one request after the other.
@@ -896,16 +1051,7 @@ async fn step(sh: &Shared) {
     let (now, idle) = (shown_now(sh), sh.presence.idle());
     let (next, by) = {
         let mut state = sh.game_seats.lock();
-        let first = state.first.as_ref().filter(|_| state.connected);
-        let first = first.map(|first| (first.place, first.message));
-        let by = match first {
-            Some((_, message)) => Some((message, true)),
-            None => state.card.map(|card| (card.message, false)),
-        };
-        let next = match first {
-            Some((place, _)) => Some(Ask::Sit(place)),
-            None => ask(state.situation(now, idle)),
-        };
+        let (next, by) = state.request(now, idle);
         state.asking = next;
         state.hurry = false;
         (next, by)
@@ -958,10 +1104,10 @@ async fn sit_by(
         Err(e) => (Err(e), None),
     };
     let why = if first {
-        let afresh = is_open_with_a_program(sh, place.game);
+        let now = its_window(sh, place.game);
         let mut state = sh.game_seats.lock();
         state.asking = None;
-        state.placed(sh.user.id, place, message, afresh, seat);
+        state.placed(sh.user.id, place, message, now, seat);
         None
     } else {
         let mut state = sh.game_seats.lock();

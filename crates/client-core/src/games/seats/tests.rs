@@ -783,16 +783,16 @@ fn a_place_thats_not_wanted_any_more_is_given_back() {
         seats.show(back.then_some(lantern));
         assert!(answer.try_recv().is_err(), "nothing begins");
         let yes = Ok(Some(seat(me, place, 11)));
-        seats.lock().placed(me, place, message, false, yes);
+        seats.lock().placed(me, place, message, NOT_OPEN, yes);
         let next = if back { Ask::Sit(lantern) } else { Ask::GetUp };
         assert_eq!(seats.lock().next(), Some(next));
     }
     // Nobody waits for the answer.
-    let (seats, _, answer) = asks_first(me, place, message);
+    let (seats, lantern, answer) = asks_first(me, place, message);
     drop(answer);
     let yes = Ok(Some(seat(me, place, 11)));
-    seats.lock().placed(me, place, message, false, yes);
-    assert_eq!(seats.lock().next(), Some(Ask::GetUp));
+    seats.lock().placed(me, place, message, NOT_OPEN, yes);
+    assert_eq!(seats.lock().next(), Some(Ask::Sit(lantern)));
 }
 
 #[test]
@@ -801,7 +801,7 @@ fn closing_your_game_meanwhile_doesnt_undo_the_press() {
     let (seats, lantern, mut answer) = asks_first(me, place, message);
     seats.game_is(lantern.game, GameNow::Closed);
     let yes = Ok(Some(seat(me, place, 11)));
-    seats.lock().placed(me, place, message, false, yes);
+    seats.lock().placed(me, place, message, NOT_OPEN, yes);
     assert_eq!(answer.try_recv().unwrap().unwrap().place, place);
     assert_eq!(seats.lock().shown, Some(place));
 }
@@ -826,8 +826,419 @@ fn whoever_was_taken_out_meanwhile_isnt_back_by_being_refused() {
     state.asking = Some(Ask::Sit(place));
     state.left(me, me, lantern.channel);
     state.asking = None;
-    state.placed(me, place, message, false, Ok(None));
+    state.placed(me, place, message, NOT_OPEN, Ok(None));
     assert_eq!((state.shown, state.next()), (None, None));
+}
+
+const NOT_OPEN: (GameNow, bool) = (GameNow::Closed, false);
+
+fn lost() -> std::result::Result<Option<GameSeatDto>, ApiError> {
+    Err(ApiError::Transport("gone".into()))
+}
+
+/// The server gave the place, and only its answer is lost.
+#[test]
+fn a_place_whose_answer_is_lost_isnt_another_devices() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let moved = seat(me, place, 11);
+    // The frames before the answer, after it, or in a snapshot once you're connected again.
+    for how in ["before", "after", "snapshot"] {
+        let (seats, lantern, _answer) = asks_first(me, place, message);
+        let frames = |state: &mut State| {
+            state.left(me, me, lantern.channel);
+            state.joined(me, moved.clone(), true);
+        };
+        seats.lock().asking = Some(Ask::Sit(place));
+        match how {
+            "before" => frames(&mut seats.lock()),
+            "snapshot" => _ = seats.forget(),
+            _ => {}
+        }
+        let mut state = seats.lock();
+        state.asking = None;
+        state.placed(me, place, message, NOT_OPEN, lost());
+        match how {
+            "after" => frames(&mut state),
+            "snapshot" => state.snapshot(me, vec![moved.clone()], true),
+            _ => {}
+        }
+        assert_eq!(state.shown, Some(lantern), "{how}");
+        assert_eq!(state.next(), Some(Ask::Sit(lantern)), "{how}");
+    }
+}
+
+#[test]
+fn a_frame_that_comes_after_you_went_back_doesnt_end_your_game() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let (seats, lantern, _answer) = asks_first(me, place, message);
+    seats.show(Some(lantern));
+    let mut state = seats.lock();
+    let moved = seat(me, place, 11);
+    state.placed(me, place, message, NOT_OPEN, Ok(Some(moved.clone())));
+    state.left(me, me, lantern.channel);
+    state.joined(me, moved, true);
+    assert_eq!(state.shown, Some(lantern));
+    assert_eq!(state.next(), Some(Ask::Sit(lantern)));
+}
+
+#[test]
+fn of_two_cards_the_first_gave_a_place_and_the_second_has_none() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let (other, second) = (self::place(), MessageId::new());
+    let (seats, lantern, _first) = asks_first(me, place, message);
+    let mut answer = seats.ask_first(other, second);
+    let mut state = seats.lock();
+    let moved = seat(me, place, 11);
+    state.placed(me, place, message, NOT_OPEN, Ok(Some(moved.clone())));
+    state.left(me, me, lantern.channel);
+    state.joined(me, moved, true);
+    state.placed(me, other, second, NOT_OPEN, Ok(None));
+    assert_eq!(answer.try_recv().unwrap().unwrap_err(), NotShown::NoPlace);
+    assert_eq!(state.shown, Some(lantern));
+    assert_eq!(state.next(), Some(Ask::Sit(lantern)));
+}
+
+/// What you may do is looked at again once you sit.
+#[test]
+fn refused_after_sitting_there_for_a_moment_you_go_back() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let refused = || Err(status(ErrorCode::Forbidden, 403, "forbidden"));
+    for before in [true, false] {
+        let (seats, lantern, _answer) = asks_first(me, place, message);
+        let mut state = seats.lock();
+        let frames = |state: &mut State| {
+            state.left(me, me, lantern.channel);
+            state.joined(me, seat(me, place, 11), true);
+            state.left(me, me, place.channel);
+        };
+        if before {
+            state.asking = Some(Ask::Sit(place));
+            frames(&mut state);
+            state.asking = None;
+        }
+        state.placed(me, place, message, NOT_OPEN, refused());
+        if !before {
+            frames(&mut state);
+        }
+        assert_eq!(state.shown, Some(lantern), "{before}");
+        assert_eq!(state.next(), Some(Ask::Sit(lantern)), "{before}");
+    }
+}
+
+/// The server doesn't say which device a seat is from.
+#[test]
+fn another_device_at_the_same_place_is_taken_for_this_one_once_and_not_for_long() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    let (seats, lantern, _answer) = asks_first(me, place, message);
+    let mut state = seats.lock();
+    state.placed(me, place, message, NOT_OPEN, lost());
+    state.joined(me, seat(me, place, 11), true);
+    assert_eq!(state.next(), Some(Ask::Sit(lantern)));
+    assert_eq!(state.sat(me, lantern, Ok(seat(me, lantern, 12))), None);
+    state.joined(me, seat(me, place, 13), true);
+    assert_eq!(state.shown, None, "the second time it wins");
+    drop(state);
+
+    let (seats, _, _answer) = asks_first(me, place, message);
+    let mut state = seats.lock();
+    state.placed(me, place, message, NOT_OPEN, lost());
+    state.unsure[0].1 = Instant::now().checked_sub(UNSURE).unwrap();
+    state.joined(me, seat(me, place, 11), true);
+    assert_eq!(state.shown, None, "it can't be from that request any more");
+}
+
+/// Its window is there: no other one comes that would say that it's open.
+#[test]
+fn a_game_that_was_open_isnt_on_its_way() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    for (now, has_program, early) in [
+        (GameNow::Open, false, false),
+        (GameNow::Open, true, true),
+        (GameNow::Opening, false, true),
+        (GameNow::Closed, true, true),
+    ] {
+        let (seats, _, mut answer) = asks_first(me, place, message);
+        let yes = Ok(Some(seat(me, place, 11)));
+        let mut state = seats.lock();
+        state.placed(me, place, message, (now, has_program), yes);
+        assert_eq!(state.early, early, "{now:?}, {has_program}");
+        let given = answer.try_recv().unwrap().unwrap();
+        assert_eq!(given.afresh, has_program && now.is_on());
+        assert_eq!((state.shown, state.next()), (Some(place), None));
+    }
+}
+
+/// You're at Chess, and press Play on another table's card before the frame of your seat came.
+#[test]
+fn being_refused_another_table_keeps_you_at_the_one_you_have() {
+    let (me, place, message) = (UserId::new(), place(), MessageId::new());
+    for answer in [Ok(None), Err(status(ErrorCode::NotFound, 404, "gone"))] {
+        let mut state = State::default();
+        state.wish(Some(place));
+        state.snapshot(me, Vec::new(), true);
+        state.sat(me, place, Ok(seat(me, place, 10)));
+        state.wish_by(place, Some(message));
+        assert!(state.sat_by(me, place, message, answer).is_some());
+        assert_eq!(state.shown, Some(place));
+        assert_eq!(state.next(), Some(Ask::Sit(place)), "asked for again");
+    }
+}
+
+/// A device: this one, or another one of yours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Device {
+    This,
+    Phone,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Frame {
+    Joined(GamePlace, i64),
+    Left(ChannelId),
+}
+
+type Request = (Ask, Option<(MessageId, bool)>);
+
+/// The server's part of it, and all that's on its way: each frame after the one before, and
+/// answers whenever they come.
+struct World {
+    me: UserId,
+    seats: Seats,
+    /// The seat you have, on which device.
+    held: Option<(GamePlace, i64, Device)>,
+    second: i64,
+    frames: std::collections::VecDeque<Frame>,
+    /// Asked and not carried out, by requests this device doesn't wait for any more.
+    late: Vec<Ask>,
+    asked: Option<Request>,
+    waiting: Vec<(GamePlace, oneshot::Receiver<PlaceAnswer>)>,
+    /// Where you may be shown: where you went by yourself, or were given a place.
+    given: Vec<GamePlace>,
+    phone_sat: bool,
+    done: Vec<String>,
+}
+
+impl World {
+    fn sit(&mut self, place: GamePlace, device: Device) -> i64 {
+        match self.held {
+            Some((there, since, _)) if there == place => {
+                self.held = Some((place, since, device));
+                return since;
+            }
+            Some((there, ..)) => self.frames.push_back(Frame::Left(there.channel)),
+            None => {}
+        }
+        self.second += 1;
+        self.held = Some((place, self.second, device));
+        self.frames.push_back(Frame::Joined(place, self.second));
+        self.second
+    }
+
+    fn get_up(&mut self) {
+        if let Some((there, _, Device::This)) = self.held {
+            self.held = None;
+            self.frames.push_back(Frame::Left(there.channel));
+        }
+    }
+
+    fn carry_out(&mut self, ask: Ask) -> Option<i64> {
+        match ask {
+            Ask::Sit(place) => Some(self.sit(place, Device::This)),
+            Ask::GetUp => {
+                self.get_up();
+                None
+            }
+        }
+    }
+
+    fn connected(&self) -> bool {
+        self.seats.lock().connected
+    }
+
+    fn hear(&mut self) {
+        let Some(frame) = self.frames.pop_front().filter(|_| self.connected()) else {
+            return;
+        };
+        self.done.push(format!("heard {frame:?}"));
+        let (me, mut state) = (self.me, self.seats.lock());
+        match frame {
+            Frame::Joined(place, since) => state.joined(me, seat(me, place, since), true),
+            Frame::Left(channel) => state.left(me, me, channel),
+        }
+    }
+
+    fn connect(&mut self) {
+        if self.connected() {
+            return;
+        }
+        self.done.push("connected".into());
+        self.frames.clear();
+        let mine = self.held.map(|(at, since, _)| seat(self.me, at, since));
+        (self.seats.lock()).snapshot(self.me, mine.into_iter().collect(), true);
+    }
+
+    /// What this device asks next, if it isn't waiting for an answer.
+    fn ask(&mut self) -> bool {
+        let mut state = self.seats.lock();
+        if self.asked.is_some() {
+            return false;
+        }
+        let (next, by) = state.request(GameNow::Open, false);
+        state.asking = next;
+        self.asked = next.map(|next| (next, by));
+        drop(state);
+        self.asked.is_some()
+    }
+
+    /// The end of what's being asked: `how` says yes, no, or what gets lost.
+    fn answer(&mut self, how: u8) {
+        let Some((ask, by)) = self.asked.take() else {
+            return;
+        };
+        self.done.push(format!("{ask:?} ended {how}"));
+        let first = by.is_some_and(|(_, first)| first);
+        let mut late = false;
+        let since = match how {
+            // Refused, before you sat there and after. Only a place on a card is.
+            0 | 1 if first => {
+                if how == 1 {
+                    self.carry_out(ask);
+                    self.get_up();
+                }
+                None
+            }
+            // The request gets lost, or is carried out later.
+            2 => {
+                self.late.push(ask);
+                late = true;
+                None
+            }
+            _ => self.carry_out(ask),
+        };
+        // Some of the frames are quicker than the answer.
+        for _ in 0..fastrand::usize(0..3) {
+            self.hear();
+        }
+        let gone = || ApiError::Transport("gone".into());
+        let lost = late || how == 3;
+        let (me, mut state) = (self.me, self.seats.lock());
+        state.asking = None;
+        let Ask::Sit(place) = ask else {
+            return state.got_up(if lost { Err(gone()) } else { Ok(()) });
+        };
+        let answer = match (lost, since, how) {
+            (true, ..) => Err(gone()),
+            (_, Some(since), _) => Ok(Some(seat(me, place, since))),
+            (_, None, 1) => Err(status(ErrorCode::Forbidden, 403, "forbidden")),
+            _ => Ok(None),
+        };
+        match by {
+            Some((message, true)) => state.placed(me, place, message, NOT_OPEN, answer),
+            Some((message, false)) => _ = state.sat_by(me, place, message, answer),
+            None => _ = state.sat(me, place, answer.map(Option::unwrap)),
+        }
+    }
+
+    /// The two rules, whatever came so far.
+    fn holds(&mut self) {
+        for (place, answer) in &mut self.waiting {
+            if matches!(answer.try_recv(), Ok(Ok(_))) {
+                self.given.push(*place);
+            }
+        }
+        let shown = self.seats.lock().shown;
+        match shown {
+            Some(place) => assert!(self.given.contains(&place), "no place: {:#?}", self.done),
+            None => assert!(self.phone_sat, "a game was lost: {:#?}", self.done),
+        }
+    }
+}
+
+/// You're at a game and press Play on cards for others, go back, lose answers, requests and the
+/// connection, and sit down on your phone, in any order.
+#[test]
+fn whatever_order_it_comes_in_no_game_is_lost_and_none_is_shown_without_a_place() {
+    for seed in 0..20_000 {
+        fastrand::seed(seed);
+        let (me, lantern, cards) = (UserId::new(), place(), [place(), place()]);
+        let phone = place();
+        let seats = Seats::default();
+        *seats.lock() = sitting(me, lantern);
+        let mut world = World {
+            me,
+            seats,
+            held: Some((lantern, 10, Device::This)),
+            second: 10,
+            frames: Default::default(),
+            late: Vec::new(),
+            asked: None,
+            waiting: Vec::new(),
+            given: vec![lantern],
+            phone_sat: false,
+            done: vec![format!("seed {seed}")],
+        };
+        let with_phone = seed % 4 == 0;
+        for _ in 0..14 {
+            match fastrand::u8(0..12) {
+                0 | 1 => {
+                    let place = cards[fastrand::usize(0..2)];
+                    // A card at your own game is pressed another way.
+                    if world.seats.lock().shown != Some(place) {
+                        world.done.push(format!("pressed {place:?}"));
+                        let answer = world.seats.ask_first(place, MessageId::new());
+                        world.waiting.push((place, answer));
+                    }
+                }
+                2 => {
+                    world.done.push("back".into());
+                    world.holds();
+                    world.seats.show(Some(lantern));
+                }
+                3 | 4 => _ = world.ask(),
+                5 | 6 => world.answer(fastrand::u8(0..6)),
+                7 | 8 => world.hear(),
+                9 => {
+                    world.done.push("cut off".into());
+                    world.seats.forget();
+                    world.frames.clear();
+                }
+                10 => world.connect(),
+                _ if with_phone && fastrand::bool() => {
+                    world.done.push("on the phone".into());
+                    world.sit(phone, Device::Phone);
+                    world.phone_sat = true;
+                }
+                _ => {
+                    if let Some(ask) = world.late.pop() {
+                        world.done.push(format!("late: {ask:?}"));
+                        world.carry_out(ask);
+                    }
+                }
+            }
+            world.holds();
+        }
+        // It all comes to an end, and nothing gets lost any more.
+        while let Some(ask) = world.late.pop() {
+            world.carry_out(ask);
+        }
+        world.connect();
+        for round in 0.. {
+            assert!(round < 20, "it goes on and on: {:#?}", world.done);
+            while !world.frames.is_empty() {
+                world.hear();
+                world.holds();
+            }
+            world.ask();
+            if world.asked.is_none() {
+                break;
+            }
+            world.answer(5);
+            world.holds();
+        }
+        let shown = world.seats.lock().shown;
+        let this = world.held.filter(|(.., device)| *device == Device::This);
+        assert_eq!(this.map(|(at, ..)| at), shown, "{:#?}", world.done);
+    }
 }
 
 #[tokio::test]
