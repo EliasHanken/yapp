@@ -91,8 +91,20 @@ actions!(
     ]
 );
 
+/// Whether For you waits behind Docs, as you opened a page from there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForYou {
+    No,
+    /// Back leads there from the page.
+    BehindPage,
+    /// You've seen the list since: back leads there from that.
+    BehindList,
+}
+
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
+    /// Back to For you, which waits.
+    BackToForYou,
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
@@ -278,6 +290,7 @@ pub(crate) struct DocsPage {
     text_menu: ContextMenu<TextSpot>,
     /// The names on the path that there's no room for.
     way_menu: ContextMenu<()>,
+    for_you: ForYou,
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
@@ -365,6 +378,7 @@ impl DocsPage {
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
             way_menu: ContextMenu::new(cx),
+            for_you: ForYou::No,
             behind_name: None,
             inside: None,
             bin: None,
@@ -406,7 +420,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
-        self.is_aside = true;
+        (self.is_aside, self.for_you) = (true, ForYou::No);
         self.place.iter_mut().for_each(Place::stop_watching);
         (self.seeing, self.bin) = (None, None);
         self.cover_live(cx);
@@ -468,6 +482,18 @@ impl DocsPage {
             live.update(cx, |live, cx| live.show_thread(thread, cx));
         }
         self.load_place(cx);
+    }
+
+    /// What's shown was opened from For you, which waits.
+    pub(crate) fn came_from_for_you(&mut self, cx: &mut Context<Self>) {
+        self.for_you = ForYou::BehindPage;
+        cx.notify();
+    }
+
+    /// Whether the way back to For you is in the header here. What you write in has a header of
+    /// its own, without one.
+    pub(crate) fn leads_to_for_you(&self) -> bool {
+        self.for_you != ForYou::No && self.writing.is_none()
     }
 
     /// Whether `doc` is what's open, also while it's on its way.
@@ -604,6 +630,10 @@ impl DocsPage {
     fn mind_the_list(&mut self, cx: &mut Context<Self>) {
         let (shows_list, in_history) = (self.shows_list(), self.in_history());
         self.keep_time(shows_list, cx);
+        if shows_list && self.for_you == ForYou::BehindPage {
+            self.for_you = ForYou::BehindList;
+        }
+        // Below that: a page with the tree beside it isn't the list.
         let shows_list = shows_list || self.side.is_shown;
         if !shows_list {
             self.overview.missed = true;
@@ -762,6 +792,9 @@ impl DocsPage {
             TogetherEvent::Turned => self.refocus = true,
             TogetherEvent::Link(text, address) => {
                 cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
+            }
+            TogetherEvent::Leave if self.for_you == ForYou::BehindPage => {
+                cx.emit(DocsAsk::BackToForYou)
             }
             TogetherEvent::Leave => {
                 self.inside = None;
@@ -958,6 +991,8 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        // Or it's open again over the next page that has one.
+        self.way_menu.dismiss();
         self.side.chose();
         let place = self.inside.as_ref().map(|i| i.about.workspace_id);
         self.pictures.update(cx, |pictures, cx| match place {
@@ -1138,6 +1173,9 @@ impl DocsPage {
             // The list is under it.
         } else if self.history().is_some() {
             self.close_history(cx);
+        } else if self.for_you == ForYou::BehindPage {
+            cx.emit(DocsAsk::BackToForYou);
+            return true;
         } else {
             self.inside = None;
         }

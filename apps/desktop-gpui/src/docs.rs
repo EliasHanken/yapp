@@ -426,6 +426,7 @@ impl Shell {
     ) {
         let page = page.downgrade();
         match ask {
+            DocsAsk::BackToForYou => self.back_to_activity(window, cx),
             DocsAsk::OpenLink(text, address) => self.open_link(text, address, window, cx),
             DocsAsk::Person(name, at) => self.open_mention_card(name, *at, window, cx),
             DocsAsk::Someone(someone) => self.show_someone(someone, window, cx),

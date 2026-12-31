@@ -166,8 +166,9 @@ impl DocsPage {
         let in_menu = more.is_some();
         let title = inside.about.title.clone();
         let names = self.way_over(&inside.about);
+        let to = names[0].0.clone();
         let tree = self.render_tree_button(window, cx);
-        let way = self.render_way("Docs", names, Here::new("docs-title", title), cx);
+        let way = self.render_way(&to, names, Here::new("docs-title", title), cx);
         let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
