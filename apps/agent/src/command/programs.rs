@@ -7,6 +7,9 @@ pub enum Effect {
     Deletes,
 }
 
+/// The folder that the shell is in.
+pub const HERE: &str = ".";
+
 /// What comes after a program's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Takes {
@@ -18,7 +21,7 @@ enum Takes {
     FilesAndWhereTo,
     /// Options, what's looked for, and files.
     APatternAndFiles,
-    /// A question about one file or two texts, up to a `]` if it began with `[`.
+    /// A question about one file or one text, up to a `]` if it began with `[`.
     ATest { closed: bool },
 }
 
@@ -35,7 +38,8 @@ pub struct Known {
 }
 
 /// One that isn't here isn't known. Left out on purpose: `find`, `sort`, `sed`, `awk` and `git`, which
-/// can write or start programs by an option, and the options that follow links or never end.
+/// can write or start programs by an option, and the options that follow links or never end: also
+/// `cp -r`, which follows those inside a folder on a Mac.
 pub fn known(program: &str) -> Option<Known> {
     use Effect::{Changes, Deletes, Looks};
     use Takes::{APatternAndFiles, ATest, Files, FilesAndWhereTo, Words};
@@ -45,12 +49,13 @@ pub fn known(program: &str) -> Option<Known> {
         "cat" => (Looks, Files, "nbsetuv", ""),
         "head" | "tail" => (Looks, Files, "qv", "nc"),
         "wc" => (Looks, Files, "lwcm", ""),
+        // In Claude Code's shell it may be a `grep` of its own, `ugrep`. In both these say the same.
         "grep" => (Looks, APatternAndFiles, "inrlLcvwEFhHoqsx", "ABCme"),
         "test" => (Looks, ATest { closed: false }, "", ""),
         "[" => (Looks, ATest { closed: true }, "", ""),
         "mkdir" => (Changes, Files, "pv", ""),
         "touch" => (Changes, Files, "", ""),
-        "cp" => (Changes, FilesAndWhereTo, "rRpanvf", ""),
+        "cp" => (Changes, FilesAndWhereTo, "Rpanvf", ""),
         "mv" => (Changes, Files, "nvf", ""),
         "rm" => (Deletes, Files, "rRfv", ""),
         _ => return None,
@@ -73,7 +78,10 @@ impl Known {
             Takes::Words => (!words.iter().any(|word| word.contains('\\'))).then(Vec::new),
             Takes::ATest { closed } => tested(words, closed),
             Takes::Files | Takes::FilesAndWhereTo => {
-                let files = self.operands(words)?.files;
+                let mut files = self.operands(words)?.files;
+                if files.is_empty() && self.does == Effect::Looks && !self.reads {
+                    files.push(HERE.to_owned());
+                }
                 (!files.is_empty() || fed || !self.reads).then_some(files)
             }
             Takes::APatternAndFiles => {
@@ -158,7 +166,7 @@ fn tested(words: &[String], closed: bool) -> Option<Vec<String>> {
         ["-e" | "-f" | "-d" | "-s" | "-r" | "-w" | "-x" | "-L", file] => {
             Some(vec![(*file).to_owned()])
         }
-        ["-n" | "-z", _] | [_, "=" | "!=", _] => Some(Vec::new()),
+        ["-n" | "-z", _] => Some(Vec::new()),
         _ => None,
     }
 }

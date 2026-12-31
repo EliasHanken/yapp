@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +30,8 @@ pub struct Work {
     pub ai: MadeUp,
     pub own: Own,
     worker: Option<Child>,
+    /// Where the programs of its `PATH` are, if that isn't its home.
+    programs: Option<tempfile::TempDir>,
     /// What it says at its computer.
     says: Arc<Mutex<String>>,
 }
@@ -59,6 +62,7 @@ impl Work {
             env,
             ai,
             worker: None,
+            programs: None,
             says: Arc::default(),
         };
         work.start().await;
@@ -72,6 +76,10 @@ impl Work {
     /// If not `all`, its terminal is gone once it began.
     async fn start_and_hear(&mut self, all: bool) {
         let mut run: Command = self.env.home.terminal(OURS);
+        if let Some(programs) = &self.programs {
+            let programs = programs.path().display();
+            run.env("PATH", format!("{programs}:/usr/bin:/bin"));
+        }
         // As in the check: with another environment it would be another one.
         run.env("HTTPS_PROXY", PROXY);
         run.arg("run").stdin(Stdio::piped()).stderr(Stdio::piped());
@@ -90,6 +98,21 @@ impl Work {
         self.says_here("is there").await;
         // Only what's written from here on counts.
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    /// The same with programs that aren't in a temporary folder, as on a real computer.
+    async fn start_as_a_real_one(&mut self) {
+        self.cut_off();
+        let programs = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        for name in ["claude", "node", "npm"] {
+            let real = self.env.home.path.join("bin").join(name);
+            let program = programs.path().join(name);
+            let script = format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display());
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        self.programs = Some(programs);
+        self.start().await;
     }
 
     pub fn cut_off(&mut self) {
@@ -373,6 +396,7 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
     let mut work = Work::new(&pool).await;
+    work.start_as_a_real_one().await;
     let folder = work.env.home.path.join("agents/shop");
     std::os::unix::fs::symlink("/etc/hosts", folder.join("hosts")).unwrap();
     let command = |command: &str| json!({ "commands": { "command": command } });
@@ -412,6 +436,62 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
     let over = |answers: &[String]| answers.iter().any(|one| one == "Seen again.");
     work.until(&pool, &order, over).await;
     assert_eq!(work.ai.notes("answer")[4]["optionId"], "yes");
+}
+
+/// Whether the hook hears where the shell went isn't known. So after a command that could have moved
+/// it only full paths count, also if nobody was asked about that one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn once_the_shell_could_be_elsewhere_only_full_paths_count(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.start_as_a_real_one().await;
+    let folder = work.env.home.shop();
+    fs::write(folder.join("ideas.txt"), "x").unwrap();
+    let folder = folder.display();
+    let command = |command: &str| json!({ "commands": { "command": command } });
+    work.ai.plays(&[json!([
+        { "runs": "grep x ideas.txt | awk 1" },
+        command("cat ideas.txt"),
+        // Another than the hook heard.
+        { "commands": { "heard": "ls", "command": "ls -la" } },
+        { "runs": "cd sub" },
+        command(&format!("cat \"{folder}/ideas.txt\"")),
+        command(&format!("cd \"{folder}\" && cat ideas.txt")),
+        command("cat ideas.txt"),
+        command("ls"),
+        { "say": "Seen." }
+    ])]);
+    let order = work.write("@forge look").await;
+    for asked in ["| ls -la", "| cat ideas.txt", "| ls\n"] {
+        let says = work.asks_here(asked).await;
+        assert!(says.contains("We can't tell what it does."), "{says}");
+        work.types("n");
+    }
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Seen.");
+    work.until(&pool, &order, over).await;
+    let picked: Vec<_> = work.ai.notes("answer");
+    let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
+    assert_eq!(picked, ["yes", "no", "yes", "yes", "no", "no"]);
+}
+
+/// A yes that was on its way to a question when the Stop came is none for the next one.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_stop_the_next_question_has_a_number(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let ask = |command: &str| {
+        json!({ "ask": { "call": { "toolCallId": command, "kind": "execute",
+            "rawInput": { "command": command } } } })
+    };
+    work.ai
+        .plays(&[json!([ask("make one")]), json!([ask("make two")])]);
+    let order = work.write("@forge make one").await;
+    work.asks_here("make one").await;
+    work.write("@forge stop").await;
+    work.says_here("so nothing comes of this question").await;
+    let stopped = |answers: &[String]| answers.iter().any(|one| one.starts_with("Stopped"));
+    work.until(&pool, &order, stopped).await;
+    work.write("@forge make two").await;
+    let says = work.asks_here("make two").await;
+    assert!(says.contains("For yes type: y 2"), "{says}");
 }
 
 /// It's refused before anybody is asked, the AI hears why, and the job isn't told as done.
@@ -588,7 +668,7 @@ async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
     let mut work = Work::new(&pool).await;
     let says = work.says_here("It works in that folder").await;
     assert!(
-        says.contains("asks before it runs a command that could change"),
+        says.contains("asks before most commands that could change"),
         "{says}"
     );
     work.cut_off();
@@ -597,6 +677,7 @@ async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
     work.ai.forgets();
     work.start().await;
     let says = work.says_here("only reads for now").await;
+    assert!(!says.contains("your other files"), "{says}");
     assert!(says.contains("around the sandbox's proxy"), "{says}");
     work.ai.plays(&[json!([{ "say": "Looked." }])]);
     let order = work.write("@forge look").await;

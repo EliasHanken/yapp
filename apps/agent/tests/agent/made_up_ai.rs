@@ -289,7 +289,8 @@ impl Playing {
             }
             // A command, for which its tool's own question comes after the hook.
             "commands" => {
-                self.does(&json!({ "runs": with["command"] }));
+                let heard = with.get("heard").unwrap_or(&with["command"]);
+                self.does(&json!({ "runs": heard }));
                 self.may(
                     &json!(self.session),
                     &json!({ "toolCallId": "a command", "kind": "execute", "rawInput": with }),

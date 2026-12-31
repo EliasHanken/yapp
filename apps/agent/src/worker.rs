@@ -9,8 +9,9 @@
 mod docs;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -61,8 +62,8 @@ const QUICK: Duration = Duration::from_secs(30);
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How long a question waits for its person. Then it's a no.
 const ASKS_FOR: Duration = Duration::from_mins(10);
-/// Of so many commands it's kept where the shell was.
-const SHELLS: usize = 64;
+/// So many commands are kept that our hook told of.
+const HEARD: usize = 64;
 /// How long a question can't be answered at first.
 const SHUT_FOR: Duration = Duration::from_secs(2);
 /// What the AI hears of a command that its person couldn't read on one screen.
@@ -113,8 +114,11 @@ struct Now {
     steps: Steps,
     helpers: HashSet<String>,
     question: Option<Open>,
-    /// Where the shell is for each of the last commands, by its step.
-    shells: VecDeque<(String, PathBuf)>,
+    /// The last commands that our hook told of.
+    commands: VecDeque<ToldOf>,
+    /// One of them could have moved the shell. Whether the hook says where it is after that isn't
+    /// known, so from then on it isn't known at all.
+    has_moved: bool,
     /// The words since its last step.
     last_words: String,
     changes: u8,
@@ -124,6 +128,26 @@ struct Now {
     no: Option<&'static str>,
     /// Its owner said stop, and by then it's ended.
     stops: Option<Instant>,
+}
+
+impl Now {
+    /// What the `command` of a `step` does, if it's the one that our hook told of.
+    fn knows(&self, step: &str, command: &str, setup: &Setup) -> Does {
+        let mut heard = self.commands.iter().rev();
+        let heard = heard.find(|heard| heard.step == step);
+        let heard = heard.filter(|heard| heard.command == command);
+        heard.map_or(Does::Unclear, |heard| {
+            setup.does(command, heard.is_there && !self.has_moved)
+        })
+    }
+}
+
+/// A command that our hook told of.
+struct ToldOf {
+    step: String,
+    command: String,
+    /// By the hook the shell is in the agent's folder.
+    is_there: bool,
 }
 
 /// A question that waits for its person.
@@ -371,25 +395,28 @@ impl Setup {
         })
     }
 
-    /// What `command` does with the shell `at` a place.
-    fn does(&self, command: &str, at: &Path) -> Does {
-        // One that isn't whole would count from where we are.
-        let at = Some(at).filter(|at| at.is_absolute());
-        let Some(at) = at.and_then(|at| at.canonicalize().ok()) else {
-            return Does::Unclear;
-        };
+    /// What `command` does. The shell `is_there`, in the agent's folder, or somewhere.
+    fn does(&self, command: &str, is_there: bool) -> Does {
         let path = std::env::var_os("PATH");
-        let here = command::Here {
+        command::does(command, self.here(is_there, path.as_deref()))
+    }
+
+    fn may_move(&self, command: &str) -> bool {
+        let path = std::env::var_os("PATH");
+        command::may_move(command, self.here(false, path.as_deref()))
+    }
+
+    fn here<'a>(&'a self, is_there: bool, path: Option<&'a OsStr>) -> command::Here<'a> {
+        command::Here {
             folder: &self.folder,
-            at: &at,
-            path: path.as_deref(),
-        };
-        command::does(command, here)
+            is_there,
+            path,
+        }
     }
 
     fn at_the_start(&self) -> String {
         let may = match &self.today {
-            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS}\n{READS}"),
+            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS} {READS}"),
             (May::LookOnly, Some(why)) => {
                 format!("It only reads for now, there and in Docs: {why}")
             }
@@ -662,7 +689,10 @@ impl Worker {
             };
             return self.says(id, text.to_owned());
         };
-        now.question = None;
+        if now.question.take().is_some() {
+            self.ended_by_itself = true;
+            tell(shown::STOPPED_BEFORE);
+        }
         // At once if there's no turn to end.
         now.stops = Some(Instant::now());
         if let At::Works(ai) = &mut self.at
@@ -728,7 +758,8 @@ impl Worker {
             steps: Steps::default(),
             helpers: HashSet::new(),
             question: None,
-            shells: VecDeque::new(),
+            commands: VecDeque::new(),
+            has_moved: false,
             last_words: String::new(),
             changes: 0,
             said_shut: false,
@@ -873,8 +904,7 @@ impl Worker {
             let _ = ai.may(&question.id, false);
             return;
         };
-        let shell = now.shells.iter().rev().find(|(of, _)| *of == question.step);
-        let does = shell.map_or(Does::Unclear, |(_, at)| self.setup.does(&command, at));
+        let does = now.knows(&question.step, &command, &self.setup);
         // Claude Code has a list of commands that it asks nothing about, and none of what's put
         // together from them. Here it is, and it stays in the sandbox like those.
         if does == Does::OnlyLooks {
@@ -1062,7 +1092,7 @@ impl Worker {
     /// One of our tools, called by the AI or by its tool's hook.
     fn is_called(&mut self, call: Call) {
         if call.tool == HOOK {
-            self.hears_of_a_shell(&call.with);
+            self.hears_of_a_command(&call.with);
             let verdict = self.may_step(&call.with);
             self.is_refused(&call.with, &verdict);
             return call.say(Ok(verdict.answer().to_string()));
@@ -1120,8 +1150,9 @@ impl Worker {
             let said = |name: &str| asked[name].as_str().unwrap_or_default();
             let command = said("command");
             // One that nobody is asked about needn't be shown.
-            let too_long = Marked::new(command).is_none()
-                && self.setup.does(command, Path::new(said("cwd"))) != Does::OnlyLooks;
+            let does = |now: &Now| now.knows(said("id"), command, &self.setup);
+            let only_looks = self.now.as_ref().map(does) == Some(Does::OnlyLooks);
+            let too_long = Marked::new(command).is_none() && !only_looks;
             return match guard.look_at_command(asked, false) {
                 Verdict::GoesOn if too_long => Verdict::No(SPLIT_IT.to_owned()),
                 verdict => verdict,
@@ -1143,18 +1174,24 @@ impl Worker {
         guard.look(asked)
     }
 
-    /// Keep where the shell is for a command that our hook tells of.
-    fn hears_of_a_shell(&mut self, asked: &Value) {
+    /// Keep a command that our hook tells of, and where the shell is for it.
+    fn hears_of_a_command(&mut self, asked: &Value) {
         let is_ours = asked["event"] == COMMAND && self.setup.guard.is_the_hook(asked);
-        let (Some(id), Some(at)) = (asked["id"].as_str(), asked["cwd"].as_str()) else {
+        let Some(now) = self.now.as_mut().filter(|_| is_ours) else {
             return;
         };
-        if let Some(now) = self.now.as_mut().filter(|_| is_ours) {
-            if now.shells.len() >= SHELLS {
-                now.shells.pop_front();
-            }
-            now.shells.push_back((id.to_owned(), at.into()));
+        let said = |name: &str| asked[name].as_str().unwrap_or_default().to_owned();
+        let (at, command) = (PathBuf::from(said("cwd")), said("command"));
+        now.has_moved |= self.setup.may_move(&command);
+        if now.commands.len() >= HEARD {
+            now.commands.pop_front();
         }
+        now.commands.push_back(ToldOf {
+            step: said("id"),
+            command,
+            // One that isn't whole would count from where we are.
+            is_there: at.is_absolute() && at.canonicalize().is_ok_and(|at| at == self.setup.folder),
+        });
     }
 
     /// What people hear of a step that our guard refused. If each one is from now on, the AI can't

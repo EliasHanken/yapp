@@ -55,7 +55,8 @@ async fn one_line_connects_an_agent(pool: PgPool) {
     assert!(well, "{said}");
     let (first, _) = said.split_once("Go on?").unwrap();
     assert!(first.lines().count() < 12, "{said}");
-    assert!(first.contains("read other files of yours"), "{said}");
+    // Its walls weren't tried yet.
+    assert!(!first.contains("other files"), "{said}");
     let (shown, after) = said.rsplit_once("Go on?").unwrap();
     let key = owner_key.to_string();
     for part in [

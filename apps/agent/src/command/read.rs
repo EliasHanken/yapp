@@ -1,7 +1,8 @@
 //! The part of the shell's language that's read here: words, quotes, variables, what comes between
 //! commands, `for` over words that stand there, and what's written to a file. Everything else is
 //! nothing: another command in the middle of one, patterns, `~`, a block, a `#`, a `!`, a `\` outside of
-//! single quotes. **What a shell could read in another way than we do isn't read.**
+//! single quotes. **It's a list of what's read, and never one of what isn't:** a word is wholly in
+//! quotes or wholly of a few signs, since a shell can take the two together for something else.
 
 /// A word of a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,11 +11,8 @@ pub struct Word(pub Vec<Part>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Text(String),
-    /// What a variable says.
-    Named {
-        name: String,
-        quoted: bool,
-    },
+    /// What a variable of this name says. It stands in double quotes, so it stays one word.
+    Named(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +21,6 @@ pub enum Said {
     Run {
         words: Vec<Word>,
         into: Vec<Word>,
-        /// The command before says something to it.
         fed: bool,
     },
     /// All of it once for each word.
@@ -31,7 +28,26 @@ pub enum Said {
         name: String,
         of: Vec<Word>,
         all: Vec<Said>,
+        fed: bool,
     },
+}
+
+impl Said {
+    /// The command before says something to it.
+    pub fn is_fed(&self) -> bool {
+        match self {
+            Said::Run { fed, .. } | Said::Each { fed, .. } => *fed,
+        }
+    }
+
+    /// Whether parts of it run at once.
+    pub fn has_a_pipe(&self) -> bool {
+        let inside = match self {
+            Said::Run { .. } => &[],
+            Said::Each { all, .. } => all.as_slice(),
+        };
+        self.is_fed() || inside.iter().any(Said::has_a_pipe)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +56,10 @@ enum Token {
     Word(Word, bool),
     /// What's said goes into the next word.
     Into,
-    /// `;` or the end of a line.
+    /// `;`: a command has to come before it.
     Then,
+    /// The end of a line, which can be empty.
+    Line,
     /// `&&` or `||`: a command has to come before and after it.
     With,
     /// `|`, the same.
@@ -54,13 +72,13 @@ const SIGNS: [(&str, Token); 7] = [
     ("||", Token::With),
     ("|", Token::Feeds),
     (";", Token::Then),
-    ("\n", Token::Then),
+    ("\n", Token::Line),
     (">>", Token::Into),
     (">", Token::Into),
 ];
 
 /// These begin or end something of the shell's, or have it run what they're given.
-const ITS_OWN: [&str; 41] = [
+const ITS_OWN: [&str; 42] = [
     "if",
     "then",
     "else",
@@ -102,6 +120,7 @@ const ITS_OWN: [&str; 41] = [
     "chdir",
     "pushd",
     "popd",
+    "fc",
 ];
 
 pub fn is_of_the_shell(program: &str) -> bool {
@@ -115,14 +134,14 @@ pub fn read(command: &str) -> Option<Vec<Said>> {
     (rest.is_empty() && !all.is_empty()).then_some(all)
 }
 
-/// Signs that mean nothing to a shell, wherever they stand in a word.
-fn is_plain_sign(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "_./,:@%+-".contains(c)
+/// Signs that a word without quotes can begin with.
+fn begins_a_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_./-".contains(c)
 }
 
-/// Whether `text` is one word without quotes too.
-pub fn is_plain(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(is_plain_sign)
+/// And those that can come after that.
+fn is_in_a_word(c: char) -> bool {
+    begins_a_word(c) || ",:@%+".contains(c)
 }
 
 /// Whether a word is over where `rest` begins.
@@ -171,46 +190,25 @@ fn goes_nowhere(rest: &str) -> Option<&str> {
 
 /// The word that `text` begins with, whether it has no quotes, and what comes after it.
 fn word(text: &str) -> Option<(Word, bool, &str)> {
-    let mut parts: Vec<Part> = Vec::new();
-    let mut bare = true;
-    let mut rest = text;
-    while !is_over(rest) {
-        if let Some(inside) = rest.strip_prefix('\'') {
-            let (inside, after) = inside.split_once('\'')?;
-            // A setting of zsh reads two of them as one sign.
-            (!after.starts_with('\'') && is_shown(inside)).then_some(())?;
-            bare = false;
-            parts.push(Part::Text(inside.to_owned()));
-            rest = after;
-        } else if let Some(inside) = rest.strip_prefix('"') {
-            bare = false;
-            rest = quoted(inside, &mut parts)?;
-        } else if let Some(name) = rest.strip_prefix('$') {
-            let (name, after) = named(name)?;
-            bare = false;
-            parts.push(Part::Named {
-                name,
-                quoted: false,
-            });
-            rest = after;
-        } else {
-            let whole = rest.split([' ', '\t', '\n', ';']).next();
-            let end = match whole {
-                // Alone they're a test's.
-                Some(one @ ("[" | "]" | "=" | "!=")) if parts.is_empty() => one.len(),
-                _ => {
-                    let end = rest.find(|c| !is_plain_sign(c) && c != '=');
-                    let end = end.unwrap_or(rest.len());
-                    // zsh takes a word that begins with `=` for a program's place.
-                    let is_a_place = parts.is_empty() && rest.starts_with('=');
-                    (end > 0 && !is_a_place).then_some(end)?
-                }
-            };
-            parts.push(Part::Text(rest[..end].to_owned()));
-            rest = &rest[end..];
-        }
-    }
-    (!parts.is_empty()).then_some((Word(parts), bare, rest))
+    let (parts, bare, rest) = if let Some(inside) = text.strip_prefix('\'') {
+        let (inside, rest) = inside.split_once('\'')?;
+        is_shown(inside).then_some(())?;
+        (vec![Part::Text(inside.to_owned())], false, rest)
+    } else if let Some(inside) = text.strip_prefix('"') {
+        let mut parts = Vec::new();
+        let rest = quoted(inside, &mut parts)?;
+        (parts, false, rest)
+    } else {
+        let end = match text.chars().next()? {
+            // A test's, and only alone.
+            '[' | ']' => 1,
+            first if begins_a_word(first) => text.find(|c| !is_in_a_word(c)).unwrap_or(text.len()),
+            _ => return None,
+        };
+        let (word, rest) = text.split_at(end);
+        (vec![Part::Text(word.to_owned())], true, rest)
+    };
+    is_over(rest).then_some((Word(parts), bare, rest))
 }
 
 /// What's in double quotes, and after them.
@@ -225,7 +223,7 @@ fn quoted<'a>(text: &'a str, parts: &mut Vec<Part>) -> Option<&'a str> {
             return Some(after);
         }
         let (name, after) = named(sign.strip_prefix('$')?)?;
-        parts.push(Part::Named { name, quoted: true });
+        parts.push(Part::Named(name));
         rest = after;
     }
 }
@@ -261,7 +259,7 @@ fn bare(tokens: &[Token]) -> Option<&str> {
 }
 
 fn after_empty_lines(mut tokens: &[Token]) -> &[Token] {
-    while let [Token::Then, after @ ..] = tokens {
+    while let [Token::Line, after @ ..] = tokens {
         tokens = after;
     }
     tokens
@@ -274,7 +272,7 @@ fn commands(tokens: &[Token], in_a_loop: bool) -> Option<(Vec<Said>, &[Token])> 
     let mut fed = false;
     while !rest.is_empty() && !(in_a_loop && bare(rest) == Some("done")) {
         let (one, after) = match bare(rest) {
-            Some("for") => each(&rest[1..])?,
+            Some("for") => each(&rest[1..], fed)?,
             _ => run(rest, fed)?,
         };
         all.push(one);
@@ -284,7 +282,8 @@ fn commands(tokens: &[Token], in_a_loop: bool) -> Option<(Vec<Said>, &[Token])> 
                 let after = after_empty_lines(after);
                 (!after.is_empty() && bare(after) != Some("done")).then_some(after)?
             }
-            [Token::Then, ..] | [] => after_empty_lines(after),
+            [Token::Then, after @ ..] => after_empty_lines(after),
+            [Token::Line, ..] | [] => after_empty_lines(after),
             _ => return None,
         };
     }
@@ -318,7 +317,7 @@ fn may_be_a_loops(name: &str) -> bool {
 }
 
 /// What comes after `for`.
-fn each(tokens: &[Token]) -> Option<(Said, &[Token])> {
+fn each(tokens: &[Token], fed: bool) -> Option<(Said, &[Token])> {
     let name = bare(tokens).filter(|name| may_be_a_loops(name))?;
     (bare(&tokens[1..]) == Some("in")).then_some(())?;
     let mut rest = &tokens[2..];
@@ -327,7 +326,7 @@ fn each(tokens: &[Token]) -> Option<(Said, &[Token])> {
         of.push(word.clone());
         rest = after;
     }
-    let [Token::Then, after @ ..] = rest else {
+    let [Token::Then | Token::Line, after @ ..] = rest else {
         return None;
     };
     let after = after_empty_lines(after);
@@ -335,5 +334,6 @@ fn each(tokens: &[Token]) -> Option<(Said, &[Token])> {
     let (all, rest) = commands(&after[1..], true)?;
     (!all.is_empty() && bare(rest) == Some("done")).then_some(())?;
     let name = name.to_owned();
-    Some((Said::Each { name, of, all }, &rest[1..]))
+    let each = Said::Each { name, of, all, fed };
+    Some((each, &rest[1..]))
 }

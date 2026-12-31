@@ -36,13 +36,16 @@ impl Shop {
         }
     }
 
-    fn by(&self, path: &str, command: &str) -> Does {
-        let here = Here {
+    fn here<'a>(&'a self, path: &'a str) -> Here<'a> {
+        Here {
             folder: &self.folder,
-            at: &self.folder,
+            is_there: true,
             path: Some(OsStr::new(path)),
-        };
-        does(command, here)
+        }
+    }
+
+    fn by(&self, path: &str, command: &str) -> Does {
+        does(command, self.here(path))
     }
 
     fn does(&self, command: &str) -> Does {
@@ -61,10 +64,11 @@ fn what_only_looks_is_known() {
         "ls",
         "pwd && ls -la sub/",
         "cat 'my list.txt' \"ideas.txt\" | head -20 | grep x",
-        "tail -n +5 index.html | wc -l",
+        "tail -n 5 index.html | wc -l",
+        "tail -n '+5' index.html",
         "grep -rn \"a b*\" . 2>/dev/null | head -n5",
         "grep -A3 -ie out ideas.txt || echo 'nothing > here; rm x'",
-        "for f in ideas.txt sub\ndo\n  ls $f\ndone\n",
+        "for f in ideas.txt sub\ndo\n  ls \"$f\"\ndone\n",
         "grep -n 'a\\.b' index.html",
         "test -d sub && ls ./sub/../sub > /dev/null 2>&1",
         "cat not-there/yet.txt",
@@ -143,6 +147,29 @@ fn what_could_be_read_another_way_isnt_told() {
         "cat pipe",
         "[ -f pipe ]",
         "cat huge.txt",
+        // Quotes that are only a part of a word, and words that begin with another sign.
+        "cat ''=ls",
+        "cat \"\"=ls",
+        "head -n 1 ''=zcat",
+        "cat 'ideas'.txt",
+        "cat ideas'.txt'",
+        "cat \"ideas\".txt",
+        "cat ./\"ideas.txt\"",
+        "ls --color=never",
+        "cat +ideas.txt",
+        "cat %ideas.txt",
+        "cat @ideas.txt",
+        "cat :ideas.txt",
+        "cat ,ideas.txt",
+        "ls =",
+        "for f in ideas.txt; do ls $f; done",
+        // What comes between commands, where only one shell takes it.
+        "; ls",
+        "ls; ; ls",
+        "ls;\n;ls",
+        "ls\n; ls",
+        "for f in a; do; ls; done",
+        "- ls",
     ];
     let told = tricks.map(|command| (command, shop.does(command)));
     let told: Vec<_> = told
@@ -153,6 +180,28 @@ fn what_could_be_read_another_way_isnt_told() {
     // Many of them take no more room than one.
     let many = format!("{}ls", "cd ./ && ".repeat(2000));
     assert_eq!(shop.does(&many), Does::Unclear);
+}
+
+/// Our own path to a file can be too long to look at, while the program's isn't.
+#[test]
+fn what_cant_be_looked_at_isnt_told() {
+    let shop = Shop::new();
+    let far = "./".repeat(500);
+    for file in ["out", "pipe", "ideas.txt", "not-there"] {
+        assert_eq!(
+            shop.does(&format!("cat {far}{file}")),
+            Does::Unclear,
+            "{file}"
+        );
+    }
+    for command in [
+        "cat ideas.txt/x",
+        &format!("rm {far}out"),
+        &format!("echo x > {far}out"),
+        &format!("{far}out x"),
+    ] {
+        assert_eq!(shop.does(command), Does::Unclear, "{command}");
+    }
 }
 
 /// Each would run unasked if it were taken for one that only looks.
@@ -279,8 +328,78 @@ fn a_trick_is_never_one_that_only_looks() {
         "/bin:sub",
         &folder,
         &format!("/bin:{folder}/up/shop"),
+        "/bin:/tmp/x",
+        "/private/tmp:/bin",
+        "/bin:/var/tmp/x",
+        &format!("/bin:{}", std::env::temp_dir().join("x").display()),
+        &format!("/bin:{folder}/../beside"),
     ] {
         assert_eq!(shop.by(path, "ls"), Does::Unclear, "{path}");
+    }
+}
+
+/// Then a name without its folder could be another file's.
+#[test]
+fn where_the_shell_isnt_known_only_full_paths_count() {
+    let shop = Shop::new();
+    let folder = shop.folder.display();
+    let elsewhere = Here {
+        is_there: false,
+        ..shop.here("/usr/bin:/bin")
+    };
+    for command in [
+        &format!("cat {folder}/ideas.txt"),
+        &format!("ls {folder} | grep x"),
+        &format!("cd {folder} && cat ideas.txt | head"),
+        "pwd",
+    ] {
+        assert_eq!(does(command, elsewhere), Does::OnlyLooks, "{command}");
+    }
+    for command in [
+        "ls",
+        "cat ideas.txt",
+        "rm ideas.txt",
+        "./tool.sh",
+        "[ -f ideas.txt ]",
+        &format!("cat {folder}/out"),
+        &format!("cat {folder}/ideas.txt ideas.txt"),
+        // It moves only its own part of the pipe.
+        &format!("cd {folder} | cat ideas.txt"),
+        &format!("cd {folder} | for f in ideas.txt; do cat \"$f\"; done"),
+    ] {
+        assert_eq!(does(command, elsewhere), Does::Unclear, "{command}");
+    }
+}
+
+#[test]
+fn what_could_move_the_shell_is_known() {
+    let shop = Shop::new();
+    let folder = shop.folder.display();
+    let here = shop.here("/usr/bin:/bin");
+    for command in [
+        "ls",
+        "cat /etc/hosts; rm \"$X\"",
+        "ls | awk 1",
+        "./tool.sh && ls",
+        "mkdir a && ./tool.sh",
+        &format!("cd {folder} && ls"),
+    ] {
+        assert!(!may_move(command, here), "{command}");
+    }
+    for command in [
+        "cd sub",
+        "cd sub && ls",
+        "ls; pushd sub",
+        "popd",
+        "eval x",
+        // A function of its person's, for all that we know.
+        "to-the-shop",
+        "\"$X\" sub",
+        "if ls; then cd sub; fi",
+        "echo ''=ls",
+        "",
+    ] {
+        assert!(may_move(command, here), "{command}");
     }
 }
 
@@ -299,11 +418,14 @@ fn what_it_changes_and_deletes_is_told_by_name() {
             "mv ideas.txt sub/ideas.txt",
             changes(&["ideas.txt", "sub/ideas.txt"], &[]),
         ),
-        ("rm -rf sub; touch a", changes(&["a"], &["sub"])),
+        ("rm -rf sub deep", changes(&[], &["sub", "deep"])),
+        ("cp -R sub new", changes(&["new"], &[])),
         (
-            "for f in a b; do rm \"$f\"; done",
-            changes(&[], &["a", "b"]),
+            "cat ideas.txt && rm ideas.txt",
+            changes(&[], &["ideas.txt"]),
         ),
+        ("rm a > b", changes(&["b"], &["a"])),
+        ("echo a | grep a > b", changes(&["b"], &[])),
     ] {
         assert_eq!(shop.does(command), does, "{command}");
     }
@@ -313,6 +435,20 @@ fn what_it_changes_and_deletes_is_told_by_name() {
         "rm *",
         "rm \"$X\"",
         "rm a -r",
+        // It follows links on a Mac.
+        "cp -r sub new",
+        // By then a name can lead elsewhere, or be another file's.
+        "mv m/a z && cat z/l",
+        "mv m/a z\ncat z/l",
+        "mv notes.txt old && rm -rf old",
+        "rm -rf sub; touch a",
+        "echo x > a; echo y > b",
+        "mkdir a && ./tool.sh",
+        "for f in a b; do rm \"$f\"; done",
+        // Both parts of these run at once.
+        "cat z/l | mv m/a z",
+        "mv m/a z | cat z/l",
+        "cat ideas.txt | grep x > new.txt",
         "rm -- a",
         "rm",
         "rm ideas.txt; rm ../secret.txt",
@@ -337,9 +473,10 @@ fn another_program_is_told_by_name() {
     let chrome = "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"";
     for (command, does) in [
         (
-            // The second one that anybody was asked about.
+            // Nearly the second one that anybody was asked about: there the quotes were only around
+            // a part of the word.
             format!(
-                "{chrome} --headless --screenshot=\"$TMPDIR/a.png\" file://$PWD/index.html \
+                "{chrome} --headless \"--screenshot=$TMPDIR/a.png\" \"file://$PWD/index.html\" \
                  2>/dev/null\nls -la \"$TMPDIR\""
             ),
             starts(named("Google Chrome"), false),

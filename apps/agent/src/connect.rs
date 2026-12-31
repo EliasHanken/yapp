@@ -99,17 +99,18 @@ pub async fn run(
 }
 
 /// What it does without asking, and what not. Commands that only look go by a list of Claude Code's.
-pub const ASKS: &str = "It changes files there without asking you, and asks before it runs a command \
-    that could change something. No internet.";
-/// What no wall stops yet. Its words go where others read them.
-pub const READS: &str = "Its commands may be able to read other files of yours on this computer.";
+pub const ASKS: &str = "It changes files there without asking you, and asks before most commands that \
+    could change something. No internet.";
+/// Said only where this wall was tried, and held.
+pub const READS: &str = "It can't read your other files. It can read what every program here can, \
+    such as what's in /tmp.";
 
 /// What it may do there today, for its person's yes, and what they have to know of it.
 fn may((today, word): (May, Option<String>)) -> String {
     match (today, word) {
         (May::LookOnly, None) => format!(
             "For now it only reads, in that folder and in Docs. Once you tried its walls (yapp-agent \
-             check --connected) it works in both. {ASKS}\n{READS}"
+             check --connected) it works in both. {ASKS}"
         ),
         (May::LookOnly, Some(why)) => {
             format!("For now it only reads, in that folder and in Docs: {why}")
@@ -357,7 +358,9 @@ mod tests {
     fn what_it_may_do_is_said_as_it_is() {
         for today in [May::LookOnly, May::WorkInItsFolder] {
             let said = may((today, None));
-            assert!(said.contains(ASKS) && said.contains(READS), "{said}");
+            assert!(said.contains(ASKS), "{said}");
+            let was_tried = today == May::WorkInItsFolder;
+            assert_eq!(said.contains(READS), was_tried, "{said}");
             assert!(!said.contains("before each command"), "{said}");
         }
         assert!(may((May::LookOnly, None)).starts_with("For now it only reads"));

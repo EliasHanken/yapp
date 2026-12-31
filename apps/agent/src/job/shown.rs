@@ -121,6 +121,9 @@ pub const NO_ANSWER_TO_A_PAGE: &str = "Nobody said yes to a page, so that one is
 /// At the computer, of a question that the AI doesn't wait for any more.
 pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing comes of it.";
 
+/// The same after a Stop in YAPP.
+pub const STOPPED_BEFORE: &str = "You said stop, so nothing comes of this question.";
+
 pub fn stopped(took: Duration) -> String {
     let took = time(took);
     format!("Stopped after {took}. What it made so far is still there.")
@@ -253,9 +256,10 @@ pub fn asks_here(
     }
 }
 
-/// What holds for every command, whatever it says of itself.
+/// What holds for every command, whatever it says of itself. None is asked about before each of these
+/// walls was tried on this computer, and held.
 const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
-    from here. It has no internet. It may be able to read other files of yours on this computer.";
+    from here. It has no internet, and can't read your other files.";
 
 /// What it does, after "wants to", and whether that's all of it.
 fn wants(does: &Does) -> (String, bool) {
@@ -696,7 +700,7 @@ mod tests {
                     what it does.\n\"Skipper\" says what it's for:\n\n| Pictures It only looks. ";
         assert!(said.starts_with(ours), "{said}");
         assert!(said.contains("| the command") && behind.is_none(), "{said}");
-        assert!(said.contains("may be able to read other files"), "{said}");
+        assert!(said.contains("can't read your other files"), "{said}");
 
         // It's all told, so the command comes only if it's asked for.
         let files = |names: &[&str]| names.iter().map(|one| (*one).to_owned()).collect();
