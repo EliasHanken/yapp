@@ -79,6 +79,21 @@ fn coming_back_after_a_restart_isnt_stepping_in() {
 }
 
 #[test]
+fn who_left_is_known_for_a_moment_unless_you_did() {
+    let (call, other) = (Some(ChannelId::new()), Some(ChannelId::new()));
+    let [ada, ben] = [UserId::new(), UserId::new()];
+    let mut stepped = SteppedIn::default();
+    stepped.follow(call, HashSet::from([ada, ben]), true);
+    stepped.follow(call, HashSet::from([ada]), true);
+    assert_eq!(stepped.just_left(), [ben]);
+    stepped.follow(call, HashSet::from([ada, ben]), true);
+    assert!(stepped.just_left().is_empty(), "and is back");
+    stepped.follow(call, HashSet::from([ben]), true);
+    stepped.follow(other, HashSet::new(), true);
+    assert!(stepped.just_left().is_empty(), "you moved");
+}
+
+#[test]
 fn a_panel_slides_only_when_it_opens_where_you_are() {
     let (here, there) = (Some(ChannelId::new()), Some(ChannelId::new()));
     let mut side = SidePanel::default();

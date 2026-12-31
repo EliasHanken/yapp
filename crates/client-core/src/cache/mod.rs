@@ -15,6 +15,7 @@ mod inbox;
 mod link_cards;
 mod order;
 mod people;
+mod play_cards;
 mod played;
 mod polls;
 mod prefs;
@@ -47,6 +48,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
 pub(crate) use channel_events::with_mine as event_with_mine;
 use codec::{blob, opt_uuid_at, unix_ms, uuid_at};
@@ -61,7 +63,7 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
-const SCHEMA_VERSION: i64 = 40;
+const SCHEMA_VERSION: i64 = 41;
 
 /// How long a read or a write waits for another program that has the cache.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -123,6 +125,8 @@ pub(crate) struct Inner {
     left: unsent::Left,
     people_changed: people::ChangedAt,
     order: order::Order,
+    /// What you changed that the server hasn't answered, laid over what's read here.
+    over: OverTheCache,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -171,6 +175,9 @@ pub struct DirectView {
     pub others: Vec<UserDto>,
     pub latest_seq: Seq,
     pub unread: u32,
+    /// Of those, the ones that were to reach you: not sent silently, nor by someone you
+    /// blocked.
+    pub waiting: u32,
     /// You muted it, and the mute is still on.
     pub muted: bool,
     /// When that mute ends by itself, as for a channel.
@@ -519,6 +526,18 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
             docs::add_tables(&tx)?;
             tx.pragma_update(None, "user_version", 40)?;
             tx.commit()?;
+            Ok(())
+        }
+        40 => {
+            // v41: games people are asked to (`games.card.v1`). Messages held from before show
+            // one as text until they're fetched again.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN play TEXT;
+                 ALTER TABLE messages ADD COLUMN play_rev INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 41;
+                 COMMIT;",
+            )?;
             Ok(())
         }
         35 => {
@@ -1015,9 +1034,9 @@ fn migrate_from(conn: &Connection, version: i64) -> Result<()> {
 
 /// A mute as stored: whether it's on, and when it ends by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Mute {
-    on: bool,
-    until: Option<OffsetDateTime>,
+pub(crate) struct Mute {
+    pub(crate) on: bool,
+    pub(crate) until: Option<OffsetDateTime>,
 }
 
 /// The mute in columns `at` (`muted`) and `at + 1` (`muted_until`) as of `now`: one whose
@@ -1141,8 +1160,14 @@ impl Cache {
                 left: unsent::Left::default(),
                 people_changed: people::ChangedAt::default(),
                 order: order::Order::default(),
+                over: OverTheCache::default(),
             }),
         })
+    }
+
+    /// Your changes on their way to the server, over what's held here.
+    pub(crate) fn over(&self) -> &OverTheCache {
+        &self.inner.over
     }
 
     // ---- writes -------------------------------------------------------------------
@@ -1186,6 +1211,21 @@ impl Cache {
                 let delta = apply_in_tx(&tx, &messages)?;
                 tx.commit()?;
                 Ok(delta)
+            })
+            .await
+    }
+
+    /// The server took your mute of `channel`, or that it's off.
+    pub(crate) async fn set_mute(&self, channel: ChannelId, mute: Mute) -> Result<()> {
+        self.inner
+            .writer
+            .run(move |conn| {
+                let until = mute.until.map(OffsetDateTime::unix_timestamp);
+                conn.execute(
+                    "UPDATE channels SET muted = ?2, muted_until = ?3 WHERE id = ?1",
+                    params![blob(channel.as_uuid()), mute.on, until],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -1788,9 +1828,16 @@ impl Cache {
 
     // ---- reads --------------------------------------------------------------------
 
-    /// Your workspaces and their channels; `username` is yours, for counting mentions.
-    pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
+    /// Your workspaces and their channels; `username` is yours, for counting mentions, but
+    /// none by someone `blocked`.
+    pub fn workspaces(
+        &self,
+        me: UserId,
+        username: &str,
+        blocked: impl Fn(UserId) -> bool,
+    ) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut ws_stmt = conn.prepare_cached(
                 "SELECT id, name, role, standing FROM workspaces ORDER BY position",
@@ -1832,10 +1879,14 @@ impl Cache {
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let mentions = match unread {
                     0 => 0,
-                    _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
+                    _ => {
+                        read_state::unread_mentions(conn, &blob(id), &me, username, mark, &blocked)?
+                    }
                 };
+                let id = ChannelId::from_uuid(id);
+                let mute = over.mute_of(id, mute);
                 let summary = ChannelSummary {
-                    id: ChannelId::from_uuid(id),
+                    id,
                     workspace_id: WorkspaceId::from_uuid(ws),
                     name,
                     kind: ChannelKind::parse(&kind).unwrap_or(ChannelKind::Private),
@@ -1873,8 +1924,10 @@ impl Cache {
         })
     }
 
-    /// Direct-message conversations, newest first, each with its other members.
-    pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+    /// Direct-message conversations, newest first, each with its other members. What someone
+    /// `blocked` wrote doesn't wait for you.
+    pub fn directs(&self, me: UserId, blocked: impl Fn(UserId) -> bool) -> Result<Vec<DirectView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, latest_seq, last_read_seq, base_seq, muted, muted_until FROM channels
@@ -1894,11 +1947,26 @@ impl Cache {
                 })?
                 .map(|row| {
                     let (id, latest, mark, base, mute) = row?;
+                    let channel = ChannelId::from_uuid(id);
+                    let mute = over.mute_of(channel, mute);
+                    let unread = read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?;
+                    let waiting = match unread {
+                        0 => 0,
+                        _ => read_state::waiting_count(
+                            conn,
+                            &blob(id),
+                            &me_blob,
+                            mark,
+                            base,
+                            &blocked,
+                        )?,
+                    };
                     Ok(DirectView {
-                        id: ChannelId::from_uuid(id),
+                        id: channel,
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
-                        unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
+                        unread,
+                        waiting,
                         muted: mute.on,
                         muted_until: mute.until,
                     })
@@ -2120,11 +2188,12 @@ impl Cache {
 
     /// The cached message with server id `message`.
     pub fn message(&self, message: MessageId) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.id = ?1", view::SELECT_ROWS))?;
             Ok(stmt
-                .query_row([blob(message.as_uuid())], view::map_row)
+                .query_row([blob(message.as_uuid())], |r| view::map_row(r, &over))
                 .optional()?)
         })
     }
@@ -2148,10 +2217,13 @@ impl Cache {
 
     /// The cached message at row `local_id`, sent or not.
     pub fn message_at(&self, local_id: i64) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt =
                 conn.prepare_cached(&format!("{} WHERE m.local_id = ?1", view::SELECT_ROWS))?;
-            Ok(stmt.query_row([local_id], view::map_row).optional()?)
+            Ok(stmt
+                .query_row([local_id], |r| view::map_row(r, &over))
+                .optional()?)
         })
     }
 
@@ -2161,16 +2233,16 @@ impl Cache {
         author: UserId,
         key: ClientMessageId,
     ) -> Result<Option<MessageView>> {
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE m.author_id = ?1 AND m.client_message_id = ?2",
                 view::SELECT_ROWS
             ))?;
             Ok(stmt
-                .query_row(
-                    params![blob(author.as_uuid()), blob(key.as_uuid())],
-                    view::map_row,
-                )
+                .query_row(params![blob(author.as_uuid()), blob(key.as_uuid())], |r| {
+                    view::map_row(r, &over)
+                })
                 .optional()?)
         })
     }
@@ -2356,6 +2428,7 @@ impl Cache {
         // Some hits are other names that start the same ("@bobby") or from people
         // skipped: read in pages until there are enough.
         let page = limit.saturating_mul(4).saturating_add(20);
+        let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&format!(
                 "{} WHERE {filter} AND {place} AND m.author_id <> ?2 AND NOT m.deleted \
@@ -2376,7 +2449,7 @@ impl Cache {
                     |r| {
                         Ok(Mention {
                             channel_id: ChannelId::from_uuid(uuid_at(r, 24)?),
-                            message: view::map_row(r)?,
+                            message: view::map_row(r, &over)?,
                         })
                     },
                 )?;
@@ -2716,8 +2789,9 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             };
             let polled = polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             let eventful = channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            let played = play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             let carded = link_cards::take(tx, &id, cards, m.rev)?;
-            if changed == 1 || reacted == 1 || polled || eventful || carded {
+            if changed == 1 || reacted == 1 || polled || eventful || played || carded {
                 changed_in(&mut revised);
             }
             continue;
@@ -2772,6 +2846,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             )?;
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
         } else {
             let n = tx.execute(
@@ -2815,6 +2890,7 @@ fn apply_in_tx(tx: &Transaction<'_>, messages: &[MessageDto]) -> Result<AppliedD
             }
             polls::take(tx, &id, m.poll.as_ref(), m.rev)?;
             channel_events::take(tx, &id, m.event.as_deref(), m.rev)?;
+            play_cards::take(tx, &id, m.play.as_deref(), m.rev)?;
             link_cards::take(tx, &id, cards, m.rev)?;
             delta.inserted += 1;
         }

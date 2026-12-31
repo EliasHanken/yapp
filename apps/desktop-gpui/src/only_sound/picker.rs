@@ -478,7 +478,7 @@ impl Render for SoundPickerDialog {
         };
         let header = match self.in_a_tab {
             true => div().text_color(c.muted).children(about.clone()),
-            false => form::dialog_header(
+            false => form::drawn_dialog_header(
                 TITLE,
                 about.clone().map(Into::into),
                 icon_button("sound-picker-close", Icon::Close, "Close (Esc)", &t)

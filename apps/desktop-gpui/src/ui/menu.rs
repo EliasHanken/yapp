@@ -19,6 +19,7 @@
 //! more of that.
 
 mod aim;
+mod around;
 mod beside;
 mod context;
 mod fit;
@@ -34,10 +35,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Div, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use aim::{Side, heads_for};
@@ -48,6 +49,7 @@ pub use state::MenuState;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::shortcut;
 use crate::ui::way_back::GoBack;
 use aim::MARGIN;
 use beside::{Beside, highest};
@@ -96,6 +98,8 @@ pub struct MenuItem<A> {
     keys: Option<&'static str>,
     hint: Option<SharedString>,
     checked: Option<bool>,
+    /// `checked` is whether it's on, not that it's the one picked of several.
+    switch: bool,
     danger: bool,
     enabled: bool,
     submenu: Option<Box<Menu<A>>>,
@@ -112,6 +116,7 @@ impl<A> MenuItem<A> {
             keys: None,
             hint: None,
             checked: None,
+            switch: false,
             danger: false,
             enabled: true,
             submenu: None,
@@ -155,6 +160,12 @@ impl<A> MenuItem<A> {
         self
     }
 
+    /// Something of its own that's on or off, drawn as a switch.
+    pub fn switch(mut self, on: bool) -> Self {
+        (self.checked, self.switch) = (Some(on), true);
+        self
+    }
+
     /// Something that removes or ends: in the danger colour.
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -188,6 +199,7 @@ impl<A> MenuItem<A> {
             keys: self.keys,
             hint: self.hint,
             checked: self.checked,
+            switch: self.switch,
             danger: self.danger,
             enabled: self.enabled,
             submenu: self.submenu.map(|menu| Box::new(menu.plain())),
@@ -202,6 +214,10 @@ enum Entry<A> {
     Slider(MenuSlider<A>),
     Separator,
     Note(SharedString, Hsla),
+    /// What a press on the menu's button does, with its keys, over all the rest.
+    Title(SharedString, Option<SharedString>),
+    /// Only to be looked at.
+    Picture(AnyElement),
 }
 
 /// A menu, set up by its methods and made by [`Menu::build`].
@@ -221,6 +237,8 @@ impl<A: PartialEq + 'static> Menu<A> {
             Entry::Slider(slider) => Entry::Slider(slider.plain()),
             Entry::Separator => Entry::Separator,
             Entry::Note(text, color) => Entry::Note(text, color),
+            Entry::Title(text, keys) => Entry::Title(text, keys),
+            Entry::Picture(shown) => Entry::Picture(shown),
         });
         Menu {
             entries: entries.collect(),
@@ -262,6 +280,20 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
     /// A line of words that isn't an action (why the items can't be chosen now).
     pub fn note(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
         self.entries.push(Entry::Note(text.into(), color));
+        self
+    }
+
+    /// The words of its button's tooltip, whose place the menu takes: `keys` as GPUI writes
+    /// key bindings.
+    pub fn title(mut self, text: impl Into<SharedString>, keys: Option<&str>) -> Self {
+        let keys = keys.map(|keys| SharedString::from(shortcut::label(keys)));
+        self.entries.push(Entry::Title(text.into(), keys));
+        self.separator()
+    }
+
+    /// Something that shows how things are, and can't be chosen.
+    pub fn picture(mut self, shown: impl IntoElement) -> Self {
+        self.entries.push(Entry::Picture(shown.into_any_element()));
         self
     }
 
@@ -404,13 +436,20 @@ impl Menu<Action> {
                     let says_more = text != name;
                     let words = div()
                         .id(SharedString::from(format!("{id}-note")))
-                        .when(says_more, |d| d.role(Role::Label).aria_label(text.clone()))
+                        .when(says_more, |d| d.role(Role::Label).aria_value(text.clone()))
                         .px(Theme::space(2))
                         .py(px(4.0))
                         .text_size(px(t.size.caption))
                         .text_color(color)
                         .child(text);
                     return room.child(words).into_any_element();
+                }
+                Entry::Title(text, keys) => {
+                    return room.child(title(text, keys, id, t)).into_any_element();
+                }
+                Entry::Picture(shown) => {
+                    let shown = div().px(Theme::space(2)).pb(px(6.0)).child(shown);
+                    return room.child(shown).into_any_element();
                 }
                 Entry::Slider(slider) => {
                     let set = hands.clone();
@@ -471,6 +510,37 @@ impl Menu<Action> {
             .flex_col()
             .children(drawn)
     }
+}
+
+/// The line over a menu that says what its button does.
+fn title(text: SharedString, keys: Option<SharedString>, id: SharedString, t: &Theme) -> Div {
+    let words = div()
+        .id(SharedString::from(format!("{id}-title")))
+        .debug_selector({
+            let text = text.clone();
+            move || format!("menu title: {text}")
+        })
+        .role(Role::Label)
+        .aria_value(text.clone())
+        .flex_1()
+        .min_w_0()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text);
+    div()
+        .flex()
+        .items_baseline()
+        .gap(row::BETWEEN)
+        .px(Theme::space(2))
+        .py(px(5.0))
+        .text_size(px(t.size.body))
+        .child(words)
+        .children(keys.map(|keys| {
+            div()
+                .flex_none()
+                .text_size(px(t.size.caption))
+                .text_color(t.colors.muted)
+                .child(keys)
+        }))
 }
 
 /// Row `i` of menu `depth`, `area`, hears the pointer come and go.

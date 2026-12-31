@@ -986,6 +986,8 @@ pub async fn ban_member(
         let changed =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
         state.access_changed(&[changed]).await;
+        // Bots whose token they hold.
+        crate::apps::speaking::changed(&state).await;
         state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
@@ -1000,6 +1002,7 @@ pub async fn unban_member(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     moderation::unban(&state.pool, session.user.id, workspace, target).await?;
+    crate::apps::speaking::changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1475,7 +1478,8 @@ pub async fn set_presence(
 ) -> Result<StatusCode, AppError> {
     let Json(req) = body.map_err(json_error)?;
     state.limit(RateLimitKind::Presence, session.user.id)?;
-    presence::set(&state, session.user.id, req.presence).await?;
+    // Stored and told, or friends would go on seeing what someone hides now.
+    to_the_end(async move { presence::set(&state, session.user.id, req.presence).await }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

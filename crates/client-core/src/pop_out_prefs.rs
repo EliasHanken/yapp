@@ -24,6 +24,8 @@ pub struct PopOutPrefs {
     pub corner: Corner,
     /// How wide it is, in points. The app keeps it within what a tile may be.
     pub width: u32,
+    /// The same for a screen or window someone shares, which has more to read on it.
+    pub share_width: u32,
     /// The display it was on, as the system names it; `None` for the one YAPP is on.
     pub display: Option<String>,
 }
@@ -33,6 +35,7 @@ impl Default for PopOutPrefs {
         PopOutPrefs {
             corner: Corner::default(),
             width: 320,
+            share_width: 640,
             display: None,
         }
     }
@@ -76,6 +79,7 @@ mod tests {
         let new = PopOutPrefs {
             corner: Corner::BottomRight,
             width: 320,
+            share_width: 640,
             display: None,
         };
         for stored in [
@@ -94,6 +98,7 @@ mod tests {
         let left = PopOutPrefs {
             corner: Corner::TopLeft,
             width: 480,
+            share_width: 1200,
             display: Some("37D8832A-2D66-02CA-B9F7-8F30A301B230".to_owned()),
         };
         let json = serde_json::to_string(&left).unwrap();

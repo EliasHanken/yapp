@@ -36,10 +36,12 @@ pub async fn list(
          FROM users u WHERE u.id IN (",
         authz::readers!("$1"),
         " UNION SELECT dm.user_id FROM channel_members dm JOIN channels d \
-         ON d.id = dm.channel_id WHERE d.id = $1 AND d.kind = 'direct') \
-         ORDER BY lower(u.username)",
+         ON d.id = dm.channel_id WHERE d.id = $1 AND d.kind = 'direct') AND ",
+        crate::apps::live::known_to!("u.id", "$2"),
+        " ORDER BY lower(u.username)",
     ))
     .bind(channel.as_uuid())
+    .bind(viewer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
@@ -97,11 +99,7 @@ pub(crate) async fn add_in(
         return Err(AppError::NotFound);
     }
     agents::ensure_none(tx, &[target.as_uuid()]).await?;
-    if channel_bans::is_kept_out(tx, target, channel).await? {
-        return Err(AppError::Conflict(
-            "a moderator is keeping them out of this channel",
-        ));
-    }
+    channel_bans::ensure_not_kept_out(tx, &standing, target, channel).await?;
     sqlx::query(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )

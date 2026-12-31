@@ -13,7 +13,7 @@ use super::SWITCH;
 use super::shell_tests::{can_share, catch_up, share_is};
 use crate::a11y_tree::tree;
 use crate::keys::SWITCH_SHARE;
-use crate::one_sign::shell_tests::{HIDDEN, VISIBLE};
+use crate::one_sign::shell_tests::{VISIBLE, back, elsewhere};
 use crate::palette::Command;
 use crate::shell_fixture::Opened;
 use crate::stage::{TileAction, TileId};
@@ -97,8 +97,10 @@ fn the_line_the_tile_the_search_and_the_key_all_ask_what_to_show(cx: &mut TestAp
     type Way = fn(&mut Opened<'_>);
     let ways: [(&str, Way); 4] = [
         ("the line", |o| {
+            elsewhere(o);
             let button = o.cx.debug_bounds("sharing-switch").expect("the button");
             o.cx.simulate_click(button.center(), Default::default());
+            back(o);
         }),
         ("the tile", |o| {
             o.shell(|s, window, cx| {
@@ -131,6 +133,7 @@ fn with_two_on_the_line_and_the_key_ask_which(cx: &mut TestAppContext) {
         rows.filter_map(|n| n.label.clone()).collect()
     };
     let which = ["Switch the first share…", "Switch the second share…"];
+    elsewhere(&mut o);
     let button = o.cx.debug_bounds("sharing-switch").expect("the button");
     o.cx.simulate_click(button.center(), Default::default());
     assert_eq!(rows(&mut o), which);
@@ -144,8 +147,13 @@ fn with_two_on_the_line_and_the_key_ask_which(cx: &mut TestAppContext) {
     assert!(asks(&mut o));
     o.shell(|s, window, cx| s.close_modal(window, cx));
 
-    // A menu that asks which goes when there's one left.
+    // Beside your tiles there's no line, and the key asks all the same.
+    back(&mut o);
+    assert!(o.cx.debug_bounds("sharing-bar").is_none());
     the_key(&mut o);
+    assert_eq!(rows(&mut o), which);
+    assert!(o.cx.debug_bounds("sharing-bar").is_none(), "nothing jumps");
+    // A menu that asks which goes when there's one left.
     let stopped = ScreenShare::Stopped(ShareStop::You);
     o.shell(|s, _, _| {
         (s.client).pretend_share_in(ShareSlot::Second, stopped, ShareStarted::default())
@@ -202,14 +210,10 @@ fn each_switch_says_anew_whether_others_see_yapp(cx: &mut TestAppContext) {
     let says = |o: &mut Opened<'_>| {
         o.cx.run_until_parked();
         let tree = tree(o.cx);
-        [VISIBLE, HIDDEN].map(|words| tree.has("Status", words))
+        tree.has("Status", VISIBLE)
     };
-    assert_eq!(says(&mut o), [false, false], "a window");
-    for (screen, seen, said) in [
-        (1, true, [true, false]),
-        (2, false, [false, true]),
-        (3, true, [true, false]),
-    ] {
+    assert!(!says(&mut o), "a window");
+    for (screen, seen) in [(1, true), (2, false), (3, true)] {
         call.switch_to(ShareStarted {
             shows_this_app: seen,
             leaves_app_out: !seen,
@@ -217,11 +221,11 @@ fn each_switch_says_anew_whether_others_see_yapp(cx: &mut TestAppContext) {
         });
         picks(&mut o, ShareSlot::First, ShareTarget::Screen(screen));
         catch_up(&mut o, &mut call);
-        assert_eq!(says(&mut o), said, "screen {screen}");
+        assert_eq!(says(&mut o), seen, "screen {screen}");
     }
     picks(&mut o, ShareSlot::First, BUDGET);
     catch_up(&mut o, &mut call);
-    assert_eq!(says(&mut o), [false, false], "a window again");
+    assert!(!says(&mut o), "a window again");
 }
 
 #[gpui::test]
@@ -250,12 +254,13 @@ fn the_line_says_that_another_is_on_its_way(cx: &mut TestAppContext) {
 fn the_line_stays_one_line_with_the_button(cx: &mut TestAppContext) {
     let (mut o, _call) = can_share(cx, YourCamera::Off);
     both_on(&mut o);
+    elsewhere(&mut o);
     for wide in [1440.0, 1100.0, 720.0, 560.0] {
         o.cx.simulate_resize(size(px(wide), px(500.0)));
         o.cx.run_until_parked();
         let bar = o.cx.debug_bounds("sharing-bar").expect("the line");
-        assert!(bar.size.height <= px(42.0), "{wide} wide: {bar:?}");
-        for button in ["sharing-switch", "sharing-info", "sharing-stop"] {
+        assert!(bar.size.height <= px(44.0), "{wide} wide: {bar:?}");
+        for button in ["sharing-switch", "sharing-more", "sharing-stop"] {
             let button = o.cx.debug_bounds(button).expect(button);
             assert!(button.left() >= bar.left() && button.right() <= bar.right());
         }
@@ -372,8 +377,10 @@ fn stop_in_the_line_ends_a_programs_sound_too(cx: &mut TestAppContext) {
         s.on_event(Some(ClientEvent::ShareChanged), cx);
     });
     o.cx.run_until_parked();
+    // A sound has no tile, so the line is there beside your screen's too.
     let button = o.cx.debug_bounds("sharing-stop").expect("the button");
     o.cx.simulate_click(button.center(), Default::default());
+    o.cx.simulate_keystrokes("end enter");
     catch_up(&mut o, &mut call);
     assert!(yours(&mut o)[0].target().is_none());
     assert!(o.shell(|s, _, _| s.client.only_sound().of().is_none()));

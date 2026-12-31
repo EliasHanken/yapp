@@ -19,6 +19,8 @@ pub enum VoiceAction {
     Room(ChannelId),
     /// End their place in the room; asks first.
     Disconnect,
+    /// The same for a bot, which then stays out for a while.
+    SendOut,
     /// How long to mute them for everyone.
     Mute,
     /// Mute them for this many minutes.
@@ -32,10 +34,14 @@ pub(crate) fn voice_actions(guest: &Guest) -> Vec<PersonAction> {
         true => VoiceAction::Unmute,
         false => VoiceAction::Mute,
     };
+    let out = match guest.bot {
+        true => VoiceAction::SendOut,
+        false => VoiceAction::Disconnect,
+    };
     [
         (guest.powers.move_to, VoiceAction::MoveTo),
         (guest.powers.mute, mute),
-        (guest.powers.disconnect, VoiceAction::Disconnect),
+        (guest.powers.disconnect, out),
     ]
     .into_iter()
     .filter_map(|(may, action)| may.then_some(PersonAction::Voice(action)))
@@ -50,9 +56,27 @@ pub(crate) fn item(action: VoiceAction, name: &str, rooms: &[RoomFor]) -> MenuIt
         VoiceAction::Mute => row(Icon::Muted, "Mute for everyone").submenu(mute_menu(name)),
         VoiceAction::Unmute => row(Icon::Mic, "Unmute for everyone"),
         VoiceAction::Disconnect => row(Icon::LeaveVoice, "Disconnect…").danger(),
+        VoiceAction::SendOut => MenuItem::new(PersonAction::Voice(action), send_out(name))
+            .icon(Icon::LeaveVoice)
+            .danger(),
         VoiceAction::Room(_) => row(Icon::Voice, "This room"),
         VoiceAction::MuteFor(minutes) => row(Icon::Pending, mute_length(minutes)),
     }
+}
+
+/// The longest name of a bot that leaves room for the rest of the row.
+const NAME_IN_ROW: usize = 16;
+
+/// "Send Music out of the call…". What it does is read before a long name's end.
+pub(crate) fn send_out(name: &str) -> String {
+    let short = match name.chars().count() > NAME_IN_ROW {
+        true => {
+            let start: String = name.chars().take(NAME_IN_ROW - 1).collect();
+            format!("{}…", start.trim_end())
+        }
+        false => name.to_owned(),
+    };
+    format!("Send {short} out of the call…")
 }
 
 /// The voice rooms, the ones that can't take `name` saying why.
@@ -90,6 +114,7 @@ mod tests {
             room: ChannelId::new(),
             powers,
             muted,
+            bot: false,
         })
     }
 
@@ -117,5 +142,24 @@ mod tests {
         };
         assert_eq!(offered(moves, false), [Voice(VoiceAction::MoveTo)]);
         assert_eq!(offered(moves, true), [Voice(VoiceAction::MoveTo)]);
+    }
+
+    #[test]
+    fn a_bot_can_only_be_sent_out() {
+        let guest = Guest {
+            user: UserId::new(),
+            room: ChannelId::new(),
+            powers: VoicePowers {
+                disconnect: true,
+                ..VoicePowers::default()
+            },
+            muted: false,
+            bot: true,
+        };
+        let out = PersonAction::Voice(VoiceAction::SendOut);
+        assert_eq!(voice_actions(&guest), [out]);
+        assert_eq!(send_out("Music"), "Send Music out of the call…");
+        let long = send_out("The house band of the long corridor");
+        assert_eq!(long, "Send The house band… out of the call…");
     }
 }

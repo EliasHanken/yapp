@@ -12,44 +12,20 @@ use super::menu::Scale;
 use super::menu::slider::{Move, track};
 use crate::theme::Theme;
 
-/// What it goes over: `scale`'s steps, counted from `least`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Range {
-    pub least: u8,
-    pub scale: Scale,
-}
-
-impl Range {
-    /// From `least` to `most`, with `usual` marked.
-    pub(crate) const fn new(least: u8, most: u8, step: u8, usual: u8) -> Self {
-        Range {
-            least,
-            scale: Scale {
-                most: most - least,
-                step,
-                usual: usual - least,
-            },
-        }
-    }
-}
-
 /// The slider named `label`, at `at`; `set` hears where it's moved to.
 pub(crate) fn slider(
     id: &'static str,
     label: &'static str,
-    range: Range,
+    scale: Scale,
     at: u8,
     set: impl Fn(u8, &mut Window, &mut App) + 'static,
     t: &Theme,
 ) -> Stateful<gpui::Div> {
     let c = t.colors;
-    let Range { least, scale } = range;
-    let along = at.saturating_sub(least);
-    let to =
-        Rc::new(move |along: u8, window: &mut Window, cx: &mut App| set(least + along, window, cx));
+    let to = Rc::new(set);
     let step = |by: Move| {
         let to = to.clone();
-        move |window: &mut Window, cx: &mut App| to(scale.moved(along, by), window, cx)
+        move |window: &mut Window, cx: &mut App| to(scale.moved(at, by), window, cx)
     };
     let (more, less) = (step(Move::More), step(Move::Less));
     let keyed = to.clone();
@@ -60,8 +36,8 @@ pub(crate) fn slider(
         .aria_value(SharedString::from(format!("{at} %")))
         .aria_numeric_value(f64::from(at))
         .aria_numeric_value_step(f64::from(scale.step))
-        .aria_min_numeric_value(f64::from(least))
-        .aria_max_numeric_value(f64::from(least + scale.most))
+        .aria_min_numeric_value(f64::from(scale.least))
+        .aria_max_numeric_value(f64::from(scale.most))
         .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
             more(window, cx)
         })
@@ -82,13 +58,13 @@ pub(crate) fn slider(
                 _ => return,
             };
             cx.stop_propagation();
-            keyed(scale.moved(along, by), window, cx);
+            keyed(scale.moved(at, by), window, cx);
         })
         .rounded(px(t.radius.sm))
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(c.focus_ring))
-        .child(track(scale, along, id.into(), to, t))
+        .child(track(scale, at, id.into(), to, t))
 }
 
 #[cfg(test)]
@@ -106,12 +82,17 @@ mod tests {
                 this.0 = *at;
                 cx.notify();
             });
-            let range = Range::new(15, 100, 5, 50);
+            let scale = Scale {
+                least: 15,
+                most: 100,
+                step: 5,
+                usual: 50,
+            };
             let t = Theme::load(true);
             let set = move |at, window: &mut Window, cx: &mut App| set(&at, window, cx);
             div()
                 .size_full()
-                .child(slider("strength", "Strength", range, self.0, set, &t))
+                .child(slider("strength", "Strength", scale, self.0, set, &t))
         }
     }
 

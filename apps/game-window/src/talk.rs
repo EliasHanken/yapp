@@ -13,8 +13,8 @@ use yapp_web_game::link::talk::{Heard, MAY_WAIT, Who};
 
 /// YAPP's part of the page.
 #[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "no page talks there yet")
+    not(any(target_os = "macos", windows)),
+    expect(dead_code, reason = "no game opens there yet")
 )]
 pub const SCRIPT: &str = include_str!("yapp.js");
 

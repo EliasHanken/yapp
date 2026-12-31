@@ -1,6 +1,7 @@
 //! Pictures in a doc (`docs.pictures.v1`, docs/plans/2026-12-27-docs.md): added by those who
-//! may change it, seen by whoever sees it, by their own address too, whatever a text elsewhere
-//! names. Checked and cleaned of hidden notes as every picture is ([`crate::pictures`]).
+//! may change it, agents among them (`agents.pages.v1`), seen by whoever sees it, by their own
+//! address too, whatever a text elsewhere names. Checked and cleaned of hidden notes as every
+//! picture is ([`crate::pictures`]).
 //!
 //! One stays while its doc or any kept version of it names it, so an old one still shows what it did.
 //! One that none names, taken out long ago or never saved, goes when it's a day old
@@ -13,10 +14,11 @@ use axum::http::{HeaderMap, StatusCode};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use yapp_domain::{DocId, DocPictureId, UserId};
+use yapp_protocol::agents::MAX_AGENT_PICTURE_BYTES;
 use yapp_protocol::docs::{DocPictureDto, picture_address};
 use yapp_protocol::http::{ImageInfo, RateLimitKind};
 
-use super::live;
+use super::live::{self, Writer};
 use super::tree::View;
 use crate::app::AppState;
 use crate::attachments::{self, Screened, UNSENT_TTL_HOURS};
@@ -29,24 +31,71 @@ use crate::pictures;
 /// What it has to be, for someone who sent something else.
 const NEEDED: &str = "a picture in a doc";
 
-/// Keep `body` as a picture for `doc`, as `actor`.
-pub async fn add(
+/// Who adds a picture.
+pub(crate) enum By {
+    Person(UserId),
+    Agent(Writer),
+}
+
+impl By {
+    fn user(&self) -> UserId {
+        match self {
+            By::Person(user) => *user,
+            By::Agent(writer) => writer.bot,
+        }
+    }
+
+    fn max_bytes(&self, state: &AppState) -> u64 {
+        let anyones = state.config.max_attachment_bytes;
+        match self {
+            By::Person(_) => anyones,
+            By::Agent(_) => anyones.min(MAX_AGENT_PICTURE_BYTES),
+        }
+    }
+
+    /// They may add one to `doc` now. What lets an agent do so holds until `tx` ends.
+    async fn may_add(
+        &self,
+        state: &AppState,
+        tx: &mut PgConnection,
+        doc: DocId,
+    ) -> Result<(), AppError> {
+        let user = match self {
+            By::Person(user) => *user,
+            By::Agent(writer) => {
+                writer.hold(state, &mut *tx).await?;
+                return View::at(tx, writer.bot, doc).await?.agent_may_change(doc);
+            }
+        };
+        let view = View::at(tx, user, doc).await?;
+        view.may_change(Some(doc))?;
+        match view.item(doc)?.kind.is_page() {
+            true => Ok(()),
+            false => Err(AppError::InvalidRequest(
+                "a folder has no pictures of its own".into(),
+            )),
+        }
+    }
+}
+
+/// Keep `body` as a picture for `doc`.
+pub(crate) async fn add(
     state: &AppState,
-    actor: UserId,
+    by: By,
     doc: DocId,
     body: Body,
 ) -> Result<DocPictureDto, AppError> {
-    let mut conn = state.pool.acquire().await?;
-    may_add(&mut conn, actor, doc).await?;
-    drop(conn);
+    let mut tx = state.pool.begin().await?;
+    by.may_add(state, &mut tx, doc).await?;
+    // Nothing is held while it's sent.
+    tx.rollback().await?;
     let id = DocPictureId::new();
-    let max_bytes = state.config.max_attachment_bytes;
-    let key = id.to_string();
-    let received = pictures::take_in(state, actor, &key, body, max_bytes, NEEDED).await?;
+    let (key, max_bytes) = (id.to_string(), by.max_bytes(state));
+    let received = pictures::take_in(state, by.user(), &key, body, max_bytes, NEEDED).await?;
     let state = state.clone();
     received
         .keep(move |(file, image)| async move {
-            record(&state, actor, doc, id, file, image).await?;
+            record(&state, &by, doc, id, file, image).await?;
             Ok(DocPictureDto {
                 id,
                 width: image.width,
@@ -56,28 +105,17 @@ pub async fn add(
         .await
 }
 
-async fn may_add(db: &mut PgConnection, actor: UserId, doc: DocId) -> Result<(), AppError> {
-    let view = View::at(db, actor, doc).await?;
-    view.may_change(Some(doc))?;
-    match view.item(doc)?.kind.is_page() {
-        true => Ok(()),
-        false => Err(AppError::InvalidRequest(
-            "a folder has no pictures of its own".into(),
-        )),
-    }
-}
-
 async fn record(
     state: &AppState,
-    actor: UserId,
+    by: &By,
     doc: DocId,
     id: DocPictureId,
     file: Screened,
     image: ImageInfo,
 ) -> Result<(), AppError> {
-    let mut conn = state.pool.acquire().await?;
+    let mut tx = state.pool.begin().await?;
     // Sending it took a while: they may have lost the doc since.
-    may_add(&mut conn, actor, doc).await?;
+    by.may_add(state, &mut tx, doc).await?;
     let number = |n: u32| i32::try_from(n).map_err(|e| AppError::Internal(e.into()));
     sqlx::query(
         "INSERT INTO workspace_doc_pictures (id, doc_id, size, content_type, width, height, added_by) \
@@ -89,10 +127,11 @@ async fn record(
     .bind(file.content_type)
     .bind(number(image.width)?)
     .bind(number(image.height)?)
-    .bind(actor.as_uuid())
-    .execute(&mut *conn)
+    .bind(by.user().as_uuid())
+    .execute(&mut *tx)
     .await
     .map_err(db::not_found_if_gone)?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -166,7 +205,7 @@ pub async fn post(
 ) -> Result<(StatusCode, Json<DocPictureDto>), AppError> {
     let doc = parse_id::<DocId>(&doc)?;
     state.limit(RateLimitKind::Uploads, session.user.id)?;
-    let picture = add(&state, session.user.id, doc, body).await?;
+    let picture = add(&state, By::Person(session.user.id), doc, body).await?;
     Ok((StatusCode::CREATED, Json(picture)))
 }
 

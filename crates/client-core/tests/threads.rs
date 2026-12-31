@@ -76,6 +76,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, text: &str) -> MessageDto {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }
@@ -453,7 +454,7 @@ async fn channel_counts_and_search_leave_thread_replies_out() {
         .apply_messages(vec![root.clone(), reply(&root, 1, &f.bob, "hey @me zebra")])
         .await
         .unwrap();
-    let ws = &f.cache.workspaces(f.me.id, "me").unwrap()[0];
+    let ws = &f.cache.workspaces(f.me.id, "me", |_| false).unwrap()[0];
     let y = ws.channels.iter().find(|c| c.id == f.y).unwrap();
     assert_eq!(
         (y.unread, y.mentions),
@@ -568,6 +569,7 @@ async fn migration_17_to_18_keeps_unsent_messages() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -866,6 +868,7 @@ async fn migration_18_to_19_keeps_queued_replies_and_summaries() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened; DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 18;",
         )
         .unwrap();

@@ -322,3 +322,56 @@ async fn an_account_is_asked_about_codes_once_on_each_device(pool: PgPool) {
     .unwrap();
     assert!(!fresh.recovery_codes_asked());
 }
+
+/// #847: whoever runs the server lets someone back in who has no codes.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_code_from_whoever_runs_the_server_is_told_once_and_leads_to_new_codes(pool: PgPool) {
+    use yapp_server::recovery::by_operator;
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    let _bob = env.client("bob").await;
+    // Put off once, long ago.
+    alice.mark_recovery_codes_asked().await.unwrap();
+    assert_eq!(alice.take_recovery_code_made(), None);
+    let name = yapp_domain::Username::parse("alice").unwrap();
+    let made = by_operator::make(&env.pool, &name).await.ok().unwrap();
+
+    // Connecting again brings it, once on this device and once on another.
+    alice.shutdown().await;
+    let config = || env.config(env.origin(), "alice");
+    let told = async |client: &ClientHandle| {
+        let told = std::sync::Mutex::new(None);
+        eventually(support::PATIENCE, || async {
+            let at = client.take_recovery_code_made();
+            at.inspect(|at| *told.lock().unwrap() = Some(*at)).is_some()
+        })
+        .await;
+        told.into_inner().unwrap()
+    };
+    let alice = ClientHandle::restore(config()).await.unwrap().unwrap();
+    let at = told(&alice).await.expect("told");
+    assert!(alice.recovery_codes_asked());
+    alice.shutdown().await;
+    let alice = ClientHandle::restore(config()).await.unwrap().unwrap();
+    // Who's online is sent after it on connecting, so it came too.
+    let sees_bob = eventually(support::PATIENCE, || async {
+        alice.status_of(env.s.bob) == yapp_domain::Status::Online
+    });
+    assert!(sees_bob.await);
+    assert_eq!(alice.take_recovery_code_made(), None, "once");
+
+    let back = ClientHandle::recover(config(), "alice", &made.shown, NEW_PW)
+        .await
+        .unwrap();
+    assert!(!back.recovery_codes_asked(), "asked for new codes again");
+    assert_eq!(back.recovery_codes_needed().await, Some(true));
+    let phone = ClientHandle::login(
+        env.config(env.origin(), "alice-phone"),
+        "alice",
+        NEW_PW,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(told(&phone).await, Some(at), "another device");
+}

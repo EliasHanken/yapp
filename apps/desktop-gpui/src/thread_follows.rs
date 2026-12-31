@@ -19,6 +19,7 @@ use crate::replies::preview;
 use crate::search::{ChannelEntry, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::ui::icon_button::icon_button;
+use crate::unread::CountAgain;
 
 pub const THREADS: PanelKind = PanelKind {
     title: "Threads",
@@ -118,8 +119,9 @@ impl Shell {
 
     /// Re-read the followed threads and their unread replies: a thread's replies or
     /// your follows changed. Sounds for a followed thread with a new reply for you,
-    /// whichever came first, the reply or the follow (a mention's).
-    pub(crate) fn follows_changed(&mut self, cx: &mut Context<Self>) {
+    /// whichever came first, the reply or the follow (a mention's). `within` is the only
+    /// channel it can be about, if that's known.
+    pub(crate) fn follows_changed(&mut self, within: Option<ChannelId>, cx: &mut Context<Self>) {
         let rose = match self.client.followed_threads() {
             Ok(list) => self.followed.set(&list),
             Err(e) => {
@@ -127,6 +129,8 @@ impl Shell {
                 Vec::new()
             }
         };
+        // A reply that's in the channel too may have been read in its thread.
+        self.count_again(CountAgain::ForYou(within));
         self.read_thread_if_watching(cx);
         for (channel, root, before) in rose {
             self.thread_sound(channel, root, before);
@@ -198,7 +202,7 @@ impl Shell {
                     "Couldn't unfollow the thread"
                 };
                 match result {
-                    Ok(Ok(())) => this.follows_changed(cx),
+                    Ok(Ok(())) => this.follows_changed(None, cx),
                     Ok(Err(e)) => this.show_failure(Some(what), &e, cx),
                     Err(e) => this.show_problem(format!("{what}: {e}")),
                 }
@@ -301,6 +305,7 @@ mod tests {
             components: Vec::new(),
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,

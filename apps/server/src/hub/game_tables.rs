@@ -11,7 +11,7 @@ use yapp_domain::{ChannelId, GameId, GameTableId, SessionId, UserId};
 use yapp_protocol::game_seats::TableWish;
 use yapp_protocol::game_tables::MOST_AT_A_TABLE;
 
-use super::{GameSeatRefused, Hub};
+use super::{Asked, GameSeatRefused, Hub};
 
 /// A seat at a table, as the connection that talks there is let in by it.
 #[derive(Debug, Clone)]
@@ -104,6 +104,40 @@ impl GameTables {
         }
     }
 
+    /// The table a message leads to now, and how many sit there. Whoever asks sits at `theirs`.
+    pub(super) fn asked(
+        &self,
+        at: (ChannelId, GameId),
+        asked: Asked,
+        theirs: Option<GameTableId>,
+    ) -> Option<(GameTableId, usize)> {
+        let find = |id: GameTableId| {
+            let table = self.0.get(&id)?;
+            ((table.channel, table.game) == at).then_some((id, table.taken.len()))
+        };
+        let there = asked.table.and_then(find);
+        // Playing with others already, whoever asks wants somebody else for this one.
+        let theirs = theirs.filter(|_| asked.anew).and_then(find);
+        there.or(theirs.filter(|(_, sit)| *sit < asked.places))
+    }
+
+    /// [`Self::choose`], for whoever presses Play on a message.
+    pub(super) fn choose_asked(
+        &self,
+        at: (ChannelId, GameId),
+        held: Option<GameTableId>,
+        asked: Asked,
+        theirs: Option<GameTableId>,
+    ) -> Result<Option<GameTableId>, GameSeatRefused> {
+        match self.asked(at, asked, theirs) {
+            Some((id, _)) if held == Some(id) => Ok(held),
+            Some((id, sit)) if sit < asked.places.min(MOST_AT_A_TABLE) => Ok(Some(id)),
+            Some(_) => Err(GameSeatRefused::TableFull),
+            None if asked.anew => self.choose(at, held, Some(TableWish::New)),
+            None => Err(GameSeatRefused::NoSuchTable),
+        }
+    }
+
     /// A place at `table`, or at a new one, which [`Self::choose`] just said has room.
     pub(super) fn sit(
         &mut self,
@@ -142,6 +176,27 @@ impl GameTables {
 }
 
 impl Hub {
+    /// How many sit at `table`.
+    pub fn sit_at(&self, table: GameTableId) -> usize {
+        let inner = self.read();
+        let table = inner.game_seats.tables().0.get(&table);
+        table.map_or(0, |table| table.taken.len())
+    }
+
+    /// The table that somebody who presses Play on a message is led to now, and how many sit
+    /// there.
+    pub fn asked_table(
+        &self,
+        channel: ChannelId,
+        game: GameId,
+        asked: Asked,
+    ) -> Option<(GameTableId, usize)> {
+        let inner = self.read();
+        let seats = &inner.game_seats;
+        let theirs = seats.table_of(asked.by);
+        seats.tables().asked((channel, game), asked, theirs)
+    }
+
     /// The seat `user`'s device `session` holds at `table`. `None` also when another device of
     /// theirs holds it, and for a table that isn't there: whoever asks isn't told which.
     pub fn seat_at_table(

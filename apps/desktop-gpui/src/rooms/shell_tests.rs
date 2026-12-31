@@ -18,7 +18,7 @@ use yapp_protocol::rooms::RoomDto;
 use crate::a11y_tree;
 use crate::call_refusals::{NO_CAMERA, NO_SHARE};
 use crate::composer::ComposeTarget;
-use crate::form::testing::{offline_client, run_jobs_until};
+use crate::form::testing::{ClosesWindow, offline_client, run_jobs_until};
 use crate::shell::Shell;
 use crate::shell_fixture::not_for_you;
 
@@ -26,6 +26,7 @@ const ENDED: &str = "The room ended, and its messages were deleted";
 
 pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
+    _closes: ClosesWindow,
     pub(crate) cx: &'a mut VisualTestContext,
     pub(crate) rt: tokio::runtime::Runtime,
     pub(crate) dir: tempfile::TempDir,
@@ -135,7 +136,13 @@ impl<'a> Opened<'a> {
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });
-        let mut opened = Opened { shell, cx, rt, dir };
+        let mut opened = Opened {
+            shell,
+            _closes: ClosesWindow::of(cx),
+            cx,
+            rt,
+            dir,
+        };
         opened.listed(&list);
         let shown = list.workspaces[1].channels[1].id;
         let shell = opened.shell.clone();

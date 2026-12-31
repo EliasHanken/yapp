@@ -13,6 +13,7 @@ use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::share::ShareSlot;
 
+use super::places::Places;
 use super::voice::{Outbox, Seat};
 use super::{Hub, Inner};
 
@@ -32,6 +33,8 @@ pub(super) struct Company {
     watching: BTreeMap<(UserId, ShareSlot, UserId), OffsetDateTime>,
     /// Who shares only sound, and in which room.
     sounds: BTreeMap<UserId, (ChannelId, OnlySound)>,
+    /// The bots that play in a room, which have no seat there.
+    pub(super) places: Places,
     /// Whose sound each one listens to, and since when that has been on.
     listening: BTreeMap<UserId, (UserId, OffsetDateTime)>,
     /// Those in a call whose app doesn't say what it watches, as of its last connection:
@@ -108,9 +111,30 @@ impl Company {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.watching.is_empty() && self.sounds.is_empty() && self.listening.is_empty()
+    /// `listener` listens to `whose` sound.
+    pub(super) fn listens_to(&self, listener: UserId, whose: UserId) -> bool {
+        let to = self.listening.get(&listener);
+        to.is_some_and(|(to, _)| *to == whose)
     }
+
+    fn is_empty(&self) -> bool {
+        self.watching.is_empty()
+            && self.sounds.is_empty()
+            && self.listening.is_empty()
+            && self.places.is_empty()
+    }
+}
+
+/// The sound that `whose`, a person or a bot, shares in `channel`.
+fn sound_in<'a>(
+    sounds: &'a BTreeMap<UserId, (ChannelId, OnlySound)>,
+    places: &'a Places,
+    channel: ChannelId,
+    whose: UserId,
+) -> Option<&'a OnlySound> {
+    let persons = sounds.get(&whose).filter(|(at, _)| *at == channel);
+    let persons = persons.map(|(_, sound)| sound);
+    persons.or_else(|| places.sound(channel, whose))
 }
 
 /// Why someone isn't listed as sharing, watching or listening.
@@ -133,6 +157,8 @@ impl Inner {
         let seats = &self.seats.by_user;
         company.turns.retain(|user, _| seats.contains_key(user));
         self.note_who_is_silent(&mut company);
+        company.places.note_who_is_alone(&self.seats);
+        out.rooms_moved = true;
         if !company.is_empty() {
             self.keep_what_is_so(&mut company);
         }
@@ -196,11 +222,12 @@ impl Inner {
         company.sounds.retain(|user, (channel, _)| {
             seat(*user).is_some_and(|s| s.channel == *channel && s.may(|r| r.keeps_only_sound()))
         });
-        let sounds = &company.sounds;
+        let (sounds, places) = (&company.sounds, &company.places);
         company.listening.retain(|listener, (whose, since)| {
-            let sound = sounds.get(whose).map(|(_, sound)| sound.since);
-            sound == Some(*since)
-                && together(*whose, *listener)
+            let here = seat(*listener).map(|s| s.channel);
+            let sound = here.and_then(|here| sound_in(sounds, places, here, *whose));
+            sound.is_some_and(|sound| sound.since == *since)
+                && listener != whose
                 && !self.blocks.hidden(*listener, *whose)
         });
     }
@@ -245,22 +272,38 @@ impl Inner {
                 }),
             }
         }
-        let mut listeners: HashMap<UserId, Vec<UserId>> = HashMap::new();
+        let mut listeners: HashMap<(ChannelId, UserId), Vec<UserId>> = HashMap::new();
         for (listener, (whose, _)) in &company.listening {
-            listeners.entry(*whose).or_default().push(*listener);
+            // A bot may play in several rooms.
+            if let Some(channel) = of(listener) {
+                let theirs = listeners.entry((channel, *whose)).or_default();
+                theirs.push(*listener);
+            }
         }
-        for (user, (_, sound)) in &company.sounds {
-            let Some(call) = of(user).and_then(|channel| calls.get_mut(&channel)) else {
+        let people = company.sounds.iter();
+        let people = people.filter_map(|(user, (_, sound))| Some((of(user)?, *user, sound, false)));
+        let bots = company.places.sounds();
+        let bots = bots.map(|(channel, bot, sound)| (channel, bot, sound, true));
+        for (channel, user, sound, bot) in people.chain(bots) {
+            let Some(call) = calls.get_mut(&channel) else {
                 continue;
             };
             call.now.sounds.push(OnlySoundDto {
-                user_id: *user,
+                user_id: user,
                 from: sound.from.as_ref().map(|name| name.as_str().to_owned()),
                 since: sound.since,
-                listeners: listeners.remove(user).unwrap_or_default(),
+                listeners: listeners.remove(&(channel, user)).unwrap_or_default(),
+                bot,
             });
         }
         calls
+    }
+
+    /// Whether anyone in `room` listens to `whose` sound there.
+    pub(super) fn listens_in(&self, room: ChannelId, whose: UserId) -> bool {
+        let listening = self.seats.company.listening.iter();
+        let mut theirs = listening.filter(|(_, (to, _))| *to == whose);
+        theirs.any(|(listener, _)| self.seats.channel_of(*listener) == Some(room))
     }
 
     /// All there is to say about the call in `channel`.
@@ -397,9 +440,9 @@ impl Hub {
         sharer: UserId,
     ) -> Result<(), CompanyRefused> {
         self.with_company(user, session, channel, |inner, seat| {
-            let sound = inner.seats.company.sounds.get(&sharer);
-            let sound = sound.filter(|(channel, _)| *channel == seat.channel && user != sharer);
-            let since = sound.map(|(_, sound)| sound.since);
+            let company = &inner.seats.company;
+            let sound = sound_in(&company.sounds, &company.places, seat.channel, sharer);
+            let since = sound.filter(|_| user != sharer).map(|sound| sound.since);
             let since = since.ok_or(CompanyRefused::NotThere)?;
             if inner.blocks.hidden(user, sharer) {
                 return Err(CompanyRefused::Blocked);

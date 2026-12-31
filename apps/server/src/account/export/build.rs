@@ -213,7 +213,8 @@ async fn write_messages(
     zip.write(json).await.map_err(internal)
 }
 
-/// Write one Markdown file for each page `user` wrote in, and copy in the pictures they added to it.
+/// Write one Markdown file for each page of `user`'s, and copy in the pictures they and their
+/// agents added to it.
 async fn write_pages(pool: &PgPool, zip: &mut ExportZip, user: UserId) -> Result<(), AppError> {
     let mut names = Names::default();
     for place in docs::places(pool, user).await? {
@@ -250,7 +251,7 @@ async fn write_pages(pool: &PgPool, zip: &mut ExportZip, user: UserId) -> Result
     Ok(())
 }
 
-/// Write `docs.json`: by workspace, the pages `user` wrote in and their comments.
+/// Write `docs.json`: by workspace, the pages of `user`'s and their comments.
 async fn write_docs(
     pool: &PgPool,
     zip: &mut ExportZip,

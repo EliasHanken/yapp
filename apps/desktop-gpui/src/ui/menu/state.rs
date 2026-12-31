@@ -122,9 +122,18 @@ impl MenuState {
     /// The menu opened: its keys work from now on, starting with nothing highlighted
     /// (and nothing drawn lit: the first Down lights the first entry).
     pub fn opened(&mut self, window: &mut Window, cx: &mut App) {
+        self.opened_without_keys();
+        self.take_keys(window, cx);
+    }
+
+    /// The menu opened by itself: the keys stay where they are.
+    pub(super) fn opened_without_keys(&mut self) {
         self.levels = vec![Level::default()];
         self.turn += 1;
         self.pointer = Pointer::default();
+    }
+
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }
 

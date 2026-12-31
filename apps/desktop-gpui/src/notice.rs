@@ -91,18 +91,40 @@ pub(crate) fn action(t: &Theme, id: &'static str, label: &'static str) -> Statef
         .child(label)
 }
 
-/// The notice, under the channel's header, clear of a toast above it: what happened, why
-/// what you pressed didn't work, if it didn't, and what you can press.
+impl Shell {
+    /// Those about your call, over everything: your microphone waits for you to have seen it.
+    pub(crate) fn render_call_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notices = [self.render_moved(cx), self.render_lost_call(cx)];
+        let notices: Vec<_> = notices.into_iter().flatten().collect();
+        (!notices.is_empty()).then(|| self.reached_from_dialogs(notices))
+    }
+
+    /// `notices` where Tab gets from a large dialog under them.
+    pub(crate) fn reached_from_dialogs(&self, notices: Vec<AnyElement>) -> AnyElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .track_focus(&self.cards.notices)
+            .children(notices)
+            .into_any_element()
+    }
+}
+
+/// The notice, under the channel's header, clear of a toast above it: what happened, `more`
+/// about it (such as why what you pressed didn't work), and what you can press.
 pub(crate) fn render(
     t: &Theme,
     id: &'static str,
     text: SharedString,
-    failed: Option<SharedString>,
+    more: Option<SharedString>,
     actions: impl IntoIterator<Item = Stateful<Div>>,
 ) -> AnyElement {
     let c = t.colors;
-    let read_out = match &failed {
-        Some(why) => format!("{text}. {why}").into(),
+    let read_out = match &more {
+        Some(more) if text.ends_with('?') => format!("{text} {more}").into(),
+        Some(more) => format!("{text}. {more}").into(),
         None => text.clone(),
     };
     let notice = div()
@@ -125,7 +147,7 @@ pub(crate) fn render(
             div()
                 .min_w_0()
                 .child(text)
-                .children(failed.map(|why| div().text_size(px(t.size.caption)).child(why))),
+                .children(more.map(|more| div().text_size(px(t.size.caption)).child(more))),
         )
         .children(actions);
     div()

@@ -79,7 +79,7 @@ fn a_right_click_on_a_group_opens_its_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keyboard_opens_a_groups_menu_and_escape_gives_the_keys_back(cx: &mut TestAppContext) {
     let (mut o, _) = with_a_group(cx, 0);
-    let row = "Conversation with Mira, Tom";
+    let row = "Conversation with Mira, Tom, open";
     o.tab_to(row);
     o.cx.simulate_keystrokes("shift-f10");
     assert_eq!(

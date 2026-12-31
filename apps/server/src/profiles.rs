@@ -284,14 +284,14 @@ async fn load(
 macro_rules! visible {
     ($v:literal, $u:literal) => {
         concat!(
-            "(", $v, " = ", $u,
-            " OR EXISTS (SELECT 1 FROM memberships va JOIN memberships vb ON vb.workspace_id = va.workspace_id \
+            "(", $v, " = ", $u, " OR (", crate::apps::live::known_to!($u, $v),
+            " AND (EXISTS (SELECT 1 FROM memberships va JOIN memberships vb ON vb.workspace_id = va.workspace_id \
                WHERE va.user_id = ", $v, " AND vb.user_id = ", $u, ")",
             " OR EXISTS (SELECT 1 FROM channel_members va JOIN channel_members vb ON vb.channel_id = va.channel_id \
                WHERE va.user_id = ", $v, " AND vb.user_id = ", $u, " AND vb.request IS NULL)",
             " OR EXISTS (SELECT 1 FROM friend_requests vr WHERE vr.from_id = ", $u, " AND vr.to_id = ", $v,
             " AND vr.state = 'pending' AND ", crate::friends::live_request!("vr"), ")",
-            " OR ", crate::friends::friends!($v, $u), ")"
+            " OR ", crate::friends::friends!($v, $u), ")))"
         )
     };
 }
@@ -303,7 +303,7 @@ pub(crate) use visible;
 /// it waits on them as a request: someone deciding sees who asks, but strangers in a
 /// group don't see them until they accept. A friend request works the same way: its
 /// recipient sees who asks (to decide, block or report them), its sender doesn't see the
-/// recipient.
+/// recipient. A bot someone is trying is there for them alone.
 pub(crate) async fn can_see(
     conn: &mut PgConnection,
     viewer: UserId,

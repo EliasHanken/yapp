@@ -29,6 +29,7 @@ use super::up_for::{Together, by_names, is_called, may_wave, room_of, sorted};
 use super::up_for::{wave_label, wave_word};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::icons::{Icon, icon};
 use crate::search::{SelectNext, SelectPrev};
 use crate::shell::input_colors;
@@ -108,6 +109,8 @@ pub struct FriendsPage {
     row_with_keys: UnderButton,
     scroll: ScrollHandle,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     /// Redraws the page when the next of the status sentences on it ends.
     sentences_end: EndTimer,
     focus: FocusHandle,
@@ -173,6 +176,7 @@ impl FriendsPage {
             last_seen: HashMap::new(),
             newer_rooms: None,
             theme,
+            beside_call: false,
             rt,
             client,
             lists: super::no_lists(),
@@ -227,7 +231,7 @@ impl FriendsPage {
 
     /// Something else has the page's place: once the rooms are drawn again, Join turns up anew
     /// where you may be about to press something else.
-    pub(crate) fn rooms_out_of_sight(&mut self) {
+    fn rooms_out_of_sight(&mut self) {
         self.joins.clear();
     }
 
@@ -908,6 +912,16 @@ impl Focusable for FriendsPage {
     }
 }
 
+impl FriendsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
@@ -947,13 +961,14 @@ impl Render for FriendsPage {
             .flex()
             .flex_col()
             .child(header)
-            .child(
+            .child(beside_call(
+                self.beside_call,
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(body.absolute().inset_0()),
-            )
+            ))
     }
 }
 

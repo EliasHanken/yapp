@@ -1,0 +1,40 @@
+# Music's manifest. Install it with `yapp-cli app install "<workspace>"` from this folder; see
+# README.md.
+manifest = 1
+id = "dev.yapp.music"
+name = "Music"
+version = "0.1.0"
+description = "Plays songs and radio in the voice rooms you allow, from the computer of whoever runs it."
+host_api = "^1"
+scopes = ["commands", "messages:write", "voice:speak", "widgets"]
+events = []
+
+[[commands]]
+name = "play"
+description = "Play a song, a folder or a station here. With nothing, go on"
+options = [{ name = "what", kind = "text", hint = "such as: something calm" }]
+
+[[commands]]
+name = "pause"
+description = "Pause the music"
+
+[[commands]]
+name = "skip"
+description = "Play the next song"
+
+[[commands]]
+name = "stop"
+description = "Stop the music, forget what's next and leave"
+
+[[commands]]
+name = "queue"
+description = "Show what plays and what's next"
+
+[[commands]]
+name = "songs"
+description = "Say what there is to play"
+
+[[widgets]]
+id = "music"
+slot = "channel.panel"
+title = "Music"

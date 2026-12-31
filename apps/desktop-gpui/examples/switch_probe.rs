@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: switch_probe <fixture.sqlite3>")?;
     let cache = Cache::open(std::path::Path::new(&path))?;
     let channels: Vec<(ChannelId, String)> = cache
-        .workspaces(UserId::new(), "probe")?
+        .workspaces(UserId::new(), "probe", |_| false)?
         .into_iter()
         .flat_map(|w| w.channels)
         .filter(|c| c.latest_seq.get() > 0)

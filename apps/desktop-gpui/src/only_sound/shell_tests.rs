@@ -193,6 +193,7 @@ impl Sharer<'_> {
                 from: Some("Player".into()),
                 since: time::OffsetDateTime::UNIX_EPOCH,
                 listeners,
+                bot: false,
             };
             let on = s.client.only_sound().of().is_some();
             s.client.pretend_in_voice(lounge, vec![you, theirs]);
@@ -533,8 +534,9 @@ fn the_share_buttons_menu_has_it_where_your_role_may_share_and_speak(cx: &mut Te
     let mut s = sharer(cx, &["Player"]);
     s.reach_the_share_button();
     s.o.press("shift-f10");
-    assert_eq!(s.rows(), [super::LABEL]);
-    s.o.cx.simulate_keystrokes("down enter");
+    let screen = "Share your screen…";
+    assert_eq!(s.rows(), [screen, super::LABEL]);
+    s.o.cx.simulate_keystrokes("down down enter");
     s.o.run_jobs();
     assert_eq!(s.listed().0, ["Player"]);
     s.o.press("escape");
@@ -542,7 +544,8 @@ fn the_share_buttons_menu_has_it_where_your_role_may_share_and_speak(cx: &mut Te
     sound_is(&mut s.o, player_on());
     s.reach_the_share_button();
     s.o.press("shift-f10");
-    assert_eq!(s.rows(), [super::ANOTHER, super::STOP]);
+    let stop = "Stop sharing the sound of Player";
+    assert_eq!(s.rows(), [screen, super::ANOTHER, stop]);
     s.o.press("end enter");
     assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));
 
@@ -571,7 +574,7 @@ fn what_keeps_it_from_being_heard_is_on_the_sign_with_the_way_out(cx: &mut TestA
     assert!(s.tree().has("Status", heard));
     sound_is(&mut s.o, on(false, Some(Unheard::NothingComes)));
     assert!(s.tree().has("Status", "The others may hear nothing of it."));
-    s.o.tab_to("About what you share");
+    s.o.tab_to("More about what you share");
     s.o.press("enter");
     assert!(s.says(match cfg!(target_os = "windows") {
         true => "try another output in Windows' sound settings",
@@ -610,7 +613,7 @@ fn your_screen_and_a_sound_have_one_line_and_a_stop_each(cx: &mut TestAppContext
     let switch = s.o.shell(|s, _, _| s.your_sound_switch());
     let note = switch.and_then(|switch| switch.note).expect("a switch");
     assert!(note.starts_with("Your sound is Player's now"), "{note}");
-    s.o.tab_to("About what you share");
+    s.o.tab_to("More about what you share");
     s.o.press("enter");
     s.o.cx.simulate_keystrokes("end enter");
     assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));

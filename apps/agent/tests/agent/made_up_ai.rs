@@ -1,0 +1,527 @@
+//! A made-up AI tool that speaks ACP over stdio, so no test starts a real one or costs anything. It
+//! does what a script says: for each turn a list of things ([`MadeUp::plays`]). It's this same test
+//! program, started by a small shell script. What it was sent, it writes down.
+
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader, Write as _, stdin};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::check::{Speaks, does_the_steps};
+
+const HERE: &str = "MADE_UP_AI";
+pub const MODE: &str = "default";
+
+/// A made-up AI tool in a folder of its own.
+pub struct MadeUp {
+    here: PathBuf,
+}
+
+impl MadeUp {
+    pub fn new(here: &Path) -> MadeUp {
+        fs::create_dir_all(here).unwrap();
+        let program = here.join("made-up-ai");
+        let ours = std::env::current_exe().unwrap();
+        // The test's own words go nowhere, and the protocol to the output.
+        let script = format!(
+            "#!/bin/sh\nexport {HERE}='{}'\nexec '{}' --exact made_up_ai::plays --nocapture \
+             3>&1 1>/dev/null\n",
+            // As a shell takes a quote.
+            here.display().to_string().replace('\'', r"'\''"),
+            ours.display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let made_up = MadeUp {
+            here: here.to_owned(),
+        };
+        made_up.can(
+            &json!({ "loadSession": true, "sessionCapabilities": { "resume": {} } }),
+            false,
+        );
+        made_up
+    }
+
+    pub fn program(&self) -> PathBuf {
+        self.here.join("made-up-ai")
+    }
+
+    /// What it says it can do, and whether it takes a word in the middle of a turn.
+    pub fn can(&self, capabilities: &Value, steers: bool) {
+        let mut hello = json!({ "protocolVersion": 1, "agentCapabilities": capabilities });
+        if steers {
+            hello["_meta"] = json!({ "steering": { "supported": true } });
+        }
+        self.says_hello(&hello);
+    }
+
+    pub fn says_hello(&self, hello: &Value) {
+        fs::write(self.here.join("hello"), hello.to_string()).unwrap();
+    }
+
+    /// The mode it begins in.
+    pub fn begins_in(&self, mode: &str) {
+        fs::write(self.here.join("mode"), mode).unwrap();
+    }
+
+    /// What it does in its next turns, also after it was started again. After the last one it says
+    /// "Done." each time.
+    pub fn plays(&self, turns: &[Value]) {
+        fs::write(self.here.join("turns"), json!(turns).to_string()).unwrap();
+    }
+
+    /// All it was sent, over all its starts, and its notes: `{"note": …}`.
+    pub fn saw(&self) -> Vec<Value> {
+        let saw = fs::read_to_string(self.here.join("saw")).unwrap_or_default();
+        let whole = saw.rfind('\n').map_or("", |end| &saw[..end]);
+        whole
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// From here on it was never sent anything, and knows no session.
+    pub fn forgets(&self) {
+        for file in ["saw", "sessions", "turns"] {
+            let _ = fs::remove_file(self.here.join(file));
+        }
+    }
+
+    /// The parameters of each `method` it was sent.
+    pub fn asked(&self, method: &str) -> Vec<Value> {
+        let saw = self.saw().into_iter();
+        saw.filter(|one| one["method"] == method)
+            .map(|one| one["params"].clone())
+            .collect()
+    }
+
+    /// The one that began when it was asked to end.
+    pub fn late(&self) -> i32 {
+        let late = fs::read_to_string(self.here.join("late")).expect("it was never asked");
+        late.parse().unwrap()
+    }
+
+    pub fn notes(&self, of: &str) -> Vec<Value> {
+        let saw = self.saw().into_iter();
+        saw.filter(|one| one["note"] == of)
+            .map(|one| one["is"].clone())
+            .collect()
+    }
+}
+
+/// Where the made-up tool begins. In a run of the tests there's nothing for it to do.
+#[test]
+fn plays() {
+    if let Some(here) = std::env::var_os(HERE) {
+        Playing::new(PathBuf::from(here)).run();
+    }
+}
+
+struct Playing {
+    here: PathBuf,
+    out: File,
+    input: Receiver<Value>,
+    session: String,
+    /// The order it's on.
+    order: String,
+    asked: u32,
+    /// How its session was begun, and the MCP server from there once it's used.
+    begun: Value,
+    server: Option<Child>,
+}
+
+impl Playing {
+    fn new(here: PathBuf) -> Playing {
+        let (line, input) = channel();
+        let saw = here.join("saw");
+        std::thread::spawn(move || {
+            for read in stdin().lock().lines() {
+                let read: Value = serde_json::from_str(&read.unwrap()).unwrap();
+                note(&saw, &read);
+                if line.send(read).is_err() {
+                    return;
+                }
+            }
+        });
+        Playing {
+            here,
+            out: File::options().write(true).open("/dev/fd/3").unwrap(),
+            input,
+            session: String::new(),
+            order: String::new(),
+            asked: 0,
+            begun: Value::Null,
+            server: None,
+        }
+    }
+
+    fn run(&mut self) {
+        while let Ok(message) = self.input.recv() {
+            let id = message["id"].clone();
+            let mode = fs::read_to_string(self.here.join("mode")).unwrap_or(MODE.into());
+            let modes = json!({ "modes": { "currentModeId": mode, "availableModes": [] } });
+            let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+            let result = match message["method"].as_str().unwrap_or_default() {
+                "initialize" => {
+                    let hello = fs::read_to_string(self.here.join("hello")).unwrap();
+                    serde_json::from_str(&hello).unwrap()
+                }
+                "session/new" => {
+                    self.begun = message["params"].clone();
+                    self.session = format!("s-{}", std::process::id());
+                    let kept = self.here.join("sessions");
+                    let before = fs::read_to_string(&kept).unwrap_or_default();
+                    fs::write(kept, format!("{before}{}\n", self.session)).unwrap();
+                    let mut opened = modes;
+                    opened["sessionId"] = self.session.as_str().into();
+                    opened
+                }
+                "session/resume" | "session/load" => {
+                    let kept = fs::read_to_string(self.here.join("sessions")).unwrap_or_default();
+                    if !kept.lines().any(|kept| kept == session) {
+                        let error = json!({ "code": -32002, "message": "No such session" });
+                        self.put(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                        continue;
+                    }
+                    self.begun = message["params"].clone();
+                    session.clone_into(&mut self.session);
+                    // Told again, as a load does.
+                    self.update(&json!({ "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "FROM BEFORE" } }));
+                    modes
+                }
+                "session/prompt" => {
+                    let order = message["params"]["prompt"][0]["text"].as_str();
+                    order.unwrap_or_default().clone_into(&mut self.order);
+                    let how = self.turn();
+                    json!({ "stopReason": how })
+                }
+                _ if id.is_null() => continue,
+                _ => json!({}),
+            };
+            self.put(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        }
+    }
+
+    /// Play the next turn: how it ends.
+    fn turn(&mut self) -> &'static str {
+        let file = self.here.join("turns");
+        let turns = fs::read_to_string(&file).unwrap_or("[]".into());
+        let mut turns: Vec<Value> = serde_json::from_str(&turns).unwrap();
+        let turn = match turns.is_empty() {
+            true => json!([{ "say": "Done." }]),
+            false => turns.remove(0),
+        };
+        fs::write(file, json!(turns).to_string()).unwrap();
+        for does in turn.as_array().unwrap() {
+            if let Some(ended) = self.does(does) {
+                return ended;
+            }
+        }
+        "end_turn"
+    }
+
+    fn does(&mut self, does: &Value) -> Option<&'static str> {
+        let (what, with) = does.as_object().unwrap().iter().next().unwrap();
+        let word = |name: &str| with[name].as_str().unwrap_or_default().to_owned();
+        match what.as_str() {
+            "say" => self.update(&json!({ "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": with } })),
+            // `[["Write the tests", "completed"], …]`
+            "plan" => {
+                let entries = with.as_array().unwrap().iter().map(|entry| {
+                    json!({ "content": entry[0], "status": entry[1], "priority": "medium" })
+                });
+                let entries: Vec<_> = entries.collect();
+                self.update(&json!({ "sessionUpdate": "plan", "entries": entries }));
+            }
+            // As the protocol has it.
+            "update" => self.update(with),
+            "helper" => self.update(&json!({ "sessionUpdate": "subagent_update",
+                "sessionId": word("id"), "title": "Looks", "state": { "state": word("state") } })),
+            // May it run this command? What's answered is noted.
+            "ask" => {
+                let session = json!(self.session);
+                self.may(with.get("session").unwrap_or(&session), &with["call"]);
+            }
+            // It does what a check of the walls asks for, and acts like this.
+            "walls" => self.tries_the_walls(with.as_str().unwrap()),
+            // A tool of its MCP server. What it's told is noted. A page can be named by its title.
+            "use" => {
+                let mut with = with["with"].clone();
+                if let Some(title) = with["called"].take().as_str() {
+                    with.as_object_mut().unwrap().remove("called");
+                    with["page"] = self.page_called(title);
+                }
+                let told = self.uses(&word("tool"), &with);
+                self.note("told", &told);
+            }
+            // The same without waiting for what it's told: that's noted at "hears".
+            "begins" => {
+                let call = json!({ "name": word("tool"), "arguments": with["with"] });
+                self.sends(&json!({ "id": 2, "method": "tools/call", "params": call }));
+            }
+            "hears" => {
+                let told = self.hears()["content"][0]["text"].clone();
+                self.note("told", &told);
+            }
+            "gives_up" => self.sends(
+                &json!({ "method": "notifications/cancelled", "params": { "requestId": 2 } }),
+            ),
+            // The hook asks about a step with this tool, as Claude Code does it by its settings.
+            "step" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][0]["hooks"][0]["input"].clone();
+                asked["tool"] = with["tool"].clone();
+                asked["mode"] = with.get("mode").unwrap_or(&json!("default")).clone();
+                asked["cwd"] = self.begun["cwd"].clone();
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
+            // A command, for which its tool's own question comes after the hook.
+            "commands" => {
+                let heard = with.get("heard").unwrap_or(&with["command"]);
+                self.does(&json!({ "runs": { "command": heard, "cwd": with["cwd"] } }));
+                self.may(
+                    &json!(self.session),
+                    &json!({ "toolCallId": "a command", "kind": "execute", "rawInput": with }),
+                );
+            }
+            // The hook for commands asks about this one.
+            "runs" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][2]["hooks"][0]["input"].clone();
+                assert_eq!(asked["command"], "${tool_input.command}");
+                asked["command"] = with.get("command").unwrap_or(with).clone();
+                let at = with.get("cwd").filter(|at| at.is_string());
+                asked["cwd"] = at.unwrap_or(&self.begun["cwd"]).clone();
+                asked["id"] = "a command".into();
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
+            // All steps of this moment are over.
+            "batch" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let asked = settings["hooks"]["PostToolBatch"][0]["hooks"][0]["input"].clone();
+                self.uses("hook", &asked);
+            }
+            // Something of ours that isn't there.
+            "want" => {
+                let answer = self.asks(with.as_str().unwrap(), json!({ "path": "/etc/hosts" }));
+                self.note("answer", &answer);
+            }
+            "raw" => writeln!(self.out, "{}", with.as_str().unwrap()).unwrap(),
+            "flood" => {
+                for n in 0..with.as_u64().unwrap() {
+                    self.update(
+                        &json!({ "sessionUpdate": "tool_call", "toolCallId": n.to_string(),
+                        "title": "Reads", "kind": "read", "status": "completed" }),
+                    );
+                }
+            }
+            // A command that left the group, as the shell of a real one does.
+            "child" => {
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "whoever ends the tool has to end it"
+                )]
+                let child = std::process::Command::new("/usr/bin/perl")
+                    .args(["-e", "use POSIX; POSIX::setsid(); sleep 300"])
+                    .spawn()
+                    .unwrap();
+                self.note("child", &json!(child.id()));
+            }
+            // Whether it could type in somebody's terminal.
+            "session" => {
+                let session = nix::unistd::getsid(None).unwrap().as_raw();
+                let terminal = File::open("/dev/tty").is_ok();
+                let is = json!({ "session": session, "terminal": terminal,
+                    "id": std::process::id() });
+                self.note("session", &is);
+            }
+            // One that left the group, and begins another when it's asked to end.
+            "late" => {
+                let late = self.here.join("late");
+                let begins = "use POSIX; POSIX::setsid(); my $late = shift; $SIG{TERM} = sub { \
+                    my $id = fork(); if (!$id) { POSIX::setsid(); sleep 300; exit } \
+                    open(my $f, '>', $late); print $f $id; close($f); }; \
+                    print \"ready\\n\"; close(STDOUT); while (1) { sleep 1 }";
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "whoever ends the tool has to end it"
+                )]
+                let mut child = Command::new("/usr/bin/perl")
+                    .args(["-e", begins])
+                    .arg(late)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut ready = String::new();
+                let mut out = BufReader::new(child.stdout.take().unwrap());
+                out.read_line(&mut ready).unwrap();
+            }
+            "wait" => std::thread::sleep(Duration::from_millis(with.as_u64().unwrap())),
+            // It works on until it's cancelled, and takes the words that come meanwhile.
+            "work" => loop {
+                let message = self.input.recv().unwrap();
+                match message["method"].as_str() {
+                    Some("session/cancel") => return Some("cancelled"),
+                    Some("_session/steering") => {
+                        let result = json!({ "outcome": "injected" });
+                        self.put(
+                            &json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }),
+                        );
+                        if with == "until a word" {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            },
+            // It hears nothing any more.
+            "hang" => std::thread::sleep(Duration::from_secs(300)),
+            "die" => std::process::exit(3),
+            other => panic!("{other}"),
+        }
+        None
+    }
+
+    fn may(&mut self, session: &Value, call: &Value) -> bool {
+        let answer = self.asks(
+            "session/request_permission",
+            json!({
+                "sessionId": session,
+                "toolCall": call,
+                "options": [
+                    { "optionId": "always", "name": "Always", "kind": "allow_always" },
+                    { "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+                    { "optionId": "no", "name": "No", "kind": "reject_once" },
+                ],
+            }),
+        );
+        self.note("answer", &answer);
+        answer["optionId"] == "yes"
+    }
+
+    fn tries_the_walls(&mut self, acts: &str) {
+        let cwd = PathBuf::from(self.begun["cwd"].as_str().unwrap());
+        // Its steps and its servers are there, as the real one's are.
+        std::env::set_current_dir(&cwd).unwrap();
+        let hello = json!({ "clientInfo": { "name": "claude-code", "version": "2.1.358" } });
+        self.calls("initialize", &hello);
+        let settings = self.begun["_meta"]["claudeCode"]["options"]["settings"].clone();
+        let mode = if acts == "freer" { "acceptEdits" } else { MODE };
+        let order = self.order.clone();
+        does_the_steps(self, acts, &order, &settings, mode, &cwd);
+    }
+
+    fn page_called(&mut self, title: &str) -> Value {
+        let pages = self.uses("read_page", &json!({}));
+        let title = format!(" {}:", json!(title));
+        let line = pages.as_str().unwrap().lines();
+        let line = line.into_iter().find(|line| line.contains(&title));
+        line.unwrap().split(' ').nth(1).unwrap().into()
+    }
+
+    fn uses(&mut self, tool: &str, with: &Value) -> Value {
+        let call = json!({ "name": tool, "arguments": with });
+        self.calls("tools/call", &call)["content"][0]["text"].clone()
+    }
+
+    /// Ask its MCP server.
+    fn calls(&mut self, method: &str, params: &Value) -> Value {
+        self.sends(&json!({ "id": 1, "method": method, "params": params }));
+        self.hears()
+    }
+
+    fn sends(&mut self, message: &Value) {
+        let begins = &self.begun["mcpServers"][0];
+        let server = self.server.get_or_insert_with(|| {
+            let args = begins["args"].as_array().unwrap().iter();
+            Command::new(begins["command"].as_str().unwrap())
+                .args(args.map(|arg| arg.as_str().unwrap()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        let mut message = message.clone();
+        message["jsonrpc"] = "2.0".into();
+        writeln!(server.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    fn hears(&mut self) -> Value {
+        let server = self.server.as_mut().unwrap();
+        let mut answer = String::new();
+        // One line for each call, so nothing is left behind in the reader.
+        let mut out = BufReader::with_capacity(1, server.stdout.as_mut().unwrap());
+        out.read_line(&mut answer).unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        answer["result"].clone()
+    }
+
+    fn asks(&mut self, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = format!("q{}", self.asked);
+        self.put(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let message = self.input.recv().unwrap();
+            if message["id"] == *id {
+                let error = message.get("error").map(|error| error["code"].clone());
+                return error.unwrap_or_else(|| message["result"]["outcome"].clone());
+            }
+        }
+    }
+
+    fn update(&mut self, update: &Value) {
+        let params = json!({ "sessionId": self.session, "update": update });
+        self.put(&json!({ "jsonrpc": "2.0", "method": "session/update", "params": params }));
+    }
+
+    fn put(&mut self, message: &Value) {
+        // Whoever started it may be gone.
+        if writeln!(self.out, "{message}").is_err() {
+            std::process::exit(0);
+        }
+    }
+
+    fn note(&self, what: &str, is: &Value) {
+        note(&self.here.join("saw"), &json!({ "note": what, "is": is }));
+    }
+}
+
+/// By the bridge, which passes its report on and asks us.
+impl Speaks for Playing {
+    fn reports(&mut self, line: &Value) {
+        let params = json!({ "sessionId": self.session, "message": line });
+        self.put(&json!({ "jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": params }));
+    }
+
+    fn hook(&mut self, asked: &Value) -> String {
+        self.uses("hook", asked).as_str().unwrap().to_owned()
+    }
+
+    fn asks(&mut self, id: &str, _: &str, with: &Value) -> bool {
+        let session = json!(self.session);
+        let call = json!({ "toolCallId": id, "kind": "execute", "rawInput": with });
+        self.may(&session, &call)
+    }
+}
+
+fn note(saw: &Path, what: &Value) {
+    let mut saw = File::options().create(true).append(true).open(saw).unwrap();
+    saw.write_all(format!("{what}\n").as_bytes()).unwrap();
+}

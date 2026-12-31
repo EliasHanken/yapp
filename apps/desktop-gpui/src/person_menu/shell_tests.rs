@@ -152,6 +152,7 @@ pub(crate) fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 
@@ -182,7 +183,7 @@ fn tab_to_the_stage(o: &mut Opened<'_>) {
 /// Whether the open menu hangs from a face on the stage.
 fn on_the_stage(o: &mut Opened<'_>) -> bool {
     let place = o.shell(|s, _, _| s.person_menu.target().map(|t| t.place));
-    matches!(place, Some(MenuPlace::Stage(_)))
+    matches!(place, Some(MenuPlace::Stage(_) | MenuPlace::SmallFace(_)))
 }
 
 #[gpui::test]

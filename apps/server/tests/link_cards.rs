@@ -140,12 +140,34 @@ impl Linked {
             .unwrap();
     }
 
-    async fn count(&self, table: &'static str) -> i64 {
-        let sql = match table {
-            "github_items" => "SELECT count(*) FROM github_items",
-            _ => "SELECT count(*) FROM message_links",
-        };
-        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    /// Wait until `times` items are written down as not answered once, with the next try to
+    /// come. That's after GitHub was asked (`until_asked`).
+    async fn until_unanswered(&self, times: i64) {
+        let sql = "SELECT count(*) FROM github_items WHERE failures = 1 AND wanted_at > now()";
+        self.until_counted(sql, times).await;
+    }
+
+    /// Wait until no message links to anything: that's written down after an edit or a
+    /// deletion was answered.
+    async fn until_unlinked(&self) {
+        let sql = "SELECT count(*) FROM message_links";
+        self.until_counted(sql, 0).await;
+    }
+
+    /// Wait until `sql` counts `count`, however slow the machine is.
+    async fn until_counted(&self, sql: &'static str, count: i64) {
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let counted: i64 = sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap();
+            if counted == count {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < give_up,
+                "{counted}, not {count}: {sql}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -233,7 +255,9 @@ async fn a_workspace_asks_about_an_item_once_whoever_links_to_it(pool: PgPool) {
     let second = changed(&mut ws).await;
     assert_eq!(second.cards, first.cards);
     assert_eq!(c.github.asked().len(), 1);
-    assert_eq!(c.count("github_items").await, 1);
+    let items = "SELECT count(*) FROM github_items";
+    let items: i64 = sqlx::query_scalar(items).fetch_one(&c.pool).await.unwrap();
+    assert_eq!(items, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -352,8 +376,8 @@ async fn an_edit_changes_the_cards_with_the_links(pool: PgPool) {
     assert_eq!(only(&left.link_cards.unwrap()).number, 412);
     c.edit(&alice, ch, m, "never mind").await;
     assert_eq!(updated(&mut ws).await.link_cards, Some(vec![]));
+    c.until_unlinked().await;
     quiet(&mut ws).await;
-    assert_eq!(c.count("message_links").await, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -386,8 +410,8 @@ async fn a_deleted_message_leaves_no_card_and_no_link(pool: PgPool) {
     let m = c.say(&alice, ch, PULL).await.id;
     changed(&mut ws).await;
     c.delete(&alice, ch, m).await;
+    c.until_unlinked().await;
     quiet(&mut ws).await;
-    assert_eq!(c.count("message_links").await, 0);
     let history = c.newest(&alice, ch).await;
     assert!(history.deleted);
     assert_eq!(history.link_cards, Some(vec![]));
@@ -649,17 +673,10 @@ async fn a_broken_or_endless_answer_is_no_card(pool: PgPool) {
         )
         .await;
     }
-    c.github.until_asked(3).await;
+    c.until_unanswered(3).await;
     quiet(&mut ws).await;
     // Each once: the next try is minutes away.
     assert_eq!(c.github.asked().len(), 3);
-    let waiting: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM github_items WHERE failures = 1 AND wanted_at > now()",
-    )
-    .fetch_one(&c.pool)
-    .await
-    .unwrap();
-    assert_eq!(waiting, 3);
 }
 
 // ---- the hourly limit --------------------------------------------------------------------

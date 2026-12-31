@@ -228,6 +228,11 @@ pub enum ServerFrame {
         by: UserId,
         sound_id: yapp_domain::SoundId,
     },
+    /// Someone in your call, maybe you, threw a reaction at a spot on someone's tile there
+    /// (`voice.react.v1`, see [`crate::thrown`]): show it there for a moment. Only to the
+    /// device in the call, never again later, and never between two people with a block.
+    #[serde(rename = "voice.reaction")]
+    VoiceReaction(crate::thrown::ReactionThrownDto),
     /// Sent after the voice snapshot (`games.together.v1`, see [`crate::game_seats`]), and
     /// again when you gain a channel: everyone who sits at a game in a channel you read. It
     /// replaces everything you held.
@@ -259,6 +264,10 @@ pub enum ServerFrame {
     /// [`EventChange`]. Only to apps that show events.
     #[serde(rename = "event.changed")]
     EventChanged(Box<EventChange>),
+    /// The game on a message leads to another table, or began (`games.card.v1`). An app from
+    /// before them ignores it, as any unknown frame.
+    #[serde(rename = "play_card.changed")]
+    PlayCardChanged(Box<crate::play_cards::PlayCardChange>),
     /// What events are to you changed (`events.v1`): you answered on another device, a
     /// reminder came or was put away. Read the list again (`GET /v1/events`). Sent only to
     /// your own devices that show events.
@@ -301,6 +310,10 @@ pub enum ServerFrame {
     /// hears of it.
     #[serde(rename = "friend.waved")]
     FriendWaved { from: UserId },
+    /// What a friend of yours is doing changed (`doing.v1`, [`crate::doing`]). Sent to
+    /// nobody but that person's friends.
+    #[serde(rename = "friend.doing")]
+    FriendDoing(crate::doing::FriendDoing),
     /// What needs you changed (`inbox.v1`): a message came to need you, or one was
     /// finished, put back, or left, here or on another device. Read the list again
     /// (`GET /v1/inbox`), at most once a second. Sent only to your own devices that speak
@@ -312,6 +325,15 @@ pub enum ServerFrame {
     /// person what's new or gone in it. Sent only to your own devices that speak it.
     #[serde(rename = "passkeys.changed")]
     PasskeysChanged,
+    /// Whoever runs the server made a recovery code for your account, at `at` (#847): ask
+    /// the person once whether they wanted it, as somebody else may have asked. Changing
+    /// the password ends it. Sent when it's made, and for a week as you connect, used or
+    /// not; to your own devices that speak `account.v1`.
+    #[serde(rename = "recovery.code_made")]
+    RecoveryCodeMade {
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
     /// A lockdown of a workspace you're in started (`lockdown`) or was lifted (none)
     /// (beta slice 5b). To everyone in it, on `moderation.v1` connections.
     #[serde(rename = "workspace.lockdown")]
@@ -394,6 +416,9 @@ pub enum ServerFrame {
     CallRung {
         channel_id: ChannelId,
         user_id: UserId,
+        /// How long they're left in peace once this ring is over, in seconds, if nobody
+        /// answers it.
+        rest_s: u64,
     },
     /// The one-to-one call you're in may go direct (`calls.direct.v1`, see
     /// [`crate::direct_calls`]): the other person just took their seat, and the server's
@@ -658,6 +683,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.disconnected",
     "voice.rights",
     "voice.sound",
+    "voice.reaction",
     "game.snapshot",
     "game.joined",
     "game.left",
@@ -668,6 +694,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reaction.changed",
     "poll.changed",
     "event.changed",
+    "play_card.changed",
     "events.changed",
     "link_card.changed",
     "scheduled.changed",
@@ -675,8 +702,10 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "dm_requests.changed",
     "friends.changed",
     "friend.waved",
+    "friend.doing",
     "inbox.changed",
     "passkeys.changed",
+    "recovery.code_made",
     "account.export",
     "emoji.changed",
     "stickers.changed",

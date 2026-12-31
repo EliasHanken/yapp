@@ -1,6 +1,7 @@
 //! Games (`games.v1`, ADR-0021): "Play a game" with the server's list ([`dialog`]), and
 //! playing together (`games.together.v1`): the row over the chat that says who plays what
-//! there ([`row`]), and its small signs elsewhere ([`signs`]).
+//! there ([`row`]), and its small signs elsewhere ([`signs`]). Asking people to a game
+//! (`games.card.v1`): the dialog ([`asking`]) and the card on the message ([`cards`]).
 //! A game opens in a window of a program of its own, `yapp-game`; YAPP never runs its page. On a
 //! Mac that program's picture can come into a place inside YAPP ([`inside`]), which only
 //! developers switch on so far.
@@ -15,13 +16,16 @@ use yapp_client_core::updater::this_build_source;
 use yapp_client_core::{
     ClientHandle, GameNow, GamePlace, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS,
 };
-use yapp_domain::{ChannelId, GameId, WorkspaceId};
+use yapp_domain::{ChannelId, GameId, MessageId, WorkspaceId};
 use yapp_protocol::games::GameDto;
 
 use crate::shell::{ModalKind, Shell};
 use dialog::{Asks, GamesDialog};
 use showing::Showing;
 
+mod asking;
+mod card_words;
+pub(crate) mod cards;
 mod dialog;
 pub(crate) mod inside;
 pub(crate) mod knowing;
@@ -39,6 +43,20 @@ const PROGRAM: &str = if cfg!(windows) {
 } else {
     "yapp-game"
 };
+
+/// A game to play in a channel, where others see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sitting {
+    place: GamePlace,
+    /// Play was pressed on this message: at the table it leads to.
+    card: Option<MessageId>,
+}
+
+impl From<GamePlace> for Sitting {
+    fn from(place: GamePlace) -> Sitting {
+        Sitting { place, card: None }
+    }
+}
 
 /// Said wherever a game would open while games are turned off, by [`ClientError::GamesOff`] too.
 const OFF: &str = "Games are turned off for now. They come back by themselves";
@@ -369,7 +387,9 @@ impl Shell {
         let games = games.clone();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let places = (showing, shown, community);
-        let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
+        let asks = channel.is_some_and(|channel| self.may_ask_to_play_at(channel, cx));
+        let dialog =
+            cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx).may_ask(asks));
         let sub = cx.subscribe_in(&dialog, window, |this, _, asks: &Asks, window, cx| {
             this.games_dialog_asks(*asks, window, cx)
         });
@@ -381,6 +401,9 @@ impl Shell {
         match asks {
             Asks::Dismiss => self.close_modal(window, cx),
             Asks::PlayIn(place) => self.play_in_channel(place, window, cx),
+            Asks::AskPeople(place) => {
+                self.open_asking(place.channel, Some(place.game), String::new(), window, cx)
+            }
             Asks::Began(game, channel) => {
                 // By yourself, it stands where you are.
                 let channel = channel.or(self.channel.filter(|_| !self.page_open()));
@@ -524,3 +547,6 @@ pub(crate) mod shell_tests;
 
 #[cfg(test)]
 mod together_tests;
+
+#[cfg(test)]
+mod cards_tests;

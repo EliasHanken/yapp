@@ -2,7 +2,7 @@
 //! added with one click ([`from_yapp`]); the apps installed here with their scopes, status
 //! and last delivery; installing one from a manifest they pick or paste, after reviewing
 //! its scopes; disabling, enabling, uninstalling, approving an upgrade and making a new bot
-//! token.
+//! token. A page inside it says in which voice rooms an app may play ([`crate::voice_rooms`]).
 //!
 //! Only instance admins register apps (ADR-0016): for an app the server doesn't have,
 //! an instance admin's approval registers it first; anyone else is told to ask one.
@@ -22,12 +22,13 @@ use yapp_domain::{ChannelId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::official::OfficialAppsResponse;
 
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Ask, Confirmation, asks};
 use crate::errors;
 use crate::file_dialog;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::keys_to::{self, KeysTo};
+use crate::voice_rooms::{VoiceRooms, WantsNewToken};
 
 mod from_yapp;
 pub(crate) mod handover;
@@ -39,7 +40,7 @@ mod tests;
 mod view;
 
 use handover::Handover;
-use making::{Here, Making, MakingEvent};
+use making::{Here, Kind, Making, MakingEvent};
 use review::{Review, Target};
 pub(crate) use view::{MAKE_YOUR_OWN, card, handover_box, review_card, scope_list};
 
@@ -53,17 +54,21 @@ pub enum AppsEvent {
     Opened,
     /// Go to this panel.
     OpenPanel(ChannelId, PanelKey),
+    /// Go to this channel, with this command begun.
+    TryBot(ChannelId, String),
 }
 
 /// Where the keys can go when the page inside opens or closes.
 #[derive(Clone, Copy)]
 enum Place {
     /// The page inside.
-    Making,
+    Inside,
     /// Make your own.
     Make,
-    /// How to start it, on this app's card.
+    /// The way to its page, on this app's card.
     Start(InstallationId),
+    /// Voice rooms, on the card of the app with this bot.
+    VoiceRooms(UserId),
 }
 
 impl EventEmitter<AppsEvent> for AppsPage {}
@@ -82,6 +87,8 @@ pub struct AppsPage {
     from_yapp: Option<Remote<OfficialAppsResponse>>,
     /// Whether you may add panels yourself.
     manages_channels: bool,
+    /// The channel open behind the page, where that's known: what you made is tried there.
+    behind: Option<ChannelId>,
     /// The app waiting for the admin's yes.
     review: Option<Review>,
     /// Secrets just made, to copy.
@@ -98,9 +105,13 @@ pub struct AppsPage {
     registers: bool,
     /// The page inside this one: a panel of your own, being made or started.
     making: Option<(Entity<Making>, Subscription)>,
+    /// Or the voice rooms an app may play in. Never both.
+    voice_rooms: Option<(Entity<VoiceRooms>, [Subscription; 2])>,
     focus: FocusHandle,
     make_button: FocusHandle,
     start_buttons: HashMap<InstallationId, FocusHandle>,
+    /// By the app's bot.
+    voice_buttons: HashMap<UserId, FocusHandle>,
     keys_to: Option<KeysTo<Place>>,
     _tasks: Vec<Task<()>>,
 }
@@ -124,6 +135,7 @@ impl AppsPage {
             workspace_name: workspace.1,
             instance_admin: false,
             manages_channels: false,
+            behind: None,
             installations: Remote::Loading,
             from_yapp,
             review: None,
@@ -134,9 +146,11 @@ impl AppsPage {
             pointed: None,
             registers: false,
             making: None,
+            voice_rooms: None,
             focus: cx.focus_handle(),
             make_button: cx.focus_handle().tab_stop(true),
             start_buttons: HashMap::new(),
+            voice_buttons: HashMap::new(),
             keys_to: None,
             _tasks: Vec::new(),
         }
@@ -147,11 +161,18 @@ impl AppsPage {
         if let Some((making, _)) = &self.making {
             making.update(cx, |making, cx| making.set_theme(theme, cx));
         }
+        if let Some((rooms, _)) = &self.voice_rooms {
+            rooms.update(cx, |rooms, cx| rooms.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
     pub fn set_manages_channels(&mut self, manages: bool) {
         self.manages_channels = manages;
+    }
+
+    pub fn set_channel_behind(&mut self, channel: Option<ChannelId>) {
+        self.behind = channel;
     }
 
     /// Show the app whose bot is `bot` as the one asked about.
@@ -164,6 +185,9 @@ impl AppsPage {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if let Some((making, _)) = &self.making {
             making.update(cx, |making, cx| making.watch(cx));
+        }
+        if let Some((rooms, _)) = &self.voice_rooms {
+            rooms.update(cx, |rooms, cx| rooms.reload(cx));
         }
         let client = self.client.clone();
         let workspace = self.workspace;
@@ -219,6 +243,8 @@ impl AppsPage {
         for installation in list.loaded().into_iter().flatten() {
             let keys = self.start_buttons.entry(installation.id);
             keys.or_insert_with(|| cx.focus_handle().tab_stop(true));
+            let keys = self.voice_buttons.entry(installation.bot.id);
+            keys.or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         self.installations = list;
     }
@@ -241,6 +267,8 @@ impl AppsPage {
             client: self.client.clone(),
             theme: self.theme,
             workspace: (self.workspace, self.workspace_name.clone()),
+            any_name: self.instance_admin,
+            behind: self.behind,
         }
     }
 
@@ -251,15 +279,26 @@ impl AppsPage {
         self.open(making, cx);
     }
 
-    /// How to start the one you made, called `name`.
-    pub(super) fn start(
+    /// How to start the panel you made, called `name`.
+    pub(super) fn start_panel(
         &mut self,
         installation: InstallationId,
         name: String,
         cx: &mut Context<Self>,
     ) {
+        self.start(installation, name, Kind::Panel, cx);
+    }
+
+    /// The page of the one you made, called `name`: how to start it and, if it's a bot, how it is.
+    fn start(
+        &mut self,
+        installation: InstallationId,
+        name: String,
+        kind: Kind,
+        cx: &mut Context<Self>,
+    ) {
         let here = self.here();
-        let making = cx.new(|cx| Making::made(here, (installation, name), cx));
+        let making = cx.new(|cx| Making::made(here, (installation, name), kind, cx));
         self.open(making, cx);
     }
 
@@ -273,19 +312,58 @@ impl AppsPage {
             MakingEvent::Open(channel, key) => {
                 cx.emit(AppsEvent::OpenPanel(*channel, key.clone()));
             }
+            MakingEvent::Try(channel, command) => {
+                cx.emit(AppsEvent::TryBot(*channel, command.clone()));
+            }
+            MakingEvent::Changed => this.changed(cx),
+            MakingEvent::Confirm(c) => cx.emit(AppsEvent::Confirm(c.clone())),
+            MakingEvent::Remove(id, name) => {
+                let ask = asks::uninstall_app(name, &this.workspace_name, true);
+                this.ask_to_remove(ask, (*id, name.clone()), cx);
+            }
         });
+        self.voice_rooms = None;
         self.making = Some((making, sub));
-        self.keys_to = Some(KeysTo::place(Place::Making));
+        self.keys_to = Some(KeysTo::place(Place::Inside));
+        cx.emit(AppsEvent::Opened);
+        cx.notify();
+    }
+
+    /// In which voice rooms the app `name`, whose bot is `bot`, may play.
+    pub(super) fn show_voice_rooms(&mut self, bot: UserId, name: String, cx: &mut Context<Self>) {
+        self.notice = None;
+        let with = (self.rt.clone(), self.client.clone(), self.theme);
+        let rooms = cx.new(|cx| VoiceRooms::new(with, self.workspace, (bot, name), cx));
+        // The header says what the app is called, which may have changed.
+        let named = cx.observe(&rooms, |_, _, cx| cx.notify());
+        let asks = cx.subscribe(&rooms, |this, _, WantsNewToken(app), cx| {
+            // A code gives the one you made its own.
+            match this.made_by_you(app) {
+                true => this.start(app.id, app.bot.display_name.clone(), kind_of(app), cx),
+                false => this.ask_for_new_token(app, cx),
+            }
+        });
+        self.making = None;
+        self.voice_rooms = Some((rooms, [named, asks]));
+        self.keys_to = Some(KeysTo::place(Place::Inside));
         cx.emit(AppsEvent::Opened);
         cx.notify();
     }
 
     pub(super) fn inner_page(&self, cx: &gpui::App) -> Option<SharedString> {
+        if let Some((rooms, _)) = &self.voice_rooms {
+            return Some(rooms.read(cx).title().into());
+        }
         let (making, _) = self.making.as_ref()?;
         Some(making.read(cx).title())
     }
 
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some((rooms, _)) = self.voice_rooms.take() {
+            let bot = rooms.read(cx).bot();
+            self.keys_to = Some(KeysTo::place(Place::VoiceRooms(bot)));
+            return cx.notify();
+        }
         let Some((making, _)) = self.making.take() else {
             return;
         };
@@ -302,6 +380,14 @@ impl AppsPage {
         cx.notify();
     }
 
+    /// It's on screen again, as it was left.
+    pub(super) fn came_on_screen(&mut self, cx: &mut Context<Self>) {
+        if let Some((making, _)) = &self.making {
+            making.update(cx, |making, cx| making.resume(cx));
+        }
+        self.reload(cx);
+    }
+
     /// Another page is on screen.
     pub(super) fn left(&mut self, cx: &mut Context<Self>) {
         if let Some((making, _)) = &self.making {
@@ -316,10 +402,13 @@ impl AppsPage {
             return;
         };
         let making = (self.making.as_ref()).map(|(making, _)| making.focus_handle(cx));
+        let rooms = (self.voice_rooms.as_ref()).map(|(rooms, _)| rooms.focus_handle(cx));
+        let inside = making.or(rooms);
         let find = |place| match place {
-            Place::Making => making,
+            Place::Inside => inside,
             Place::Make => self.may_make().then(|| self.make_button.clone()),
             Place::Start(app) => self.start_buttons.get(&app).cloned(),
+            Place::VoiceRooms(bot) => self.voice_buttons.get(&bot).cloned(),
         };
         keys_to::hand(to, &self.focus, find, window, cx);
     }
@@ -550,7 +639,15 @@ impl AppsPage {
                 asks::uninstall_app(&name, &self.workspace_name, installation.made_by.is_some())
             }
         };
-        let id = installation.id;
+        self.ask_to_remove(ask, (installation.id, name), cx);
+    }
+
+    fn ask_to_remove(
+        &mut self,
+        ask: Ask,
+        (id, name): (InstallationId, String),
+        cx: &mut Context<Self>,
+    ) {
         let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
             this.uninstall(id, name.clone(), cx)
         });
@@ -569,14 +666,33 @@ impl AppsPage {
             let done = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.notice = Some(match done {
+                let went = match done {
                     Ok(Ok(())) => Ok(format!("{name} is gone from {workspace}.")),
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
-                });
+                };
+                this.its_page_hears(id, &went, cx);
+                this.notice = Some(went);
                 this.changed(cx);
             });
         }));
+    }
+
+    /// Removing `id` went so: its own page, if that's open, closes or says why it didn't work.
+    fn its_page_hears(
+        &mut self,
+        id: InstallationId,
+        went: &Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.making.as_ref().map(|(making, _)| making.clone());
+        let Some(page) = page.filter(|page| page.read(cx).installation() == Some(id)) else {
+            return;
+        };
+        match went {
+            Ok(_) => self.go_back(cx),
+            Err(why) => page.update(cx, |page, cx| page.fail(&errors::sentence(why), cx)),
+        }
     }
 
     fn ask_for_new_token(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
@@ -595,6 +711,10 @@ impl AppsPage {
             return;
         }
         self.busy = true;
+        if self.voice_rooms.is_some() {
+            // The token is handed over on this page.
+            self.go_back(cx);
+        }
         let client = self.client.clone();
         let job = self
             .rt
@@ -695,6 +815,25 @@ impl AppsPage {
     }
 }
 
+impl super::RunPanel {
+    /// The Apps page, on the voice rooms the app `name`, whose bot is `bot`, may play in.
+    /// Nothing changes for someone who doesn't manage apps here.
+    pub(crate) fn show_voice_rooms(&mut self, bot: UserId, name: String, cx: &mut Context<Self>) {
+        let Some(apps) = self.setup.apps.clone() else {
+            return;
+        };
+        crate::paged::Paged::select_tab(self, super::RunPage::Apps, cx);
+        apps.update(cx, |apps, cx| apps.show_voice_rooms(bot, name, cx));
+    }
+
+    /// The voice rooms that are open on the Apps page.
+    #[cfg(test)]
+    pub(crate) fn voice_rooms(&self, cx: &gpui::App) -> Option<Entity<VoiceRooms>> {
+        let apps = self.setup.apps.as_ref()?.read(cx);
+        apps.voice_rooms.as_ref().map(|(rooms, _)| rooms.clone())
+    }
+}
+
 /// What approving a review did.
 enum Approved {
     /// Installed, with its bot's token and, if just registered, its webhook secret.
@@ -714,6 +853,15 @@ fn read_small(path: &Path) -> Result<String, String> {
         return Err("That file is too large to be a manifest.".into());
     }
     std::fs::read_to_string(path).map_err(|_| "That file isn't text.".into())
+}
+
+/// What someone made, by what it may do: a bot that answers may have a command, and a panel not.
+/// The command itself isn't in the list while its maker tries it.
+fn kind_of(installation: &InstallationDto) -> Kind {
+    match installation.scopes.iter().any(|scope| scope == "commands") {
+        true => Kind::Bot,
+        false => Kind::Panel,
+    }
 }
 
 /// Whether its bot may write messages.

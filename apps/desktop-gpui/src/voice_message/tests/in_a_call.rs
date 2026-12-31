@@ -23,6 +23,7 @@ pub(crate) fn join(o: &mut Opened<'_>) {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     o.client.pretend_in_voice(room, vec![you]);
 }

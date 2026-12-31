@@ -14,6 +14,7 @@ use yapp_protocol::http::{AttachmentDto, ReactionDto, UserDto};
 
 use super::Inner;
 use super::codec::{blob, opt_uuid_at, uuid_at};
+use crate::at_once::Over;
 use crate::error::{ClientError, Result};
 
 /// `SELECT ... FROM messages m ...` for [`map_row`], ending with a space.
@@ -27,7 +28,7 @@ macro_rules! select_rows {
          q.attachments, m.channel_id, m.gif, q.gif IS NOT NULL, m.call, \
          m.thread_root, m.thread_seq, t.reply_count, t.last_reply_at_ms, t.repliers, \
          m.components, m.poll, m.silent, coalesce(u.bot, 0), coalesce(qu.bot, 0), m.deleted, \
-         m.forwarded, m.link_cards, m.event, q.event \
+         m.forwarded, m.link_cards, m.event, q.event, m.play \
          FROM messages m \
          LEFT JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages q ON q.id = m.reply_to \
@@ -66,7 +67,8 @@ pub struct MessageView {
     /// The text was changed after sending.
     pub edited: bool,
     pub attachments: Vec<AttachmentDto>,
-    /// Reactions, first added first; `me` marks yours.
+    /// Reactions, first added first; `me` marks yours, also one the server hasn't
+    /// answered yet.
     pub reactions: Vec<ReactionDto>,
     /// The message this one answers.
     pub reply_to: Option<Quote>,
@@ -89,6 +91,9 @@ pub struct MessageView {
     /// An event (`events.v1`), as held. Show it through `ClientHandle::event_shown`,
     /// which knows more of what's coming.
     pub event: Option<yapp_protocol::channel_events::EventDto>,
+    /// The game it asks people to (`games.card.v1`), as held. Show it through
+    /// `ClientHandle::play_card_now`, which knows who sits there.
+    pub play: Option<yapp_protocol::play_cards::PlayCardDto>,
     /// The cards of its links, in their order, where the server has them and the
     /// workspace lets them show (`ClientHandle::link_cards_show_in`).
     pub link_cards: Vec<yapp_protocol::link_cards::LinkCardDto>,
@@ -282,12 +287,16 @@ pub struct TimelineView {
 
 pub(super) const SELECT_ROWS: &str = select_rows!();
 
-pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
+/// Row `r` of [`SELECT_ROWS`], with what you changed that the server hasn't answered `over`
+/// it.
+pub(super) fn map_row(r: &rusqlite::Row<'_>, over: &Over) -> rusqlite::Result<MessageView> {
+    let id = opt_uuid_at(r, 1)?.map(MessageId::from_uuid);
+    let reactions = super::reactions_from(&r.get::<_, String>(13)?);
     let state: String = r.get(8)?;
     let seq: Option<i64> = r.get(2)?;
     Ok(MessageView {
         local_id: r.get(0)?,
-        id: opt_uuid_at(r, 1)?.map(MessageId::from_uuid),
+        id,
         seq: seq.and_then(|s| Seq::try_from(s).ok()),
         author: UserDto {
             id: UserId::from_uuid(uuid_at(r, 3)?),
@@ -308,7 +317,10 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         },
         edited: r.get::<_, Option<i64>>(10)?.is_some(),
         attachments: super::attachments_from(&r.get::<_, String>(11)?),
-        reactions: super::reactions_from(&r.get::<_, String>(13)?),
+        reactions: match id {
+            Some(id) => over.reactions_on(id, reactions),
+            None => reactions,
+        },
         reply_to: map_quote(r)?,
         gif: super::gif_from(r.get(25)?),
         call: super::call_from(r.get(27)?),
@@ -320,6 +332,7 @@ pub(super) fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageView> {
         components: super::components_from(r.get(33)?),
         poll: super::polls::poll_from(r.get(34)?),
         event: super::channel_events::event_from(r.get(41)?),
+        play: super::play_cards::card_from(r.get(43)?),
         silent: r.get(35)?,
         deleted: r.get(38)?,
         forwarded: super::forwarded_from(r.get(39)?),
@@ -440,11 +453,12 @@ impl TimelineView {
             .collect();
         let q = self.timeline.queries();
         let scope = self.timeline.scope();
+        let over = self.inner.over.now();
         self.inner.reads().with(|conn| {
             let mut out = Vec::with_capacity(keys.len());
             if let (Some(lo), Some(hi)) = (sent.first(), sent.last()) {
                 let mut stmt = conn.prepare_cached(q.rows_between)?;
-                let rows = stmt.query_map(params![&scope, lo, hi], map_row)?;
+                let rows = stmt.query_map(params![&scope, lo, hi], |r| map_row(r, &over))?;
                 for r in rows {
                     out.push(r?);
                 }
@@ -452,7 +466,7 @@ impl TimelineView {
             for local in &locals {
                 let mut stmt =
                     conn.prepare_cached(&format!("{SELECT_ROWS} WHERE m.local_id = ?1"))?;
-                let mut rows = stmt.query_map([local], map_row)?;
+                let mut rows = stmt.query_map([local], |r| map_row(r, &over))?;
                 if let Some(r) = rows.next() {
                     out.push(r?);
                 }

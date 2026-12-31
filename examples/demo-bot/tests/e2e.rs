@@ -9,11 +9,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use time::OffsetDateTime;
+use time::macros::datetime;
 use yapp_bot::{BotToken, Client};
 use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
 use yapp_protocol::http::{HistoryResponse, LoginResponse, MessageDto};
@@ -31,6 +34,25 @@ struct World {
     http: reqwest::Client,
     s: Seeded,
     installation: yapp_domain::InstallationId,
+    clock: Clock,
+}
+
+/// The bot's clock, which stands still until the test moves it.
+#[derive(Clone)]
+struct Clock(Arc<AtomicI64>);
+
+impl Clock {
+    fn at(now: OffsetDateTime) -> Clock {
+        Clock(Arc::new(AtomicI64::new(now.unix_timestamp())))
+    }
+
+    fn set(&self, now: OffsetDateTime) {
+        self.0.store(now.unix_timestamp(), Ordering::SeqCst);
+    }
+
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(self.0.load(Ordering::SeqCst)).unwrap()
+    }
 }
 
 impl World {
@@ -69,6 +91,7 @@ impl World {
             http: http(),
             s,
             installation: yapp_domain::InstallationId::new(),
+            clock: Clock::at(datetime!(2026-12-16 09:00 UTC)),
         };
         let alice = w.login("alice").await;
 
@@ -95,7 +118,8 @@ impl World {
             BotToken::new(installed.token).unwrap(),
         )
         .unwrap();
-        let bot = yapp_demo_bot::bot(client);
+        let clock = w.clock.clone();
+        let bot = yapp_demo_bot::bot_with_clock(client, move || clock.now());
         tokio::spawn(yapp_bot::gateway::run(
             Arc::new(bot),
             yapp_bot::gateway::Options {
@@ -343,7 +367,12 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
     );
 
     // The message's card changed in place too.
-    let now = announcement(&w, &alice).await;
+    let now = eventually(Duration::from_secs(4), || async {
+        let m = announcement(&w, &alice).await;
+        (m.body != said.body).then_some(m)
+    })
+    .await
+    .expect("the message was redrawn after Check in");
     assert_eq!((now.id, now.seq), (said.id, said.seq));
     assert_eq!(now.body, "Alice opened today's standup: 1 of 2 checked in.");
     assert_eq!(people_on_card(&now), [w.s.bob]);
@@ -400,6 +429,40 @@ async fn the_standup_goes_on_after_its_message_is_deleted(pool: PgPool) {
     );
 }
 
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_check_in_after_midnight_counts_on_the_standup_it_was_pressed_on(pool: PgPool) {
+    let (w, alice) = World::new(pool).await;
+    w.clock.set(datetime!(2026-12-16 23:59:58 UTC));
+    let mut opened = None;
+    for _ in 0..4 {
+        w.command(&alice, "standup", "").await;
+        opened = eventually(Duration::from_secs(4), || w.standup(&alice)).await;
+        if opened.is_some() {
+            break;
+        }
+    }
+    let opened = opened.expect("/standup set the widget");
+    let said = announcement(&w, &alice).await;
+
+    w.clock.set(datetime!(2026-12-17 00:00:01 UTC));
+    let bob = w.login("bob").await;
+    let press = json!({ "type": "button", "message_id": said.id, "custom_id": "check-in" });
+    w.interact(&bob, press).await;
+    let updated = eventually(Duration::from_secs(4), || async {
+        w.standup(&alice).await.filter(|s| s.rev > opened.rev)
+    })
+    .await
+    .expect("the widget was redrawn after Check in");
+    assert_eq!(
+        updated.content[0], opened.content[0],
+        "still the same day's"
+    );
+    let now = announcement(&w, &alice).await;
+    assert_eq!(now.id, said.id);
+    assert_eq!(now.body, "Alice opened today's standup: 1 of 2 checked in.");
+    assert_eq!(people_on_card(&now), [w.s.bob]);
+}
+
 /// The message `/standup` posted.
 async fn announcement(w: &World, token: &str) -> MessageDto {
     (w.bot_messages(token).await.into_iter())
@@ -428,7 +491,7 @@ async fn a_reminder_with_typed_options_is_posted_when_due(pool: PgPool) {
     let mut posted = None;
     for _ in 0..4 {
         // Two seconds ahead, as the person's app sends a time it read.
-        let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(2);
+        let at = OffsetDateTime::now_utc() + time::Duration::seconds(2);
         let at = at
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();

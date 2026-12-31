@@ -88,6 +88,8 @@ pub enum Command {
     PutBack,
     /// The keyboard to a popped-out tile, the next one each time.
     GoToTile,
+    /// Back into the corner of the page, where you put it away (`call_in_view.rs`).
+    ShowCallPicture,
     /// You're done talking aside.
     EndAside,
     StartRoom,
@@ -106,7 +108,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 70] = [
+    pub(crate) const ALL: [Command; 71] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -162,6 +164,7 @@ impl Command {
         Command::PopOut,
         Command::PutBack,
         Command::GoToTile,
+        Command::ShowCallPicture,
         Command::EndAside,
         Command::StartRoom,
         Command::StartPrivateRoom,
@@ -193,7 +196,7 @@ impl Command {
             Command::Friends => "Friends",
             Command::AddFriend => "Add a friend",
             Command::Requests => "Show message requests",
-            Command::YourPlace => "Go to your place: what's yours, and your messages",
+            Command::YourPlace => "Go to Home: what waits for you, and your messages",
             Command::Activity => "Show For you: what needs you",
             Command::Events => "Show Events: what’s coming",
             Command::Docs => "Show Docs: what your workspaces keep",
@@ -237,6 +240,7 @@ impl Command {
             Command::PopOut => "Pop out a tile of the call",
             Command::PutBack => "Put popped-out tiles back",
             Command::GoToTile => "Go to a popped-out tile",
+            Command::ShowCallPicture => "Show the call's picture",
             Command::EndAside => "Stop talking aside",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
@@ -271,7 +275,7 @@ impl Command {
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
             Command::Requests => "strangers dm accept",
-            Command::YourPlace => "for you home me direct messages dms",
+            Command::YourPlace => "your place yours me direct messages dms",
             Command::Activity => "inbox activity notifications unread catch up",
             Command::Events => "calendar plans going interested meet",
             Command::Docs => "documents pages notes wiki markdown guide",
@@ -320,6 +324,7 @@ impl Command {
             Command::GoToTile => {
                 "keyboard keys focus move corner larger smaller resize pop out float window pip"
             }
+            Command::ShowCallPicture => "keep in view corner share screen watch pip back mini",
             Command::EndAside => ASIDE_WORDS,
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
@@ -396,6 +401,7 @@ impl Command {
             | Command::PopOut
             | Command::PutBack
             | Command::GoToTile
+            | Command::ShowCallPicture
             | Command::EndAside
             | Command::StartRoom
             | Command::StartPrivateRoom
@@ -420,7 +426,7 @@ impl Command {
             Command::WelcomePage | Command::WhatsNew => Icon::Info,
             Command::AddFriend => Icon::AddFriend,
             Command::Requests => Icon::NewMessage,
-            Command::YourPlace => Icon::Profile,
+            Command::YourPlace => crate::your_place::HOME_ICON,
             Command::Activity => Icon::Bell,
             Command::Events => Icon::Calendar,
             Command::Docs => Icon::Book,
@@ -459,6 +465,7 @@ impl Command {
             Command::PopOut => Icon::OpenExternally,
             Command::PutBack => Icon::PutBack,
             Command::GoToTile => Icon::OpenExternally,
+            Command::ShowCallPicture => Icon::Share,
             Command::EndAside => Icon::TalkAside,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
@@ -524,6 +531,7 @@ impl Command {
             Command::FoldCall => here.call_open,
             Command::PopOut => here.can_pop_out,
             Command::PutBack | Command::GoToTile => here.popped_out,
+            Command::ShowCallPicture => here.call_put_away,
             Command::EndAside => here.talking_aside,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,

@@ -10,7 +10,7 @@ use panel_helper::{check, run, terminal_safe};
 use url::Url;
 use yapp_server_address::read_with_path;
 
-/// Keeps your panel in YAPP going, from the folder its program is in.
+/// Keeps your panel or bot in YAPP going, from the folder its program is in.
 #[derive(Parser)]
 #[command(name = "yapp-panel", version)]
 struct Cli {
@@ -20,26 +20,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Todo {
-    /// Keep the panel in this folder going, for as long as this runs. The first time with
+    /// Keep the panel or bot in this folder going, for as long as this runs. The first time with
     /// the line from YAPP, which has the server and a code.
     Run {
-        /// The folder with panel.toml (default: this one).
+        /// The folder with panel.toml or bot.toml (default: this one).
         #[arg(default_value = ".")]
         folder: PathBuf,
         /// The server's address, the first time: the folder remembers it.
         #[arg(long, requires = "link", value_parser = read_with_path)]
         server: Option<Url>,
-        /// The code from YAPP that links this folder to your panel. It works once, for ten
+        /// The code from YAPP that links this folder to your panel or bot. It works once, for ten
         /// minutes.
         #[arg(long, value_name = "CODE", requires = "server")]
         link: Option<String>,
     },
     /// Run the panel in this folder once, without a server, and say what's wrong with its
-    /// page and what to do. Presses no button.
+    /// page and what to do. Presses no button. A bot gets a few messages instead.
     Check {
-        /// The folder with panel.toml (default: this one).
+        /// The folder with panel.toml or bot.toml (default: this one).
         #[arg(default_value = ".")]
         folder: PathBuf,
+        /// Something to write to a bot, to see what it answers. Can be there several times.
+        #[arg(long, value_name = "WORDS")]
+        say: Vec<String>,
         /// The same as JSON, for an AI that runs commands.
         #[arg(long)]
         json: bool,
@@ -54,7 +57,7 @@ async fn main() -> ExitCode {
             server,
             link,
         } => run::run(&folder, server.as_ref().zip(link.as_deref())).await,
-        Todo::Check { folder, json } => check::run(&folder, json).await,
+        Todo::Check { folder, say, json } => check::run(&folder, &say, json).await,
     };
     done.unwrap_or_else(|e| {
         // It can hold words of a server or of a file.

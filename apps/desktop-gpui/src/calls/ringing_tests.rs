@@ -209,3 +209,109 @@ fn the_keys_dont_pass_from_a_call_that_ended_to_the_next(cx: &mut TestAppContext
     assert_eq!(done(&mut o), (vec![], vec![]));
     assert!(!writing(&mut o), "nor is what's written there sent");
 }
+
+/// What opens one of the two large dialogs, and a control in each.
+type Large = (fn(&mut Opened<'_>), &'static str);
+
+const LARGE: [Large; 2] = [
+    (|o| o.press("cmd-,"), "Close (Esc)"),
+    (
+        |o| {
+            o.shell(|s, window, cx| {
+                s.open_run(0, crate::running::RunPage::People, window, cx);
+            })
+        },
+        "Close (Esc)",
+    ),
+];
+
+fn runs_home(cx: &mut TestAppContext) -> Opened<'_> {
+    open(
+        cx,
+        vec![workspace("Home", Role::Owner, &["general"])],
+        vec![],
+    )
+}
+
+fn in_the_dialog(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, window, cx| {
+        let round = s.round_of_the_large(cx).expect("a large dialog is open");
+        round[0].contains_focused(window, cx)
+    })
+}
+
+#[gpui::test]
+fn over_a_large_dialog_a_call_is_answered_by_keyboard_and_the_dialog_stays(
+    cx: &mut TestAppContext,
+) {
+    let mut o = runs_home(cx);
+    for (open, control) in LARGE {
+        open(&mut o);
+        let (bob, ida) = (call(1), call(2));
+        ring(&mut o, &[bob, ida]);
+        assert!(in_the_dialog(&mut o), "a call takes no keys");
+        // Into the cards, round to the dialog, and back the other way.
+        o.tab_to("Decline");
+        assert!(!in_the_dialog(&mut o));
+        o.tab_to(control);
+        assert!(in_the_dialog(&mut o));
+        o.tab_to("Accept");
+        o.press("shift-tab");
+        assert!(in_the_dialog(&mut o), "before the first card");
+        o.press("tab");
+        o.press("enter");
+        assert_eq!(done(&mut o), (vec![bob.channel], vec![]));
+        ring(&mut o, &[ida]);
+        assert!(in_the_dialog(&mut o), "the card had them, and went");
+        o.tab_to("Decline");
+        o.press("enter");
+        assert_eq!(done(&mut o), (vec![], vec![ida.channel]));
+        o.press("escape");
+        assert!(!o.shell(|s, _, _| s.has_modal()));
+        assert_eq!(done(&mut o), (vec![], vec![]), "Escape answers nothing");
+        ring(&mut o, &[]);
+    }
+}
+
+#[gpui::test]
+fn over_a_large_dialog_what_you_lost_is_reached_by_keyboard(cx: &mut TestAppContext) {
+    let mut o = runs_home(cx);
+    let general = o.shell(|s, _, _| s.channel.expect("one open"));
+    for (open, control) in LARGE {
+        open(&mut o);
+        o.shell(|s, _, cx| s.tell_of_lost_call(general, cx));
+        o.tab_to("Join again");
+        assert!(!in_the_dialog(&mut o));
+        o.tab_to(control);
+        assert!(in_the_dialog(&mut o));
+        o.press("escape");
+    }
+}
+
+#[gpui::test]
+fn a_click_answers_over_the_page_that_runs_a_community(cx: &mut TestAppContext) {
+    let mut o = runs_home(cx);
+    (LARGE[1].0)(&mut o);
+    let bob = call(1);
+    ring(&mut o, &[bob]);
+    wait(&mut o, 900);
+    let accept = button(&mut o, "accept", bob).center();
+    click(&mut o, accept);
+    assert_eq!(done(&mut o), (vec![bob.channel], vec![]));
+    assert!(o.shell(|s, _, _| s.has_modal()));
+}
+
+/// Also with a screen large under it, which keeps the keys for itself otherwise.
+#[gpui::test]
+fn the_keys_go_back_to_settings_over_a_screen_you_watch(cx: &mut TestAppContext) {
+    let mut o = crate::watch_and_talk::tests::watching(cx, 1200.0);
+    o.press("cmd-,");
+    let bob = call(1);
+    ring(&mut o, &[bob]);
+    o.tab_to("Decline");
+    assert!(!in_the_dialog(&mut o));
+    ring(&mut o, &[]);
+    assert!(in_the_dialog(&mut o), "they stopped calling");
+    o.press("escape");
+    assert!(!o.shell(|s, _, _| s.has_modal()));
+}

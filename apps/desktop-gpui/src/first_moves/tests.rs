@@ -113,6 +113,17 @@ fn someone_who_must_agree_to_the_rules_first_isnt_asked_to_say_hello(cx: &mut Te
     assert_eq!(offered(&mut o, "This is #general"), ["Add your picture"]);
 }
 
+/// It's on the screen for everyone else.
+#[gpui::test]
+fn a_screen_reader_finds_who_can_read_an_empty_channel_once(cx: &mut TestAppContext) {
+    let o = open(cx, vec![home(Role::Member, |_| {})], Vec::new());
+    let tree = a11y_tree::tree(o.cx);
+    let who = "Everyone in Home can read and write here.";
+    let inside = tree.children_of(tree.labelled("This is #general"));
+    assert_eq!(inside[0].label.as_deref(), Some(who), "before the buttons");
+    assert_eq!(tree.times_said(who), 1);
+}
+
 #[gpui::test]
 fn a_private_channel_offers_to_add_people(cx: &mut TestAppContext) {
     let private = home(Role::Admin, |w| w.channels[0].kind = ChannelKind::Private);
@@ -194,8 +205,9 @@ fn a_member_of_a_workspace_without_channels_is_told_who_can_make_one(cx: &mut Te
     let mut o = open(cx, vec![bare], Vec::new());
     assert!(offered(&mut o, "No channels yet").is_empty());
     let tree = a11y_tree::tree(o.cx);
-    let said = tree.labelled("No channels yet").description.as_deref();
-    assert_eq!(said, Some("An owner or admin of Home can make one."));
+    let inside = tree.children_of(tree.labelled("No channels yet"));
+    let said: Vec<_> = inside.iter().filter_map(|n| n.label.as_deref()).collect();
+    assert_eq!(said, ["An owner or admin of Home can make one."]);
 }
 
 #[gpui::test]

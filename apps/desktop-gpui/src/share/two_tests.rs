@@ -290,6 +290,7 @@ fn watching_one_doesnt_watch_the_other(cx: &mut TestAppContext) {
             user_id: ada,
             sharing: shares(ShareKind::Screen),
             second_share: shares(ShareKind::Window),
+            asking: None,
             ..you
         });
         s.client.pretend_in_voice(lounge, seats);

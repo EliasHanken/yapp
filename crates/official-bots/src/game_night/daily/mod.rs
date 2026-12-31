@@ -11,7 +11,8 @@
 //! the channel now is only left out: they may be back tomorrow, and so may the bot.
 //!
 //! A moderator hides a game for a week by deleting its card: a rude name would come back
-//! with the next result otherwise. The results stay.
+//! with the next result otherwise. The results stay. So a new card only comes once the server
+//! answered whether the last one is there; until then the result counts without one.
 
 mod book;
 mod paste;
@@ -41,9 +42,11 @@ use book::{Book, Refused, Standing, won_last_week};
 use paste::{Found, Pasted, Score, Unread};
 use shelf::{Entry, NoRoom, SHELF, Shelf};
 
-/// How long a change of the card may take before the person is answered without it: they
-/// must be within three seconds.
+/// How long a change of the card may take before the person is answered without it.
 const AT_ONCE: Duration = Duration::from_millis(1200);
+/// How long to look for the last card before a new one. An answer may take two minutes, but
+/// other results wait meanwhile.
+const LOOK_FOR: Duration = Duration::from_secs(5);
 /// The longest to wait before trying a card again.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -236,11 +239,11 @@ impl<S: Server> Daily<S> {
         let changed = match (card, book.last_card()) {
             (Some(card), _) => {
                 let change = self.change(channel, card, book.message(number, &there));
-                self.at_once(due(What::Show(number)), change).await
+                self.within(AT_ONCE, due(What::Show(number)), change).await
             }
             (None, Some(last)) => {
                 let look = self.is_there_soon(channel, last);
-                self.at_once(due(What::Look(last)), look).await
+                self.within(LOOK_FOR, due(What::Look(last)), look).await
             }
             (None, None) => Changed::Never,
         };
@@ -256,6 +259,8 @@ impl<S: Server> Daily<S> {
             }
             (Changed::Done | Changed::Soon, Some(_)) if new => Ok(Taken::OnCard),
             (Changed::Done | Changed::Soon, Some(_)) => Err(words::SAME_RESULT.into()),
+            // Pasted again it's the same result, which only needs its card.
+            (Changed::Soon, None) => Err(words::NO_CARD_YET.into()),
             // No card, one too far up, or one that can't be changed.
             _ => Ok(Taken::Post(Box::new(Post {
                 message: book.message(number, &there),
@@ -292,13 +297,14 @@ impl<S: Server> Daily<S> {
         Ok(found.pasted)
     }
 
-    /// What came of `trying` a card, if the server is quick; otherwise it's `due` soon.
-    async fn at_once(
+    /// What came of `trying` a card, if the server says so in `time`; otherwise it's `due` soon.
+    async fn within(
         &self,
+        time: Duration,
         due: Due,
         trying: impl Future<Output = Result<bool, Trouble>>,
     ) -> Changed {
-        match tokio::time::timeout(AT_ONCE, trying).await {
+        match tokio::time::timeout(time, trying).await {
             Ok(Ok(true)) => Changed::Done,
             Ok(Ok(false)) => Changed::Gone(due),
             Ok(Err(Trouble::Gone | Trouble::Never)) => Changed::Never,
@@ -405,9 +411,14 @@ impl<S: Server> Daily<S> {
         }
     }
 
-    /// Whether `card` is there, without changing it.
-    async fn is_there(&self, channel: ChannelId, card: MessageId) -> Result<bool, Trouble> {
-        (self.shares.change(channel, false)).map_err(Trouble::Later)?;
+    /// Whether `card` is there, without changing it. `awaited`: someone waits for it.
+    async fn is_there(
+        &self,
+        channel: ChannelId,
+        card: MessageId,
+        awaited: bool,
+    ) -> Result<bool, Trouble> {
+        (self.shares.change(channel, awaited)).map_err(Trouble::Later)?;
         match self.server.is_there(channel, card).await? {
             true => Ok(true),
             false => self.lost_only_the_card(channel).await,
@@ -418,8 +429,8 @@ impl<S: Server> Daily<S> {
     /// than a second ago, and a new card can't be taken back.
     async fn is_there_soon(&self, channel: ChannelId, card: MessageId) -> Result<bool, Trouble> {
         loop {
-            match self.is_there(channel, card).await {
-                Err(Trouble::Later(wait)) if wait < AT_ONCE => tokio::time::sleep(wait).await,
+            match self.is_there(channel, card, true).await {
+                Err(Trouble::Later(wait)) if wait < LOOK_FOR => tokio::time::sleep(wait).await,
                 looked => return looked,
             }
         }
@@ -470,7 +481,7 @@ impl<S: Server> Daily<S> {
     async fn catch_up(&self, due: &Due) -> Result<(), Trouble> {
         let _hold = self.books.lock().await;
         let there = match due.what {
-            What::Look(card) => self.is_there(due.channel, card).await?,
+            What::Look(card) => self.is_there(due.channel, card, false).await?,
             What::Show(number) => {
                 let Some(mut book) = read::<_, Book>(&self.server, &due.key).await? else {
                     return Ok(());

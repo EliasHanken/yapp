@@ -14,6 +14,7 @@ use yapp_protocol::http::UserDto;
 
 use super::super::row::Act;
 use super::super::why;
+use crate::call_button::Tip;
 use crate::details::STACKED;
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -200,7 +201,7 @@ impl Shell {
         });
         let microphone = call
             .is_some()
-            .then(|| self.render_microphone("game-voice", cx));
+            .then(|| self.render_microphone("game-voice", Tip::Tooltip, cx));
         let stop = self.stop_yours("game-stop", cx).filter(|_| alone);
         let button = |at, glyph, action, keys: Option<&'static str>, cx: &mut Context<Self>| {
             let (_, words) = named(action);

@@ -44,15 +44,15 @@ pub(crate) struct Words {
 
 impl Words {
     /// `text`, whose look is `segments`, with room for each `:name:` that has an `image`. In
-    /// code it's what was written.
+    /// code, and in an address that's a link by itself, it's what was written.
     pub(crate) fn new(
         text: &str,
         segments: Vec<Segment>,
         image: impl Fn(&str) -> Option<PathBuf>,
     ) -> Words {
-        let is_code = |at: usize| {
+        let is_as_written = |at: usize| {
             let next = segments.partition_point(|s| s.range.end <= at);
-            segments.get(next).is_some_and(|s| s.style.code)
+            (segments.get(next)).is_some_and(|s| s.style.code || s.is_address(text))
         };
         let found = pieces(text, |name| image(name).is_some());
         let mut words = Words {
@@ -73,7 +73,7 @@ impl Words {
             };
             let reads = at..at + name.len() + 2;
             at = reads.end;
-            let picture = image(name).filter(|_| !is_code(reads.start));
+            let picture = image(name).filter(|_| !is_as_written(reads.start));
             let Some(image) = picture else {
                 words.text.push_str(&text[reads]);
                 continue;
@@ -232,6 +232,14 @@ mod tests {
         let link = words.segments.iter().find(|s| s.style.link.is_some());
         let link = as_read(&words.text, &words.emoji, link.unwrap().range.clone());
         assert_eq!(link, "the :blob_wave:");
+    }
+
+    /// What's pressed is what's read.
+    #[test]
+    fn an_address_shows_no_pictures() {
+        let words = words(":ok2: https://a.example/:ok2:/x");
+        assert_eq!(words.emoji.len(), 1);
+        assert!(words.text.ends_with("https://a.example/:ok2:/x"));
     }
 
     #[test]

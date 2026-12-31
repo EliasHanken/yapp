@@ -33,7 +33,8 @@ Two documents can disagree. This is the one to trust, and the one to change:
 
 | | |
 |---|---|
-| [self-hosting.md](self-hosting.md) | Running your own server, with backups |
+| [your-own-server.md](your-own-server.md) | Your own server in a few steps, on a rented Ubuntu machine |
+| [self-hosting.md](self-hosting.md) | The same by hand: every step, and every setting |
 | [guides/first-bot.md](guides/first-bot.md) | Your first bot in 10 minutes |
 | [guides/ai-tools.md](guides/ai-tools.md) | Letting your own AI tool read YAPP |
 | [guides/your-agent.md](guides/your-agent.md) | Your own Claude Code as an agent, with walls (first part) |
@@ -47,6 +48,7 @@ Two documents can disagree. This is the one to trust, and the one to change:
 | [research/](research/) | What we tried before deciding |
 | [benchmarks/](benchmarks/README.md) | How fast it is, and how that was measured |
 | [security/threat-model.md](security/threat-model.md) | What could go wrong, and what we do about it |
+| [security/signed-orders.md](security/signed-orders.md) | How an agent's owner signs orders: the format, the checks and their limits |
 
 ## Keeping this up to date
 

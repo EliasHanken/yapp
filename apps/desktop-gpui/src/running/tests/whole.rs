@@ -7,7 +7,7 @@ use yapp_domain::{Switch, Switches};
 
 use super::*;
 use crate::a11y_tree::{self, A11yNode};
-use crate::form::testing::offline_client;
+use crate::form::testing::{ClosesWindow, offline_client};
 use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
@@ -30,6 +30,7 @@ fn only(switches: &[Switch]) -> Standing {
 /// A page kept open over an offline client whose server has everything.
 struct Page<'a> {
     view: Entity<RunPanel>,
+    _closes: ClosesWindow,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
     workspace: WorkspaceId,
@@ -77,6 +78,7 @@ fn page_of(
     cx.run_until_parked();
     Page {
         view,
+        _closes: ClosesWindow::of(cx),
         cx,
         client,
         workspace,
@@ -107,6 +109,17 @@ impl Page<'_> {
         let tree = a11y_tree::tree(self.cx);
         let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
         on.cloned()
+    }
+}
+
+/// What a page is for is there for a screen reader, and no sentence is there twice.
+#[gpui::test]
+fn a_screen_reader_finds_what_each_page_explains_once(cx: &mut TestAppContext) {
+    for tab in RunPage::GROUPS.concat() {
+        let p = page(cx, Standing::built_in(Role::Owner), tab);
+        let tree = a11y_tree::tree(p.cx);
+        assert!(tree.has("Note", tab.description()), "{tab:?}");
+        assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
     }
 }
 
@@ -166,7 +179,10 @@ fn a_page_that_is_not_yours_opens_on_people(cx: &mut TestAppContext) {
     let mut p = page(cx, only(&[]), RunPage::Roles);
     assert_eq!(p.on(), RunPage::People);
     let tree = a11y_tree::tree(p.cx);
-    assert!(tree.has("Dialog", "Gamers"), "nothing for them to run");
+    assert!(
+        tree.has("Dialog", "Gamers, People"),
+        "nothing for them to run"
+    );
 }
 
 /// Whatever there is to choose is listed, so typing finds it; what's listed is there.

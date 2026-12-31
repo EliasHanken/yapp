@@ -293,7 +293,7 @@ pub(crate) fn tags(
         div()
             .id(id)
             .role(Role::Label)
-            .aria_label(said(looks))
+            .aria_value(said(looks))
             .flex()
             .flex_wrap()
             .items_center()

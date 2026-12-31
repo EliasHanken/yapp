@@ -19,7 +19,8 @@ pub(super) enum Step {
     /// share of your own and its sound, with your terminal shared, with some whose connection isn't good, with the last of them
     /// talking aside to the one before, with the first one's tile popped out, folded,
     /// with you about to talk aside to the first two, with a screen of the first one, and
-    /// with two who watch that or yours, and with a sound alone that the first one or you share.
+    /// with two who watch that or yours, with a sound alone that the first one or you share, and
+    /// with an agent that the first one asks, and you do, or just did.
     Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
@@ -43,8 +44,16 @@ pub(super) enum Step {
     Playing(Vec<Table>),
     /// `yours Lantern open`: how it goes with your own there.
     Yours(String, Playing),
+    /// `cards waits bob; plays bob you; over; late`: how it stands with the messages in the open
+    /// channel that ask people to a game, the first first. Somebody has to have asked.
+    Cards(Vec<Card>),
     /// `no-games`: as on a system that can't play them.
     NoGames,
+    /// `call-over`: you leave the made-up call, which took long enough to be asked about.
+    CallOver,
+    /// `pictures-come`: a picture of each share of others that you watch by now, and
+    /// of their cameras.
+    PicturesCome,
     /// `games-inside`: a game you play from now on stands in YAPP's window, as a stand-in.
     GamesInside,
     /// `wait 500`, in milliseconds.
@@ -55,6 +64,8 @@ pub(super) enum Step {
     Names,
     /// `picture settings.png`.
     Picture(String),
+    /// `desktop tiles.png`: a made-up display with the popped-out tiles on it.
+    Desktop(String),
     /// `frames glide 8 click @tab`: the step, and a picture of each of the frames after it.
     Frames(String, usize, Box<Step>),
 }
@@ -76,6 +87,14 @@ pub(super) struct MadeUpCall {
     pub chip: bool,
     /// And you hold it without a key.
     pub held: bool,
+    /// There's an agent to ask, and the first one asks it.
+    pub agent: bool,
+    /// You ask it too.
+    pub asking: bool,
+    /// What you asked is about to go.
+    pub asked: bool,
+    /// You threw it away and didn't let go: the call hears nothing.
+    pub silent: bool,
     /// Nobody else is there: the app leaves it soon.
     pub alone: bool,
     /// Whoever shares a screen shares a window beside it.
@@ -88,8 +107,28 @@ pub(super) struct MadeUpCall {
     pub theirs: bool,
     /// The first one shares only a sound, which the next hears.
     pub plays: bool,
+    /// A bot plays, which has no seat.
+    pub bot_plays: bool,
     /// And so do you, or alone.
     pub yours_plays: bool,
+    /// And the others may hear nothing of yours.
+    pub unheard: bool,
+    /// Others see YAPP on the screen you share.
+    pub seen: bool,
+    /// What you share only ends.
+    pub stopping: bool,
+    /// They throw reactions at the first ones' tiles, and at what is shared.
+    pub thrown: bool,
+    /// You watch what someone else shares.
+    pub watching: bool,
+    /// One of them speaks: the third, or the first of fewer.
+    pub speaks: bool,
+    /// And so do you.
+    pub you_speak: bool,
+    /// The last one does.
+    pub last_speaks: bool,
+    /// There are microphones and speakers to choose between, and you speak.
+    pub devices: bool,
 }
 
 /// More than a call holds.
@@ -107,6 +146,23 @@ pub(super) enum Press {
 pub(super) struct Table {
     pub game: String,
     pub people: Vec<String>,
+}
+
+/// How it stands with a card, and the usernames of those who sit there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Card {
+    pub stands: Stands,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    /// Without whoever asked, they left the board.
+    Waits,
+    /// Full with as many as can play.
+    Plays,
+    Over,
+    Late,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,8 +227,13 @@ fn step(line: &str) -> Result<Step, String> {
         "press" => Step::Press(words()?),
         "playing" => Step::Playing(tables(rest)?),
         "yours" => yours(rest)?,
+        "cards" => Step::Cards(cards(rest)?),
         "no-games" if rest.is_empty() => Step::NoGames,
         "no-games" => return Err("no-games takes nothing".into()),
+        "call-over" if rest.is_empty() => Step::CallOver,
+        "call-over" => return Err("call-over takes nothing".into()),
+        "pictures-come" if rest.is_empty() => Step::PicturesCome,
+        "pictures-come" => return Err("pictures-come takes nothing".into()),
         "games-inside" if rest.is_empty() => Step::GamesInside,
         "games-inside" => return Err("games-inside takes nothing".into()),
         "wait" => match rest.parse() {
@@ -183,6 +244,7 @@ fn step(line: &str) -> Result<Step, String> {
         "names" if rest.is_empty() => Step::Names,
         "names" => return Err("names takes nothing".into()),
         "picture" => Step::Picture(picture(rest)?),
+        "desktop" => Step::Desktop(picture(rest)?),
         "frames" => frames(rest)?,
         _ => return Err(format!("there's no step {what:?}")),
     })
@@ -191,7 +253,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, agent, asking, asked, silent, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -209,13 +271,27 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         folded: false,
         chip: false,
         held: false,
+        agent: false,
+        asking: false,
+        asked: false,
+        silent: false,
         alone: false,
         second: false,
         picking: false,
         watched: false,
         theirs: false,
         plays: false,
+        bot_plays: false,
         yours_plays: false,
+        unheard: false,
+        seen: false,
+        stopping: false,
+        thrown: false,
+        watching: false,
+        speaks: false,
+        you_speak: false,
+        last_speaks: false,
+        devices: false,
     };
     for word in words {
         match word {
@@ -229,13 +305,27 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "folded" => call.folded = true,
             "chip" => call.chip = true,
             "held" => (call.chip, call.held) = (true, true),
+            "agent" => call.agent = true,
+            "asking" => (call.agent, call.asking) = (true, true),
+            "asked" => (call.agent, call.asked) = (true, true),
+            "silent" => (call.agent, call.silent) = (true, true),
             "alone" => call.alone = true,
             "second" => call.second = true,
             "picking" => call.picking = true,
             "watched" => call.watched = true,
             "theirs" => call.theirs = true,
             "plays" => call.plays = true,
+            "bot-plays" => call.bot_plays = true,
             "yours-plays" => call.yours_plays = true,
+            "unheard" => (call.yours_plays, call.unheard) = (true, true),
+            "seen" => (call.share, call.seen) = (true, true),
+            "stopping" => call.stopping = true,
+            "thrown" => call.thrown = true,
+            "watching" => (call.theirs, call.watching) = (true, true),
+            "speaks" => call.speaks = true,
+            "last-speaks" => call.last_speaks = true,
+            "you-speak" => call.you_speak = true,
+            "devices" => call.devices = true,
             _ => return Err(how()),
         }
     }
@@ -255,9 +345,12 @@ fn frames(text: &str) -> Result<Step, String> {
     let count = count.filter(|n| (1..=MOST_FRAMES).contains(n));
     picture(&format!("{name}.png"))?;
     match step(then.trim())? {
-        Step::Wait(_) | Step::Until(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
-            Err("frames wants a step that does something to the app".into())
-        }
+        Step::Wait(_)
+        | Step::Until(_)
+        | Step::Names
+        | Step::Picture(_)
+        | Step::Desktop(_)
+        | Step::Frames(..) => Err("frames wants a step that does something to the app".into()),
         step => Ok(Step::Frames(
             name.to_owned(),
             count.ok_or_else(how)?,
@@ -277,6 +370,23 @@ fn tables(text: &str) -> Result<Vec<Table>, String> {
     };
     let tables: Option<_> = tables.map(table).collect();
     tables.ok_or_else(|| "playing is `playing Lantern: bob carol; 2048: you`".into())
+}
+
+fn cards(text: &str) -> Result<Vec<Card>, String> {
+    let card = |text: &str| {
+        let mut words = text.split_whitespace();
+        let stands = match words.next()? {
+            "waits" => Stands::Waits,
+            "plays" => Stands::Plays,
+            "over" => Stands::Over,
+            "late" => Stands::Late,
+            _ => return None,
+        };
+        let people = words.map(str::to_owned).collect();
+        Some(Card { stands, people })
+    };
+    let cards: Option<_> = text.split(';').map(card).collect();
+    cards.ok_or_else(|| "cards is `cards waits bob; plays bob you; over; late`".into())
 }
 
 fn yours(text: &str) -> Result<Step, String> {

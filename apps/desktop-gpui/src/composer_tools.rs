@@ -33,6 +33,7 @@ pub(crate) enum Add {
     Upload,
     Poll,
     Event,
+    Play,
     Gif,
     Sticker,
     CodeBlock,
@@ -153,6 +154,7 @@ impl Shell {
         let fun = room < Room::Icons && self.fun_within_reach(target);
         let add = match folded {
             true => "Add, mention or format",
+            false if self.may_ask_to_play_in(target, cx) => "Add a file, poll, game or GIF",
             false => "Add a file, poll or GIF",
         };
         // Under slow mode's countdown, Send rests dimmed (and does nothing).
@@ -360,6 +362,7 @@ impl Shell {
                 self.open_command_form(target, POLL, &typed, cx);
             }
             Add::Event => self.new_event(target, window, cx),
+            Add::Play => self.ask_to_play("", window, cx),
             Add::Gif => self.open_gif_picker_for(EmojiTarget::Composer(target), window, cx),
             Add::Sticker => self.open_sticker_picker(window, cx),
             Add::CodeBlock => {
@@ -435,6 +438,13 @@ impl Shell {
                 MenuItem::new(Add::Event, "Event")
                     .icon(Icon::Calendar)
                     .hint("/event"),
+            );
+        }
+        if self.may_ask_to_play_in(self.tools_for, cx) {
+            menu = menu.item(
+                MenuItem::new(Add::Play, "Play a game…")
+                    .icon(Icon::Game)
+                    .hint("/play"),
             );
         }
         menu = menu.item(
