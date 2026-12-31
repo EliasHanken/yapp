@@ -11,11 +11,12 @@
 //!   change. `not_found` if it can't see the room or it's no voice room; `forbidden` if nobody
 //!   allowed it there, it may not speak, or it was sent out; `conflict` if nobody is there,
 //!   [`MAX_BOTS_IN_ROOM`] bots are, or it plays in [`MAX_ROOMS_OF_BOT`] rooms.
-//! - `DELETE /v1/bot/voice/{channel}`: leave. `204`, also when it wasn't there.
+//! - `DELETE /v1/bot/voice/{channel}`: leave. `204`, also when it wasn't there, and never refused
+//!   for asking too often.
 //! - `POST /v1/bot/voice/{channel}/here` ([`HereRequest`], [`HereResponse`]): which of these
 //!   people are in the room now, so that it can take a command only from those. It learns that
 //!   only of people who have to do with it: who used it in the last minute or waits for its
-//!   answer, or listens to it there. [`MAX_ASKS_A_MINUTE`] times a minute.
+//!   answer, or listens to it there, and hasn't blocked it. [`MAX_ASKS_A_MINUTE`] times a minute.
 //!
 //! On its gateway it hears [`VoiceRoom`](crate::bot_gateway::BotServerFrame::VoiceRoom) and
 //! [`VoiceEnded`](crate::bot_gateway::BotServerFrame::VoiceEnded). The sound goes to the media
@@ -37,6 +38,7 @@ use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
 
 use crate::company::LeftOut;
+use crate::http::UserDto;
 
 /// So many bots may play in one room.
 pub const MAX_BOTS_IN_ROOM: usize = 2;
@@ -86,7 +88,7 @@ pub struct HereRequest {
 }
 
 /// Those of them who are in the room, and used the bot just now or listen to it there. Who did
-/// neither is left out, as if they weren't in the room.
+/// neither, or blocked it, is left out, as if they weren't in the room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HereResponse {
     pub ids: Vec<UserId>,
@@ -127,6 +129,10 @@ pub enum PlaceEnded {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppVoiceRoomsResponse {
     pub rooms: Vec<AppVoiceRoomDto>,
+    /// Whoever holds the bot's token, if they aren't in the workspace any more. They can still use
+    /// the bot with it, until it gets a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_holder_gone: Option<UserDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +156,8 @@ pub enum CantPlay {
     Private,
     /// Only some roles may join or speak there, and it has none of them.
     Role,
-    /// Someone keeps it out of the room, or one of those who hold its token or made its app.
+    /// Someone keeps it out of the room, or one of those who hold its token or made its app; or
+    /// one of those is banned from the workspace.
     KeptOut,
     /// The workspace is locked down, and the app came in the hour before that, or since.
     Lockdown,

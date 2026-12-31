@@ -73,6 +73,10 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
+    fn admit_speaker(&self, _: &yapp_server::media::SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
+    }
+
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
@@ -84,6 +88,7 @@ impl MediaBackend for FakeMediaServer {
             connection: connection(&who),
             who,
             may_send: None,
+            only_sends: None,
             sends: Vec::new(),
         });
         let there = there.collect();

@@ -16,6 +16,7 @@ use yapp_protocol::live_lines::LINES_SENT_BYTES;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
+use crate::apps::speaking::http as speaking;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::client_addr::ClientKey;
 use crate::error::AppError;
@@ -131,6 +132,8 @@ pub struct Config {
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
+    /// How long a bot that plays in a voice room stays when nobody is there.
+    pub bot_alone_for: Duration,
     /// How often what everyone in a call, or at a game, may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
@@ -344,6 +347,7 @@ impl Default for Config {
             // A thousand people coming back at once, with every kind of message it has.
             media_events_per_address: (10_000, Duration::from_secs(60)),
             voice_reclaim: crate::voice::restart::MOMENT,
+            bot_alone_for: crate::apps::speaking::ALONE_FOR,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
             link_cards: None,
@@ -488,6 +492,8 @@ pub struct AppState {
     /// Bumped after a change queues events for bots, so the bot gateway's connections
     /// look at once.
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Rung when bots may play in other voice rooms than before ([`crate::apps::speaking`]).
+    pub speaking_changed: Arc<tokio::sync::watch::Sender<()>>,
     /// What bots said only to one person, for an app that was offline when it came.
     pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
@@ -746,6 +752,7 @@ impl AppState {
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            speaking_changed: Arc::default(),
             kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
@@ -796,11 +803,13 @@ impl AppState {
 
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
-    /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
+    /// program too ([`crate::games::programs::recheck`]), a bot that plays in a voice room
+    /// ([`crate::apps::speaking::recheck`]), and before a panel's live lines
     /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too.
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
+        crate::apps::speaking::recheck(self, users).await;
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
@@ -1348,6 +1357,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/installations/{id}/test-event", post(apps::test_event))
+        .route("/v1/installations/{id}/voice-rooms", get(speaking::rooms))
+        .route(
+            "/v1/installations/{id}/voice-rooms/{channel}",
+            put(speaking::allow).delete(speaking::stop_allowing),
+        )
         .route(
             "/v1/installations/{id}/link",
             get(making::link).post(making::new_code),
@@ -1848,6 +1862,12 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route("/v1/bot/voice", get(speaking::of_bot))
+        .route(
+            "/v1/bot/voice/{channel}",
+            put(speaking::come_in).delete(speaking::leave),
+        )
+        .route("/v1/bot/voice/{channel}/here", post(speaking::here))
         .route("/v1/bot/panels", get(apps::bot_panels))
         .route(
             "/v1/bot/channels/{id}/panels/{panel_id}",
@@ -2043,6 +2063,7 @@ async fn spawn_inner(
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
+    crate::apps::speaking::spawn_clock(state.clone());
     crate::apps::panels::spawn_lines_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());

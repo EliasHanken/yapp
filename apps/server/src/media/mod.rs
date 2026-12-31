@@ -21,13 +21,17 @@
 pub(crate) mod heard;
 pub mod livekit;
 mod older_passes;
+mod speakers;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) use older_passes::{LOOK_EVERY, OlderPasses};
+pub(crate) use speakers::hold as hold_speaker;
+pub use speakers::{SPEAKS, SpeakerPass};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -61,6 +65,11 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// to publish `pass.sources` and nothing else, in that room only.
     fn admit(&self, pass: &Pass) -> Credential;
 
+    /// A credential that lets a bot connect to a room, to send [`SPEAKS`] there and nothing
+    /// else, and to receive no sound, no picture and no data that's for somebody else. LiveKit
+    /// does give it data that's sent to everyone, so an app never sends that in a call.
+    fn admit_speaker(&self, pass: &SpeakerPass) -> Credential;
+
     /// From when on a new pass for `who` lets them in, for its `not_before`. Waits a moment
     /// while they are being taken out ([`MediaBackend::evict`]), so that whoever leaves and
     /// joins again isn't taken out in their own place.
@@ -85,6 +94,7 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// nothing else; what they publish of the rest is taken down. They stay connected,
     /// and hear on. A pass from before still says what it said: whoever comes back with
     /// it isn't held to this. Returns the connection that is; `None` if they aren't there.
+    /// For people only: whoever it is hears the room from then on.
     fn restrict<'a>(
         &'a self,
         who: &'a Occupant,
@@ -205,6 +215,9 @@ pub struct Present {
     pub connection: Connection,
     /// What the media server lets them send, if it says.
     pub may_send: Option<MaySend>,
+    /// The same of someone it lets receive nothing: a bot by its pass
+    /// ([`MediaBackend::admit_speaker`]), and nobody else. `may_send` is `None` then.
+    pub only_sends: Option<MaySend>,
     /// What they publish; [`MediaSource::Unknown`], which nobody may, for a track that
     /// isn't what its source says.
     pub sends: Vec<MediaSource>,
@@ -429,15 +442,24 @@ impl Suspects {
 /// - They publish a second microphone track and their seat says that they talk aside to
 ///   nobody, or a third (`voice.aside.v1`): others could be talked to behind the call's
 ///   back. As with a camera, an honest app may be behind for a moment.
+///
+/// Bots that play there have no seat, and are held to their place at the first check
+/// ([`hold_speaker`]).
 pub async fn reconcile(
     media: &dyn MediaBackend,
     hub: &Hub,
     suspects: &mut Suspects,
 ) -> anyhow::Result<()> {
     let mut found = HashMap::new();
+    let mut speakers = HashSet::new();
+    let asked = Instant::now();
     // Before asking: whoever stops while it's answered did nothing wrong.
     let shared = hub.terminals_shared();
     for person in media.occupants().await? {
+        if let ControlFlow::Break(plays) = hold_speaker(media, hub, &person).await {
+            speakers.extend(plays);
+            continue;
+        }
         let who = person.who;
         let seat = who
             .seat()
@@ -481,6 +503,7 @@ pub async fn reconcile(
         }
         found.insert(who, ways);
     }
+    hub.speakers_there(&speakers, asked);
     for who in suspects.seen_twice(found, Instant::now()) {
         tracing::warn!(room = %who.room, identity = %who.identity, "someone went on publishing what their seat doesn't say");
         take_out(media, &who).await;
@@ -519,6 +542,9 @@ async fn follow_seat(
             data_left.remove(&who);
             Ok(())
         }
+        // It has another one since, and whoever came by this one is out already.
+        SeatChange::PlaceEnded if hub.has_place(user, channel) => Ok(()),
+        SeatChange::PlaceEnded => media.evict(&who).await,
         SeatChange::Terminal if hub.seat_rights(user, channel).is_none() => {
             data_left.insert(who);
             Ok(())
@@ -861,6 +887,10 @@ mod tests {
 
         fn admit(&self, _: &Pass) -> Credential {
             unreachable!("nobody joins")
+        }
+
+        fn admit_speaker(&self, _: &SpeakerPass) -> Credential {
+            unreachable!("nor a bot")
         }
 
         fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
