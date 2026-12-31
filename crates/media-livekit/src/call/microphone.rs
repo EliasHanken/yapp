@@ -623,8 +623,15 @@ impl Microphone {
             biased;
             () = self.is_to_announce() => {
                 tracing::info!("the media server may not know the microphone: announcing it anew");
-                self.make_way(room).await;
-                return self.standing(room);
+                // The SDK may put one back meanwhile. Were that one kept, no other would be
+                // published, and what's for a few would wait for it for good.
+                loop {
+                    self.make_way(room).await;
+                    let standing = self.standing(room);
+                    if standing != Standing::InTheRoom {
+                        return standing;
+                    }
+                }
             }
             reception = reception::watch(sent, &self.unanswered) => reception,
         };
