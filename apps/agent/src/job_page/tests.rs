@@ -291,7 +291,7 @@ fn it_goes_by_what_the_server_says() {
     assert_eq!(one, other);
     job.wrote(Err(Not::Ever), now);
     assert!(!job.has_page() && job.next(now + 9 * AGAIN, &mut pace).is_none());
-    assert_eq!(job.line(), format!("0 of 2 steps done.{GONE}"));
+    assert_eq!(job.line(), format!("0 of 2 steps done. {GONE}"));
     assert_eq!(job.at_work(), None, "that page is gone");
 
     let mut job = begins(DocId::new());
@@ -310,7 +310,7 @@ fn it_goes_by_what_the_server_says() {
         let mut job = begins(DocId::new());
         job.next(now, &mut pace).unwrap();
         job.wrote(Err(not), now);
-        assert_eq!(job.line(), format!("0 of 2 steps done.{why}"));
+        assert_eq!(job.line(), format!("0 of 2 steps done. {why}"));
         let told = job.shows(show(json!({ "add": "x" }))).unwrap();
         assert!(told.contains("whole result with reply"), "{told}");
         assert!(job.next(now + 9 * AGAIN, &mut pace).is_none());

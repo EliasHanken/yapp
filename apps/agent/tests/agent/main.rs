@@ -14,3 +14,4 @@ mod pages;
 mod setup;
 mod together;
 mod worker;
+mod worker_pages;

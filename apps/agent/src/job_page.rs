@@ -16,18 +16,20 @@
 //! **No result gets lost.** If it can't get into the page, the AI is told to give it with `reply`, and
 //! what it doesn't give is said by the program ([`Job::owed`]).
 
+pub mod jobs;
 mod made;
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::time::Instant;
 use yapp_bot::types::{DocChange, DocEditId, DocId, MakePageRequest, picture_address};
 use yapp_domain::{DocPictureId, DocTitle, MessageId};
 
 use crate::checked::Checked;
+use crate::own::{Kind, Own};
 use crate::pace::{Pace, Request};
 pub use made::Made;
 
@@ -62,7 +64,7 @@ const NO_MORE: &str = "I was stopped, so the rest isn't written here.";
 /// The first line of a page that nobody could end.
 const LEFT: &str = "**This stopped when the computer or yapp-agent did.**";
 /// The first line of a page that's shut in the middle.
-const REST: &str = "**The rest is in the channel.**";
+pub const REST: &str = "**The rest is in the channel.**";
 /// What the program alone says in the page of a job. It looks for these words there, so nobody may
 /// have put them there before.
 const OURS: [&str; 5] = [AT_WORK, NO_MORE, LEFT, REST, "**Stopped"];
@@ -72,15 +74,15 @@ const HOW_TITLE: &str = "How it was made";
 const IN_THE_CHANNEL: &str = "It stands in the channel.";
 
 /// Why a job has no page, for the channel. Nothing if its owner chose no place.
-const FOR_SOME_ONLY: &str = " It has no page, as not everybody can read this channel.";
-const OTHERS_SEE_IT: &str = " It has no page: other people can see the place for it than when that was \
+const FOR_SOME_ONLY: &str = "It has no page, as not everybody can read this channel.";
+const OTHERS_SEE_IT: &str = "It has no page: other people can see the place for it than when that was \
     chosen. `yapp-agent pages-in` at my computer asks again.";
 /// Why a page that's there gets no more.
-const SHUT_CLOSED: &str = " Its page gets no more, as not everybody can read this channel now.";
-const SHUT_OTHERS: &str = " Its page gets no more, as other people can see it now than when the place \
+const SHUT_CLOSED: &str = "Its page gets no more, as not everybody can read this channel now.";
+const SHUT_OTHERS: &str = "Its page gets no more, as other people can see it now than when the place \
     for it was chosen.";
-const TOO_MANY: &str = " It has no page: I've made as many as I may for now.";
-const GONE: &str = " It has no page: that couldn't be made or changed.";
+const TOO_MANY: &str = "It has no page: I've made as many as I may for now.";
+const GONE: &str = "It has no page: that couldn't be made or changed.";
 
 /// What the AI is told.
 const NO_PAGE: &str = "There's no page for this job, so the channel sees only how many steps are done. \
@@ -172,6 +174,13 @@ impl Show {
             None if show.says_ours() => Err(format!("Not shown. {NOT_OURS}")),
             None => Ok(show),
         }
+    }
+
+    /// How a job was made, for one whose result comes later.
+    pub fn how_it_was_made(how: &str, secrets: &[String]) -> Result<String, String> {
+        let with = json!({ "result": "-", "not_checked": "-", "how": how });
+        let how = Show::read(&with, secrets)?.how;
+        Ok(how.map(|how| how.to_string()).unwrap_or_default())
     }
 
     fn says_ours(&self) -> bool {
@@ -535,6 +544,10 @@ impl Job {
         self.shut
     }
 
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// Whether the AI gave the result, and it isn't known yet what becomes of that.
     pub fn is_open(&self) -> bool {
         self.finished && self.settled().is_none()
@@ -726,20 +739,34 @@ impl Job {
     /// how much words planted in a file could have the AI tell everybody.
     pub fn line(&self) -> String {
         let done = self.steps.iter().filter(|step| step.done).count();
-        let steps = format!("{done} of {} steps done", self.steps.len());
+        let steps = format!("{done} of {} steps done.", self.steps.len());
+        match self.where_it_is() {
+            Some(at_the_top) if self.has_its_result() => at_the_top,
+            Some(it_is) => format!("{steps} {it_is}"),
+            None => steps,
+        }
+    }
+
+    /// Where people find it in Docs, or why they don't. Nothing if no place was chosen, or if its
+    /// page is still to come.
+    pub fn where_it_is(&self) -> Option<String> {
         let title = &*self.title;
-        match (self.page, &self.end) {
-            _ if self.shut && !self.end_stands() => format!("{steps}.{}", self.no_page),
-            (Page::There(_), None) => format!("{steps}. See it grow in Docs: `{title}`."),
-            (Page::There(_), Some(_)) if self.finished && self.there.end => {
+        let there = matches!(self.page, Page::There(_)) && (!self.shut || self.end_stands());
+        Some(match &self.end {
+            _ if !there && self.no_page.is_empty() => return None,
+            _ if !there => self.no_page.to_owned(),
+            None => format!("See it grow in Docs: `{title}`."),
+            Some(_) if self.has_its_result() => {
                 format!("The result is at the top of `{title}` in Docs.")
             }
-            (Page::There(_), Some(_)) if self.finished => {
-                format!("{steps}. The result isn't in `{title}` in Docs yet.")
-            }
-            (Page::There(_), Some(_)) => format!("{steps}. It's in Docs: `{title}`."),
-            _ => format!("{steps}.{}", self.no_page),
-        }
+            Some(_) if self.finished => format!("The result isn't in `{title}` in Docs yet."),
+            Some(_) => format!("It's in Docs: `{title}`."),
+        })
+    }
+
+    /// Whether the result that the AI gave is at the top of its page.
+    pub fn has_its_result(&self) -> bool {
+        self.finished && self.end_stands()
     }
 
     /// Whether what's said in between belongs into its page.
@@ -911,6 +938,20 @@ impl AtWork {
 
     pub fn kept(pages: &[AtWork]) -> String {
         serde_json::to_string(pages).unwrap_or_default()
+    }
+
+    /// Those that the program before this one left.
+    pub fn left(own: &Own) -> Vec<AtWork> {
+        let kept = std::fs::read_to_string(own.at_work());
+        kept.map(|kept| AtWork::read(&kept)).unwrap_or_default()
+    }
+
+    pub fn keep(pages: &[AtWork], own: &Own) {
+        // If that fails, one that's ended in the middle stays like that.
+        let _ = match pages.is_empty() {
+            true => std::fs::remove_file(own.at_work()).map_err(Into::into),
+            false => own.put(&own.at_work(), &AtWork::kept(pages), Kind::Kept),
+        };
     }
 }
 

@@ -73,6 +73,9 @@ pub enum How {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub what: Theirs,
+    /// There was more of it than a message takes.
+    #[serde(default)]
+    pub is_cut: bool,
     pub place: Option<Theirs>,
     pub decided_for_you: Vec<Theirs>,
     /// Nothing, if it said that it left nothing open.
@@ -165,7 +168,9 @@ impl Job {
 
     pub fn finishes(&mut self, with: &Value, secrets: &[String]) -> Result<(), No> {
         let what = with["result"].as_str().unwrap_or_default();
+        let whole = Theirs::text(what, usize::MAX, secrets);
         let what = Theirs::text(what, RESULT_CHARS, secrets).ok_or("`result` is missing.")?;
+        let is_cut = whole.as_ref() != Some(&what);
         let open = with["not_checked"].as_str().unwrap_or_default().trim();
         let open = match open.trim_end_matches('.').to_lowercase().as_str() {
             "" => {
@@ -182,6 +187,7 @@ impl Job {
         let decided = decided.filter_map(|one| Theirs::line(one, LINE_CHARS, secrets));
         self.result = Some(Outcome {
             what,
+            is_cut,
             place: line(with, "where", LINE_CHARS, secrets),
             decided_for_you: decided.take(DECIDED).collect(),
             not_checked: open,

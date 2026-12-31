@@ -9,6 +9,7 @@ use keyring_core::{CredentialStore, Entry};
 use serde::{Deserialize, Serialize};
 use yapp_bot::BotToken;
 
+use crate::config::Config;
 use crate::key::KeyPair;
 use crate::own::{Kind, Own};
 
@@ -72,6 +73,14 @@ impl Keep {
             return Ok(BotToken::from_file(&self.own.token())?);
         };
         Ok(BotToken::new(self.read(TOKEN)?)?)
+    }
+
+    /// The token of the agent in `own`, wherever that lies.
+    pub fn token_of(own: &Own, config: &Config) -> Result<BotToken> {
+        match &config.ai {
+            Some(ai) => Keep::at(own, ai.secrets)?.token(),
+            None => Ok(BotToken::from_file(&own.token())?),
+        }
     }
 
     pub fn key(&self) -> Result<KeyPair> {

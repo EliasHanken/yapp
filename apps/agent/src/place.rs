@@ -12,12 +12,13 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use tokio::time::timeout;
+use yapp_bot::Client;
 use yapp_bot::types::{AGENTS_PAGES, AGENTS_READERS, AgentDocDto, AgentReadersDto};
-use yapp_bot::{BotToken, Client};
 use yapp_domain::{ChannelId, DocId};
 
 use crate::config::{Config, PagesIn};
 use crate::job_page::Not;
+use crate::keep::Keep;
 use crate::own::Own;
 use crate::pages::{Left, answer};
 use crate::setup::Talk;
@@ -153,10 +154,7 @@ pub async fn choose(
     // Not under a console that's open: it goes by what was there at its start.
     let _held = own.hold()?;
     let config = Config::read(&own)?;
-    if config.ai.is_some() {
-        bail!("Jobs of an agent that yapp-agent runs itself make no pages yet.");
-    }
-    let client = Client::new(config.server.as_str(), BotToken::from_file(&own.token())?)?;
+    let client = Client::new(config.server.as_str(), Keep::token_of(&own, &config)?)?;
     let me = client.me().await?;
     let knows = |feature| me.features.iter().any(|f| f == feature);
     if !knows(AGENTS_PAGES) || !knows(AGENTS_READERS) {
@@ -182,7 +180,7 @@ pub async fn choose(
         from_closed,
     });
     Config { pages_in, ..config }.keep(&own)?;
-    talk.say("Done. It counts from the next start of its console.")
+    talk.say("Done. It counts from the agent's next start.")
 }
 
 /// The jobs of the agent called `name` get no page any more. What's said then.
@@ -198,15 +196,12 @@ pub fn nowhere(agents: &Path, name: &str) -> Result<&'static str> {
     Ok("Done. Its jobs make no page. Those that are there stay.")
 }
 
-/// For whoever starts the console: where the pages of its jobs go, if they go anywhere, and who sees
+/// For whoever starts the agent: where the pages of its jobs go, if they go anywhere, and who sees
 /// them.
 pub async fn word_at_the_start(own: &Own) -> Option<String> {
     let config = Config::read(own).ok()?;
-    let place = config.pages_in?;
-    let client = Client::new(
-        config.server.as_str(),
-        BotToken::from_file(&own.token()).ok()?,
-    );
+    let place = config.pages_in.as_ref()?;
+    let client = Client::new(config.server.as_str(), Keep::token_of(own, &config).ok()?);
     let client = client.ok()?;
     let looks = async {
         let page = client.docs().await.ok()?;
@@ -222,7 +217,7 @@ pub async fn word_at_the_start(own: &Own) -> Option<String> {
         ));
     };
     let agent = own.path().file_name().unwrap_or_default().display();
-    Some(match who.fit(&place) {
+    Some(match who.fit(place) {
         Ok(()) => format!(
             "Pages of jobs go inside \"{}\". Who sees them: {}.",
             page.title,
@@ -233,7 +228,7 @@ pub async fn word_at_the_start(own: &Own) -> Option<String> {
             .to_owned(),
         Err(_) => format!(
             "Pages of jobs: none for now. Other people can see \"{}\" than when you chose it: {}. If \
-             that's right, close this console and choose it again: yapp-agent pages-in {agent} {}",
+             that's right, end this one and choose it again: yapp-agent pages-in {agent} {}",
             page.title,
             who.see_the_page(),
             page.id

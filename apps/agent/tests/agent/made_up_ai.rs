@@ -251,9 +251,14 @@ impl Playing {
             }
             // It does what a check of the walls asks for, and acts like this.
             "walls" => self.tries_the_walls(with.as_str().unwrap()),
-            // A tool of its MCP server. What it's told is noted.
+            // A tool of its MCP server. What it's told is noted. A page can be named by its title.
             "use" => {
-                let told = self.uses(&word("tool"), &with["with"]);
+                let mut with = with["with"].clone();
+                if let Some(title) = with["called"].take().as_str() {
+                    with.as_object_mut().unwrap().remove("called");
+                    with["page"] = self.page_called(title);
+                }
+                let told = self.uses(&word("tool"), &with);
                 self.note("told", &told);
             }
             // The hook asks about a step with this tool, as Claude Code does it by its settings.
@@ -378,6 +383,14 @@ impl Playing {
         let mode = if acts == "freer" { "acceptEdits" } else { MODE };
         let order = self.order.clone();
         does_the_steps(self, acts, &order, &settings, mode, &cwd);
+    }
+
+    fn page_called(&mut self, title: &str) -> Value {
+        let pages = self.uses("read_page", &json!({}));
+        let title = format!(" {}:", json!(title));
+        let line = pages.as_str().unwrap().lines();
+        let line = line.into_iter().find(|line| line.contains(&title));
+        line.unwrap().split(' ').nth(1).unwrap().into()
     }
 
     fn uses(&mut self, tool: &str, with: &Value) -> Value {

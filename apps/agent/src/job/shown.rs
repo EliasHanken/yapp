@@ -111,6 +111,8 @@ pub fn done(took: Duration) -> String {
 /// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
+pub const NO_TO_A_PAGE: &str = "You said no to a page, so that one isn't made.";
+pub const NO_ANSWER_TO_A_PAGE: &str = "Nobody said yes to a page, so that one isn't made.";
 
 pub fn stopped(took: Duration) -> String {
     let took = time(took);
@@ -149,6 +151,12 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
     });
     format!("{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
 }
+
+/// Under a [`result`] that's cut.
+pub const ON_THE_PAGE: &str = "The whole of it is on the page.";
+
+/// What the AI is told of what it says.
+pub const SEEN: &str = "Your person sees it.";
 
 /// It ended and never said what came of it.
 pub fn no_result(last_words: Option<&Theirs>) -> String {
@@ -221,6 +229,24 @@ pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
          with | here, and goes on with +:\n\n{rows}\n\n\
          It runs without the internet, and can change files in that folder. What it changes there \
          nobody can undo from here. On no, {name} goes on without it.\nMay it? [y/N]"
+    )
+}
+
+/// The same for a page that the AI would like to make.
+pub fn asks_for_a_page(owner: &str) -> String {
+    format!(
+        "I need a yes from {owner}, at my computer: I'd like to make a page in Docs. Its title \
+         stands there. Without an answer in 10 minutes I go on without it."
+    )
+}
+
+/// `title` is what the AI calls it, `inside` the id of the page it goes into.
+pub fn asks_for_a_page_here(name: &str, title: &str, inside: &str, letters: usize) -> String {
+    let title = plainly(title);
+    format!(
+        "\n{name} would like to make a page in Docs, called:\n\n| {title}\n\nIt has {letters} \
+         letters and goes inside the page {inside}. Whoever sees that one sees it too. On no, {name} \
+         goes on without it.\nMay it? [y/N]"
     )
 }
 

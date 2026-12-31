@@ -9,7 +9,7 @@ use yapp_agent::config::{Config, PagesIn};
 
 use crate::channel::Team;
 use crate::made_up_console::{OURS, words};
-use crate::setup::typed;
+use crate::setup::{called, typed};
 
 const ORDER: &str = "@atlas plan a weekend by the sea";
 
@@ -81,32 +81,9 @@ fn first() -> Value {
     json!({ "title": "A weekend", "steps": [{ "text": "Look for places" }, { "text": "Add it up" }] })
 }
 
-/// The ids of the pages called `title`.
-async fn called(pool: &PgPool, title: &str) -> Vec<String> {
-    let ids = sqlx::query_scalar(
-        "SELECT d.id::text FROM workspace_docs d \
-         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
-         WHERE v.title = $1",
-    );
-    ids.bind(title).fetch_all(pool).await.unwrap()
-}
-
 /// The page called `title`, once it says `part`.
 async fn page(team: &Team, pool: &PgPool, title: &str, part: &str) -> (String, Value) {
-    let mut last = None;
-    for _ in 0..200 {
-        let ids = called(pool, title).await;
-        assert!(ids.len() < 2, "one page for a job");
-        if let Some(id) = ids.into_iter().next() {
-            let page = team.env.reads(&id).await;
-            if page["text"].as_str().unwrap().contains(part) {
-                return (id, page);
-            }
-            last = Some(page);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("it never said {part}: {last:?}");
+    team.env.once_it_says(pool, title, part).await
 }
 
 /// The bodies of what the agent said.

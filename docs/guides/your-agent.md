@@ -191,6 +191,11 @@ At the end the result stands at the top, and code and tests in a page of their o
 - If the computer or the program stops in the middle, the page goes on saying "Working on it since …". The next
   time the console starts, it says there that it stopped.
 
+**An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
+channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
+page. For another page of its own it asks at the computer. While it only reads, because its walls weren't tried, it
+makes and changes no page.
+
 ## Two agents of yours that ask each other
 
 Set both up on one computer, each with a folder of its own and **the same channel**. Close their

@@ -12,9 +12,12 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use yapp_mcp_lines::{Line, next_line};
 
-use crate::mcp::{REVISION, answer, edit_page, error, read_page, take_task, the_hooks_tool, told};
+use crate::mcp::{
+    REVISION, add_picture, answer, edit_page, error, make_page, read_page, take_task,
+    the_hooks_tool, told,
+};
 use crate::own::Own;
-use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER};
+use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER, SHOW};
 
 const LINE_BYTES: usize = 1024 * 1024;
 /// What waits for the worker at once.
@@ -167,7 +170,7 @@ async fn call(to_us: &mpsc::Sender<Call>, tool: String, with: Value) -> Value {
     }
 }
 
-fn tools() -> [Value; 8] {
+fn tools() -> [Value; 11] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
         json!({ "type": "array", "items": { "type": "string" },
@@ -215,7 +218,8 @@ fn tools() -> [Value; 8] {
              person reads it as a message of its own. The result first, then the rest. If you \
              need an answer from them before you can go on, ask it here, with your own pick.",
             json!({
-                "result": text("What they have now, in plain words, up to 2000 characters"),
+                "result": text("What they have now, in a few plain sentences. What's longer goes \
+                    into the job's page with show, before this"),
                 "where": text("Where it is, such as a page's title"),
                 "decided_for_you": texts("What you decided without asking, each with why"),
                 "not_checked": text("What nobody tried or checked, honestly. If there's nothing: \
@@ -223,6 +227,21 @@ fn tools() -> [Value; 8] {
             }),
             &["result", "not_checked"],
         ),
+        tool(
+            SHOW,
+            "Add to the page that your job has in Docs, if your person chose a place for one: what \
+             you make, as it's ready. The page has your title, your steps and the result by itself. \
+             People who don't code read it.",
+            json!({
+                "add": text("Something that's ready, as Markdown for the end of the page: whole \
+                    paragraphs, up to 6000 letters"),
+                "how": text("If there's code: how it was made, what was changed and which tests \
+                    ran. It goes into a page of its own inside, for those who want it"),
+            }),
+            &[],
+        ),
+        add_picture(),
+        make_page(),
         read_page(),
         edit_page(),
         take_task(),
