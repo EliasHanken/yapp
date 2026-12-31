@@ -1,0 +1,374 @@
+//! What a command does, as far as we can tell it for certain, for somebody who doesn't code. **The AI
+//! wrote it, so what isn't understood to the last sign isn't told as known.**
+//!
+//! It's no shell. Of the shell's language it knows what `bash` and `zsh` both read the same way
+//! ([`read`]), and of programs a few, with the options that keep them to what's said here
+//! ([`programs`]). A path counts by where its links lead at that moment.
+
+mod programs;
+mod read;
+#[cfg(all(test, unix))]
+mod tests;
+
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+
+use programs::{Effect, HERE, Known};
+use read::{Part, Said, Word};
+
+/// Where a command runs.
+#[derive(Debug, Clone, Copy)]
+pub struct Here<'a> {
+    /// The agent's folder, with no link in its path.
+    pub folder: &'a Path,
+    /// Whether the shell is there for certain. If not, only full paths count.
+    pub is_there: bool,
+    /// Where it finds programs.
+    pub path: Option<&'a OsStr>,
+}
+
+impl<'a> Here<'a> {
+    /// What comes after a `cd` to the folder by its whole name, and that the shell is there by then.
+    /// Claude Code likes to begin with one. Any other isn't known: a shell goes by the names on the way,
+    /// `..` too, and not by where a link leads.
+    fn after_a_cd(self, said: &[Said]) -> (Here<'a>, &[Said]) {
+        let [Said::Run { words, into, .. }, rest @ ..] = said else {
+            return (self, said);
+        };
+        let words: Vec<_> = words.iter().map(|word| given(word, None)).collect();
+        let [Some(cd), Some(to)] = words.as_slice() else {
+            return (self, said);
+        };
+        // In a pipe it moves no other part.
+        let is_alone = into.is_empty() && !rest.first().is_some_and(Said::is_fed);
+        if cd != "cd" || self.folder.to_str() != Some(to) || !is_alone {
+            return (self, said);
+        }
+        let is_there = true;
+        (Here { is_there, ..self }, rest)
+    }
+}
+
+/// What it does. The same facts can go to the app one day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Does {
+    /// It looks at files in the folder, and changes none.
+    OnlyLooks,
+    /// All that it makes, changes, moves or deletes there, by the names it says.
+    Changes {
+        changes: Vec<String>,
+        deletes: Vec<String>,
+    },
+    /// It starts programs that we don't know. `more` if it does something else than look, too.
+    Starts {
+        programs: Vec<Program>,
+        more: bool,
+    },
+    Unclear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    /// By its name, or where it lies.
+    Named(String),
+    /// A file in the agent's folder, so the agent may have written it.
+    InTheFolder(String),
+}
+
+/// What `command` does.
+pub fn does(command: &str, here: Here<'_>) -> Does {
+    // A program that the agent put there could have the name of one that we know.
+    let told = told(command, here).filter(|told| !told.is_hidden && !finds_its_own(here));
+    let Some(told) = told else {
+        return Does::Unclear;
+    };
+    let Teller {
+        changes,
+        deletes,
+        programs,
+        unclear,
+        ..
+    } = told;
+    let writes = !changes.is_empty() || !deletes.is_empty();
+    match (programs.is_empty(), unclear) {
+        (false, _) => Does::Starts {
+            programs,
+            more: writes || unclear == Some(Effect::Changes),
+        },
+        (true, Some(_)) => Does::Unclear,
+        (true, None) if writes => Does::Changes { changes, deletes },
+        (true, None) => Does::OnlyLooks,
+    }
+}
+
+/// Whether the shell could be elsewhere after `command`. A program can't move it, and only the shell
+/// has a `cd`, or a function of its owner's.
+pub fn may_move(command: &str, here: Here<'_>) -> bool {
+    told(command, here).is_none_or(|told| told.may_move)
+}
+
+/// Nothing if it can't even be told what's started.
+fn told<'a>(command: &str, here: Here<'a>) -> Option<Teller<'a>> {
+    let said = read::read(command)?;
+    let (here, said) = here.after_a_cd(&said);
+    let mut told = Teller::new(here, said.iter().any(Said::has_a_pipe));
+    told.all(said, None)?;
+    Some(told)
+}
+
+/// Whether the shell looks for programs where the agent can write.
+fn finds_its_own(here: Here<'_>) -> bool {
+    let Some(path) = here.path else { return true };
+    let mut its_own = vec![here.folder.to_owned(), std::env::temp_dir()];
+    its_own.extend(["/tmp", "/var/tmp", "/var/folders"].map(PathBuf::from));
+    let links: Vec<_> = its_own.iter().filter_map(|one| real(one)).collect();
+    its_own.extend(links);
+    let is_its_own = |place: &Path| its_own.iter().any(|one| place.starts_with(one));
+    std::env::split_paths(path).any(|place| {
+        !place.is_absolute()
+            || is_its_own(&place)
+            || real(&place).is_none_or(|real| is_its_own(&real))
+    })
+}
+
+/// The name of a loop, and what it stands for this time round.
+type Round<'a> = Option<(&'a str, &'a str)>;
+/// So many commands at most, each time round a loop counted.
+const RUNS: usize = 200;
+/// The most of one file that's read unasked.
+const READ: u64 = 16 << 20;
+
+struct Teller<'a> {
+    here: Here<'a>,
+    changes: Vec<String>,
+    deletes: Vec<String>,
+    programs: Vec<Program>,
+    /// Something with a program that we know isn't clear: one that looks, or one that changes.
+    unclear: Option<Effect>,
+    /// It starts something that can't be named for certain.
+    is_hidden: bool,
+    /// The shell could be elsewhere after it.
+    may_move: bool,
+    /// Parts of it run at once.
+    has_a_pipe: bool,
+    /// What the parts so far do.
+    so_far: Beside,
+    runs: usize,
+}
+
+/// What a part of a command does to the others.
+#[derive(Debug, Clone, Copy, Default)]
+struct Beside {
+    /// It names a file.
+    names: bool,
+    /// It could change one.
+    changes: bool,
+}
+
+impl<'a> Teller<'a> {
+    fn new(here: Here<'a>, has_a_pipe: bool) -> Teller<'a> {
+        Teller {
+            here,
+            has_a_pipe,
+            changes: Vec::new(),
+            deletes: Vec::new(),
+            programs: Vec::new(),
+            unclear: None,
+            is_hidden: false,
+            may_move: false,
+            so_far: Beside::default(),
+            runs: 0,
+        }
+    }
+
+    /// Nothing if it can't even be told what's started.
+    fn all(&mut self, said: &[Said], round: Round<'_>) -> Option<()> {
+        for said in said {
+            match said {
+                Said::Run { words, into, fed } => {
+                    self.runs += 1;
+                    (self.runs <= RUNS).then_some(())?;
+                    let words: Vec<_> = words.iter().map(|word| given(word, round)).collect();
+                    let mut part = self.one(&words, *fed)?;
+                    for file in into {
+                        part = Beside {
+                            names: true,
+                            changes: true,
+                        };
+                        match given(file, round).filter(|file| self.is_inside(file)) {
+                            Some(file) => note(&mut self.changes, &file),
+                            None => self.isnt_clear(Effect::Changes),
+                        }
+                    }
+                    self.comes_after(part);
+                }
+                Said::Each { name, of, all, .. } => {
+                    // Not one in another: two names would be to be kept apart.
+                    round.is_none().then_some(())?;
+                    for word in of {
+                        self.all(all, Some((name, &given(word, None)?)))?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// One program with its `words`, which may be `fed` with what the one before says.
+    fn one(&mut self, words: &[Option<String>], fed: bool) -> Option<Beside> {
+        let (program, rest) = words.split_first()?;
+        let program = program.as_deref()?;
+        let rest: Option<Vec<String>> = rest.iter().cloned().collect();
+        let Some(known) = programs::known(program) else {
+            let is_one = !read::is_of_the_shell(program) && !program.is_empty();
+            // A `-` alone has zsh run what comes after it.
+            (is_one && !program.starts_with('-')).then_some(())?;
+            self.may_move |= !program.contains('/') && !self.is_on_the_path(program);
+            match self.starts(program) {
+                Some(program) if self.programs.contains(&program) => {}
+                Some(program) => self.programs.push(program),
+                None => self.is_hidden = true,
+            }
+            return Some(Beside {
+                names: false,
+                changes: true,
+            });
+        };
+        let files = rest.and_then(|rest| self.files(known, &rest, fed));
+        let part = Beside {
+            // The folder itself stays where it is.
+            names: files
+                .as_ref()
+                .is_none_or(|files| files.iter().any(|file| file != HERE)),
+            changes: known.does != Effect::Looks,
+        };
+        let files = files.map(|files| known.changed(files));
+        let (files, list) = match (files, known.does) {
+            (None, does) => {
+                self.isnt_clear(does);
+                return Some(part);
+            }
+            (Some(_), Effect::Looks) => return Some(part),
+            (Some(files), Effect::Changes) => (files, &mut self.changes),
+            (Some(files), Effect::Deletes) => (files, &mut self.deletes),
+        };
+        files.iter().for_each(|file| note(list, file));
+        Some(part)
+    }
+
+    /// Once something changed, a name can lead elsewhere than it does now, or be another file's. In a
+    /// pipe that can come first, wherever it stands.
+    fn comes_after(&mut self, part: Beside) {
+        let so_far = self.so_far;
+        let is_late = part.names && so_far.changes;
+        let is_beside = self.has_a_pipe && part.changes && so_far.names;
+        if is_late || is_beside {
+            self.isnt_clear(Effect::Looks);
+        }
+        self.so_far = Beside {
+            names: so_far.names || part.names,
+            changes: so_far.changes || part.changes,
+        };
+    }
+
+    fn is_on_the_path(&self, program: &str) -> bool {
+        let mut places = self.here.path.into_iter().flat_map(std::env::split_paths);
+        places.any(|place| place.join(program).is_file())
+    }
+
+    /// All files that `known` is about with these `words`, if each is in the folder.
+    fn files(&self, known: Known, words: &[String], fed: bool) -> Option<Vec<String>> {
+        let files = known.files(words, fed)?;
+        let all_inside = files.iter().all(|file| self.is_inside(file));
+        let looks = known.does == Effect::Looks;
+        let ends = !looks || files.iter().all(|file| self.ends(file));
+        (all_inside && ends && (looks || !files.is_empty())).then_some(files)
+    }
+
+    fn isnt_clear(&mut self, does: Effect) {
+        let does = match does {
+            Effect::Looks => self.unclear.unwrap_or(Effect::Looks),
+            Effect::Changes | Effect::Deletes => Effect::Changes,
+        };
+        self.unclear = Some(does);
+    }
+
+    /// Where `file` leads, by our own path to it.
+    fn leads(&self, file: &str) -> Option<PathBuf> {
+        let is_known = self.here.is_there || file.starts_with('/');
+        is_known.then(|| real(&self.here.folder.join(file)))?
+    }
+
+    fn is_inside(&self, file: &str) -> bool {
+        self.leads(file)
+            .is_some_and(|real| real.starts_with(self.here.folder))
+    }
+
+    /// Whether reading `file` is over soon. A pipe waits for somebody who writes.
+    fn ends(&self, file: &str) -> bool {
+        match std::fs::metadata(self.here.folder.join(file)) {
+            Ok(file) => file.is_dir() || file.is_file() && file.len() <= READ,
+            Err(why) => why.kind() == ErrorKind::NotFound,
+        }
+    }
+
+    /// Nothing if it can't be named for certain.
+    fn starts(&self, program: &str) -> Option<Program> {
+        if !program.contains('/') {
+            return Some(Program::Named(program.to_owned()));
+        }
+        let real = self.leads(program).filter(|_| !self.so_far.changes)?;
+        if real.starts_with(self.here.folder) {
+            return Some(Program::InTheFolder(program.to_owned()));
+        }
+        let app = app(Path::new(program)).unwrap_or(program);
+        Some(Program::Named(app.to_owned()))
+    }
+}
+
+/// The name of an app. No agent writes where they are, so it's the app's own.
+fn app(program: &Path) -> Option<&str> {
+    let apps = ["/Applications", "/System/Applications"];
+    let inside = apps
+        .iter()
+        .find_map(|apps| program.strip_prefix(apps).ok())?;
+    let mut parts = inside.components();
+    let is_plain = parts
+        .clone()
+        .all(|part| matches!(part, Component::Normal(_)));
+    parts
+        .find_map(|part| part.as_os_str().to_str()?.strip_suffix(".app"))
+        .filter(|_| is_plain)
+}
+
+/// Where `file` leads, with links followed. One that isn't there counts by where it would be. Nothing
+/// if we can't look: that it isn't there is said by one answer alone.
+fn real(file: &Path) -> Option<PathBuf> {
+    let mut above = file
+        .ancestors()
+        .map(|above| (above, above.symlink_metadata()));
+    let (there, looked) = above
+        .find(|(_, looked)| !matches!(looked, Err(why) if why.kind() == ErrorKind::NotFound))?;
+    looked.ok()?;
+    let more = file.strip_prefix(there).ok()?;
+    let is_plain = more
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    is_plain.then_some(there.canonicalize().ok()?.join(more))
+}
+
+fn note(list: &mut Vec<String>, file: &str) {
+    if !list.iter().any(|one| one == file) {
+        list.push(file.to_owned());
+    }
+}
+
+/// `word` as a program gets it. Nothing if we don't know what a variable in it says.
+fn given(word: &Word, round: Round<'_>) -> Option<String> {
+    let parts = word.0.iter().map(|part| match part {
+        Part::Text(text) => Some(text.as_str()),
+        Part::Named(name) => round.filter(|(of, _)| of == name).map(|(_, value)| value),
+    });
+    parts.collect()
+}

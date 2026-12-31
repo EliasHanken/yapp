@@ -287,6 +287,30 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
+            // A command, for which its tool's own question comes after the hook.
+            "commands" => {
+                let heard = with.get("heard").unwrap_or(&with["command"]);
+                self.does(&json!({ "runs": heard }));
+                self.may(
+                    &json!(self.session),
+                    &json!({ "toolCallId": "a command", "kind": "execute", "rawInput": with }),
+                );
+            }
+            // The hook for commands asks about this one.
+            "runs" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][2]["hooks"][0]["input"].clone();
+                assert_eq!(asked["command"], "${tool_input.command}");
+                asked["command"] = with.clone();
+                asked["cwd"] = self.begun["cwd"].clone();
+                asked["id"] = "a command".into();
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
             // Something of ours that isn't there.
             "want" => {
                 let answer = self.asks(with.as_str().unwrap(), json!({ "path": "/etc/hosts" }));

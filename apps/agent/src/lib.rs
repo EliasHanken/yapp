@@ -31,6 +31,7 @@ pub mod channel;
 pub mod check;
 pub mod checked;
 pub mod claude;
+pub mod command;
 pub mod config;
 pub mod connect;
 pub mod draw;
