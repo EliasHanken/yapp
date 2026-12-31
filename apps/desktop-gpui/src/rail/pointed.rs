@@ -38,6 +38,8 @@ mod tests;
 /// How long who is in a workspace is good for. We're told when that changes
 /// ([`Shell::who_is_there_changed`]), but may miss it.
 const KEPT: Duration = Duration::from_secs(30);
+/// How long an open card still shows who was there, after we're told that this changed.
+const UNSURE_AFTER: Duration = Duration::from_secs(1);
 /// The card, across.
 const WIDTH: f32 = 272.0;
 /// The room to the window's edges.
@@ -62,6 +64,10 @@ pub(crate) struct Pointed {
     /// What's asked. One at a time, however fast the pointer goes.
     asking: Option<Asking>,
     came: HashMap<WorkspaceId, Came>,
+    /// Somebody may have been removed, and the answer takes long: an open card doesn't show
+    /// who was there any more. The task is until then.
+    unsure: bool,
+    doubts: Option<Task<()>>,
     card: Option<WeakEntity<Card>>,
 }
 
@@ -150,6 +156,15 @@ impl Shell {
             asking.old = true;
         }
         self.ask_who_is_there(cx);
+        if self.pointed.asking.is_some() && self.pointed.doubts.is_none() {
+            self.pointed.doubts = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(UNSURE_AFTER).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.pointed.unsure = true;
+                    this.tell_card(cx);
+                });
+            }));
+        }
     }
 
     /// Ask who is where the pointer rests, unless that's known or can't be said yet: then it's
@@ -209,6 +224,9 @@ impl Shell {
         }
         // The pointer may be on another by now.
         self.ask_who_is_there(cx);
+        if !asked.old || self.pointed.asking.is_none() {
+            (self.pointed.unsure, self.pointed.doubts) = (false, None);
+        }
         self.tell_card(cx);
     }
 
@@ -493,8 +511,10 @@ impl Card {
         let Some(there) = there else {
             return;
         };
-        if let Some(came) = shell.pointed.lately(self.workspace, now) {
-            self.people = came.people.clone();
+        match shell.pointed.lately(self.workspace, now) {
+            Some(came) => self.people = came.people.clone(),
+            None if shell.pointed.unsure => self.people = None,
+            None => {}
         }
         self.coming = self.people.is_none() && shell.is_awaited(self.workspace, now);
         self.name = there.name.clone().into();
