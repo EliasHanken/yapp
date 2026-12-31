@@ -37,6 +37,7 @@ use crate::shell::Shell;
 use crate::shell_fixture::person;
 
 mod pictures;
+mod side_tree;
 mod slow_answers;
 mod way;
 mod who_may;

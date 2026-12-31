@@ -648,3 +648,37 @@ fn your_call_comes_and_goes_while_you_write(cx: &mut TestAppContext) {
         assert_eq!(now(&mut f), written, "comments: {with}");
     }
 }
+
+/// The pages beside the one you write in stand there only where comments and your call's picture
+/// leave them room (`page/side_tree.rs`), and are back once those go.
+#[gpui::test]
+fn the_pages_beside_give_way_to_comments_and_to_your_call(cx: &mut TestAppContext) {
+    let mut f = with_comments(cx, true, Vec::new());
+    let room = yapp_domain::ChannelId::new();
+    for (wide, all) in [(1440., false), (1700., true)] {
+        f.o.cx.simulate_resize(size(px(wide), px(900.)));
+        f.o.cx.run_until_parked();
+        if f.o.cx.debug_bounds("doc-comments-close").is_some() {
+            f.click("doc-comments-close");
+        }
+        let has = |f: &mut Fx<'_>, what| f.o.cx.debug_bounds(what).is_some();
+        assert!(has(&mut f, "docs-tree"), "{wide}");
+        f.click("docs-comments");
+        assert!(has(&mut f, "doc-comments-close"), "{wide}");
+        assert_eq!(has(&mut f, "docs-tree"), all, "comments, {wide}");
+        for comments in [true, false] {
+            f.shell(|s, _, cx| crate::call_in_view::tests::watch_someone(s, room, cx));
+            f.o.cx.run_until_parked();
+            assert!(has(&mut f, "call-in-view"), "{wide}");
+            assert_eq!(has(&mut f, "docs-tree"), all, "a call, {wide}, {comments}");
+            f.shell(|s, _, cx| crate::call_in_view::tests::share_ends(s, room, cx));
+            f.o.cx.run_until_parked();
+            // A press right after it went does nothing.
+            (f.o.cx.executor()).advance_clock(crate::call_in_view::tests::WAITS);
+            if comments {
+                f.click("doc-comments-close");
+            }
+        }
+        assert!(has(&mut f, "docs-tree"), "{wide}");
+    }
+}

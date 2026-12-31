@@ -3,23 +3,26 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, HighlightStyle, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
+    AnyElement, App, Context, FocusHandle, HighlightStyle, InteractiveElement as _,
+    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
+use yapp_domain::DocId;
 use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::DocsPage;
 use super::sections::{Listed, Shows};
 use crate::docs::here::{self, name_of};
+use crate::docs::tree::Line;
 use crate::docs::{find, is_folder, when, who_and_when, who_changed};
 use crate::icons::{Icon, icon};
 use crate::message_list::past_label;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
 use crate::ui::list::{Column, Held, ListRow, Room, Wide};
+use crate::ui::menu::ContextMenu;
 use crate::ui::tooltip::Tooltip;
 
 pub(super) const HERE: Column = Column::new("Here now", 80.0)
@@ -35,7 +38,7 @@ pub(super) const ONLY_FOR: Column = Column::new("Only for", 112.0);
 /// What's said under "Only for" where the names aren't known here.
 const SOME: &str = "Some";
 const DOT: f32 = 6.0;
-const LOCK: f32 = 13.0;
+pub(in crate::docs::page) const LOCK: f32 = 13.0;
 const CHEVRON: f32 = 14.0;
 /// What can be pressed around the arrow.
 const AROUND_ARROW: f32 = 24.0;
@@ -157,7 +160,10 @@ impl DocsPage {
             .held(held)
             .in_tree(
                 level,
-                (holds > 0).then(|| self.render_arrow(listed, is_open, cx)),
+                listed
+                    .line
+                    .filter(|_| holds > 0)
+                    .map(|line| self.render_arrow(&line, &self.rows, Self::toggle, cx)),
             )
             .lead(icon(glyph, t.layout.icon, c.muted));
         if holds > 0 && room != Room::Narrow {
@@ -181,7 +187,9 @@ impl DocsPage {
             .cell(&WHEN, changed.map(|page| self.when_cell(page, now, room)))
             .cell(&ONLY_FOR, self.only_for_cell(doc));
         let row = match has_menu {
-            true => row.actions(self.render_more_button(doc, cx)),
+            true => {
+                row.actions(self.render_more_button(doc, &self.rows, |this| &mut this.menu, cx))
+            }
             false => row,
         };
         let shown = menu.filter(|_| self.menu.target() == Some(&id));
@@ -215,22 +223,29 @@ impl DocsPage {
     }
 
     /// For a button in a row: a press on it is its own, also one that slips, so the row isn't
-    /// picked up by it. The keys go to the list, as with a press beside it.
+    /// picked up by it. The keys go to the list, `rows`, as with a press beside it.
     fn keeps_the_press(
-        &self,
-        cx: &mut Context<Self>,
+        rows: &FocusHandle,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        cx.listener(|this, _, window, cx| {
+        let rows = rows.clone();
+        move |_, window, cx| {
             cx.stop_propagation();
-            window.focus(&this.rows, cx);
-        })
+            window.focus(&rows, cx);
+        }
     }
 
-    /// The arrow of something that holds others: it shows them, and opens nothing.
-    fn render_arrow(&self, listed: &Listed, is_open: bool, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c, id) = (self.theme, self.theme.colors, listed.doc.id);
-        let selector = format!("doc-arrow-{}", listed.doc.title);
-        let glyph = if is_open {
+    /// The arrow of something that holds others: it shows them, by `toggle`, and opens nothing.
+    /// `rows` has the keys of the list it's in.
+    pub(in crate::docs::page) fn render_arrow(
+        &self,
+        line: &Line,
+        rows: &FocusHandle,
+        toggle: fn(&mut Self, DocId, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (t, c, id) = (self.theme, self.theme.colors, line.doc.id);
+        let selector = format!("doc-arrow-{}", line.doc.title);
+        let glyph = if line.open {
             Icon::Unfold
         } else {
             Icon::Disclose
@@ -245,19 +260,22 @@ impl DocsPage {
             .justify_center()
             .rounded(px(t.radius.xs))
             .hover(|s| s.bg(c.selected))
-            .on_mouse_down(MouseButton::Left, self.keeps_the_press(cx))
+            .on_mouse_down(MouseButton::Left, Self::keeps_the_press(rows))
             .child(icon(glyph, CHEVRON, c.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.toggle(id, cx)
+                toggle(this, id, cx)
             }))
             .into_any_element()
     }
 
-    /// ⋯, which a right-click and the Menu key do too.
-    fn render_more_button(
+    /// ⋯, which a right-click and the Menu key do too. `menu` is that of the list, whose keys
+    /// `rows` has.
+    pub(in crate::docs::page) fn render_more_button(
         &self,
         doc: &DocSummaryDto,
+        rows: &FocusHandle,
+        menu: fn(&mut Self) -> &mut ContextMenu<DocId>,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let (id, selector) = (doc.id, format!("doc-more-{}", doc.title));
@@ -267,10 +285,10 @@ impl DocsPage {
             .debug_selector(move || selector)
             // The Menu key opens it on the row the keys are on.
             .tab_stop(false)
-            .on_mouse_down(MouseButton::Left, self.keeps_the_press(cx))
+            .on_mouse_down(MouseButton::Left, Self::keeps_the_press(rows))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
-                this.menu.button_clicked(id, click, window, cx);
+                menu(this).button_clicked(id, click, window, cx);
                 cx.notify();
             }))
     }
@@ -292,7 +310,7 @@ impl DocsPage {
         faces.or_else(|| is_closed.then(|| self.render_lock()))
     }
 
-    fn render_lock(&self) -> AnyElement {
+    pub(in crate::docs::page) fn render_lock(&self) -> AnyElement {
         icon(Icon::PrivateChannel, LOCK, self.theme.colors.muted)
             .flex_none()
             .into_any_element()

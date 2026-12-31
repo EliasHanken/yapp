@@ -55,9 +55,9 @@ const FACES_FROM: f32 = 620.0;
 /// In a window this wide the comments stand beside the text, and else under it.
 const BESIDE_FROM: f32 = 1040.0;
 /// How wide they are beside it.
-const COMMENTS_WIDE: f32 = 320.0;
+pub(super) const COMMENTS_WIDE: f32 = 320.0;
 /// Around the column of text.
-const AROUND: f32 = 24.0;
+pub(super) const AROUND: f32 = 24.0;
 /// The least the list of docs is beside your call's picture.
 const LIST_LEAST: f32 = 560.0;
 
@@ -166,6 +166,7 @@ impl DocsPage {
         let in_menu = more.is_some();
         let title = inside.about.title.clone();
         let names = self.way_over(&inside.about);
+        let tree = self.render_tree_button(window, cx);
         let way = self.render_way("Docs", names, Here::new("docs-title", title), cx);
         let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
@@ -175,6 +176,7 @@ impl DocsPage {
                 .on_click(cx.listener(|this, _, _, cx| this.copy_as_markdown(cx)))
         };
         self.header()
+            .children(tree)
             .children(way)
             .children(status)
             .children(live.and_then(|live| self.render_people(live, wide, cx)))
@@ -685,8 +687,10 @@ impl Render for DocsPage {
         self.text_menu.settle(window, cx);
         self.way_menu.settle(window, cx);
         self.overview_settles(window, cx);
-        // Back in the list all of them are asked for.
-        if let Some(left) = self.follow_reading().filter(|_| !self.shows_list()) {
+        self.settle_tree(window, cx);
+        // Back in the list all of them are asked for, unless that was told what changed.
+        let asks = |this: &Self| !this.shows_list() || !this.overview.missed;
+        if let Some(left) = self.follow_reading().filter(|_| asks(self)) {
             self.reload(left, cx);
         }
         self.mind_the_list(cx);
@@ -731,10 +735,8 @@ impl Render for DocsPage {
         // The list and the text you write have their header in them.
         let header = (shown.len() > 1).then(|| shown.remove(0));
         let gives = self.beside_page() && header.is_some();
-        let under = beside_call(
-            gives,
-            div().flex_1().min_h_0().flex().flex_col().children(shown),
-        );
+        let body = div().flex_1().min_h_0().flex().flex_col().children(shown);
+        let under = beside_call(gives, self.beside_tree(body, window, cx));
         let live = self.inside.as_ref().and_then(Inside::live);
         let live = live.filter(|_| self.writing.is_none());
         let wrong = live.and_then(|live| live.read(cx).went_wrong().cloned());
@@ -800,7 +802,7 @@ impl Render for DocsPage {
                 }
             }))
             .on_action(cx.listener(|this, _: &BackInDocs, window, cx| {
-                if !this.go_back(window, cx) {
+                if !this.leave_tree(window, cx) && !this.go_back(window, cx) {
                     cx.propagate();
                 }
             }))

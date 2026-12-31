@@ -171,6 +171,7 @@ icons! {
     Quote => "text-quote",
     CodeBlock => "square-code",
     Table => "table",
+    Tree => "list-tree",
     Divider => "minus",
     Picture => "image",
     Cut => "scissors",

@@ -87,7 +87,7 @@ impl DocsPage {
         }
     }
 
-    pub(super) fn is_new(&self, doc: &DocSummaryDto) -> bool {
+    pub(in crate::docs::page) fn is_new(&self, doc: &DocSummaryDto) -> bool {
         self.everywhere
             .reads
             .borrow()
