@@ -57,6 +57,9 @@ async fn one_line_connects_an_agent(pool: PgPool) {
     assert!(first.lines().count() < 12, "{said}");
     // Its walls weren't tried yet.
     assert!(!first.contains("other files"), "{said}");
+    // Elsewhere the system can have some of its own.
+    let shut = "as they lie in your home folder: node, npm.";
+    assert!(first.contains(shut) || !cfg!(target_os = "macos"), "{said}");
     let (shown, after) = said.rsplit_once("Go on?").unwrap();
     let key = owner_key.to_string();
     for part in [

@@ -23,6 +23,7 @@
 
 pub mod acp;
 pub mod alone;
+pub mod at_home;
 pub mod board;
 pub mod bridge;
 pub mod channel;

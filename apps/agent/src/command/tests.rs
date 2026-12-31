@@ -39,7 +39,7 @@ impl Shop {
     fn here<'a>(&'a self, path: &'a str) -> Here<'a> {
         Here {
             folder: &self.folder,
-            is_there: true,
+            at: Some(&self.folder),
             path: Some(OsStr::new(path)),
         }
     }
@@ -170,6 +170,13 @@ fn what_could_be_read_another_way_isnt_told() {
         "ls\n; ls",
         "for f in a; do; ls; done",
         "- ls",
+        // Nothing but a place for what's said: zsh runs a `cat` there, which waits.
+        "ls;\n2>/dev/null",
+        "ls; >/dev/null",
+        "ls\n>/dev/null 2>&1",
+        "ls && 2>/dev/null",
+        ">/dev/null",
+        "for f in a; do 2>/dev/null\nls; done",
     ];
     let told = tricks.map(|command| (command, shop.does(command)));
     let told: Vec<_> = told
@@ -348,7 +355,7 @@ fn where_the_shell_isnt_known_only_full_paths_count() {
     let shop = Shop::new();
     let folder = shop.folder.display();
     let elsewhere = Here {
-        is_there: false,
+        at: None,
         ..shop.here("/usr/bin:/bin")
     };
     for command in [
@@ -373,6 +380,36 @@ fn where_the_shell_isnt_known_only_full_paths_count() {
     ] {
         assert_eq!(does(command, elsewhere), Does::Unclear, "{command}");
     }
+}
+
+/// Its person reads each name from the agent's folder.
+#[test]
+fn from_further_down_a_name_is_told_whole() {
+    let shop = Shop::new();
+    let sub = shop.folder.join("sub");
+    let further = Here {
+        at: Some(&sub),
+        ..shop.here("/usr/bin:/bin")
+    };
+    for command in ["ls", "cat ../ideas.txt", "ls deep"] {
+        assert_eq!(does(command, further), Does::OnlyLooks, "{command}");
+    }
+    assert_eq!(does("cat ../../secret.txt", further), Does::Unclear);
+    let deletes = |file: &str| Does::Changes {
+        changes: vec![],
+        deletes: vec![file.to_owned()],
+    };
+    assert_eq!(does("rm a.txt", further), deletes("sub/a.txt"));
+    let whole = shop.folder.join("a.txt").display().to_string();
+    assert_eq!(does(&format!("rm {whole}"), further), deletes(&whole));
+    let starts = Does::Starts {
+        programs: vec![Program::InTheFolder("sub/../tool.sh".into())],
+        more: false,
+    };
+    assert_eq!(does("../tool.sh", further), starts);
+    // After a `cd` to the folder it counts from there.
+    let back = format!("cd {} && rm a.txt", shop.folder.display());
+    assert_eq!(does(&back, further), deletes("a.txt"));
 }
 
 #[test]
@@ -404,6 +441,12 @@ fn what_could_move_the_shell_is_known() {
         "",
     ] {
         assert!(may_move(command, here), "{command}");
+    }
+    // To the folder it's a move from everywhere else.
+    let sub = shop.folder.join("sub");
+    for at in [None, Some(&*sub)] {
+        assert!(may_move(&format!("cd {folder} && ls"), Here { at, ..here }));
+        assert!(!may_move("ls", Here { at, ..here }));
     }
 }
 

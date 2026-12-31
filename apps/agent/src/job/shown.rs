@@ -259,7 +259,7 @@ pub fn asks_here(
 /// What holds for every command, whatever it says of itself. None is asked about before each of these
 /// walls was tried on this computer, and held.
 const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
-    from here. It has no internet, and can't read your other files.";
+    from here. It has no internet, and can't read your other files in your home folder.";
 
 /// What it does, after "wants to", and whether that's all of it.
 fn wants(does: &Does) -> (String, bool) {
@@ -700,7 +700,10 @@ mod tests {
                     what it does.\n\"Skipper\" says what it's for:\n\n| Pictures It only looks. ";
         assert!(said.starts_with(ours), "{said}");
         assert!(said.contains("| the command") && behind.is_none(), "{said}");
-        assert!(said.contains("can't read your other files"), "{said}");
+        assert!(
+            said.contains("can't read your other files in your home folder"),
+            "{said}"
+        );
 
         // It's all told, so the command comes only if it's asked for.
         let files = |names: &[&str]| names.iter().map(|one| (*one).to_owned()).collect();

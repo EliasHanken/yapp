@@ -94,7 +94,7 @@ impl Hook {
         };
         let goes_on = verdict == Verdict::GoesOn;
         let line = json!({ "event": asked["event"], "id": asked["id"], "tool": asked["tool"],
-            "goes_on": goes_on });
+            "goes_on": goes_on, "command": asked["command"], "cwd": asked["cwd"] });
         writeln!(self.heard, "{line}")?;
         Ok(told(&verdict.answer().to_string(), false))
     }

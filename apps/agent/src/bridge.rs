@@ -20,7 +20,7 @@ use tokio::time::timeout;
 use crate::acp::Session;
 use crate::alone::Alone;
 #[cfg(unix)]
-use crate::check::{Walls, for_connected, holds_back};
+use crate::check::{Walls, follows_the_shell, for_connected, holds_back};
 use crate::claude::Version;
 use crate::empty::Empty;
 use crate::folder::Around;
@@ -93,6 +93,18 @@ impl May {
     #[cfg(not(unix))]
     pub fn today(_: &Around, _: Version) -> (May, Option<String>) {
         (May::LookOnly, None)
+    }
+
+    /// Whether our hook is told where its shell is, by the same check. If not, that counts as unknown
+    /// once a command could have moved it.
+    #[cfg(unix)]
+    pub fn follows_its_shell(around: &Around, claude: Version) -> bool {
+        follows_the_shell(&around.agents, claude)
+    }
+
+    #[cfg(not(unix))]
+    pub fn follows_its_shell(_: &Around, _: Version) -> bool {
+        false
     }
 
     /// Claude Code's own tools that it gets.

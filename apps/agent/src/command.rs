@@ -22,8 +22,9 @@ use read::{Part, Said, Word};
 pub struct Here<'a> {
     /// The agent's folder, with no link in its path.
     pub folder: &'a Path,
-    /// Whether the shell is there for certain. If not, only full paths count.
-    pub is_there: bool,
+    /// Where the shell is, in that folder and with no link in it either. If it isn't known, only full
+    /// paths count.
+    pub at: Option<&'a Path>,
     /// Where it finds programs.
     pub path: Option<&'a OsStr>,
 }
@@ -45,8 +46,25 @@ impl<'a> Here<'a> {
         if cd != "cd" || self.folder.to_str() != Some(to) || !is_alone {
             return (self, said);
         }
-        let is_there = true;
-        (Here { is_there, ..self }, rest)
+        let at = Some(self.folder);
+        (Here { at, ..self }, rest)
+    }
+
+    /// The whole path of a `file` that a command names.
+    fn whole(self, file: &str) -> Option<PathBuf> {
+        match self.at {
+            Some(at) => Some(at.join(file)),
+            None => file.starts_with('/').then(|| file.into()),
+        }
+    }
+
+    /// A `file` as its person finds it from the agent's folder, wherever the shell is.
+    fn named(self, file: &str) -> String {
+        let below = self.at.and_then(|at| at.strip_prefix(self.folder).ok());
+        match below.filter(|below| !below.as_os_str().is_empty()) {
+            Some(below) => below.join(file).display().to_string(),
+            None => file.to_owned(),
+        }
     }
 }
 
@@ -102,7 +120,7 @@ pub fn does(command: &str, here: Here<'_>) -> Does {
     }
 }
 
-/// Whether the shell could be elsewhere after `command`. A program can't move it, and only the shell
+/// Whether the shell could be elsewhere after `command` than it's now. A program can't move it, and only the shell
 /// has a `cd`, or a function of its owner's.
 pub fn may_move(command: &str, here: Here<'_>) -> bool {
     told(command, here).is_none_or(|told| told.may_move)
@@ -111,8 +129,9 @@ pub fn may_move(command: &str, here: Here<'_>) -> bool {
 /// Nothing if it can't even be told what's started.
 fn told<'a>(command: &str, here: Here<'a>) -> Option<Teller<'a>> {
     let said = read::read(command)?;
-    let (here, said) = here.after_a_cd(&said);
-    let mut told = Teller::new(here, said.iter().any(Said::has_a_pipe));
+    let (then, said) = here.after_a_cd(&said);
+    let mut told = Teller::new(then, said.iter().any(Said::has_a_pipe));
+    told.may_move = then.at != here.at;
     told.all(said, None)?;
     Some(told)
 }
@@ -197,7 +216,7 @@ impl<'a> Teller<'a> {
                             changes: true,
                         };
                         match given(file, round).filter(|file| self.is_inside(file)) {
-                            Some(file) => note(&mut self.changes, &file),
+                            Some(file) => note(&mut self.changes, self.here.named(&file)),
                             None => self.isnt_clear(Effect::Changes),
                         }
                     }
@@ -253,7 +272,9 @@ impl<'a> Teller<'a> {
             (Some(files), Effect::Changes) => (files, &mut self.changes),
             (Some(files), Effect::Deletes) => (files, &mut self.deletes),
         };
-        files.iter().for_each(|file| note(list, file));
+        for file in &files {
+            note(list, self.here.named(file));
+        }
         Some(part)
     }
 
@@ -296,8 +317,7 @@ impl<'a> Teller<'a> {
 
     /// Where `file` leads, by our own path to it.
     fn leads(&self, file: &str) -> Option<PathBuf> {
-        let is_known = self.here.is_there || file.starts_with('/');
-        is_known.then(|| real(&self.here.folder.join(file)))?
+        real(&self.here.whole(file)?)
     }
 
     fn is_inside(&self, file: &str) -> bool {
@@ -307,9 +327,10 @@ impl<'a> Teller<'a> {
 
     /// Whether reading `file` is over soon. A pipe waits for somebody who writes.
     fn ends(&self, file: &str) -> bool {
-        match std::fs::metadata(self.here.folder.join(file)) {
-            Ok(file) => file.is_dir() || file.is_file() && file.len() <= READ,
-            Err(why) => why.kind() == ErrorKind::NotFound,
+        match self.here.whole(file).map(std::fs::metadata) {
+            Some(Ok(file)) => file.is_dir() || file.is_file() && file.len() <= READ,
+            Some(Err(why)) => why.kind() == ErrorKind::NotFound,
+            None => false,
         }
     }
 
@@ -320,7 +341,7 @@ impl<'a> Teller<'a> {
         }
         let real = self.leads(program).filter(|_| !self.so_far.changes)?;
         if real.starts_with(self.here.folder) {
-            return Some(Program::InTheFolder(program.to_owned()));
+            return Some(Program::InTheFolder(self.here.named(program)));
         }
         let app = app(Path::new(program)).unwrap_or(program);
         Some(Program::Named(app.to_owned()))
@@ -358,9 +379,9 @@ fn real(file: &Path) -> Option<PathBuf> {
     is_plain.then_some(there.canonicalize().ok()?.join(more))
 }
 
-fn note(list: &mut Vec<String>, file: &str) {
-    if !list.iter().any(|one| one == file) {
-        list.push(file.to_owned());
+fn note(list: &mut Vec<String>, file: String) {
+    if !list.contains(&file) {
+        list.push(file);
     }
 }
 
