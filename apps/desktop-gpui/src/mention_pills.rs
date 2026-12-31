@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use gpui::{Bounds, Hsla, Pixels, point, px};
+use yapp_client_core::format::Segment;
 
 use crate::theme::Theme;
 
@@ -43,6 +44,17 @@ pub fn pills(text: &str, me: &str) -> Vec<Pill> {
             Pill { range, named }
         })
         .collect()
+}
+
+/// `pills` less those in a link among `segments`: a name in a link is the link's.
+pub fn outside_links(mut pills: Vec<Pill>, segments: &[Segment]) -> Vec<Pill> {
+    let links = segments.iter().filter(|s| s.style.link.is_some());
+    let links: Vec<_> = links.map(|s| &s.range).collect();
+    pills.retain(|pill| {
+        let next = links.partition_point(|link| link.end <= pill.range.start);
+        (links.get(next)).is_none_or(|link| pill.range.end <= link.start)
+    });
+    pills
 }
 
 /// How a pill looks: its fill and its text.
@@ -106,6 +118,15 @@ mod tests {
                 ("@channel", Named::Everyone),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_in_a_link_is_the_links() {
+        let body = "@ada https://a.example/@bob @cy [@di](https://a.example) @ed";
+        let shown = yapp_client_core::format::rendered(body);
+        let left = outside_links(pills(&shown.text, "ada"), &shown.segments);
+        let left: Vec<_> = left.into_iter().map(|p| &shown.text[p.range]).collect();
+        assert_eq!(left, ["@ada", "@cy", "@ed"]);
     }
 
     #[test]

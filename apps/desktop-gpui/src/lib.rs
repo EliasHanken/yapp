@@ -21,6 +21,9 @@ mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod aside;
+mod ask;
+#[cfg(test)]
+mod at_once_tests;
 mod attachments;
 mod avatar;
 mod bench;
@@ -32,8 +35,11 @@ mod call_button;
 mod call_controls;
 mod call_delay;
 mod call_details;
+mod call_faces;
+mod call_in_view;
 mod call_lost;
 mod call_menu;
+mod call_question;
 mod call_refusals;
 mod calls;
 mod camera;
@@ -178,6 +184,7 @@ mod poll_card;
 mod pop_out;
 mod popover;
 mod presence_choice;
+mod profile_bar;
 mod profile_card;
 mod profile_editor;
 mod push_to_talk;
@@ -187,6 +194,7 @@ mod rail;
 #[cfg(test)]
 mod reach_tests;
 mod reactions;
+mod recovery_code_made;
 mod recovery_sheet;
 mod reminders;
 mod remote;
@@ -213,7 +221,7 @@ mod selection_bar;
 mod send_menu;
 mod servers;
 mod settings;
-mod settings_page;
+mod settings_popup;
 mod share;
 mod share_picker;
 mod share_sound;
@@ -249,8 +257,10 @@ mod thread_also;
 mod thread_follows;
 mod thread_panel;
 mod thread_summary;
+mod thrown;
 mod toasting;
 mod tone;
+mod try_a_bot;
 mod trying_out;
 mod typing;
 mod ui;
@@ -265,11 +275,14 @@ mod views;
 mod voice;
 mod voice_host;
 mod voice_message;
+mod voice_rooms;
 mod watch_and_talk;
 mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;
+#[cfg(test)]
+mod what_is_open_tests;
 mod whats_new;
 mod workspace_apps;
 mod workspace_banner;
@@ -296,7 +309,8 @@ pub fn run() {
     if video_message::decoder::decoded() {
         return;
     }
-    logs::start("warn");
+    // And how your camera's effect goes: a line or two for each time it's on.
+    logs::start("warn,yapp_media_livekit::camera::effects=info");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();
@@ -373,7 +387,10 @@ pub fn run() {
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {
-            Ok(dir) => updates::start(&handle, &dir, cx),
+            Ok(dir) => {
+                updates::start(&handle, &dir, cx);
+                cx.set_global(call_question::kept::Kept::in_dir(&dir));
+            }
             Err(e) => log::warn!("updates are off: {e}"),
         }
         if let Err(e) = lifecycle::display_found(cx) {
@@ -429,8 +446,7 @@ fn install_quick_capture(cx: &mut App) {
     #[cfg(debug_assertions)]
     let stills = {
         match dev_screen::mode(std::env::var(dev_screen::VAR).ok().as_deref()) {
-            Ok(Some(test)) => Some(test.stills()),
-            Ok(None) => platform_stills(),
+            Ok(test) => (test.and_then(dev_screen::Mode::stills)).or_else(platform_stills),
             Err(e) => {
                 eprintln!("yapp-gpui: {e}");
                 std::process::exit(2);

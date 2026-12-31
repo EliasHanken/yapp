@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, GameId, MAX_GAME_SEATS, SessionId, UserId};
+use yapp_domain::{ChannelId, GameId, GameTableId, MAX_GAME_SEATS, SessionId, UserId};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TableWish};
 use yapp_protocol::gateway::ServerFrame;
 
@@ -90,6 +90,20 @@ pub enum WantedTable {
     None,
     /// Which one it wants, if it says.
     One(Option<TableWish>),
+    /// The one a message asks people to.
+    Asked(Asked),
+}
+
+/// The table a message asks people to ([`crate::games::play_cards`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub by: UserId,
+    /// Where it led until now.
+    pub table: Option<GameTableId>,
+    /// How many may sit there by way of it.
+    pub places: usize,
+    /// With that table gone, another one will do: where whoever asks sits by now, if there is room, else a new one.
+    pub anew: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +119,15 @@ pub(super) struct GameSeats {
 }
 
 impl GameSeats {
+    pub(super) fn tables(&self) -> &GameTables {
+        &self.tables
+    }
+
+    /// Where `user` sits.
+    pub(super) fn table_of(&self, user: UserId) -> Option<GameTableId> {
+        Some(self.by_user.get(&user)?.place.as_ref()?.table)
+    }
+
     /// The place at a table `user`'s device `session` holds, and the table's channel and game.
     pub(super) fn place_of(
         &self,
@@ -273,6 +296,10 @@ impl Hub {
             let wanted = match wanted {
                 WantedTable::None => None,
                 WantedTable::One(wish) => Some(seats.tables.choose(at, table, wish)?),
+                WantedTable::Asked(asked) => {
+                    let theirs = seats.table_of(asked.by);
+                    Some(seats.tables.choose_asked(at, table, asked, theirs)?)
+                }
             };
             if same.is_some()
                 && let Some(held) = seats.by_user.get_mut(&user)

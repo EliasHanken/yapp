@@ -17,6 +17,10 @@ example="$1" to="$2" you="$3"
 from="$examples/$example"
 name="$(basename "$to")"
 [[ "$example" != */* && -d "$from" ]] || fail "there's no example called $example"
+# An example that can't stand on its own yet says why in its Cargo.toml.
+only_here="$(sed -n 's/^runs-only-here = "\(.*\)"$/\1/p' "$from/Cargo.toml" 2>/dev/null || true)"
+[[ -z "$only_here" ]] ||
+  fail "$example runs only from this repository for now, as $only_here: make a copy of the whole repository and change examples/$example in it"
 [[ "$name" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] ||
   fail "a folder's name is small letters, digits and -, like plants"
 [[ "$you" =~ ^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] ||

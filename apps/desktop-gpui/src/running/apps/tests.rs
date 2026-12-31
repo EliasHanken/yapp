@@ -13,6 +13,7 @@ use super::AppsPage;
 use super::handover::Handover;
 use super::review::Review;
 use crate::a11y_tree;
+use crate::form::testing::ClosesWindow;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -91,11 +92,13 @@ fn page(
         fill(&mut page);
         page
     });
-    (view, cx, Held(rt, dir))
+    let held = Held(ClosesWindow::of(cx), rt, dir);
+    (view, cx, held)
 }
 
 /// What a page needs for as long as it's there.
 struct Held(
+    #[allow(dead_code)] ClosesWindow,
     #[allow(dead_code)] tokio::runtime::Runtime,
     #[allow(dead_code)] tempfile::TempDir,
 );
@@ -369,7 +372,7 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     let me = view.read_with(cx, |p, _| p.client.user_id());
     let ticked = |on: &str| Some((super::making::WRITES.to_owned(), on.to_owned()));
     let theirs = "Disable, New token, Uninstall".to_owned();
-    let yours = "Disable, How to start it, Uninstall".to_owned();
+    let yours = "Disable, How to start it: Poll, Uninstall".to_owned();
     assert_eq!(made_by(cx, None, &["widgets"]), (theirs.clone(), None));
     let other = Some(UserId::new());
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
@@ -422,6 +425,38 @@ fn making_your_own_is_for_who_may_and_the_way_back_has_the_keys(cx: &mut TestApp
     a11y_tree::tree(cx);
     let back = cx.update(|window, cx| view.read(cx).make_button.is_focused(window));
     assert!(back);
+}
+
+/// A bot that answers has a page of its own, with how it is on it.
+#[gpui::test]
+fn a_bot_you_made_is_opened_from_its_card_and_goes_with_its_page(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| {
+        p.client.pretend_server_makes_apps(true);
+        p.client.pretend_server_makes_bots(true);
+        (p.manages_channels, p.registers) = (true, true);
+        let mut made = poll();
+        made.made_by = Some(p.client.user_id());
+        // The server leaves its command out while it's tried.
+        made.manifest.as_object_mut().unwrap().remove("commands");
+        made.scopes = vec!["commands".into()];
+        p.installations = Remote::Loaded(vec![made]);
+    });
+    let tree = a11y_tree::tree(cx);
+    let buttons = tree.buttons_in("Poll (bot), version 1.0.0, On").join(", ");
+    assert!(buttons.contains("Open its page"), "{buttons}");
+
+    let id = view.update(cx, |p, cx| {
+        let made = p.installations.loaded().unwrap()[0].clone();
+        p.start(made.id, "Poll".into(), super::kind_of(&made), cx);
+        made.id
+    });
+    assert!(says(&a11y_tree::tree(cx), "Uninstall Poll"));
+    // A no is said where they are, and once it's gone so is its page.
+    let refused = Err("Can't reach the server.".to_owned());
+    view.update(cx, |p, cx| p.its_page_hears(id, &refused, cx));
+    assert!(says(&a11y_tree::tree(cx), "Can't reach the server."));
+    view.update(cx, |p, cx| p.its_page_hears(id, &Ok("Gone.".into()), cx));
+    assert!(view.read_with(cx, |p, cx| p.inner_page(cx)).is_none());
 }
 
 /// The server may have made it all the same.

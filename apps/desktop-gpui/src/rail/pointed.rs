@@ -247,7 +247,7 @@ impl Shell {
                 return Unread::default();
             }
         };
-        // Mentions are counted in the messages this device has.
+        // What's for you is counted in the messages this device has.
         let has_all = |c: &ChannelSummary| {
             badge(c.unread).is_none_or(|n| !n.ends_with('+'))
                 && self.client.holds_unread(c.id).unwrap_or(false)
@@ -302,14 +302,14 @@ impl Room {
 }
 
 /// What's unread in a workspace, as its channels' rows in the sidebar count it: muted ones
-/// only for mentions.
+/// only if something there is for you. `for_you` is the red number on the icon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Unread {
     channels: usize,
-    mentions: u32,
+    for_you: u32,
     /// There may be more of either than those.
     more_channels: bool,
-    more_mentions: bool,
+    more_for_you: bool,
 }
 
 impl Unread {
@@ -323,9 +323,9 @@ impl Unread {
         let waits = |c: &&ChannelSummary| row_badge(c.unread, c.mentions, c.muted).is_some();
         Unread {
             channels: channels.iter().filter(waits).count(),
-            mentions: channels.iter().map(|c| c.mentions).sum(),
+            for_you: channels.iter().map(|c| c.mentions).sum(),
             more_channels: channels.iter().any(|c| !waits(&c) && is_behind(c)),
-            more_mentions: (channels.iter()).any(|c| is_behind(c) || c.unread > 0 && !has_all(c)),
+            more_for_you: (channels.iter()).any(|c| is_behind(c) || c.unread > 0 && !has_all(c)),
         }
     }
 
@@ -336,15 +336,14 @@ impl Unread {
             (n, false) => format!("{n} channels"),
             (n, true) => format!("{n}+ channels"),
         };
-        let Some(count) = badge(self.mentions) else {
+        let Some(count) = badge(self.for_you) else {
             return Some(format!("Unread in {channels}"));
         };
-        let mentions = match (self.mentions, self.more_mentions) {
-            (1, false) => "1 mention".to_owned(),
-            (_, true) => format!("{}+ mentions", count.trim_end_matches('+')),
-            (_, false) => format!("{count} mentions"),
+        let count = match self.more_for_you {
+            true => format!("{}+", count.trim_end_matches('+')),
+            false => count,
         };
-        Some(format!("{mentions}, unread in {channels}"))
+        Some(format!("{count} for you, unread in {channels}"))
     }
 }
 
@@ -552,7 +551,7 @@ impl Render for Card {
             let shell = shell.read(cx);
             let icon = shell.workspaces.iter().position(|w| w.id == self.workspace);
             let beside = icon.and_then(|i| shell.rail.beside(i));
-            // Not over the hint beside your picture, which is to be read and pressed.
+            // Not over the hint beside Home, which is to be read and pressed.
             let under = shell.hint_ends().map(|ends| ends + Theme::space(1));
             let level = |at: Point<Pixels>| point(at.x, under.map_or(at.y, |y| y.max(at.y)));
             (shell.theme, beside.map(level))
@@ -563,7 +562,7 @@ impl Render for Card {
         let c = t.colors;
         let online = self.render_online(&t, cx);
         let unread = self.unread.says().map(|words| {
-            let colour = match self.unread.mentions {
+            let colour = match self.unread.for_you {
                 0 => c.soft,
                 _ => c.danger,
             };

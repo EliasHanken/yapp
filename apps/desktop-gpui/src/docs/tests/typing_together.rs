@@ -21,6 +21,7 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::UserDto;
 
 use super::{Fx, PICTURE, RULES, copied_picture, gamers};
+use crate::a11y_tree;
 use crate::shell_fixture::person;
 
 /// The server had `about` with `text` in it when it was opened.
@@ -170,6 +171,18 @@ fn at_rules_live(cx: &mut TestAppContext, may_change: bool) -> Fx<'_> {
     f.click("doc-House rules");
     f.opened(may_change, 0, RULES);
     f
+}
+
+#[gpui::test]
+fn why_theres_no_page_to_see_is_said_once(cx: &mut TestAppContext) {
+    let mut f = gamers(cx, true);
+    f.pretend_live();
+    f.at_docs();
+    f.click("doc-House rules");
+    f.client().pretend_docs_disconnected();
+    let why = "The page opens as soon as the server answers.";
+    f.sees("Status", &format!("Not connected. {why}"));
+    assert_eq!(a11y_tree::tree(f.o.cx).times_said(why), 1);
 }
 
 #[gpui::test]

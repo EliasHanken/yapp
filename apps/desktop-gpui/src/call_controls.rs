@@ -7,19 +7,19 @@
 //! of its own, so no arrow lands on it by mistake, and so is fold.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Role, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, YourCamera};
+use yapp_client_core::call::{CallState, SharePicking, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareSlot;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
-use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
-use crate::call_menu::CallMenu;
+use crate::call_button::{self, CallButton, MicrophonePress, Tip, Unheard, press_microphone};
+use crate::call_menu::{CallMenu, MenuFrom};
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
 use crate::only_sound;
@@ -46,6 +46,8 @@ actions!(
         ToggleCamera,
         /// ⌘⇧S: share your screen in a call, or stop.
         ToggleShare,
+        /// ⌘⇧O: show another screen or window in the share that's on.
+        SwitchShare,
         /// ⌘.: stop your camera, screen, terminal and shared sound at once.
         StopEverything
     ]
@@ -72,7 +74,7 @@ pub(crate) struct CallBar {
 }
 
 impl CallBar {
-    pub fn new(cx: &mut App) -> Self {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
         CallBar {
             keys: Toolbar::new(),
             menu: CallMenu::new(cx),
@@ -158,6 +160,36 @@ impl Shell {
             return;
         }
         self.press_share(action, window, cx);
+    }
+
+    /// The key for showing something else in your share. With two on, the line asks which.
+    pub(crate) fn switch_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.shares_to_switch()[..] {
+            [] => {
+                let shares = ShareSlot::BOTH.map(|slot| self.client.your_share(slot));
+                if shares.iter().any(|share| share.target().is_some()) {
+                    let why = "Your share can't be switched right now. Try again in a moment.";
+                    self.show_toast(why, None, cx);
+                }
+            }
+            [slot] => {
+                let ours = !matches!(self.client.share_support().picking, SharePicking::System);
+                if ours && self.busy_with_another(ModalKind::SharePicker, cx) {
+                    return;
+                }
+                self.switch_share(slot, window, cx);
+            }
+            _ if self.has_modal() => {
+                self.show_toast("Close what's open first, then try again.", None, cx);
+            }
+            _ => {
+                if self.picture_alone() {
+                    // The line is there only with the rest.
+                    self.toggle_only_picture(cx);
+                }
+                self.ask_which_to_switch(window, cx);
+            }
+        }
     }
 
     /// Whether another dialog than `wanted` is open, which a key meant for the call must
@@ -249,11 +281,11 @@ impl Shell {
         mute_mark(state).or_else(unheard)
     }
 
-    fn microphone_button(&self) -> CallButton {
+    pub(crate) fn microphone_button(&self) -> CallButton {
         call_button::microphone(self.client.voice_choice(), self.unheard_because().as_ref())
     }
 
-    fn headphones_button(&self) -> CallButton {
+    pub(crate) fn headphones_button(&self) -> CallButton {
         let choice = self.client.voice_choice();
         let heard = !choice.self_mute && self.unheard_because().is_none();
         call_button::headphones(choice.self_deaf, heard)
@@ -263,9 +295,11 @@ impl Shell {
     pub(crate) fn render_microphone(
         &self,
         place: &'static str,
+        tip: Tip,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.microphone_button()
+            .tip(tip)
             .build(
                 (place, 0usize),
                 Some(crate::keys::MUTE.shown()),
@@ -278,9 +312,11 @@ impl Shell {
     pub(crate) fn render_headphones(
         &self,
         place: &'static str,
+        tip: Tip,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.headphones_button()
+            .tip(tip)
             .build(
                 (place, 1usize),
                 Some(crate::keys::DEAFEN.shown()),
@@ -293,11 +329,13 @@ impl Shell {
     pub(crate) fn render_share(
         &self,
         id: &'static str,
+        tip: Tip,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let action = share_action(&self.client)?;
         let keys = Some(crate::keys::SHARE.shown());
         let button = call_button::screen(&on_the_button(&self.client), self.call_is_connected())
+            .tip(tip)
             .build(id, keys, &self.theme);
         Some(
             button.on_click(
@@ -506,20 +544,18 @@ impl Shell {
                 let words = (room == Room::Words).then_some("Terminal");
                 Some(self.render_terminal_button(words, cx))
             }
-            Button::Microphone => Some(self.render_microphone("stage-voice", cx)),
-            Button::Headphones => Some(self.render_headphones("stage-voice", cx)),
-            Button::Camera => self.camera_button_in("stage-camera", cx),
-            Button::Screen => self.render_share("stage-share", cx),
             Button::More => return self.render_bar_more(&layout.more, cx),
+            _ => self.render_quick(MenuFrom::Bar(button), cx),
         };
         let Some(el) = drawn else {
             return div().into_any_element();
         };
-        let el = keys.button(button, el);
-        match self.has_choices(button) {
-            true => self.with_choices(button, el, cx),
-            false => el.into_any_element(),
-        }
+        div()
+            .relative()
+            .flex_none()
+            .child(keys.button(button, el))
+            .children(self.render_call_menu(MenuFrom::Bar(button), &[], cx))
+            .into_any_element()
     }
 
     /// More, which opens what waits in it. The call's sounds, chosen there, open in its place.
@@ -532,7 +568,7 @@ impl Shell {
         };
         let button = IconButton::new("stage-more", Icon::More, words)
             .look(Look::open(
-                self.call_bar.menu.open_for() == Some(Button::More),
+                self.call_bar.menu.open_for() == Some(MenuFrom::Bar(Button::More)),
             ))
             .ring_outside()
             .build(&self.theme)
@@ -545,16 +581,9 @@ impl Shell {
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
             .children(unread.and_then(|_| self.render_unread_dot()))
-            .children(self.render_call_menu(Button::More, waiting, cx))
+            .children(self.render_call_menu(MenuFrom::Bar(Button::More), waiting, cx))
             .children(self.render_sound_panel(cx))
             .into_any_element()
-    }
-
-    /// Before each draw: a closed menu gives the keys back, and so does one whose bar has
-    /// gone from the screen.
-    pub(crate) fn settle_call_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.call_in_view();
-        self.call_bar.menu.settle(shown, window, cx);
     }
 }
 

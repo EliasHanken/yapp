@@ -134,6 +134,7 @@ icons! {
     TerminalShared => "terminal-window-solid",
     Sharing => "screen-share-solid",
     StopSharing => "screen-share-off",
+    Switch => "arrow-left-right",
     Camera => "video",
     CameraOn => "video-solid",
     Enlarge => "maximize-2",

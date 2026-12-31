@@ -43,12 +43,14 @@ mod direct;
 mod driver;
 mod effects;
 mod even_voices;
+mod in_view;
 mod listening;
 mod microphone;
 mod noise;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
+mod own_voice;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
@@ -104,7 +106,7 @@ pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, sign
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
-    CameraEffectFallback, CameraLook, EffectSettings,
+    CameraEffectFallback, CameraFinder, CameraFinding, CameraLook, EffectSettings,
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
@@ -114,17 +116,18 @@ pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
+pub use own_voice::{OwnVoice, TakenVoice, Withheld};
 use person_volume::Choices;
 pub(crate) use person_volume::heard_at;
 pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
+use share::{Asks, ShareAsk, YourShare};
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     ShareId, SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
-use share::{ShareAsk, YourShare};
 pub use share_volume::ShareVolume;
 pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
@@ -335,6 +338,21 @@ pub trait Call: Send {
         Box::pin(async { Err(CallError::Share("this app can't share a screen".into())) })
     }
 
+    /// Capture `target` in place of what is shared in `slot` now, without a break: what is
+    /// shared goes on until the first picture of `target`, and those who watch go on watching.
+    /// If there comes none, it goes on as it was, and why is the answer. The change itself is
+    /// said with [`CallEvent::ShareSwitched`], so that it has its place among the other events
+    /// of the share. The sound is off after it. Dropping the future calls it off.
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        let _ = (slot, target, hide_app);
+        Box::pin(async { Err(CallError::Share("this app can't switch a share".into())) })
+    }
+
     /// Stop capturing and take the share in `slot` out of the call. Fine if there's none,
     /// and safe while [`Call::share`] is still starting it (that one is stopped too).
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
@@ -345,9 +363,11 @@ pub trait Call: Send {
     /// Capture the sound of the first share, which is on, and send it beside the picture, or stop
     /// that. Every share starts without, and one that can have it says so
     /// ([`ShareStarted::sound`]). How it goes comes as [`CallEvent::ShareSound`]; the
-    /// picture goes on either way.
-    fn share_sound(&self, on: bool) {
-        let _ = on;
+    /// picture goes on either way. `switched`: how many times the share came to show something
+    /// else ([`CallEvent::ShareSwitched`]) before this was asked for. If it did once more since,
+    /// nothing is captured: that's another sound.
+    fn share_sound(&self, on: bool, switched: u64) {
+        let _ = (on, switched);
     }
 
     /// Whom you talk aside to, who else is in the call, and whether you hold the key. While
@@ -362,6 +382,12 @@ pub trait Call: Send {
     /// what's told by `talk_aside` may come a moment later. That always comes, and holds.
     fn shuts_the_room(&self) -> ShutsTheRoom {
         Arc::new(|| {})
+    }
+
+    /// The way to your own voice in this call, for something on this computer that isn't the call
+    /// ([`OwnVoice`]). `None` where the engine can't (the default).
+    fn own_voice(&self) -> Option<Arc<dyn OwnVoice>> {
+        None
     }
 
     /// Those who talk aside to you now, by the media server's names for them: hear what they
@@ -584,12 +610,17 @@ pub enum CallEvent {
     /// Whether what your share there captures includes this app's own windows, as that changes
     /// ([`ShareStarted::shows_this_app`] is how it began).
     ShareShowsThisApp(ShareSlot, bool),
+    /// Your share there is of something else now ([`Call::switch_share`]): what, and what it
+    /// captures. What is said of a share after this is of that one.
+    ShareSwitched(ShareSlot, ShareTarget, ShareStarted),
     /// Your camera stopped by itself: unplugged, or capture failed. Client-core turns it
     /// off ([`Call::stop_camera`]) and tells the server.
     CameraEnded(CaptureEnd),
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// How that effect goes: when finding you changes hands, and every few seconds.
+    CameraFinding(CameraFinding),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
     /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
@@ -748,14 +779,17 @@ pub(crate) struct Calls {
     pub(crate) aside_key: aside::Key,
     /// What the key does by itself, before the driver hears of it.
     pub(crate) at_once: aside::AtOnce,
+    /// Asking a bot aloud.
+    pub(crate) asks: crate::ask::Asks,
 }
 
 /// What the app asks of the driver.
 pub(crate) enum CallCommand {
     Start(ShareAsk, oneshot::Sender<Result<(), ShareError>>),
     Stop(ShareSlot, oneshot::Sender<()>),
-    /// Send the sound of your share too, or not.
-    ShareSound(bool),
+    /// Send the sound of your share too, as it was after that many
+    /// [switches](ClientHandle::share_switches), or not.
+    ShareSound(bool, u64),
     OnlySoundOn(OnlySoundAsk),
     OnlySoundOff,
     /// The shares you want to watch, how your own is shown, or how cameras are
@@ -780,6 +814,9 @@ struct CallsInner {
     microphone: MicrophoneState,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
+    /// Whether [`Self::devices`] are pretended, which no listing replaces.
+    #[cfg(feature = "testing")]
+    devices_pretended: bool,
     /// Why the call couldn't switch the microphone, and the speakers.
     switch_failed: [Option<String>; 2],
     /// Why the engine couldn't restart the microphone, and the speakers.
@@ -796,6 +833,8 @@ struct CallsInner {
     quieter_shares: Option<bool>,
     /// Whether this app is left out of a whole screen you share, likewise.
     hides_app_in_shares: Option<bool>,
+    /// Whether a share you watch stays in view while you read, likewise.
+    keeps_in_view: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
     /// Your own shares, by [`ShareSlot::index`].
@@ -837,6 +876,8 @@ struct CallsInner {
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.
     effect_fallback: Option<CameraEffectFallback>,
+    /// How the effect goes, as its engine said last.
+    camera_finding: Option<CameraFinding>,
 }
 
 impl CallsInner {
@@ -880,6 +921,10 @@ impl Calls {
     /// Returns whether they changed.
     pub(crate) fn set_device_lists(&self, lists: AudioDeviceLists) -> bool {
         let mut inner = self.lock();
+        #[cfg(feature = "testing")]
+        if inner.devices_pretended {
+            return false;
+        }
         let changed = inner.devices.as_ref() != Some(&lists);
         inner.devices = Some(lists);
         changed
@@ -1103,9 +1148,21 @@ impl Calls {
         if share.target().is_none() {
             yours.since = None;
         }
+        changed |= yours.switching.take().is_some();
+        if matches!(
+            (&yours.share, &share),
+            (ScreenShare::On(_), ScreenShare::On(_))
+        ) {
+            yours.switches += 1;
+        }
         yours.share = share;
         yours.started = started;
         changed
+    }
+
+    /// Your share there is to be of something else soon, or not after all.
+    pub(crate) fn set_switching(&self, slot: ShareSlot, to: Option<ShareTarget>) {
+        self.lock().yours_mut(slot).switching = to;
     }
 
     /// Others last saw your share in `slot` on since then, if it's on.
@@ -1241,11 +1298,13 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
-    /// Pretend these are the microphones and speakers there are, for an app's tests
-    /// without an engine.
+    /// Pretend these are the microphones and speakers there are, for an app's tests:
+    /// from now on, whatever the engine lists.
     #[cfg(feature = "testing")]
     pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
-        self.shared.calls.set_device_lists(lists);
+        let mut inner = self.shared.calls.lock();
+        inner.devices = Some(lists);
+        inner.devices_pretended = true;
     }
 
     /// Pretend these people speak in your call now, for an app's tests without one.
@@ -1290,7 +1349,7 @@ impl ClientHandle {
         slot: ShareSlot,
         target: ShareTarget,
     ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
-        let asked = self.ask_to_share(slot, target);
+        let asked = self.ask_to_share(slot, target, Asks::Start);
         async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
     }
 
@@ -1303,6 +1362,7 @@ impl ClientHandle {
         &self,
         slot: ShareSlot,
         target: ShareTarget,
+        asks: Asks,
     ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         if !self.may_here(ChannelUse::Share) {
@@ -1313,10 +1373,41 @@ impl ClientHandle {
         }
         let calls = &self.shared.calls;
         let (reply, answer) = oneshot::channel();
-        if !calls.command(CallCommand::Start(calls.share_ask(slot, target), reply)) {
+        if !calls.command(CallCommand::Start(
+            calls.share_ask(slot, target, asks),
+            reply,
+        )) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
         Ok(answer)
+    }
+
+    /// Show `target` in your share in `slot` instead of what it shows now. Those who watch go
+    /// on watching, and see what was there until the first picture of `target`; if it can't be
+    /// shared, or nothing is picked, they go on seeing that. Its sound is off afterwards, and
+    /// whether this app is left out of it is decided anew ([`Self::app_in_share`]). Only a
+    /// share that is on can be switched: this never starts one.
+    pub fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let asked = self.ask_to_share(slot, target, Asks::Switch);
+        async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
+    }
+
+    /// What your share in `slot` is about to show instead ([`Self::switch_share`]), if
+    /// something is on its way or being picked. Changes come with
+    /// [`crate::ClientEvent::ShareChanged`].
+    pub fn switching_share(&self, slot: ShareSlot) -> Option<ShareTarget> {
+        self.shared.calls.lock().yours(slot).switching
+    }
+
+    /// How many times a share of yours in `slot` came to show something else. What it shows
+    /// may read the same before and after ([`ShareTarget::SystemPicker`]), so only this tells
+    /// whether a switch came.
+    pub fn share_switches(&self, slot: ShareSlot) -> u64 {
+        self.shared.calls.lock().yours(slot).switches
     }
 
     /// What this device can share, and how the person picks it (from the app's call
@@ -1342,7 +1433,7 @@ impl ClientHandle {
 
     /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
     /// neither. No share starts any more from when this is called. The future returned is
-    /// done once capture has stopped.
+    /// done once capture has stopped, and the server, if it can be reached, was told so.
     pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
         self.stop_share(ShareSlot::First)
     }

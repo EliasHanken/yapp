@@ -1,12 +1,16 @@
-//! Making your own panel ([`APPS_MAKE`](yapp_protocol::version::APPS_MAKE)): the server makes the
-//! app, and a code links the computer that runs it.
+//! Making your own panel ([`APPS_MAKE`](yapp_protocol::version::APPS_MAKE)), or a bot that answers
+//! ([`APPS_ANSWER`](yapp_protocol::version::APPS_ANSWER)): the server makes the app, and a code
+//! links the computer that runs it.
 
 use std::sync::atomic::Ordering;
 
 use reqwest::Method;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
-use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest};
+use yapp_protocol::making::{
+    AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
+    MakePanelRequest,
+};
 
 use crate::apps::decode;
 use crate::client::ClientHandle;
@@ -25,6 +29,17 @@ impl ClientHandle {
         (self.shared.server_makes_apps).store(makes, Ordering::Relaxed);
     }
 
+    /// Whether the server said it makes bots that answer, on the last connection.
+    pub fn server_makes_bots(&self) -> bool {
+        self.shared.server_makes_bots.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::pretend_server_makes_apps`], for bots that answer.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_makes_bots(&self, makes: bool) {
+        (self.shared.server_makes_bots).store(makes, Ordering::Relaxed);
+    }
+
     /// The server's address for a computer that isn't this one: as people outside reach it, if
     /// the server says how.
     pub fn address_for_others(&self) -> String {
@@ -39,6 +54,31 @@ impl ClientHandle {
     ) -> Result<MadePanelResponse> {
         let path = format!("/v1/channels/{channel}/panels/make");
         decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+    }
+
+    /// Have the server make a bot that answers, which you alone can use at first, in `channel`
+    /// and wherever else it is.
+    pub async fn make_bot(
+        &self,
+        channel: ChannelId,
+        req: &MakeBotRequest,
+    ) -> Result<MadeBotResponse> {
+        let path = format!("/v1/channels/{channel}/bots/make");
+        decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+    }
+
+    /// How the bot you made is.
+    pub async fn made_bot(&self, installation: InstallationId) -> Result<MadeBotDto> {
+        let path = format!("/v1/installations/{installation}/bot");
+        Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// Let everyone use the bot you made. There's no way back but switching it off.
+    pub async fn open_bot(&self, installation: InstallationId) -> Result<()> {
+        let path = format!("/v1/installations/{installation}/open");
+        let nothing = serde_json::json!({});
+        (self.shared.api.send_json(Method::POST, &path, &nothing)).await?;
+        Ok(())
     }
 
     /// How linking a computer to the app you made is going.

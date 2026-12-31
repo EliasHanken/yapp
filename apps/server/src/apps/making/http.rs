@@ -3,13 +3,15 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::making::{
-    AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest, TradeCodeRequest,
-    TradeCodeResponse,
+    AppLinkDto, LinkCodeDto, MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest,
+    MakePanelRequest, TradeCodeRequest, TradeCodeResponse,
 };
 
+use super::bots;
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::client_addr::Client;
@@ -30,6 +32,44 @@ pub async fn make(
     to_the_end(async move { super::make(&state, actor, channel, &req).await })
         .await
         .map(Json)
+}
+
+pub async fn make_bot(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<MakeBotRequest>, JsonRejection>,
+) -> Result<Json<MadeBotResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { bots::make(&state, actor, channel, &req).await })
+        .await
+        .map(Json)
+}
+
+pub async fn bot(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<MadeBotDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    bots::look(&state, session.user.id, installation)
+        .await
+        .map(Json)
+}
+
+pub async fn open(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { bots::open(&state, actor, installation).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn link(

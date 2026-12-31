@@ -81,6 +81,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Interactions) => "You're using apps too fast",
         Some(RateLimitKind::SlowMode) => "This channel is in slow mode",
         Some(RateLimitKind::CrashReports) => "Too many crash reports for now",
+        Some(RateLimitKind::CallAnswers) => "Too many answers about calls for now",
         Some(RateLimitKind::Webhooks) => "Too many webhook posts",
         Some(RateLimitKind::Apps) => "Too many app changes for now",
         Some(RateLimitKind::FriendRequests) => "Too many friend requests for now",
@@ -92,6 +93,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Asides) => "Too much side talk for now",
         Some(RateLimitKind::Games) => "You're switching games too fast",
         Some(RateLimitKind::Rings) => "It's too soon to ring them again",
+        Some(RateLimitKind::CallReactions) => "Too many reactions in this call for now",
         Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
@@ -104,11 +106,14 @@ pub fn wait_clock(wait: Duration) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Capitalized, with a full stop.
+/// Capitalized, with a full stop, unless it ends in a question.
 pub fn sentence(s: &str) -> String {
     let mut chars = s.trim().trim_end_matches('.').chars();
     match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).chain(['.']).collect(),
+        Some(first) => {
+            let stop = (!s.trim_end().ends_with('?')).then_some('.');
+            first.to_uppercase().chain(chars).chain(stop).collect()
+        }
         None => String::new(),
     }
 }
@@ -116,6 +121,13 @@ pub fn sentence(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sentence_ends_once() {
+        assert_eq!(sentence("it's over"), "It's over.");
+        assert_eq!(sentence("It's over."), "It's over.");
+        assert_eq!(sentence("is it running?"), "Is it running?");
+    }
 
     #[test]
     fn failures_read_as_advice_not_internals() {

@@ -3,10 +3,10 @@
 //! app to show how it stands and not to offer what would be turned down.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::calls::{REST_DECLINED, REST_UNANSWERED, RINGS_FOR};
+use yapp_protocol::calls::{REST_DECLINED, RINGS_FOR};
 
 use crate::client::ClientHandle;
 use crate::declines::Word;
@@ -44,7 +44,7 @@ impl ClientHandle {
     /// changing, as [`Self::declined_in`] is. How long they ring is [`RINGS_FOR`].
     pub fn rung_again_in(&self, channel: ChannelId) -> Vec<(UserId, Instant)> {
         let said = self.last_words(channel).into_iter();
-        let rung = said.filter(|said| said.word == Word::RungAgain);
+        let rung = said.filter(|said| matches!(said.word, Word::RungAgain { .. }));
         rung.map(|said| (said.user, said.at)).collect()
     }
 
@@ -54,7 +54,7 @@ impl ClientHandle {
         let mut said = self.last_words(channel).into_iter();
         let said = said.find(|said| said.user == user)?;
         let rest = match said.word {
-            Word::RungAgain => RINGS_FOR + REST_UNANSWERED,
+            Word::RungAgain { rest } => RINGS_FOR + rest,
             Word::Declined => REST_DECLINED,
         };
         Some(said.at + rest)
@@ -66,10 +66,42 @@ impl ClientHandle {
         self.shared.rings_again.connected(server);
     }
 
-    /// As if someone in the call in `channel` had rung `user` again at `at`, for tests of
-    /// what's drawn.
+    /// As if someone in the call in `channel` had rung `user` again at `at`, to leave them
+    /// in peace for `rest` after it, for tests of what's drawn.
     #[doc(hidden)]
-    pub fn pretend_rung_again(&self, channel: ChannelId, user: UserId, at: Instant) {
-        crate::declines::rung_again(&self.shared, channel, user, at);
+    pub fn pretend_rung_again(
+        &self,
+        channel: ChannelId,
+        user: UserId,
+        at: Instant,
+        rest: Duration,
+    ) {
+        crate::declines::rung_again(&self.shared, channel, user, at, rest);
+    }
+}
+
+/// The longest pause we take a server's word for: more than any it asks for.
+const LONGEST_REST: Duration = Duration::from_secs(60 * 60);
+
+/// How long someone is left in peace, as a server said it. One that says too much can't end
+/// the app: a moment that far away is none.
+pub(crate) fn rest(said: u64) -> Duration {
+    Duration::from_secs(said).min(LONGEST_REST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_without_end_is_an_hour() {
+        assert_eq!(rest(10), Duration::from_secs(10));
+        assert_eq!(rest(0), Duration::ZERO);
+        assert_eq!(rest(u64::MAX), LONGEST_REST);
+        assert!(
+            Instant::now()
+                .checked_add(RINGS_FOR + rest(u64::MAX))
+                .is_some()
+        );
     }
 }

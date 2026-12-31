@@ -6,8 +6,9 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Div, Role, Stateful, StatefulInteractiveElement as _};
+use gpui::{Context, Div, ElementId, Role, Stateful, StatefulInteractiveElement as _};
 use yapp_client_core::call::{OwnShareSound, ScreenShare, ShareSoundState, ShareTarget, SoundOf};
+use yapp_protocol::share::ShareSlot;
 
 use crate::icons::Icon;
 use crate::shell::Shell;
@@ -25,12 +26,32 @@ pub(crate) struct SoundSwitch {
     pub state: &'static str,
     /// What others hear with it on, or why they hear nothing.
     pub note: Option<String>,
+    /// How it stands is beside its icon too, where that doesn't say it.
+    pub words: bool,
 }
 
 impl SoundSwitch {
+    /// Why nothing of it goes out though you wanted it to: in few words, and whole.
+    pub(crate) fn trouble(&self) -> Option<(&'static str, String)> {
+        let short = match self.state {
+            "waiting" => "Its sound isn't sent",
+            "failed" => "Couldn't share its sound",
+            _ => return None,
+        };
+        Some((short, self.note.clone().unwrap_or_default()))
+    }
+
     /// Beside its icon: only when it's not simply on or off, which the icon says.
     fn words(&self) -> Option<&'static str> {
         (!matches!(self.state, "on" | "off")).then_some(self.state)
+    }
+
+    /// The same without words beside its icon, where the tile says them.
+    pub(crate) fn icon_alone(&self) -> SoundSwitch {
+        SoundSwitch {
+            words: false,
+            ..self.clone()
+        }
     }
 
     /// While the pointer rests on it. On, it's short; else a press may send more than you
@@ -107,13 +128,15 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
         on,
         state,
         note,
+        words: true,
     }
 }
 
 /// In place of the switch: YAPP's own window, one macOS doesn't name (before 15.2), or on
-/// Windows one of a program that would bring the call along. Whole screens always have a
-/// sound.
+/// Windows one of a program that would bring the call along.
 const WITHOUT: &str = "This window's sound can't be shared";
+/// Whole screens always have a sound; should one not, it isn't called a window.
+const SCREEN_WITHOUT: &str = "This screen's sound can't be shared";
 
 /// One person has one sound, so the second of two shares goes without.
 pub(crate) const SECOND_IS_SILENT: &str = "The second one goes without its sound.";
@@ -156,8 +179,13 @@ pub(crate) fn without_sound(
     share: &ScreenShare,
     sound: Option<&OwnShareSound>,
 ) -> Option<&'static str> {
-    let on = matches!(share, ScreenShare::On(_));
-    (possible && on && sound.is_none()).then_some(WITHOUT)
+    let ScreenShare::On(target) = share else {
+        return None;
+    };
+    (possible && sound.is_none()).then_some(match target {
+        ShareTarget::Screen(_) => SCREEN_WITHOUT,
+        ShareTarget::Window(_) | ShareTarget::SystemPicker => WITHOUT,
+    })
 }
 
 /// Said once it's on.
@@ -188,9 +216,14 @@ impl Shell {
     }
 
     /// The switch was pressed: `on` from now on, or off. The first time a share gets its sound
-    /// you're told all that goes along; after that it's behind the sign's info button.
+    /// you're told all that goes along; after that it's in the menu of the line and of the tile.
     pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.client.send_share_sound(on);
+        let shown = self.your_share.switches;
+        if on && self.client.share_switches(ShareSlot::First) != shown {
+            // It shows something else by now, whose sound you haven't seen named.
+            return cx.notify();
+        }
+        self.client.send_share_sound(on, shown);
         let sound = (self.client.your_share_sound())
             .filter(|_| on)
             .map(|sound| sound.of);
@@ -205,7 +238,7 @@ impl Shell {
     /// The switch, as an icon: a speaker with its waves, or crossed out.
     pub(crate) fn render_sound_switch(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         switch: &SoundSwitch,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -219,8 +252,8 @@ impl Shell {
             .hint(switch.hint())
             .look(look);
         match switch.words() {
-            Some(words) => button.words(words),
-            None => button,
+            Some(words) if switch.words => button.words(words),
+            _ => button,
         }
         .build(&self.theme)
         .role(Role::CheckBox)
@@ -260,6 +293,7 @@ mod tests {
                      Use headphones, or others may hear it twice."
                         .into()
                 ),
+                words: true,
             }
         );
         assert_eq!(of(SoundOf::App(None)).what, "The app's sound");
@@ -283,6 +317,8 @@ mod tests {
             state: ShareSoundState::Off,
         };
         assert_eq!(without_sound(true, &on, None), Some(WITHOUT));
+        let screen = ScreenShare::On(ShareTarget::Screen(1));
+        assert_eq!(without_sound(true, &screen, None), Some(SCREEN_WITHOUT));
         assert_eq!(without_sound(true, &on, Some(&sound)), None, "the switch");
         assert_eq!(without_sound(false, &on, None), None, "no share has any");
         assert_eq!(without_sound(true, &ScreenShare::Off, None), None);

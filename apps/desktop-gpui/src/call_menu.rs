@@ -1,32 +1,76 @@
-//! The menu of your call's bar: what waits in More, and the choices of the microphone, the
-//! sound and the camera. A right-click, ↓ or ⇧F10 on one of those buttons opens its own; in
-//! More they open beside their names. The choices are the ones
+//! The menus of your call's buttons: what waits in the bar's More, and the quick settings of
+//! the microphone, the headphones, the camera and the share, in the bar, the call box
+//! (`call_box.rs`) and the rail. Those open as the pointer rests on their button
+//! ([`rest`]), or at once with a right-click, ↓ or ⇧F10; a press on the button does what
+//! the panel's first line says. In More the choices open beside their names. They're the ones
 //! Settings has, made with the same calls, so both always say the same.
 //!
-//! A choice is ticked and the menu stays, so a camera and its effect take one visit. What
-//! does something closes it.
+//! A choice is ticked and the menu stays, so a camera, its blur and how strong that is take
+//! one visit. What does something closes it.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, Stateful, Styled as _, Window, div,
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _,
+    MouseButton, MouseDownEvent, Stateful, StatefulInteractiveElement as _, Window,
 };
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, Camera, CameraEffect, ChatPlace, ChosenCamera, DeviceChoice,
-    DeviceKind, OnlySoundSupport, YourCamera,
+    AudioDevice, AudioDeviceId, BlurStrength, Camera, CameraEffect, ChatPlace, ChosenCamera,
+    DeviceChoice, DeviceKind, OnlySoundSupport, YourCamera,
 };
 
 use crate::call_bar::{Button, Waiting};
+use crate::call_button::{self, CallButton, Tip};
+use crate::camera::camera_shown;
 use crate::camera_choice;
-use crate::effects_picker::{LIGHT_BLUR, STRONG_BLUR};
+use crate::effects_picker::STRENGTH;
 use crate::icons::Icon;
+use crate::one_sign::Yours;
 use crate::only_sound;
 use crate::settings::{device_error, device_rows};
+use crate::share::{ShareAction, on_the_button, share_action};
 use crate::shell::Shell;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::sidebar::Sits;
+use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, MenuSlider, ShowMenu};
+use crate::ui::toolbar;
+use yapp_protocol::share::ShareSlot;
+
+mod loudness;
+mod rest;
+
+use loudness::Loudness;
 
 /// Wide enough for a device's name.
 const WIDTH: f32 = 270.0;
+
+/// Which of your call's buttons it is: the bar and the call box can both be on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuFrom {
+    Bar(Button),
+    /// The call box, at the foot of the sidebar.
+    Box(Button),
+    /// The rail, while the sidebar is away.
+    Rail(Button),
+}
+
+impl MenuFrom {
+    fn button(self) -> Button {
+        match self {
+            MenuFrom::Bar(button) | MenuFrom::Box(button) | MenuFrom::Rail(button) => button,
+        }
+    }
+
+    /// Where its menu goes. A panel the pointer opens is never over its button.
+    fn edge(self) -> Edge {
+        match self {
+            MenuFrom::Bar(Button::More) => Edge::Right,
+            MenuFrom::Bar(_) => Edge::OverMiddle,
+            // Of the whole box, none of which it may cover: it's where you leave the call.
+            MenuFrom::Box(_) => Edge::OverLeft,
+            // Over it are other buttons.
+            MenuFrom::Rail(_) => Edge::Beside,
+        }
+    }
+}
 
 /// A row of the menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,106 +91,201 @@ enum Pick {
     Device(DeviceKind, Option<AudioDeviceId>),
     Camera(Option<ChosenCamera>),
     Effect(CameraEffect),
+    /// Blur, as strong as you last had it.
+    Blur,
+    Strength(BlurStrength),
     /// Whether noise around you is taken out.
     Noise(bool),
+    /// Whether the sound of what you share goes along.
+    ShareSound(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
+    Share,
+    Switch(ShareSlot),
     ShareAnother,
     Deafen,
     Sounds,
     Games,
     ShareTerminal,
     OnlySound,
-    StopOnlySound,
+    Stop(Yours),
     StopEverything,
     Fold,
     Tidy,
     Chat(ChatPlace),
     VoiceSettings,
-    CameraPreview,
+    CameraWindow,
 }
 
 /// The menu's state, kept with the bar's.
 pub(crate) struct CallMenu {
     /// Open for the button it opened from.
-    menu: ContextMenu<Button>,
+    menu: ContextMenu<MenuFrom>,
     /// The cameras there were when it last looked; `None` before that.
     cameras: Option<Result<Vec<Camera>, String>>,
     /// How much noise was taken out before it was turned off here, to go back to.
     noise: NoiseSuppression,
+    rest: rest::Rest,
+    loudness: Entity<Loudness>,
 }
 
 impl CallMenu {
-    pub fn new(cx: &mut App) -> Self {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        let shell = cx.weak_entity();
         CallMenu {
             menu: ContextMenu::new(cx),
             cameras: None,
             noise: NoiseSuppression::default(),
+            rest: rest::Rest::default(),
+            loudness: cx.new(|_| Loudness::new(shell)),
         }
     }
 
     /// The button it's open for.
-    pub fn open_for(&self) -> Option<Button> {
+    pub fn open_for(&self) -> Option<MenuFrom> {
         self.menu.target().copied()
     }
 
     /// The bar has these buttons now: a menu whose button went away closes.
     pub fn fits(&mut self, buttons: &[Button]) {
-        if self.open_for().is_some_and(|from| !buttons.contains(&from)) {
-            self.menu.dismiss();
+        if let Some(MenuFrom::Bar(from)) = self.open_for()
+            && !buttons.contains(&from)
+        {
+            self.dismiss();
         }
     }
 
-    /// With each draw, before the bar's: closed where the bar isn't `shown`, and a closed
-    /// one gives the keys back.
-    pub fn settle(&mut self, shown: bool, window: &mut Window, cx: &mut App) {
-        if !shown {
-            self.menu.dismiss();
-        }
-        self.menu.settle(window, cx);
+    /// Close it; [`Shell::settle_call_bar`] gives the keys back.
+    pub fn dismiss(&mut self) {
+        self.menu.dismiss();
     }
 }
 
 impl Shell {
-    /// Whether `button` has choices of its own now.
-    pub(crate) fn has_choices(&self, button: Button) -> bool {
+    /// Whether the button `from` is on screen, with quick settings.
+    fn has_quick(&self, from: MenuFrom) -> bool {
+        let at_the_side = || !self.picture_alone() && self.client.my_voice_channel().is_some();
+        let there = match from {
+            MenuFrom::Bar(_) => self.call_in_view() && !self.picture_alone(),
+            // The box under the settings' list has none: all of them are right there.
+            MenuFrom::Box(_) => {
+                at_the_side() && self.sidebar_is() != Sits::Away && self.settings_popup().is_none()
+            }
+            MenuFrom::Rail(button) => {
+                at_the_side() && self.sidebar_is() == Sits::Away && self.is_in_rail(button)
+            }
+        };
+        there && self.has_choices(from.button())
+    }
+
+    /// Whether `button` has quick settings now.
+    fn has_choices(&self, button: Button) -> bool {
         match button {
-            Button::Microphone | Button::Headphones => self.client.has_audio_devices(),
-            Button::Camera => self.camera_offered(),
-            Button::Screen => only_sound::offered(&self.client),
+            // Also with none found: that's when you look, and the way to the settings.
+            Button::Microphone | Button::Headphones => true,
+            Button::Camera => self.camera_offered() && self.camera_action(camera_shown()).is_some(),
+            Button::Screen => share_action(&self.client).is_some(),
             Button::Terminal | Button::More => false,
         }
     }
 
-    /// `el`, `button` as the bar draws it, with its choices a right-click, ↓ or ⇧F10 away.
-    pub(crate) fn with_choices(
+    /// Before each draw: a menu whose button isn't on screen any more, or has none now, closes.
+    pub(crate) fn settle_call_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.call_bar.menu.open_for().is_none_or(|from| {
+            let there = match from {
+                MenuFrom::Bar(Button::More) => self.call_in_view() && !self.picture_alone(),
+                from => self.has_quick(from),
+            };
+            let rested = self.call_bar.menu.menu.is_rested();
+            there && !(rested && self.something_else_is_open(window, cx))
+        });
+        if !shown {
+            self.call_bar.menu.dismiss();
+        }
+        self.call_bar.menu.menu.settle(window, cx);
+    }
+
+    /// How `button` is now, and its shortcut. None for those without quick settings.
+    fn quick_button(&self, button: Button) -> Option<(CallButton, &'static str)> {
+        let connected = self.call_is_connected();
+        Some(match button {
+            Button::Microphone => (self.microphone_button(), crate::keys::MUTE.shown()),
+            Button::Headphones => (self.headphones_button(), crate::keys::DEAFEN.shown()),
+            Button::Camera => (
+                call_button::camera(&self.client.camera(), connected),
+                crate::keys::CAMERA.shown(),
+            ),
+            Button::Screen => (
+                call_button::screen(&on_the_button(&self.client), connected),
+                crate::keys::SHARE.shown(),
+            ),
+            Button::Terminal | Button::More => return None,
+        })
+    }
+
+    /// The button `from`, where there is one now, with its quick settings if it has any. What
+    /// it's in, `relative`, has to hold [`Self::render_call_menu`]; of the box it's all of that.
+    pub(crate) fn render_quick(
         &self,
-        button: Button,
+        from: MenuFrom,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (voice, camera, share) = match from {
+            MenuFrom::Bar(_) => ("stage-voice", "stage-camera", "stage-share"),
+            MenuFrom::Box(_) => ("voice-bar", "voice-bar-camera", "voice-bar-share"),
+            MenuFrom::Rail(_) => ("rail-call", "rail-call-camera", "rail-call-share"),
+        };
+        let tip = match self.has_quick(from) {
+            true => Tip::InPanel,
+            false => Tip::Tooltip,
+        };
+        let el = match from.button() {
+            Button::Microphone => self.render_microphone(voice, tip, cx),
+            Button::Headphones => self.render_headphones(voice, tip, cx),
+            Button::Camera => self.camera_button_in(camera, tip, cx)?,
+            Button::Screen => self.render_share(share, tip, cx)?,
+            Button::Terminal | Button::More => return None,
+        };
+        Some(match tip {
+            Tip::Tooltip => el,
+            Tip::InPanel => self.opens_at_rest(from, self.opens_choices(from, el, cx), cx),
+        })
+    }
+
+    /// `el`, the button `from`, opens its choices with a right-click, ↓ or ⇧F10.
+    fn opens_choices(
+        &self,
+        from: MenuFrom,
         el: Stateful<Div>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let el = el
+    ) -> Stateful<Div> {
+        let el = match from {
+            // Its keys are the bar's, which knows them.
+            MenuFrom::Bar(_) => el,
+            MenuFrom::Box(_) | MenuFrom::Rail(_) => el.key_context(toolbar::KEY_CONTEXT),
+        };
+        el.aria_expanded(self.call_bar.menu.open_for() == Some(from))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                    this.look_for_devices(cx);
-                    let menu = &mut this.call_bar.menu.menu;
-                    menu.right_clicked(button, press, window, cx);
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    // In the same place as by the keys, and not at the pointer.
+                    this.open_choices(from, window, cx);
+                    // Or the button would take the keys from it.
+                    window.prevent_default();
                     cx.stop_propagation();
                 }),
             )
             .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                this.look_for_devices(cx);
-                this.call_bar.menu.menu.keyed(button, window, cx);
-            }));
-        div()
-            .relative()
-            .flex_none()
-            .child(el)
-            .children(self.render_call_menu(button, &[], cx))
-            .into_any_element()
+                this.open_choices(from, window, cx)
+            }))
+    }
+
+    fn open_choices(&mut self, from: MenuFrom, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_for_devices(cx);
+        self.call_bar.menu.rest.opened(from);
+        self.call_bar.menu.menu.keyed(from, window, cx);
     }
 
     /// More was pressed: it opens, or closes.
@@ -158,7 +297,7 @@ impl Shell {
     ) {
         self.look_for_devices(cx);
         let menu = &mut self.call_bar.menu.menu;
-        menu.button_clicked(Button::More, click, window, cx);
+        menu.button_clicked(MenuFrom::Bar(Button::More), click, window, cx);
     }
 
     /// The menu opens: look again which devices there are. That opens none of them.
@@ -187,38 +326,93 @@ impl Shell {
         cx.notify();
     }
 
-    /// The menu, if it's open for `button`; `waiting` is what More holds.
+    /// The menu, if it's open for `from`; `waiting` is what More holds.
     pub(crate) fn render_call_menu(
         &self,
-        button: Button,
+        from: MenuFrom,
         waiting: &[Waiting],
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = &self.call_bar.menu;
-        if state.open_for() != Some(button) {
+        if state.open_for() != Some(from) {
             return None;
         }
-        let menu = match button {
+        let menu = match from.button() {
             Button::More => self.more_menu(waiting),
-            button => self.choices(button)?,
+            button => self.quick_settings(button)?,
         };
-        state.menu.render(
+        let menu = state.menu.render_along(
+            from.edge(),
             menu,
             |this: &mut Self| &mut this.call_bar.menu.menu,
             Self::call_menu_chose,
             &self.theme,
             cx,
-        )
+        )?;
+        Some(match state.menu.is_rested() {
+            true => rest::followed(menu, cx),
+            false => menu,
+        })
     }
 
-    /// The choices of `button`, if it has any.
-    fn choices(&self, button: Button) -> Option<Menu<Choice>> {
+    /// What `button` opens: what a press on it does, then the few things people change in a
+    /// call.
+    fn quick_settings(&self, button: Button) -> Option<Menu<Choice>> {
+        let (says, keys) = self.quick_button(button)?;
+        let name = match button {
+            // "Mute" and "Deafen" say what a press does.
+            Button::Microphone => "Microphone",
+            Button::Headphones => "Sound",
+            _ => says.name,
+        };
+        let menu = Menu::new("call-quick", name).title(says.hint, Some(keys));
         let menu = match button {
-            Button::Microphone => self.microphones(),
-            Button::Headphones => self.speakers(),
-            Button::Camera => self.cameras(),
-            Button::Screen => self.shares()?,
+            Button::Microphone => {
+                let menu = self.input_devices(menu);
+                let menu = match self.is_heard() {
+                    true => (menu.separator())
+                        .note("How loud you are", self.theme.colors.muted)
+                        .picture(self.call_bar.menu.loudness.clone()),
+                    false => menu,
+                };
+                self.noise_and_settings(menu)
+            }
+            Button::Headphones => self.speakers(menu),
+            Button::Camera => self.cameras(menu),
+            Button::Screen => self.shares(menu),
             Button::Terminal | Button::More => return None,
+        };
+        Some(menu.width(WIDTH))
+    }
+
+    /// Whether your voice goes out in the call here.
+    fn is_heard(&self) -> bool {
+        let choice = self.client.voice_choice();
+        self.connected_here()
+            && !choice.self_mute
+            && !choice.self_deaf
+            && self.unheard_because().is_none()
+    }
+
+    /// The choices of `button` in More, under its name.
+    fn choices(&self, button: Button) -> Option<Menu<Choice>> {
+        let muted = self.theme.colors.muted;
+        let menu = match button {
+            Button::Microphone => {
+                let menu = Menu::new("call-microphone", "Microphone").note("Microphone", muted);
+                let menu = self.input_devices(menu);
+                self.noise_and_settings(match cfg!(target_os = "macos") {
+                    true => menu.note(FLAT_SOUND, muted),
+                    false => menu,
+                })
+            }
+            Button::Headphones => {
+                self.speakers(Menu::new("call-sound", "Sound").note("Sound comes out of", muted))
+            }
+            Button::Camera => {
+                self.cameras(Menu::new("call-camera", "Camera").note("Camera", muted))
+            }
+            Button::Screen | Button::Terminal | Button::More => return None,
         };
         Some(menu.width(WIDTH))
     }
@@ -294,30 +488,52 @@ impl Shell {
         menu.width(WIDTH)
     }
 
-    /// What the share button's menu has besides what a press on it does: another screen beside
-    /// the one you share, and a sound alone.
-    fn shares(&self) -> Option<Menu<Choice>> {
-        let another = self.may_share_another();
-        let sound = only_sound::offered(&self.client);
-        (another || sound).then(|| {
-            let mut menu = Menu::new("call-share", "Share");
-            if another {
-                let row = MenuItem::new(Choice::Do(Act::ShareAnother), crate::share::ANOTHER);
-                menu = menu.item(row.icon(Icon::Share));
+    /// `menu` with what there is to do about sharing: start, or switch, its sound and stop.
+    fn shares(&self, mut menu: Menu<Choice>) -> Menu<Choice> {
+        let action = share_action(&self.client);
+        let sign = self.your_sign();
+        let (switches, ends) = sign.map_or_default(|sign| (sign.switches, sign.ends));
+        if action != Some(ShareAction::Stop) {
+            let start = MenuItem::new(Choice::Do(Act::Share), "Share your screen…");
+            menu = menu.item(
+                (start.icon(Icon::Share))
+                    .enabled(!matches!(action, None | Some(ShareAction::Wait))),
+            );
+        }
+        let alone = switches.len() == 1;
+        for share in switches {
+            let row = MenuItem::new(Choice::Do(Act::Switch(share.slot)), share.words);
+            let row = row.icon(crate::share::SWITCH_ICON);
+            menu = menu.item(match alone {
+                true => row.shortcut(crate::keys::SWITCH_SHARE.shown()),
+                false => row,
+            });
+        }
+        if let Some(another) = self.another_share() {
+            menu = menu.item(another.row(Choice::Do(Act::ShareAnother)));
+        }
+        if let Some(sound) = self.your_sound_switch() {
+            let pick = Choice::Pick(Pick::ShareSound(!sound.on));
+            menu = menu.item(
+                MenuItem::new(pick, sound.in_menu())
+                    .icon(Icon::Voice)
+                    .switch(sound.on),
+            );
+        }
+        let here = matches!(self.client.only_sound_support(), OnlySoundSupport::Here);
+        if here && only_sound::offered(&self.client) {
+            menu = menu.item(self.only_sound_item());
+        }
+        // The terminal has a button of its own.
+        let ends = ends.into_iter().filter(|end| end.of != Yours::Terminal);
+        for (i, end) in ends.enumerate() {
+            if i == 0 {
+                menu = menu.separator();
             }
-            if !sound {
-                return menu;
-            }
-            let menu = menu.item(self.only_sound_item());
-            match self.shares_only_sound() {
-                true => menu.separator().item(
-                    MenuItem::new(Choice::Do(Act::StopOnlySound), only_sound::STOP)
-                        .icon(Icon::StopSharing)
-                        .danger(),
-                ),
-                false => menu,
-            }
-        })
+            let row = MenuItem::new(Choice::Do(Act::Stop(end.of)), end.words);
+            menu = menu.item(row.icon(Icon::StopSharing).danger());
+        }
+        menu
     }
 
     /// Share only the sound of a program, or of another one. Where none can be shared from
@@ -337,40 +553,36 @@ impl Shell {
         }
     }
 
-    fn microphones(&self) -> Menu<Choice> {
-        let c = self.theme.colors;
+    fn input_devices(&self, menu: Menu<Choice>) -> Menu<Choice> {
         let devices = self.client.audio_devices();
-        let mut menu = Menu::new("call-microphone", "Microphone").note("Microphone", c.muted);
-        menu = pick_device(menu, DeviceKind::Input, &devices.inputs, &devices.input);
-        if let Some(why) = devices.input.switch_failed {
-            menu = menu.note(why, c.warning);
+        let menu = pick_device(menu, DeviceKind::Input, &devices.inputs, &devices.input);
+        match devices.input.switch_failed {
+            Some(why) => menu.note(why, self.theme.colors.warning),
+            None => menu,
         }
-        if cfg!(target_os = "macos") {
-            menu = menu.note(FLAT_SOUND, c.muted);
-        }
+    }
+
+    fn noise_and_settings(&self, menu: Menu<Choice>) -> Menu<Choice> {
         let noise = self.client.noise_suppression() != NoiseSuppression::Off;
-        let noise = MenuItem::new(Choice::Pick(Pick::Noise(!noise)), "Remove background noise")
-            .checked(noise);
+        let pick = Choice::Pick(Pick::Noise(!noise));
         menu.separator()
-            .item(noise)
+            .item(MenuItem::new(pick, "Remove background noise").switch(noise))
             .separator()
             .item(voice_settings())
     }
 
-    fn speakers(&self) -> Menu<Choice> {
-        let c = self.theme.colors;
+    fn speakers(&self, menu: Menu<Choice>) -> Menu<Choice> {
         let devices = self.client.audio_devices();
-        let mut menu = Menu::new("call-sound", "Sound").note("Sound comes out of", c.muted);
-        menu = pick_device(menu, DeviceKind::Output, &devices.outputs, &devices.output);
-        if let Some(why) = devices.output.switch_failed {
-            menu = menu.note(why, c.warning);
-        }
+        let menu = pick_device(menu, DeviceKind::Output, &devices.outputs, &devices.output);
+        let menu = match devices.output.switch_failed {
+            Some(why) => menu.note(why, self.theme.colors.warning),
+            None => menu,
+        };
         menu.separator().item(voice_settings())
     }
 
-    fn cameras(&self) -> Menu<Choice> {
+    fn cameras(&self, mut menu: Menu<Choice>) -> Menu<Choice> {
         let c = self.theme.colors;
-        let mut menu = Menu::new("call-camera", "Camera").note("Camera", c.muted);
         let rows = self.camera_rows();
         let note = (self.call_bar.menu.cameras.as_ref())
             .and_then(|listed| camera_choice::note(listed, &rows));
@@ -391,14 +603,31 @@ impl Shell {
         }
         menu = menu.separator();
         let effect = self.client.camera_effect();
-        for (choice, name) in effects(effect) {
-            let pick = Choice::Pick(Pick::Effect(choice));
-            menu = menu.item(MenuItem::new(pick, name).checked(choice == effect));
-        }
-        menu.separator().item(
-            MenuItem::new(Choice::Do(Act::CameraPreview), "Preview and backgrounds…")
-                .icon(Icon::Show),
-        )
+        let row = |pick, name, now| MenuItem::new(Choice::Pick(pick), name).checked(now);
+        let none = effect == CameraEffect::None;
+        menu = menu
+            .item(row(Pick::Effect(CameraEffect::None), "No effect", none))
+            .item(row(
+                Pick::Blur,
+                "Blur",
+                matches!(effect, CameraEffect::Blur(_)),
+            ));
+        menu = match effect {
+            CameraEffect::None => menu,
+            CameraEffect::Blur(strength) => menu.slider(MenuSlider::new(
+                "Blur strength",
+                Icon::Camera,
+                STRENGTH,
+                strength.get(),
+                |at| Choice::Pick(Pick::Strength(BlurStrength::new(at))),
+            )),
+            // Another one is chosen where you see them.
+            CameraEffect::Background(_) | CameraEffect::YourPicture(_) => {
+                menu.item(row(Pick::Effect(effect), "Your background", true))
+            }
+        };
+        menu.separator()
+            .item(MenuItem::new(Choice::Do(Act::CameraWindow), CAMERA_WINDOW).icon(Icon::Show))
     }
 
     /// The cameras to choose between, as Settings lists them.
@@ -437,20 +666,32 @@ impl Shell {
         };
         self.call_bar.menu.menu.close(window, cx);
         match act {
+            Some(Act::Share) => self.share_from_menu(window, cx),
+            Some(Act::Switch(slot)) => self.switch_share(slot, window, cx),
             Some(Act::ShareAnother) => self.share_another(window, cx),
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
             Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
             Some(Act::OnlySound) => self.open_sound_picker(window, cx),
-            Some(Act::StopOnlySound) => self.stop_only_sound(cx),
+            Some(Act::Stop(what)) => self.end_yours(what, cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),
             Some(Act::Tidy) => self.tidy_tiles(cx),
             Some(Act::Chat(place)) => self.place_chat(place, window, cx),
             Some(Act::VoiceSettings) => self.open_voice_settings(window, cx),
-            Some(Act::CameraPreview) => self.open_camera_dialog(window, cx),
+            Some(Act::CameraWindow) => self.open_camera_dialog(window, cx),
             None => {}
+        }
+    }
+
+    /// Start sharing; what's shared by now goes on.
+    fn share_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = share_action(&self.client);
+        let start =
+            |a: &ShareAction| matches!(a, ShareAction::SystemPicker | ShareAction::OurPicker);
+        if let Some(action) = action.filter(start) {
+            self.press_share(action, window, cx);
         }
     }
 
@@ -461,11 +702,22 @@ impl Shell {
                 (self.client).change_camera_settings(|settings| settings.camera = camera)
             }
             Pick::Effect(effect) => self.client.set_camera_effect(effect),
+            Pick::Blur => self.blur_camera(self.client.effect_settings().blur),
+            Pick::Strength(strength) => self.blur_camera(strength),
             Pick::Noise(false) => {
                 self.call_bar.menu.noise = self.client.noise_suppression();
                 self.client.set_noise_suppression(NoiseSuppression::Off);
             }
+            Pick::ShareSound(on) => self.turn_share_sound(on, cx),
             Pick::Noise(true) => self.client.set_noise_suppression(self.call_bar.menu.noise),
+        }
+    }
+
+    /// Blur your camera's background. A drag says how strong many times over.
+    fn blur_camera(&self, strength: BlurStrength) {
+        let blur = CameraEffect::Blur(strength);
+        if self.client.camera_effect() != blur {
+            self.client.set_camera_effect(blur);
         }
     }
 
@@ -499,6 +751,9 @@ impl Shell {
         .detach();
     }
 }
+
+/// The way to the camera's window (`camera_dialog.rs`), with the backgrounds.
+const CAMERA_WINDOW: &str = "Camera window…";
 
 /// Under the microphones, on macOS: Settings says more about it.
 const FLAT_SOUND: &str = "A Bluetooth headset sounds flat while its microphone is in use.";
@@ -538,44 +793,7 @@ fn device_now(present: &[AudioDevice], choice: &DeviceChoice) -> String {
         .unwrap_or_default()
 }
 
-/// The effects to choose here: the plain ones, and the background you have `now`. Others
-/// are chosen where you see them.
-fn effects(now: CameraEffect) -> Vec<(CameraEffect, &'static str)> {
-    let mut all = vec![
-        (CameraEffect::None, "No effect"),
-        (LIGHT_BLUR, "Light blur"),
-        (STRONG_BLUR, "Strong blur"),
-    ];
-    if !all.iter().any(|(effect, _)| *effect == now) {
-        let name = match now {
-            CameraEffect::Blur(_) => "Blur",
-            _ => "Your background",
-        };
-        all.push((now, name));
-    }
-    all
-}
-
+#[cfg(test)]
+mod rest_tests;
 #[cfg(test)]
 pub(crate) mod shell_tests;
-#[cfg(test)]
-mod tests {
-    use yapp_client_core::call::{BlurStrength, BuiltinBackground};
-
-    use super::*;
-
-    #[test]
-    fn the_effect_you_have_is_always_among_them() {
-        let names = |now| {
-            effects(now)
-                .into_iter()
-                .map(|(_, name)| name)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(STRONG_BLUR).len(), 3);
-        let dusk = CameraEffect::Background(BuiltinBackground::Dusk);
-        assert_eq!(names(dusk)[3], "Your background");
-        assert_eq!(names(CameraEffect::Blur(BlurStrength::MOST))[3], "Blur");
-        assert!(effects(dusk).iter().any(|(effect, _)| *effect == dusk));
-    }
-}

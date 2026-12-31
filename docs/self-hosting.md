@@ -1,5 +1,8 @@
 # Self-hosting a YAPP server
 
+**On a fresh Ubuntu server, [one command does this for you](your-own-server.md)**, calls included. This is
+the way by hand, and where every setting is explained.
+
 One machine runs the server and Postgres. People connect with the desktop app over
 HTTPS. This guide is for Linux with systemd. YAPP is pre-alpha: don't run it where a security
 flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
@@ -39,7 +42,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.13>
+version=<the newest, such as 0.0.14>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -203,8 +206,8 @@ Before you turn it on:
   read comments. Until then, whoever may change a page takes bad words out by
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
-- **Someone's own data:** the export of an account has the pages they wrote in and their comments, as
-  far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
+- **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
   with an account leaves pages and comments. They stay under "Deleted account", as messages do that
   somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
@@ -242,6 +245,11 @@ the login limit for all, and a network one person signed in from would count as 
   `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
   its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
   again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
+  `POST /v1/call-answers` says who answered about a call, and when, though not what: leave it out of the
+  access log altogether, in Caddy with `log_skip /v1/call-answers`. Give the logs an end too, as
+  IP addresses are personal data. A limit by size alone doesn't: on a quiet server the file is never full. That
+  Caddyfile's `roll_at` and `roll_keep_for` make it 14 days (Caddy 2.11 or later), and
+  `deployment/hetzner/systemd/journald-yapp.conf` does the same for journald.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
@@ -496,6 +504,8 @@ version = "478b6ec"
 licence = "MIT"
 # You played it with the keyboard alone.
 by_keyboard = true
+# How many can play at one table, 1 to 16, if there's a number.
+# places = 2
 # Only for a game with a program of its own: the id of the app that program connects as.
 # app = "com.example.blocks"
 ```
@@ -506,8 +516,25 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove <name>'
 ```
 
-`add` prints what it left out: hidden files, links, and kinds a page has no use for. A game has at most 64 MB and 2,000
-files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
+**What Unity and Godot export goes in as it is.** Put `yapp-game.toml` beside the `index.html` and name that folder:
+
+| Made with | What to set |
+|---|---|
+| **Unity** | Nothing: its default, Gzip, works, and so does Disabled. Brotli works only with Decompression Fallback on (all three are in Player, Publishing Settings). Build into a folder with a plain name, without spaces, as Unity calls its files after it |
+| **Godot 4** | Name the page `index.html`. Thread Support stays off (Export, Web), as it is from the start |
+
+Unity's own page shows the game at a fixed 960 × 600, and a smaller window cuts it off. To fill the window, change two lines
+in the exported `index.html`: `fullscreenContainer.style.width` from `"960px"` to `"100vw"`, and `.height` from `"600px"` to
+`"calc(100vh - 38px)"`, which leaves room for the bar below. Or use a template of your own that fills the window.
+
+`add` unpacks `.gz` files, and they keep their names, as the page asks for them. **A game has at most 64 MB and 2,000 files,
+counted unpacked,** and a server 50 games. `.unityweb` files stay packed and count as they are: the game unpacks them itself.
+If something can't work, `add` says what to change, and nothing is added or replaced. That goes for any file a web game can't
+use, too: take it out of the folder, or say `--leave-out` to go on without all of them, and `add` prints which.
+Hidden files and links always stay out. An app from before servers took `.gz` and `.unityweb` files can't open such a game:
+it says "Couldn't get it from the server", and fetches all of it again at each press on Play. Update the app.
+
+Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
 
@@ -578,6 +605,16 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fing
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
 ```
 
+After a call, the app may ask how it was: at most once a week, and people can turn it off
+(Settings › Voice). The server counts the answers by day, app version and system, without who
+answered or which call it was, for 90 days. Nobody reads them in the app. With few people on the
+server, you may still be able to guess who it was, say the only one on Linux, and Settings says so.
+To see whether people hear bad sound, and with which version:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since 30d'
+```
+
 People can turn on two-step sign-in (a code from an authenticator app after the
 password) in Settings › Account. Someone who lost both their phone and their recovery
 codes can't sign in. Once you're sure it's really them, since this is a way into their
@@ -586,6 +623,34 @@ account, turn it off for them; the server log records it by account id:
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
 ```
+
+Someone who forgot their password uses one of their recovery codes. If they have none left,
+you can make them one:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin recovery-code <username>'
+```
+
+**Check first who's asking.** Whoever has this code has the account, and a message from a new
+address or an unknown number is no proof. Call them on a number you already had, or meet them.
+If they're still signed in somewhere, the command says so: ask them there. It also says when they
+asked for the account to be deleted, as using the code keeps it. Give them the code in a call or in
+person, not where others can read it.
+
+They enter it in the app under **Forgot password?** and choose a new password. It works once, for
+24 hours. It ends sooner if you make another, or if they change their password, save new recovery
+codes or get back in with a recovery code of their own. Using it does what every recovery code
+does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are removed.
+The recovery codes they had end too, and the app asks them to save new ones. The code is shown only
+there, so don't run the command where its output is kept.
+
+**If someone tells you they never asked for a code** and can't change their password, run the
+command again: that ends the one you gave away.
+
+The server needs no restart (after an update, restart it first, so that it knows about these codes).
+Within about ten seconds its log records each code you made, by account id, also one that has
+already ended. The app tells the person that you did, on every device where they're signed in, once
+it's in front.
 
 Someone who lost a device can remove its passkey themselves, and using a recovery code
 removes them all. If they can do neither, `yapp-server admin passkeys-off <username>`, run
@@ -625,9 +690,22 @@ checksums, into a new directory. It's safe to run while the server runs. It need
 0 3 * * * set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/backup.sh /var/backups/yapp/$(date +\%F)
 ```
 
-Copy the backups off the machine, and delete old ones. Two things aren't in them, so keep them
-somewhere safe yourself: your settings (`/etc/yapp/yapp.env`, which holds passwords), and which
-version of the server you ran, since an older one refuses a newer one's database.
+Copy the backups off the machine, with their times (`rsync -a`), and give them an end, there
+too: what people delete stays in them. This line, beside the other, deletes those older than
+70 days:
+
+```sh
+30 3 * * * /path/to/yapp/scripts/clean-backups.sh /var/backups/yapp
+```
+
+It deletes nothing, and says so, if there's no whole backup from the last 3 days with the right
+checksums: were the nightly one to break unnoticed, your last good backup would go too. It
+leaves a folder alone that has anything else in it. On the other machine, run the same script
+over the copies.
+
+Two things aren't in the backups, so keep them somewhere safe yourself: your settings
+(`/etc/yapp/yapp.env`, which holds passwords), and which version of the server you ran, since
+an older one refuses a newer one's database.
 
 **The two-step sign-in key isn't in these backups, on purpose.** `two-factor.key` opens
 the two-step secrets in the database, so a stolen backup with both would hand them over.
@@ -681,6 +759,10 @@ And start the server:
 ```sh
 sudo systemctl daemon-reload && sudo systemctl enable --now yapp
 ```
+
+What people deleted after the backup was made is back, messages and accounts, so tell them. An
+account whose owner had asked before it goes again by itself. For the others, see "After a restore"
+in `deployment/hetzner/README.md`.
 
 Sign in and look around before you delete `yapp_old` (`sudo -u postgres dropdb yapp_old`) and
 `data.old`. If `restore.sh` stops half-way, drop the database and the data directory it began on

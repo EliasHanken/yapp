@@ -53,9 +53,10 @@ pub async fn changed(
     chosen: Chosen,
     rev: i64,
 ) -> Result<(), AppError> {
-    let watchers = watchers(conn, user).await?;
+    // First, so that nobody new is shown what they hide now, whatever becomes of the rest.
     state.hub.set_presence(user, chosen.clone(), rev);
     state.hub.send_presence_set(user, &chosen);
+    let watchers = watchers(conn, user).await?;
     state.hub.announce_presence(user, &watchers);
     Ok(())
 }
@@ -115,6 +116,24 @@ async fn users(
         users: ids.into_iter().map(UserId::from_uuid).collect(),
         read_at,
     })
+}
+
+/// `user`'s friends, less anyone with a block between them either way: who may see what
+/// they're doing ([`crate::doing`]). Nobody who only shares something with them. The hub
+/// corrects it as it sends, as it does [`watchers`].
+pub async fn friends(pool: &PgPool, user: UserId) -> Result<Watchers, AppError> {
+    let mut conn = pool.acquire().await?;
+    users(
+        &mut conn,
+        user,
+        concat!(
+            "SELECT s.user_id FROM \
+             (SELECT f.user_hi AS user_id FROM friendships f WHERE f.user_lo = $1 \
+              UNION SELECT f.user_lo FROM friendships f WHERE f.user_hi = $1) s WHERE ",
+            unblocked!()
+        ),
+    )
+    .await
 }
 
 /// Do `a` and `b` share something, block or not? [`sharers`] for one pair.

@@ -34,6 +34,9 @@ for program in yapp-term yapp-game yapp-panel; do
     cp "target/debug/$program" "$app/Contents/MacOS/$program"
   fi
 done
+# Speech to text for more languages. Without Xcode 26 the app has fewer, and nothing else changes.
+speech="$app/Contents/Frameworks/libyapp_speech.dylib"
+scripts/speech-macos.sh "$speech" >&2 || { rm -f "$speech"; echo "warning: no Norwegian speech in this build" >&2; }
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -45,7 +48,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel. While you hold the key to ask a bot or an agent, they don't hear you, and this Mac turns what you say into text instead.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>While you hold the key or button to ask a bot or an agent, YAPP turns what you say into text. YAPP has this Mac do it by itself, and never sends your voice anywhere for it.</string>
   <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
   <key>NSAudioCaptureUsageDescription</key><string>YAPP records what one program plays only while you share its sound, for the people in your call who listen.</string>
   <key>NSLocalNetworkUsageDescription</key><string>YAPP reaches a computer on your own network when your server runs there, or when the person you're in a call with is there too.</string>
@@ -63,6 +67,7 @@ PLIST
 # nothing leaves the machine.
 identity="${YAPP_DEV_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null |
     sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)}"
+[ ! -f "$speech" ] || codesign --force --sign "${identity:--}" "$speech" >/dev/null 2>&1 || true
 if [ -z "$identity" ] || ! codesign --force --sign "$identity" "$app" >/dev/null 2>&1; then
     codesign --force --sign - "$app" >/dev/null 2>&1 || echo "warning: could not sign $app" >&2
 fi

@@ -71,7 +71,7 @@ livekit = { version = "=0.13.0", default-features = false, features = ["glib-mai
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSURL", "NSUUID", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSLocale", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSURL", "NSUUID", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 # Which app a process that plays belongs to (src/capture/mac_programs/). The app has it for its
 # windows.
@@ -82,9 +82,9 @@ objc2-core-video = { version = "=0.3.2", default-features = false, features = ["
 # Camera capture (src/capture/mac_camera.rs) and playing videos (src/videos/mac.rs) on
 # macOS, the same objc2 family.
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVError", "AVMediaFormat", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVVideoSettings", "objc2-core-foundation"] }
-# The names of a video's sound settings (src/videos/mac.rs); already in the app through the
-# line above.
-objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSettings"] }
+# The names of a video's sound settings (src/videos/mac.rs), and the sound macOS makes text of
+# (src/speech/mac.rs); already in the app through the line above.
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioBuffer", "AVAudioFormat", "AVAudioSettings", "AVAudioTypes"] }
 # The outputs' formats, read from CoreAudio (src/core_audio.rs), and the sound of one program
 # (src/capture/mac_programs/). Already in the app through cpal; nothing new is linked.
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }

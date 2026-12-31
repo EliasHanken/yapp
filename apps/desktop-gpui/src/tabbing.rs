@@ -6,6 +6,7 @@ use gpui::{App, ClickEvent, Context, Focusable as _, Window, actions};
 
 use crate::composer::ComposeTarget;
 use crate::escape::Layer;
+use crate::form::step_focus_round;
 use crate::shell::Shell;
 
 actions!(yapp_shell_tabs, [NextControl, PreviousControl]);
@@ -20,7 +21,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_dialog() || self.confirming.is_some() {
+        if self.confirming.is_some() {
+            return;
+        }
+        if self.has_modal() {
+            // On a card over a large one: on from there, and back into it.
+            if let Some(round) = self.round_of_the_large(cx) {
+                step_focus_round(&round.iter().collect::<Vec<_>>(), forward, window, cx);
+            }
             return;
         }
         if self.step_in_image_viewer(forward, window, cx) || self.tab_brings_bar(window, cx) {
@@ -115,6 +123,14 @@ impl Shell {
             // It went while the settings were open, or as they opened.
             return self.focus_where_you_were(window, cx);
         }
+        let held_it = window.focus_lost_restore_target(cx);
+        // A card over a large dialog went, answered or not: back in that.
+        if self.confirming.is_none()
+            && let Some(round) = self.round_of_the_large(cx)
+            && !(held_it.as_ref()).is_some_and(|held| round[0].contains(held, window))
+        {
+            return window.focus(&round[0], cx);
+        }
         let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
         let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
         let chat = |keys| self.chat_unseen() && self.is_in_chat(keys, cx);
@@ -126,7 +142,6 @@ impl Shell {
             window.focus(&self.focus, cx);
             return;
         }
-        let held_it = window.focus_lost_restore_target(cx);
         // A button of an edit that went once pressed: you're still in the edit.
         if let Some(edit) = &self.editing
             && held_it
@@ -381,7 +396,11 @@ mod tests {
             }
             o.tab_to("Channel general");
             o.press("enter");
-            assert_eq!(focused(o).as_deref(), Some("Channel general"), "{page}");
+            assert_eq!(
+                focused(o).as_deref(),
+                Some("Channel general, open"),
+                "{page}"
+            );
             o.press("enter");
             assert_eq!(draft(o), "half a thought", "after {page}");
         });
@@ -406,8 +425,7 @@ mod tests {
         );
         o.shell(|s, window, cx| s.focus_composer(window, cx));
         let behind = walk(&mut o, "tab", 60);
-        // The settings are a page: Tab goes on to the rail from there (`settings_page.rs`).
-        for (name, cover) in COVERS.into_iter().filter(|(name, _)| *name != "Settings") {
+        for (name, cover) in COVERS {
             o.shell(cover);
             for key in ["tab", "shift-tab"] {
                 let stops = walk(&mut o, key, 60);

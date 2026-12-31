@@ -9,7 +9,7 @@
 //! with their neighbours. All at the size of [`Small`](super::scale::Small), into which a
 //! new mask is scaled once.
 
-use super::model::{MASK_H, MASK_W};
+use super::masks::Outline;
 use super::scale::{Taps, around, step};
 
 /// A block's side. The picture compared is twice as wide, so neighbours agree.
@@ -65,7 +65,7 @@ pub(super) struct Carrier {
     pub(super) across: usize,
     down: usize,
     /// The newest mask as it came, and scaled.
-    given: Vec<u8>,
+    given: Outline,
     mask: Vec<f32>,
     cols: Taps,
     rows: Taps,
@@ -119,10 +119,11 @@ impl Carrier {
             h,
             across,
             down,
-            given: Vec::new(),
+            given: Outline::default(),
             mask: vec![0.0; w * h],
-            cols: Taps::new(MASK_W, w),
-            rows: Taps::new(MASK_H, h),
+            // For a mask of the small size, until one of another comes.
+            cols: Taps::new(w, w),
+            rows: Taps::new(h, h),
             asked: vec![0; w * h],
             waiting: false,
             from: vec![0; w * h],
@@ -161,19 +162,25 @@ impl Carrier {
     /// Forgets the smoothed mask: the next one is taken as it comes.
     pub(super) fn start_over(&mut self) {
         self.first = true;
-        self.given.clear();
+        self.given = Outline::default();
     }
 
     /// The smoothed mask for the frame with this light, `mask` being the newest, and what
     /// it says block by block.
-    pub(super) fn carry(&mut self, light: &[u8], mask: &[u8]) -> (&[f32], &[Block]) {
+    pub(super) fn carry(&mut self, light: &[u8], mask: &Outline) -> (&[f32], &[Block]) {
         likeness(light, self.w, self.h, &mut self.sums, &mut self.now);
         self.frames_since += 1;
-        if self.given != mask {
+        if self.given != *mask {
             // Places are counted from another frame now: the last step is what this one's
             // is taken to be, as people go on as they were going.
+            let of_the_last_frame = self.waiting && self.frames_since == 1;
             self.take(mask);
             self.track();
+            if of_the_last_frame && !self.first {
+                // Then it's no guess: with a mask for every frame there's nothing else to tell.
+                self.step.copy_from_slice(&self.moved);
+                self.room_step = self.room.unwrap_or_default();
+            }
         } else {
             let room = self.room;
             self.step.copy_from_slice(&self.moved);
@@ -191,19 +198,39 @@ impl Carrier {
         (&self.smooth, &self.blocks)
     }
 
-    /// A new mask, of the frame last asked about (of this one, if none was).
-    fn take(&mut self, mask: &[u8]) {
-        self.given.clear();
-        self.given.extend_from_slice(mask);
+    /// The mask of this very frame, with this light: nothing to move, and nothing older to
+    /// mix in. The frames after it go on from here if theirs is late.
+    pub(super) fn own(&mut self, light: &[u8], mask: &Outline) -> (&[f32], &[Block]) {
+        likeness(light, self.w, self.h, &mut self.sums, &mut self.now);
+        self.scale(mask);
+        self.from.copy_from_slice(&self.now);
+        self.waiting = false;
+        self.frames_since = 0;
+        // As far as it's known the person stays where they are; whoever doesn't is looked
+        // for round that.
+        self.moved.fill((0, 0));
+        self.step.fill((0, 0));
+        (self.room, self.room_step) = (Some((0, 0)), (0, 0));
+        self.smooth.copy_from_slice(&self.mask);
+        self.first = false;
+        self.sort_blocks();
+        (&self.smooth, &self.blocks)
+    }
+
+    /// Takes `mask` in, at the small size.
+    fn scale(&mut self, mask: &Outline) {
+        if (self.given.w, self.given.h) != (mask.w, mask.h) {
+            self.cols = Taps::new(mask.w, self.w);
+            self.rows = Taps::new(mask.h, self.h);
+        }
+        self.given.clone_from(mask);
+        let line = |j: usize| &mask.pixels[j * mask.w..][..mask.w];
         for y in 0..self.h {
             let (j, down) = (
                 self.rows.index[y] as usize,
                 f32::from(self.rows.weight[y]) / 256.0,
             );
-            let (top, low) = (
-                &mask[j * MASK_W..][..MASK_W],
-                &mask[(j + 1) * MASK_W..][..MASK_W],
-            );
+            let (top, low) = (line(j), line(j + 1));
             for (x, m) in self.mask[y * self.w..][..self.w].iter_mut().enumerate() {
                 let (i, along) = (
                     self.cols.index[x] as usize,
@@ -214,6 +241,11 @@ impl Carrier {
                 self.person[y * self.w + x] = if *m > 128.0 { 255 } else { 0 };
             }
         }
+    }
+
+    /// A new mask, of the frame last asked about (of this one, if none was).
+    fn take(&mut self, mask: &Outline) {
+        self.scale(mask);
         let of = if self.waiting { &self.asked } else { &self.now };
         self.from.copy_from_slice(of);
         self.waiting = false;
@@ -618,6 +650,7 @@ fn likeness(light: &[u8], w: usize, h: usize, sums: &mut [u32], out: &mut [u8]) 
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::{MASK_H, MASK_W};
     use super::*;
 
     const W: usize = 160;
@@ -646,12 +679,12 @@ mod tests {
     }
 
     /// The mask of that box.
-    fn mask(left: usize) -> Vec<u8> {
+    fn mask(left: usize) -> Outline {
         let inside = |x: usize, y: usize| {
             let (x, y) = (x * W / MASK_W, y * H / MASK_H);
             (left..left + 48).contains(&x) && y > 24
         };
-        (0..MASK_W * MASK_H)
+        let pixels = (0..MASK_W * MASK_H)
             .map(|i| {
                 if inside(i % MASK_W, i / MASK_W) {
                     255
@@ -659,7 +692,8 @@ mod tests {
                     0
                 }
             })
-            .collect()
+            .collect();
+        Outline::new(MASK_W, MASK_H, pixels)
     }
 
     /// Where the box begins in a smoothed mask, half way down.
@@ -732,6 +766,22 @@ mod tests {
         );
     }
 
+    /// A mask for every frame, there one frame late: what's smoothed goes along too, or the
+    /// side someone moves to is half theirs and half the room's.
+    #[test]
+    fn with_a_mask_for_every_frame_nothing_is_lost_of_who_moves() {
+        let mut carrier = Carrier::new(W, H);
+        let at = |n: usize| 10 + 6 * n;
+        carrier.asked(&light(at(0), 0));
+        for n in 1..=8 {
+            let now = light(at(n), 0);
+            let smooth = carrier.carry(&now, &mask(at(n - 1))).0;
+            let inside = &smooth[60 * W..][at(n) + 2..at(n) + 46];
+            assert!(inside.iter().all(|&m| m > PERSON), "frame {n}: {inside:?}");
+            carrier.asked(&now);
+        }
+    }
+
     #[test]
     fn a_room_getting_brighter_moves_nothing() {
         let mut carrier = Carrier::new(W, H);
@@ -748,8 +798,9 @@ mod tests {
         let after_one = |from: u8, to: u8| {
             let mut carrier = Carrier::new(W, H);
             let light = light(40, 0);
-            carrier.carry(&light, &vec![from; MASK_W * MASK_H]);
-            let now = carrier.carry(&light, &vec![to; MASK_W * MASK_H]).0[0];
+            let all = |of| Outline::new(MASK_W, MASK_H, vec![of; MASK_W * MASK_H]);
+            carrier.carry(&light, &all(from));
+            let now = carrier.carry(&light, &all(to)).0[0];
             (now - f32::from(from)) / (f32::from(to) - f32::from(from))
         };
         assert!(after_one(120, 140) < 0.3);

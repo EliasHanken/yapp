@@ -39,6 +39,11 @@ use yapp_client_core::call::{
     CaptureEnd, PICK_WAIT, SharePicking, ShareSource, ShareSupport, ShareTarget,
 };
 
+#[cfg(target_os = "windows")]
+use yapp_client_core::call::{OnlySoundSupport, ProgramSound};
+
+#[cfg(target_os = "windows")]
+use super::SoundSource;
 use super::{
     Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
     StopOnDrop, answer_unless_called_off, fit_within,
@@ -200,6 +205,26 @@ impl ScreenSource for DesktopCapture {
             leaves_app_out: leave_out,
             sound: can_share_sound().then(|| sound_of(target)).flatten(),
         }))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn programs_support(&self) -> OnlySoundSupport {
+        match can_share_sound() {
+            true => OnlySoundSupport::Here,
+            false => OnlySoundSupport::NotHere(
+                "Sharing only a program's sound needs Windows 10 version 2004 or later.".into(),
+            ),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn programs(&self) -> Result<Vec<ProgramSound>, CaptureError> {
+        super::win_sound::programs()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn program_sound(&self, id: u64) -> Option<Arc<dyn SoundSource>> {
+        can_share_sound().then(|| super::win_sound::program_sound(id))
     }
 }
 

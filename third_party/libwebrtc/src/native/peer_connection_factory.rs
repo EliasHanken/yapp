@@ -241,6 +241,19 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().set_recording_device_by_guid(guid.to_string())
     }
 
+    /// YAPP patch: play on the system's default device for calls, whichever that is at each
+    /// start. Windows only: elsewhere the default is in the list, and this says no. Like
+    /// the other setters, only while playout isn't initialized.
+    pub fn set_playout_device_to_default(&self) -> bool {
+        self.sys_handle.audio_device().set_playout_device_to_default()
+    }
+
+    /// YAPP patch: record from the system's default device for calls, as
+    /// [`Self::set_playout_device_to_default`] plays on it.
+    pub fn set_recording_device_to_default(&self) -> bool {
+        self.sys_handle.audio_device().set_recording_device_to_default()
+    }
+
     /// Stop recording (clears initialized state, allowing device switch)
     pub fn stop_recording(&self) -> bool {
         self.sys_handle.audio_device().stop_recording()
@@ -354,6 +367,17 @@ impl PeerConnectionFactory {
     /// YAPP patch: whether that's asked for now.
     pub fn adm_recording_silent(&self) -> bool {
         self.sys_handle.audio_device().adm_recording_silent()
+    }
+
+    /// YAPP patch: whether playing was asked for and not stopped since, also where the
+    /// device couldn't be opened: libwebrtc doesn't try that again by itself.
+    pub fn adm_playout_asked(&self) -> bool {
+        self.sys_handle.audio_device().adm_playout_asked()
+    }
+
+    /// YAPP patch: [`Self::adm_playout_asked`], for recording.
+    pub fn adm_recording_asked(&self) -> bool {
+        self.sys_handle.audio_device().adm_recording_asked()
     }
 
     /// Control whether ADM playout (speakers) is enabled.

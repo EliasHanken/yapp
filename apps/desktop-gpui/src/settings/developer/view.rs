@@ -23,7 +23,7 @@ use crate::segmented::{segment, segmented};
 use crate::settings::{helper_text, section};
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::problem::{outcome, problem};
@@ -138,7 +138,7 @@ impl DeveloperPage {
                     .role(Role::Group)
                     .aria_label(SharedString::from(format!("No apps yet. {hint}")))
                     .flex()
-                    .child(empty_state(
+                    .child(drawn_empty_state(
                         Icon::Code,
                         "No apps yet",
                         Some(hint.into()),

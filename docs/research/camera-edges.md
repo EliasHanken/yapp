@@ -284,7 +284,9 @@ smeared by the movement, turns and changes size, and none of that is in here.
 the full size, going back to it cost a few fully blurred seconds every five minutes, for ever.
 After three in a row it stays at the smaller step until an effect is chosen anew.
 
-## Vision on macOS, looked into and not built
+## Vision on macOS, looked into on 2026-12-23
+
+*Built since, below.*
 
 `VNGeneratePersonSegmentationRequest` comes with macOS 12 and later. Measured from a small
 Swift program on this Mac, on 1280×720 NV12 frames, one at a time, while other builds ran:
@@ -306,6 +308,95 @@ Swift program on this Mac, on 1280×720 NV12 frames, one at a time, while other 
   ours, and the filter would still be needed.
 - **Recommendation:** not now. One way on every OS is worth more while the edge is no
   longer the mask's. Look again if batteries or fast movement come up on real Macs.
+
+## Apple's outline on a Mac, 2026-12-30
+
+The founder tried both with a real camera: Apple's was best sitting still, with a raised
+hand, leaning over, in a dark room and with a picture behind (#978). So on macOS 12 and later
+Vision finds the person, at its middle level (512×384), for every picture. The rest is the
+same code for everyone: the small picture, the fit to its edges, the blur. Our model stays
+for macOS 11, Windows, Linux, and for when Apple's is late or fails.
+
+### Why it took 25 ms in the trial and 12 before
+
+Each way took its turn, 30 pictures at a time, so other work fell on all alike (`mac-m5pro`,
+other builds running, load 13 to 17):
+
+| What was tried | Middle (95th percentile) | |
+|---|---|---|
+| 1280×720, video range | 15.7 ms (28) | the trial |
+| 1280×720, full range | 16.2 (24) | |
+| 512×384, BGRA or NV12 | 15.3 to 15.4 (25) | no gain in making it smaller first |
+| Without pauses between pictures | 15.1 (24) | so it isn't falling asleep |
+| A new request each time | the same | |
+| Its fast level | 5.5 (10) | as coarse as ours |
+
+So neither the size, the format, nor a copy. **It is what else runs.** Of about 9 ms in
+Vision a third is the chip for AI, a quarter the graphics chip through Core Image, the rest
+the processor; it goes back and forth between them and waits for each. Every wait grows when
+others want the same: builds, and in the trial two more effects and three moving pictures.
+Two that ask Vision at once take about twice as long each. The first outline in a process takes
+0.2 to 0.8 s, later ones don't.
+
+One thing helped: the thread that asks says that somebody is waiting for it (the class
+"user initiated"). In one run 2 of 100 outlines then took over 22 ms, and 15 of 100 at the
+ordinary class; in a busier run it was 35 and 46.
+
+### Beside the pictures
+
+A picture waits for its own outline, 20 ms at the longest (`finder.rs`). One that doesn't come
+in time goes with the one before, moved along with the person as above. So lateness never adds
+up, and no picture is left out for it. When more than half miss their picture, none waits any
+more; outlines go on being made as fast as they come. Later than 100 ms too often, or none for
+250 ms, or an error: our model takes over. It goes back by itself after 30 s to five minutes,
+once four outlines made on the side were quick, while ours goes on; the first of each round
+doesn't count, as Vision sets itself up in it.
+
+Someone leaning over at 30 pictures a second, 20 s each, through the whole effect
+(`measure_camera_finders`; load 15 to 21):
+
+| | In the trial | Now, picture waits | Now, none waits | Our model |
+|---|---|---|---|---|
+| Delay added, middle | 25 to 27 ms | 18.9 ms | 3.7 ms | 4.5 to 5.7 ms |
+| 95 of 100 under | 30 to 37 | 25 | 20 to 24 | 6 to 7 |
+| Pictures with their own outline | all, 0 to 13 left out | 89 of 100 | hardly any | none |
+| Outline behind the picture, middle (95th) | 0 | 0 (34 ms) | 34 to 37 (91 to 96) | 67 to 70 (102 to 126) |
+| Processor, of one core | not measured | 37% | 37% | 35 to 41% |
+
+The columns are different moments: which of the two middle ones it is depends on what else runs.
+The 95th percentile of the third counts the seconds before it changed over.
+In memory it's about 50 MB more than our model.
+
+**What waiting is worth.** With the true outline of the drawn people standing in for Apple's,
+at its size (`measure_camera_edges_with_an_outline_for_every_picture`), leaning over in the
+light room, off / shown / lost:
+
+| | |
+|---|---|
+| The picture's own outline | 0.74 / 0.09 / 0.00 |
+| One picture late | 0.76 / 0.09 / 0.01 |
+| Every second picture, two late | 0.81 / 0.12 / 0.02 |
+
+One picture late was 1.01 / 0.15 / 0.51 at first: with a new mask for every frame the smoothed
+one never learned how far the person had moved. With our masks, one in three
+frames, it hardly mattered: 0.97 / 0.23 / 0.02 before and 0.94 / 0.20 / 0.06 now.
+
+### Not on the graphics chip
+
+Putting the picture together takes 3 to 5 ms on the processor. In Metal it was 1.2 ms in a test
+program. It stays on the processor for now: it isn't what makes a picture late, it would be a
+second way to draw the same look, to be kept alike, and the graphics chip is what a game wants.
+It would take 3 ms off the delay and some of the processor's share, which is over the goal of
+20% of a core: Vision alone needs about 10 ms of processor time a picture.
+
+### Not known
+
+- **How it looks on real people**, beyond one stock photo that Vision does find, moved over a
+  drawn room: there it looked like the trial's. Vision doesn't take the drawn people for people.
+- **Older and slower Macs, and Intel ones**, which lack the chip for AI. They were not measured;
+  they are what the steps down are for.
+- **With a game** filling the graphics chip.
+- **Battery.**
 
 ## Not verified
 

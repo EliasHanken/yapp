@@ -2,8 +2,17 @@
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::mpsc;
+use yapp_agent::checked::Checked;
+use yapp_agent::job_page::Made;
+use yapp_agent::pages::{Ask, NewPage, Off, What, serve};
+use yapp_agent::words::Me;
+use yapp_agent::yapp::Heard;
+use yapp_bot::types::{DocEditId, DocId};
+use yapp_domain::{ChannelId, UserId};
 
 use crate::channel::Team;
+use crate::setup::Env;
 
 /// What the AI is told by our `tool`.
 async fn told(team: &mut Team, tool: &'static str, with: Value) -> Result<String, String> {
@@ -283,4 +292,66 @@ async fn without_the_hook_no_page_is_read_or_changed(pool: PgPool) {
     })
     .await;
     assert_eq!(team.env.reads(&plan).await["text"], "one");
+}
+
+/// What comes of `what`, as the program itself asks for it.
+async fn done(env: &Env, what: What) -> Result<String, String> {
+    let (heard, mut hears) = mpsc::channel(1);
+    let (asks, mut asked) = mpsc::channel(1);
+    let (id, off) = (1, Off::default());
+    let ask = Ask {
+        id,
+        off,
+        what,
+        made: Made::default(),
+    };
+    asks.send(ask).await.unwrap();
+    drop(asks);
+    // Only what's said in a channel goes by who it is.
+    let me = Me {
+        agent: UserId::new(),
+        username: "atlas-bot".to_owned(),
+        owner: UserId::new(),
+        owner_name: "Alice".to_owned(),
+        channel: ChannelId::new(),
+        partner: None,
+        pages_in: None,
+    };
+    serve(&env.client(), &me, &[], &heard, &mut asked).await;
+    match hears.recv().await {
+        Some(Heard::Page(1, came, _)) => came.map(|got| got.text),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The same request makes a page once, however often it's asked for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn it_makes_a_page_once(pool: PgPool) {
+    let env = Env::new(&pool).await;
+    let trips = env.page("Trips", "").await;
+    let parent: DocId = trips.parse().unwrap();
+    let checked = |text: &str| Checked::new(text, &[]).unwrap();
+    let page = NewPage {
+        request_id: DocEditId::new(),
+        parent,
+        title: checked("A weekend"),
+        text: checked("Five people"),
+        told: None,
+    };
+    // It says why not, and that nothing is there.
+    let why = done(&env, What::Make(page.clone())).await.unwrap_err();
+    assert!(
+        why.starts_with("No page was made. There's no such page"),
+        "{why}"
+    );
+
+    env.let_in(&trips, "write").await;
+    let made = done(&env, What::Make(page.clone())).await.unwrap();
+    assert_eq!(done(&env, What::Make(page)).await.unwrap(), made);
+    let id = made.split(' ').nth(4).unwrap();
+    let there = env.reads(id).await;
+    assert_eq!(
+        (&there["title"], &there["text"], &there["parent"]),
+        (&json!("A weekend"), &json!("Five people"), &json!(trips))
+    );
 }

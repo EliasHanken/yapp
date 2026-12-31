@@ -453,7 +453,7 @@ impl Render for PlayDialog {
                         div()
                             .id("play-controls")
                             .role(Role::Label)
-                            .aria_label(controls(&self.game.note))
+                            .aria_value(controls(&self.game.note))
                             .text_color(c.muted)
                             .child(controls(&self.game.note)),
                     )

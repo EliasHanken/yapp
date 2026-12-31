@@ -45,6 +45,7 @@ use crate::interaction::Interaction;
 use crate::message::split_custom_id;
 use crate::panel::keeper::{Keeper, NOT_KEPT};
 use crate::panel::{Bell, LiveLines, Panel};
+use crate::voice::{HearsVoice, VoiceNews};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
 pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -58,6 +59,7 @@ pub const UNHANDLED: &str = "Sorry, this bot doesn't know how to do that.";
 pub struct Bot {
     client: Client,
     commands: HashMap<String, InteractionHandler>,
+    other_commands: Option<InteractionHandler>,
     buttons: HashMap<String, InteractionHandler>,
     other_buttons: Option<InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
@@ -65,6 +67,7 @@ pub struct Bot {
     panels: Vec<Panel>,
     bell: Arc<Bell>,
     live_lines: Vec<LiveLines>,
+    voice: Option<Arc<dyn HearsVoice>>,
     /// Rings when the server said where somebody looks at them.
     looked_at: Arc<Notify>,
     /// Something keeps the panels, or the log said that nothing does.
@@ -89,6 +92,7 @@ impl Bot {
         Bot {
             client,
             commands: HashMap::new(),
+            other_commands: None,
             buttons: HashMap::new(),
             other_buttons: None,
             selects: HashMap::new(),
@@ -96,6 +100,7 @@ impl Bot {
             panels: Vec::new(),
             bell: Arc::default(),
             live_lines: Vec::new(),
+            voice: None,
             looked_at: Arc::default(),
             kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
@@ -120,6 +125,17 @@ impl Bot {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every command no [`Self::command`] takes: for a bot that doesn't know what its
+    /// manifest calls them.
+    pub fn other_commands<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.other_commands = Some(boxed(handler));
         self
     }
 
@@ -158,6 +174,14 @@ impl Bot {
     pub fn live_lines(mut self, lines: &LiveLines) -> Bot {
         lines.belongs_to(&self.looked_at);
         self.live_lines.push(lines.clone());
+        self
+    }
+
+    /// Tell `voice` (`yapp-bot-voice`'s `Voice`) what happens in the voice rooms the bot plays
+    /// in: that somebody listens, or that it was sent out. Only while the bot
+    /// [runs](Self::run): behind webhooks it hears none of it.
+    pub fn voice(mut self, voice: &(impl HearsVoice + Clone + 'static)) -> Bot {
+        self.voice = Some(Arc::new(voice.clone()));
         self
     }
 
@@ -211,6 +235,7 @@ impl Bot {
         for lines in &self.live_lines {
             lines.heard_nothing();
         }
+        self.heard(VoiceNews::Connected);
     }
 
     /// The server said that somebody looks at a live sheet of the bot's, or nobody any more.
@@ -219,6 +244,13 @@ impl Bot {
         match self.live_lines.iter().find(its) {
             Some(lines) => lines.heard(channel, on),
             None => tracing::debug!(panel, sheet, "somebody looks at a sheet nothing writes"),
+        }
+    }
+
+    /// The server said something of a voice room.
+    pub(crate) fn heard(&self, news: VoiceNews) {
+        if let Some(voice) = &self.voice {
+            voice.heard(news);
         }
     }
 
@@ -277,7 +309,9 @@ impl Bot {
             _ => return self.fallback(event).await,
         };
         let handler = match &data.action {
-            InteractionAction::Command { name, .. } => self.commands.get(name),
+            InteractionAction::Command { name, .. } => {
+                (self.commands.get(name)).or(self.other_commands.as_ref())
+            }
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => {
                 let known = self.buttons.get(split_custom_id(custom_id).0);

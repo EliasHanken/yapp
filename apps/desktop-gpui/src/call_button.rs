@@ -25,6 +25,7 @@ pub(crate) struct CallButton {
     pub words: Option<&'static str>,
     /// Whether a press can do something yet.
     pub ready: bool,
+    pub tip: Tip,
 }
 
 impl CallButton {
@@ -36,6 +37,7 @@ impl CallButton {
             look,
             words: None,
             ready: true,
+            tip: Tip::Tooltip,
         }
     }
 
@@ -56,6 +58,10 @@ impl CallButton {
         CallButton { words, ..self }
     }
 
+    pub fn tip(self, tip: Tip) -> Self {
+        CallButton { tip, ..self }
+    }
+
     /// Made, with `keys` in its tooltip; add `.on_click`.
     pub fn build(self, id: impl Into<ElementId>, keys: Option<&str>, t: &Theme) -> Stateful<Div> {
         let button = IconButton::new(id, self.glyph, self.name)
@@ -70,12 +76,24 @@ impl CallButton {
             Some(keys) => button.shortcut(keys.to_owned()),
             None => button,
         };
+        let button = match self.tip {
+            Tip::Tooltip => button,
+            Tip::InPanel => button.no_tooltip(),
+        };
         match self.words {
             Some(words) => button.words(words),
             None => button,
         }
         .build(t)
     }
+}
+
+/// Where a button says what a press does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tip {
+    Tooltip,
+    /// Over its quick settings, which open as the pointer rests on it (`call_menu.rs`).
+    InPanel,
 }
 
 /// What keeps you unheard besides your own mute and deafen.

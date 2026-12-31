@@ -33,6 +33,8 @@ use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
+use crate::apps::live::known_to;
+use crate::apps::making::bots;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::{self, Content, Page, Revision};
@@ -48,7 +50,7 @@ pub(crate) fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> 
 }
 
 /// Step 4, for reading a channel.
-async fn may_read(
+pub(super) async fn may_read(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
@@ -60,12 +62,24 @@ async fn may_read(
     }
 }
 
-/// Step 4, for writing in a channel: what people need to post or edit.
+/// Whether it may show anything to others: not while only its maker has it, nor once they may no
+/// longer have it here.
+async fn may_speak(conn: &mut PgConnection, bot: &BotPrincipal) -> Result<(), AppError> {
+    if bot.trying {
+        return Err(AppError::Conflict(
+            "only its maker has this bot so far: it can answer them, and says nothing to others",
+        ));
+    }
+    bots::ensure_had(conn, bot).await
+}
+
+/// Step 4, for writing in a channel: what people need to post or edit, and [`may_speak`].
 pub(crate) async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
 ) -> Result<(), AppError> {
+    may_speak(conn, bot).await?;
     authz::ensure_can_post(conn, bot.user.id, channel).await
 }
 
@@ -233,7 +247,11 @@ pub async fn react(
 ) -> Result<(), AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::ReactionsWrite)?;
-    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
+    {
+        let mut conn = state.pool.acquire().await?;
+        may_speak(&mut conn, bot).await?;
+        may_read(&mut conn, bot, channel).await?;
+    }
     let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     chat::react(state, bot.user.id, channel, message, emoji, on).await?;
     Ok(())
@@ -250,12 +268,15 @@ pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersR
     {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM memberships m JOIN users u ON u.id = m.user_id \
-         WHERE m.workspace_id = $1 ORDER BY lower(u.username)",
-    )
+         WHERE m.workspace_id = $1 AND (u.id = $2 OR ",
+        known_to!("u.id", "NULL"),
+        ") ORDER BY lower(u.username)",
+    ))
     .bind(bot.workspace.as_uuid())
+    .bind(bot.user.id.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     Ok(BotMembersResponse {

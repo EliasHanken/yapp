@@ -31,6 +31,8 @@ impl ClientHandle {
             commands,
             camera: None,
             shares_started: 0,
+            no_switch: None,
+            switches_to: ShareStarted::default(),
             asides_wait: false,
             choosing: None,
             aside_held: false,
@@ -71,6 +73,11 @@ impl ClientHandle {
         calls.set_state(CallState::Connected);
         calls.set_received_cameras(cameras);
         calls.set_camera(camera);
+    }
+
+    /// The server carries cameras, or doesn't.
+    pub fn pretend_server_has_camera(&self, has: bool) {
+        self.shared.server_camera.store(has, Ordering::Relaxed);
     }
 
     /// The cameras of `users` are the ones received now, as [`Self::pretend_in_call`] has
@@ -127,6 +134,12 @@ impl ClientHandle {
     /// says.
     pub fn pretend_share_in(&self, slot: ShareSlot, share: ScreenShare, started: ShareStarted) {
         self.shared.calls.set_share(slot, share, started);
+        let _ = self.shared.events.send(ClientEvent::ShareChanged);
+    }
+
+    /// Your share in `slot` is about to show `to` instead, or not any more.
+    pub fn pretend_switching(&self, slot: ShareSlot, to: Option<ShareTarget>) {
+        self.shared.calls.set_switching(slot, to);
         let _ = self.shared.events.send(ClientEvent::ShareChanged);
     }
 
@@ -198,6 +211,10 @@ pub struct PretendCall {
     camera: Option<CameraAsk>,
     /// How many shares it was asked to start.
     shares_started: usize,
+    /// Why the next switch of a share comes to nothing, if it does.
+    no_switch: Option<ShareError>,
+    /// What the next one captures of this app, and its sound.
+    switches_to: ShareStarted,
     /// Whom you choose to talk aside to waits for an answer, and here it does.
     asides_wait: bool,
     choosing: Option<(BTreeSet<UserId>, Reply)>,
@@ -215,6 +232,16 @@ impl PretendCall {
     /// [`Self::catch_up`].
     pub fn shares_started(&self) -> usize {
         self.shares_started
+    }
+
+    /// The next switch of a share comes to nothing, because `why`.
+    pub fn refuse_switch(&mut self, why: ShareError) {
+        self.no_switch = Some(why);
+    }
+
+    /// The next share switched to captures of this app what `started` says.
+    pub fn switch_to(&mut self, started: ShareStarted) {
+        self.switches_to = started;
     }
 
     /// Do what was asked until now. Returns whether your camera is on then.
@@ -236,6 +263,20 @@ impl PretendCall {
                     self.camera = None;
                     sh.calls.set_camera(YourCamera::Stopped(CameraStop::You));
                     let _ = reply.send(());
+                }
+                CallCommand::Start(ask, reply) if ask.asks == super::share::Asks::Switch => {
+                    let is_on = matches!(sh.calls.share(ask.slot), ScreenShare::On(_));
+                    let answer = match self.no_switch.take() {
+                        _ if !is_on || !sh.calls.wants_share(&ask) => Err(ShareError::Stopped),
+                        Some(why) => Err(why),
+                        None => {
+                            let on = ScreenShare::On(ask.target);
+                            let started = std::mem::take(&mut self.switches_to);
+                            self.client.pretend_share_in(ask.slot, on, started);
+                            Ok(())
+                        }
+                    };
+                    let _ = reply.send(answer);
                 }
                 CallCommand::Start(ask, reply) if sh.calls.wants_share(&ask) => {
                     self.shares_started += 1;

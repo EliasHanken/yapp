@@ -1,8 +1,8 @@
-//! Told once: your friends, your messages and the rest of what's yours are behind your picture.
+//! Told once: your friends, your messages and the rest of what's yours are in Home.
 //! A community's sidebar had them until 0.0.14, so whoever only ever looked there would find
 //! nothing in their place.
 //!
-//! It stands beside your picture, over everything but dialogs, until you press one of its
+//! It stands beside the house, over everything but dialogs, until you press one of its
 //! buttons or go to your place. It takes no keys. That it was told is noted as it's first
 //! drawn, for this device and whoever signs in on it, so it never comes again, also if the app
 //! is closed under it.
@@ -20,9 +20,8 @@ use crate::ui::button::{ghost_button, primary_button};
 
 /// The file in the data folder that says it was told; what's in it means nothing.
 const TOLD: &str = "your-place-told";
-const TITLE: &str = "Your friends and messages are here";
-const MORE: &str =
-    "Press your picture for friends, messages, For you, saved messages and Settings.";
+const TITLE: &str = "Your friends and messages are in Home";
+const MORE: &str = "The house up here has what waits for you, your friends and your messages. Your status and Settings are at the bottom.";
 const WIDTH: f32 = 288.0;
 
 /// Whether this device has told it, in the data folder; nowhere if there's none.
@@ -90,12 +89,10 @@ impl Shell {
         }
     }
 
-    /// What it waits behind: a dialog, the settings, and somebody calling, whose card it would
+    /// What it waits behind: a dialog, and somebody calling, whose card it would
     /// lie over in a small window.
     fn covers_hint(&self) -> bool {
-        self.window_covered()
-            || self.settings_page().is_some()
-            || !self.client.incoming_calls().is_empty()
+        self.window_covered() || !self.client.incoming_calls().is_empty()
     }
 
     fn has_hint(&self) -> bool {
@@ -107,7 +104,7 @@ impl Shell {
         self.has_hint().then(|| self.yours.hint_ends.get())
     }
 
-    /// Beside your picture, while it's shown.
+    /// Beside Home, while it's shown.
     pub(crate) fn render_your_place_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.has_hint() {
             return None;

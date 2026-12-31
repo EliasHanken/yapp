@@ -94,22 +94,35 @@ pub const EVENT: BuiltinCommand = BuiltinCommand {
     in_threads: false,
 };
 
+/// `/play`: ask the people here to a game (`games.card.v1`). Only where you may.
+pub const PLAY: BuiltinCommand = BuiltinCommand {
+    name: "play",
+    description: "Ask the channel to a game",
+    usage: "<game>",
+    in_threads: false,
+};
+
 /// The app's own commands.
 pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[POLL, GIF];
 
 /// Those that work in a thread's composer.
 pub const THREAD_COMMANDS: &[BuiltinCommand] = &[POLL];
 
-/// The app's own commands where you may make an event.
+/// The app's own commands where you may make an event, ask people to a game, or both.
 const COMMANDS_WITH_EVENTS: &[BuiltinCommand] = &[POLL, EVENT, GIF];
+const COMMANDS_WITH_GAMES: &[BuiltinCommand] = &[POLL, PLAY, GIF];
+const COMMANDS_WITH_BOTH: &[BuiltinCommand] = &[POLL, EVENT, PLAY, GIF];
 
 /// The app's own commands where you write: in a thread (`in_thread`) or not, and with
-/// `/event` if you may make one there (`events`).
-pub fn builtin_commands(in_thread: bool, events: bool) -> &'static [BuiltinCommand] {
-    match (in_thread, events) {
-        (true, _) => THREAD_COMMANDS,
-        (false, true) => COMMANDS_WITH_EVENTS,
-        (false, false) => BUILTIN_COMMANDS,
+/// `/event` if you may make one there (`events`), and `/play` if you may ask people to a game
+/// there (`games`).
+pub fn builtin_commands(in_thread: bool, events: bool, games: bool) -> &'static [BuiltinCommand] {
+    match (in_thread, events, games) {
+        (true, ..) => THREAD_COMMANDS,
+        (false, true, true) => COMMANDS_WITH_BOTH,
+        (false, true, false) => COMMANDS_WITH_EVENTS,
+        (false, false, true) => COMMANDS_WITH_GAMES,
+        (false, false, false) => BUILTIN_COMMANDS,
     }
 }
 
@@ -698,21 +711,17 @@ mod tests {
 
     #[test]
     fn a_thread_offers_only_the_commands_that_work_there() {
-        let thread: Vec<&str> = builtin_commands(true, true)
-            .iter()
-            .map(|b| b.name)
-            .collect();
-        assert_eq!(thread, ["poll"]);
-        let channel: Vec<&str> = builtin_commands(false, false)
-            .iter()
-            .map(|b| b.name)
-            .collect();
-        assert_eq!(channel, ["poll", "gif"]);
-        let events: Vec<&str> = builtin_commands(false, true)
-            .iter()
-            .map(|b| b.name)
-            .collect();
-        assert_eq!(events, ["poll", "event", "gif"], "only where you may");
+        let names = |in_thread, events, games| -> Vec<&str> {
+            let offered = builtin_commands(in_thread, events, games);
+            offered.iter().map(|b| b.name).collect()
+        };
+        assert_eq!(names(true, true, true), ["poll"]);
+        assert_eq!(names(false, false, false), ["poll", "gif"]);
+        let may = "only where you may";
+        assert_eq!(names(false, true, false), ["poll", "event", "gif"], "{may}");
+        assert_eq!(names(false, false, true), ["poll", "play", "gif"], "{may}");
+        let both = names(false, true, true);
+        assert_eq!(both, ["poll", "event", "play", "gif"]);
         for b in BUILTIN_COMMANDS {
             assert_eq!(THREAD_COMMANDS.contains(b), b.in_threads, "{}", b.name);
         }

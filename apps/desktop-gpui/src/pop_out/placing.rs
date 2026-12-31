@@ -11,24 +11,45 @@ use yapp_client_core::Corner;
 pub(crate) const GAP: f32 = 16.0;
 
 /// How wide a tile may be. The narrowest still has room for its own menu
-/// (`ui::menu`'s rows are 200 wide).
+/// (`ui::menu`'s rows are 200 wide). A share gets as wide as its display ([`widest`]).
 pub(crate) const NARROWEST: f32 = 208.0;
 pub(crate) const WIDEST: f32 = 640.0;
 
 /// What one press of + or - changes its width by.
 pub(crate) const STEP: f32 = 48.0;
 
-/// The size of a tile asked to be `width` wide: within the limits, and 16:9 as a picture
-/// on the stage is.
-pub(crate) fn tile_size(width: f32) -> Size<Pixels> {
-    let width = width.clamp(NARROWEST, WIDEST).round();
+/// The size of a tile `width` wide: 16:9, as a picture on the stage is.
+pub(crate) fn shape(width: f32) -> Size<Pixels> {
+    let width = width.round();
     size(px(width), px((width * 9.0 / 16.0).round()))
+}
+
+/// The size of a person's tile asked to be `width` wide, within the limits.
+pub(crate) fn tile_size(width: f32) -> Size<Pixels> {
+    shape(fitting(width, WIDEST))
+}
+
+/// `width`, no narrower than a tile may be and no wider than `widest`.
+pub(crate) fn fitting(width: f32, widest: f32) -> f32 {
+    width.clamp(NARROWEST, widest.max(NARROWEST)).round()
+}
+
+/// How wide the tile of a share, or of a person, gets on a display with `room`. What someone
+/// shares is there to be read: as large as the display lets it, with [`GAP`] around it.
+pub(crate) fn widest(share: bool, room: Bounds<Pixels>) -> f32 {
+    if !share {
+        return WIDEST;
+    }
+    let free = |side: Pixels| f32::from(side) - 2.0 * GAP;
+    let high = free(room.size.height) * 16.0 / 9.0;
+    free(room.size.width).min(high).floor().max(NARROWEST)
 }
 
 /// Where tiles of `sizes` stand in `corner` of `room` (what a display has free), in the
 /// order they were popped out: the first in the corner, each next one beside it up or
-/// down the edge, with [`GAP`] around every one. One that would pass the far edge stays
-/// on the display, over the one before it.
+/// down the edge, with [`GAP`] around every one. One that would pass the far edge starts a
+/// column beside those, and where there's no room for that either it stays on the display,
+/// over the one before it.
 pub(crate) fn stacked(
     room: Bounds<Pixels>,
     corner: Corner,
@@ -37,12 +58,20 @@ pub(crate) fn stacked(
     let gap = px(GAP);
     let (left, top) = sides(corner);
     let mut taken = gap;
+    // Where the column begins, and how wide it is so far.
+    let (mut aside, mut column) = (gap, px(0.0));
     sizes
         .iter()
         .map(|tile| {
+            let is_full = taken > gap && taken + tile.height + gap > room.size.height;
+            let beside = aside + column + gap;
+            if is_full && beside + tile.width + gap <= room.size.width {
+                (aside, column, taken) = (beside, px(0.0), gap);
+            }
+            column = column.max(tile.width);
             let x = match left {
-                true => room.left() + gap,
-                false => room.right() - gap - tile.width,
+                true => room.left() + aside,
+                false => room.right() - aside - tile.width,
             };
             let furthest = (room.size.height - gap - tile.height).max(gap);
             let from_edge = taken.min(furthest);
@@ -135,7 +164,7 @@ pub(crate) fn display_of<D: Copy>(
 /// How wide a tile in `corner` is asked to be while its inner corner (the one toward the
 /// middle of the display) is dragged: it was `width` wide when the pointer took hold at
 /// `from`, and the pointer is at `to` now. It follows the pointer sideways or, in the
-/// tile's shape, up and down, whichever it moved more. [`tile_size`] keeps it within the
+/// tile's shape, up and down, whichever it moved more. [`fitting`] keeps it within the
 /// limits.
 pub(crate) fn dragged_width(
     corner: Corner,
@@ -243,6 +272,40 @@ mod tests {
                 assert!(stood.top() >= low.top() && stood.bottom() <= low.bottom());
                 assert!(stood.left() >= low.left() && stood.right() <= low.right());
             }
+        }
+    }
+
+    #[test]
+    fn a_share_gets_as_large_as_its_display_and_a_camera_doesnt() {
+        assert_eq!(widest(false, room()), WIDEST);
+        // As wide as there's room, or as high.
+        let wide = Bounds::new(point(px(0.0), px(25.0)), size(px(1440.0), px(875.0)));
+        assert_eq!(widest(true, wide), 1408.0);
+        let low = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(900.0)));
+        assert_eq!(widest(true, low), 1543.0);
+        for room in [wide, low] {
+            let [stood] = stacked(room, Corner::TopLeft, &[shape(widest(true, room))])[..] else {
+                panic!("one tile, one place")
+            };
+            assert!(stood.right() <= room.right() && stood.bottom() <= room.bottom());
+        }
+        assert_eq!(fitting(5000.0, 1408.0), 1408.0);
+        assert_eq!(fitting(10.0, 1408.0), NARROWEST);
+    }
+
+    #[test]
+    fn a_tile_with_no_room_along_the_edge_goes_beside_the_others() {
+        let room = Bounds::new(point(px(0.0), px(25.0)), size(px(1440.0), px(875.0)));
+        let sizes = [shape(640.0), shape(640.0), shape(320.0)];
+        for corner in ALL {
+            let stood = stacked(room, corner, &sizes);
+            for (i, tile) in stood.iter().enumerate() {
+                let others = stood[..i].iter();
+                assert!(others.clone().all(|o| !o.intersects(tile)), "{corner:?}");
+            }
+            assert_eq!(nearest_corner(room, stood[0]), corner);
+            assert!(stood.iter().all(|tile| tile.left() >= room.left()));
+            assert!(stood.iter().all(|tile| tile.right() <= room.right()));
         }
     }
 

@@ -9,8 +9,9 @@
 //! thing that changes on its own.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, Length, ParentElement as _, Render,
-    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div, relative,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Length,
+    ParentElement as _, Render, StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
+    div, relative,
 };
 
 use crate::composer::ComposeTarget;
@@ -28,7 +29,9 @@ pub(crate) enum Part {
     Sidebar,
     Messages,
     Side,
-    /// Your call in the settings.
+    /// Docs, For you, Events or Friends, whichever is open.
+    Page,
+    /// Your call in the settings, over the one in the sidebar.
     Call,
 }
 
@@ -50,7 +53,9 @@ pub(crate) struct Sections {
     pub messages: Entity<Section>,
     /// The thread, or the details, beside the messages.
     pub side: Entity<Section>,
-    /// Your call, at the foot of the settings' list (`settings_page.rs`).
+    /// The page over the channel, or For you beside it.
+    pub page: Entity<Section>,
+    /// Your call, at the foot of the settings' list (`settings_popup.rs`).
     pub call: Entity<Section>,
 }
 
@@ -77,6 +82,14 @@ impl Sections {
                 |shell, window, cx| match shell.render_thread_panel(window, cx) {
                     Some(thread) => thread,
                     None => shell.render_details(window, cx),
+                },
+                cx,
+            ),
+            page: Section::new(
+                Part::Page,
+                |shell, _, _| match shell.kept_page() {
+                    Some(page) => page,
+                    None => div().into_any_element(),
                 },
                 cx,
             ),
@@ -135,6 +148,7 @@ impl Render for Section {
             _ => relative(1.0).into(),
         };
         div()
+            .debug_selector(move || format!("section-{part:?}"))
             .w_full()
             .h(height)
             .flex()

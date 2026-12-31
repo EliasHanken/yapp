@@ -67,6 +67,19 @@ pub async fn screen_name(
     judge(conn, author, &rules, texts, false).await.map(drop)
 }
 
+/// Whether the filter in `channel` blocks or holds `text`, whoever says it: for what a bot passes
+/// on, like the name of a song.
+pub(crate) async fn stops(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    text: &str,
+) -> Result<bool, AppError> {
+    let rules = rules(conn, Some(channel), None).await?;
+    let text = matcher::Text::new(text);
+    let mut patterns = rules.iter().filter_map(|(typed, ..)| Pattern::new(typed));
+    Ok(patterns.any(|pattern| pattern.matches(&text)))
+}
+
 /// A pattern and what it does, with the workspace it holds in and its note.
 type Rule = (String, String, Uuid, String);
 

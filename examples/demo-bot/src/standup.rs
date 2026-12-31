@@ -9,7 +9,7 @@ use time::{Date, OffsetDateTime};
 use yapp_bot::types::{ChannelId, ErrorCode};
 use yapp_bot::{Client, Error, Interaction, Result};
 
-use crate::board::{Boards, CheckedIn, Opened, Opening, WIDGET};
+use crate::board::{Boards, CheckedIn, Opened, Opening, WIDGET, day_name};
 
 /// The standups, shared by the handlers.
 pub type Shared = Arc<Mutex<Boards>>;
@@ -17,18 +17,18 @@ pub type Shared = Arc<Mutex<Boards>>;
 /// How many times a redraw waits out the channel's rate limit before giving up.
 const REDRAW_TRIES: u32 = 5;
 
-/// `/standup`. Answers before it draws anything else: the person is waiting, 3 s at most.
-pub async fn command(boards: Shared, i: Interaction) -> Result<()> {
+/// `/standup`, used at `now`. Answers before it draws anything else: the person is waiting, 3 s at most.
+pub async fn command(boards: Shared, now: OffsetDateTime, i: Interaction) -> Result<()> {
     let (channel, client) = (i.channel_id(), i.client().clone());
     let people = people(&client).await;
     let announcement = {
         let mut boards = lock(&boards);
-        match boards.open(channel, today()).0 {
+        match boards.open(channel, now.date()).0 {
             Opened::AlreadyOpen => None,
             Opened::New => {
                 let opening = Opening {
                     who: i.user().display_name.clone(),
-                    at: OffsetDateTime::now_utc(),
+                    at: now,
                 };
                 boards.opened(channel, opening);
                 boards.board(channel).and_then(|b| b.announcement(people))
@@ -48,23 +48,39 @@ pub async fn command(boards: Shared, i: Interaction) -> Result<()> {
     redraw(&client, channel, &boards, people).await
 }
 
-/// **Check in**, on the message or the widget. Answers first, then redraws for everyone.
-pub async fn check_in(boards: Shared, i: Interaction) -> Result<()> {
+/// **Check in** at `now`, on the message or the widget. Answers first, then redraws for everyone.
+pub async fn check_in(boards: Shared, now: OffsetDateTime, i: Interaction) -> Result<()> {
     let (channel, client) = (i.channel_id(), i.client().clone());
-    let checked = {
+    let (checked, day) = {
         let user = i.user();
-        lock(&boards)
-            .check_in(channel, today(), user.id, &user.display_name)
-            .0
+        let mut boards = lock(&boards);
+        let (checked, board) = boards.check_in(channel, now.date(), user.id, &user.display_name);
+        (checked, board.day)
     };
+    i.reply_private(answer(checked, day, now.date())).await?;
     match checked {
         CheckedIn::New => {
-            i.reply_private("You're checked in. Have a good day!")
-                .await?;
             let people = people(&client).await;
             redraw(&client, channel, &boards, people).await
         }
-        CheckedIn::Already => i.reply_private("You've already checked in today.").await,
+        CheckedIn::Already => Ok(()),
+    }
+}
+
+/// What whoever pressed **Check in** hears. A standup from an earlier day says which, so
+/// that nobody takes it for today's.
+fn answer(checked: CheckedIn, day: Date, today: Date) -> String {
+    match (checked, day == today) {
+        (CheckedIn::New, true) => "You're checked in. Have a good day!".into(),
+        (CheckedIn::Already, true) => "You've already checked in today.".into(),
+        (CheckedIn::New, false) => format!(
+            "You're checked in to the standup of {}. /standup opens today's.",
+            day_name(day)
+        ),
+        (CheckedIn::Already, false) => format!(
+            "You've already checked in to the standup of {}. /standup opens today's.",
+            day_name(day)
+        ),
     }
 }
 
@@ -134,11 +150,29 @@ async fn people(client: &Client) -> usize {
     }
 }
 
-/// Today, in UTC: a standup is a day's.
-fn today() -> Date {
-    OffsetDateTime::now_utc().date()
-}
-
 fn lock(boards: &Shared) -> std::sync::MutexGuard<'_, Boards> {
     boards.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::date;
+
+    #[test]
+    fn a_check_in_on_an_earlier_days_standup_says_which_day() {
+        let (wed, thu) = (date!(2026 - 12 - 16), date!(2026 - 12 - 17));
+        assert_eq!(
+            answer(CheckedIn::New, wed, wed),
+            "You're checked in. Have a good day!"
+        );
+        assert_eq!(
+            answer(CheckedIn::New, wed, thu),
+            "You're checked in to the standup of Wed 16 Dec. /standup opens today's."
+        );
+        assert_eq!(
+            answer(CheckedIn::Already, wed, thu),
+            "You've already checked in to the standup of Wed 16 Dec. /standup opens today's."
+        );
+    }
 }

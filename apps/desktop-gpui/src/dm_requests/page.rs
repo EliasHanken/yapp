@@ -27,8 +27,10 @@ use super::keys::{self, Place};
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
+use crate::friends::FriendAction;
 use crate::friends::top::{self, Counts, Fit, Tab};
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
@@ -69,6 +71,8 @@ pub(crate) enum RequestsEvent {
     Friends { tab: Tab, keys: bool },
     /// An answer didn't go through, and why: the page says it while it's open.
     Failed(String),
+    /// You accepted or declined this person's friend request: For you may list it still.
+    Answered(UserDto, FriendAction),
 }
 
 impl EventEmitter<RequestsEvent> for RequestsPage {}
@@ -151,6 +155,8 @@ pub struct RequestsPage {
     /// Why the last answer didn't go through.
     pub(super) error: Option<String>,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
     /// The message requests' rows as last listed, for the keys to go to.
@@ -169,6 +175,7 @@ impl RequestsPage {
     ) -> Self {
         let mut page = RequestsPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -785,6 +792,7 @@ impl RequestsPage {
                 let rich = crate::rich_text::RichColors::of(&t, c.text);
                 let segments = rendered.segments.clone();
                 let pills = crate::mention_pills::pills(&rendered.text, &me);
+                let pills = crate::mention_pills::outside_links(pills, &segments);
                 SelectableText::read_only(rendered.text, c.text)
                     .formatted(segments, rich)
                     .mentions(pills, &t)
@@ -910,6 +918,16 @@ impl Focusable for RequestsPage {
     }
 }
 
+impl RequestsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for RequestsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
@@ -966,8 +984,16 @@ impl Render for RequestsPage {
             .flex()
             .flex_col()
             .child(header)
-            .children(error)
-            .child(body)
+            .child(beside_call(
+                self.beside_call,
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(error)
+                    .child(body),
+            ))
     }
 }
 
@@ -1108,6 +1134,7 @@ mod tests {
                     RequestsEvent::Friends { .. } => "friends".to_owned(),
                     // Said on the page, which each test looks at.
                     RequestsEvent::Failed(_) => return,
+                    RequestsEvent::Answered(from, action) => action.spoken(&from.username),
                 });
             })
             .detach();
@@ -1495,6 +1522,8 @@ mod tests {
         assert_eq!(answering, None);
         assert_eq!(error, None);
         assert!(focused, "the page keeps the keys");
+        // For you may list it still.
+        assert_eq!(*o.heard.borrow(), ["Accept ola's friend request"]);
         assert!(!o.cx.update(|_, cx| view.read(cx).busy()));
     }
 

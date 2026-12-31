@@ -91,7 +91,7 @@ jobs:
           mkdir -p "$stage/scripts/lib" "$stage/deployment"
           install -m 0755 scripts/backup.sh scripts/restore.sh "$stage/scripts/"
           install -m 0644 scripts/lib/pg.sh "$stage/scripts/lib/"
-          cp -R deployment/hetzner "$stage/deployment/"
+          cp -R deployment/hetzner deployment/self-host "$stage/deployment/"
           rm -rf "$stage/deployment/hetzner/out"
           chmod -R u=rwX,go=rX "$stage"
           tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "$asset" .

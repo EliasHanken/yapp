@@ -125,6 +125,7 @@ fn state(user: UserId, channel: ChannelId, mute: bool, deaf: bool) -> VoiceState
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 

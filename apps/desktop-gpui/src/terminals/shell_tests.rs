@@ -57,6 +57,7 @@ fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
             second_share: None,
+            asking: None,
         };
         let me = s.client.user_id();
         let seats = std::iter::once(me).chain(others).map(seat).collect();
@@ -300,6 +301,8 @@ fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) 
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
     let bar = "Sharing a terminal in lounge";
     call.yours_is(YourTerminal::On { watchers: vec![] });
+    // Away from its tile, which says it in the call.
+    crate::one_sign::shell_tests::elsewhere(&mut call.app);
     let tree = call.tree();
     let said = tree.labelled(bar).description.clone();
     assert_eq!(said.as_deref(), Some("Nobody's watching yet."));
@@ -308,8 +311,6 @@ fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) 
     call.yours_is(YourTerminal::On {
         watchers: vec![mira],
     });
-    // Also on another page.
-    call.app.shell(|s, window, cx| s.open_friends(window, cx));
     let tree = call.tree();
     let said = tree.labelled(bar).description.clone();
     assert_eq!(said.as_deref(), Some("Mira is watching."));
@@ -605,6 +606,8 @@ fn your_own_terminal_is_a_tile_that_says_who_watches(cx: &mut TestAppContext) {
     assert_eq!(terminal.label.as_deref(), Some("Your terminal"));
     let lines = labels(&tree, "Paragraph");
     assert_eq!(lines, ["$ cargo test", "all passed"], "as they see it");
+    let watched = call.app.cx.debug_bounds("watched-by");
+    assert!(watched.is_some(), "large, it says how many watch");
     assert!(!tree.has("Button", "Stop watching"));
 
     for over in [
@@ -630,6 +633,7 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
         "Move the tile",
         "Hide for me",
         "Stop sharing",
+        "Pop out",
     ];
     assert_eq!(menu_items(&mut call), offered);
     call.app.cx.simulate_keystrokes("home down down down enter");
@@ -666,7 +670,8 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
             "Bigger",
             "Move the tile",
             "Message",
-            "View profile"
+            "View profile",
+            "Pop out",
         ]
     );
     call.app.cx.simulate_keystrokes("escape");
@@ -679,6 +684,7 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
         "Message",
         "View profile",
         "Stop watching",
+        "Pop out",
     ];
     call.app.keys_to_tile(TileId::Terminal(mira));
     call.app.cx.simulate_keystrokes("shift-f10");

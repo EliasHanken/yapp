@@ -85,7 +85,7 @@ fn friends(content: &CardContent, t: &Theme) -> AnyElement {
     fact(Icon::Friends, "Friends".to_owned(), t)
         .id("card-friends")
         .role(Role::Label)
-        .aria_label(SharedString::from(format!("You and {name} are friends")))
+        .aria_value(SharedString::from(format!("You and {name} are friends")))
         .into_any_element()
 }
 
@@ -115,7 +115,7 @@ fn in_common(
         _ => {
             return fact
                 .role(Role::Label)
-                .aria_label(SharedString::from(count))
+                .aria_value(SharedString::from(count))
                 .into_any_element();
         }
     };

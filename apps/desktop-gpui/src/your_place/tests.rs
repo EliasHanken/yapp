@@ -2,6 +2,7 @@
 //! keys and a screen reader find there.
 
 mod apart;
+mod numbers;
 mod went;
 
 use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, px, size};
@@ -22,11 +23,18 @@ use crate::ui::shortcut;
 
 const THERE: &str = "cmd-0";
 
-type Way = fn(&mut Opened<'_>);
-
 /// You're in Home's #general, beside Work. Each of `people` has a conversation with you, begun
 /// in this order; the last of them talked first, an hour before the next.
 fn home<'a>(cx: &'a mut TestAppContext, people: &[UserDto]) -> (Opened<'a>, Vec<ChannelId>) {
+    let each: Vec<&[UserDto]> = people.chunks(1).collect();
+    home_with(cx, &each)
+}
+
+/// The same with conversations of more people: the first of each wrote.
+fn home_with<'a>(
+    cx: &'a mut TestAppContext,
+    conversations: &[&[UserDto]],
+) -> (Opened<'a>, Vec<ChannelId>) {
     let both = [
         workspace("Home", Role::Owner, &["general", "plans"]),
         workspace("Work", Role::Member, &["desk"]),
@@ -34,20 +42,21 @@ fn home<'a>(cx: &'a mut TestAppContext, people: &[UserDto]) -> (Opened<'a>, Vec<
     let mut o = open(cx, both.to_vec(), Vec::new());
     o.cx.simulate_resize(size(px(1200.0), px(900.0)));
     let me = o.shell(|s, _, _| s.client.user());
-    let channels: Vec<ChannelId> = people.iter().map(|_| ChannelId::new()).collect();
-    let directs: Vec<DirectDto> = (people.iter().zip(&channels))
-        .map(|(one, id)| {
+    let channels: Vec<ChannelId> = conversations.iter().map(|_| ChannelId::new()).collect();
+    let directs: Vec<DirectDto> = (conversations.iter().zip(&channels))
+        .map(|(others, id)| {
+            let members: Vec<&UserDto> = std::iter::once(&me).chain(*others).collect();
             serde_json::from_value(serde_json::json!({
-                "id": id, "members": [me, one], "latest_seq": 1, "last_read_seq": 1,
+                "id": id, "members": members, "latest_seq": 1, "last_read_seq": 1,
             }))
             .expect("a conversation")
         })
         .collect();
     let now = OffsetDateTime::now_utc();
-    let said: Vec<MessageDto> = (people.iter().zip(&channels).zip(1..))
-        .map(|((one, id), hours)| MessageDto {
+    let said: Vec<MessageDto> = (conversations.iter().zip(&channels).zip(1..))
+        .map(|((others, id), hours)| MessageDto {
             created_at: now - Duration::hours(hours),
-            ..message(*id, 1, one, "hello")
+            ..message(*id, 1, &others[0], "hello")
         })
         .collect();
     let cache = o.cache.clone();
@@ -131,14 +140,12 @@ fn keys_on(o: &mut Opened<'_>) -> Option<String> {
 }
 
 #[gpui::test]
-fn your_picture_opens_what_waits_for_you_and_a_community_is_as_you_left_it(
-    cx: &mut TestAppContext,
-) {
+fn home_opens_what_waits_for_you_and_a_community_is_as_you_left_it(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &names(["Mira"]));
     assert!(!in_your_place(&mut o));
     let first = at(&mut o, "ws-0").top();
-    assert!(at(&mut o, "your-picture").bottom() < first, "over them");
-    click(&mut o, "your-picture");
+    assert!(at(&mut o, "home").bottom() < first, "over them");
+    click(&mut o, "home");
     assert!(in_your_place(&mut o));
     assert!(o.shell(|s, _, _| s.activity_open()));
     a11y_tree::tree(o.cx).labelled("For you, open");
@@ -224,49 +231,67 @@ fn back_from_what_you_opened_there_is_back_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_picture_says_who_you_are_and_how_much_waits(cx: &mut TestAppContext) {
+fn home_says_how_much_waits_and_so_does_its_community(cx: &mut TestAppContext) {
     let mira = person("Mira");
     let (mut o, _) = home(cx, std::slice::from_ref(&mira));
     let general = o.shell(|s, _, _| s.workspaces[0].channels[0].id);
-    let you = |o: &mut Opened<'_>| {
+    let says = |o: &mut Opened<'_>, what: &str| {
         let tree = a11y_tree::tree(o.cx);
-        let mut buttons = tree.with_role("Button").into_iter();
-        buttons
-            .find_map(|n| n.label.clone().filter(|l| l.starts_with("Your place")))
-            .expect("your picture")
+        let buttons = tree.with_role("Button").into_iter();
+        let mut buttons = buttons.filter_map(|b| b.label.clone());
+        buttons.find(|l| l == what || l.starts_with(&format!("{what}, ")))
     };
-    let name = o.shell(|s, _, _| s.client.user().display_name);
-    assert_eq!(you(&mut o), format!("Your place, {name}, offline"));
-    assert!(!drawn(&mut o, "your-number"));
+    assert_eq!(says(&mut o, "Home").as_deref(), Some("Home"));
+    assert!(!drawn(&mut o, "home-number"));
 
     let client = o.shell(|s, _, _| s.client.clone());
-    let two: Vec<_> = (1..=2)
-        .map(|n| item(message(general, n, &mira, "@offline"), InboxKind::Mention))
+    let kinds = [InboxKind::Mention, InboxKind::Reply];
+    let two: Vec<_> = (1..)
+        .zip(kinds)
+        .map(|(n, kind)| item(message(general, n, &mira, "you there?"), kind))
         .collect();
     o.rt.block_on(client.pretend_inbox(Some(two)))
         .expect("kept");
     o.shell(|s, _, cx| s.on_event(Some(ClientEvent::InboxChanged), cx));
     assert_eq!(
-        you(&mut o),
-        format!("Your place, {name}, offline, 2 waiting for you")
+        says(&mut o, "Home").as_deref(),
+        Some("Home, 2 waiting for you")
     );
-    // Also a long one is over the corner, not over your face or the letter on it.
-    for many in [2, 120] {
+    // A reply too, and also once the channels are read again.
+    for _ in 0..2 {
+        assert_eq!(
+            says(&mut o, "Workspace Home, open").as_deref(),
+            Some("Workspace Home, open, 2 for you")
+        );
+        assert!(drawn(&mut o, "number-on-ws-0") && !drawn(&mut o, "number-on-ws-1"));
         o.shell(|s, _, cx| {
-            s.activity.number = many;
+            s.reload_workspaces();
             cx.notify();
         });
-        let (number, picture) = (at(&mut o, "your-number"), at(&mut o, "your-picture"));
-        assert!(number.bottom() <= picture.center().y - px(7.0), "{many}");
-        assert!(number.top() < picture.top(), "{many}");
-        assert!(
-            number.right() <= px(58.0),
-            "{many}: its edge may go, not its red"
-        );
     }
-    o.shell(|s, _, _| s.activity.number = 2);
+    // Also a long one is over the corner, not over the icon, on both.
+    for many in [2, 26, 120] {
+        o.shell(|s, _, cx| {
+            s.activity.pretend_number(many);
+            s.workspaces[0].channels[0].mentions = many;
+            cx.notify();
+        });
+        for (number, icon) in [("home-number", "home"), ("number-on-ws-0", "ws-0")] {
+            let (number, icon) = (at(&mut o, number), at(&mut o, icon));
+            assert!(number.bottom() < icon.center().y, "{many}");
+            assert!(number.top() < icon.top(), "{many}");
+            assert!(
+                number.right() <= px(58.0),
+                "{many}: its edge may go, not its red"
+            );
+        }
+    }
+    o.shell(|s, _, _| s.activity.pretend_number(2));
     o.press(THERE);
-    assert!(you(&mut o).starts_with("Your place, open, "));
+    assert_eq!(
+        says(&mut o, "Home").as_deref(),
+        Some("Home, open, 2 waiting for you")
+    );
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("For you, open, 2 new");
     let communities = tree.buttons_in("Workspaces");
@@ -274,6 +299,39 @@ fn the_picture_says_who_you_are_and_how_much_waits(cx: &mut TestAppContext) {
         !communities.iter().any(|name| name.contains(", open")),
         "{communities:?}"
     );
+}
+
+/// Only by what the Friends page knows already.
+#[gpui::test]
+fn a_community_has_a_speaker_while_a_friend_is_in_a_room_there(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx, &[]);
+    let (tom, ada) = (person("Tom"), person("Ada"));
+    let lounge = o.shell(|s, _, _| {
+        let room = &mut s.workspaces[1].channels[0];
+        room.medium = yapp_domain::ChannelMedium::Voice;
+        room.id
+    });
+    let friends = serde_json::json!({
+        "friends": [{"user": tom, "since": "2026-01-01T00:00:00Z", "status": "online"}],
+        "incoming": [], "outgoing": [], "blocked": [],
+    });
+    let friends = serde_json::from_value(friends).expect("friends");
+    o.shell(|s, _, cx| s.show_friends(true, friends, cx));
+    for (who, there) in [(ada, false), (tom, true)] {
+        let seat = serde_json::json!({ "user_id": who.id, "channel_id": lounge });
+        let seat = serde_json::from_value(seat).expect("a seat");
+        o.shell(|s, _, cx| {
+            // Who is where is only shown while it's fresh.
+            s.client.pretend_online();
+            s.client.pretend_voice(vec![seat]);
+            cx.notify();
+        });
+        assert_eq!(drawn(&mut o, "speaker-on-ws-1"), there);
+        assert!(!drawn(&mut o, "speaker-on-ws-0"));
+        let tree = a11y_tree::tree(o.cx);
+        let said = tree.buttons_in("Workspaces")[1].contains("a friend is in a voice room");
+        assert_eq!(said, there);
+    }
 }
 
 #[gpui::test]
@@ -285,12 +343,11 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     client.pretend_thread_follows();
     client.pretend_reminders(Vec::new());
     o.press(THERE);
-    let rows = a11y_tree::tree(o.cx).buttons_in("Your place");
+    let rows = a11y_tree::tree(o.cx).buttons_in("Home");
     let name = o.shell(|s, _, _| s.client.user().display_name);
     assert_eq!(
         rows,
         [
-            &format!("{name}, Connecting…, your profile and status"),
             "Sidebar, shown",
             &format!("Search ({})", shortcut::spoken("mod-k")),
             "For you, open",
@@ -299,11 +356,13 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
             "Saved messages",
             "Reminders",
             "New message",
+            &format!("{name}, Connecting…. Your profile"),
+            "Your status: Offline",
             "Settings",
         ]
     );
     assert_eq!(listed(&mut o), ["Mira"]);
-    let settings = at(&mut o, "your-settings");
+    let settings = at(&mut o, "open-settings");
     assert!(settings.bottom() > px(880.0), "{settings:?}");
 
     for (row, kind) in [
@@ -312,7 +371,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
         ("your-saved", ModalKind::Saved),
         ("your-reminders", ModalKind::Reminders),
         ("new-direct", ModalKind::NewDirect),
-        ("your-settings", ModalKind::Settings),
+        ("open-settings", ModalKind::Settings),
     ] {
         click(&mut o, row);
         assert!(o.shell(|s, _, _| s.modal_is(kind)), "{row}");
@@ -336,8 +395,8 @@ fn friends_are_one_row_however_many(cx: &mut TestAppContext) {
     });
     let lists = serde_json::from_value(lists).expect("friends");
     o.press(THERE);
-    let before = at(&mut o, "your-settings");
-    let rows = a11y_tree::tree(o.cx).buttons_in("Your place").len();
+    let before = at(&mut o, "open-settings");
+    let rows = a11y_tree::tree(o.cx).buttons_in("Home").len();
     o.shell(|s, _, cx| {
         for (n, friend) in friends.iter().enumerate() {
             let status = match n {
@@ -352,8 +411,8 @@ fn friends_are_one_row_however_many(cx: &mut TestAppContext) {
     });
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("Friends, 14 online");
-    assert_eq!(tree.buttons_in("Your place").len(), rows);
-    assert_eq!(at(&mut o, "your-settings"), before);
+    assert_eq!(tree.buttons_in("Home").len(), rows);
+    assert_eq!(at(&mut o, "open-settings"), before);
     o.shell(|s, _, cx| {
         s.client.pretend_wave(friends[3].id);
         cx.notify();
@@ -374,13 +433,18 @@ fn who_talked_last_is_listed_and_all_of_them_a_press_away(cx: &mut TestAppContex
     o.shell(|s, _, cx| s.go_and_read(directs[30], cx));
     o.shell(|s, _, _| {
         let read = s.directs.iter_mut().find(|d| d.id == directs[30]);
-        read.expect("there").unread = 0;
+        let read = read.expect("there");
+        (read.unread, read.waiting) = (0, 0);
     });
     o.shell(|_, _, cx| cx.notify());
-    assert_eq!(listed(&mut o)[..2], ["P30", "P0"], "it stays under you");
+    assert_eq!(
+        listed(&mut o)[..2],
+        ["P30, open", "P0"],
+        "it stays under you"
+    );
     o.shell(|s, _, cx| s.go_and_read(directs[0], cx));
     let now = listed(&mut o);
-    assert_eq!(now[0], "P0");
+    assert_eq!(now[0], "P0, open");
     assert_eq!(now.len(), LISTED);
 
     let tree = a11y_tree::tree(o.cx);
@@ -422,7 +486,7 @@ fn one_you_pin_stays_near_the_top_also_after_a_restart(cx: &mut TestAppContext) 
         "it starts where others may look with you"
     );
     o.press(THERE);
-    assert_eq!(listed(&mut o)[0], "P5, pinned");
+    assert_eq!(listed(&mut o)[0], "P5, open, pinned");
     assert_eq!(pin(&mut o)[0], "Unpin conversation");
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
@@ -472,56 +536,24 @@ fn the_next_conversation_is_the_next_one_listed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn your_name_and_a_right_click_on_your_picture_open_your_card(cx: &mut TestAppContext) {
-    let (mut o, _) = home(cx, &names(["Mira"]));
-    let picture = at(&mut o, "your-picture").center();
-    for _ in 0..2 {
-        o.cx.simulate_mouse_down(picture, MouseButton::Right, Modifiers::none());
-        o.cx.simulate_mouse_up(picture, MouseButton::Right, Modifiers::none());
-        o.cx.run_until_parked();
-        assert!(at(&mut o, "profile-card").left() >= px(56.0));
-        o.press("escape");
-        assert!(!drawn(&mut o, "profile-card"));
-    }
-    assert!(!in_your_place(&mut o), "it only opened the card");
-
-    click(&mut o, "your-picture");
-    click(&mut o, "your-name");
-    let (card, name) = (at(&mut o, "profile-card"), at(&mut o, "your-name"));
-    assert!(card.top() >= name.bottom(), "{card:?} under {name:?}");
-    click(&mut o, "your-name");
-    assert!(!drawn(&mut o, "profile-card"), "a second press closes it");
-
-    // As "Set your status" does, with no bar to rise from.
-    o.shell(|s, window, cx| s.write_status(window, cx));
-    assert!(at(&mut o, "profile-card").top() >= name.bottom());
-    // Nothing of the sidebar is left open once it's away.
-    o.press("escape");
-    o.press("escape");
-    click(&mut o, "your-name");
-    o.shell(|s, window, cx| s.toggle_sidebar(window, cx));
-    assert!(!drawn(&mut o, "profile-card"));
-}
-
-#[gpui::test]
 fn in_a_small_window_its_sidebar_lies_over_the_page(cx: &mut TestAppContext) {
     let (mut o, directs) = home(cx, &names(["Mira"]));
     o.cx.simulate_resize(size(px(640.0), px(600.0)));
     o.cx.run_until_parked();
-    click(&mut o, "your-picture");
+    click(&mut o, "home");
     assert_eq!(o.shell(|s, _, _| s.sidebar_is()), Sits::Away);
     assert!(o.shell(|s, _, _| s.activity_open() && s.in_your_place()));
 
     // Over the page it stays there as you go between a community and your place.
     o.press("cmd-1");
     click(&mut o, "sidebar-button");
-    for picture in ["your-picture", "ws-0", "your-picture"] {
-        click(&mut o, picture);
-        assert_eq!(o.shell(|s, _, _| s.sidebar_is()), Sits::Over, "{picture}");
-        assert_eq!(in_your_place(&mut o), picture == "your-picture");
+    for icon in ["home", "ws-0", "home"] {
+        click(&mut o, icon);
+        assert_eq!(o.shell(|s, _, _| s.sidebar_is()), Sits::Over, "{icon}");
+        assert_eq!(in_your_place(&mut o), icon == "home");
     }
     assert!(
-        keys_on(&mut o).is_some_and(|on| on.starts_with("Your place")),
+        keys_on(&mut o).is_some_and(|on| on.starts_with("Home")),
         "not on the page under it"
     );
     click(&mut o, "row-Mira");
@@ -531,23 +563,23 @@ fn in_a_small_window_its_sidebar_lies_over_the_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_picture_stays_while_the_communities_scroll(cx: &mut TestAppContext) {
+fn home_stays_while_the_communities_scroll(cx: &mut TestAppContext) {
     let many: Vec<_> = (1..=14)
         .map(|n| workspace(&format!("Place {n}"), Role::Member, &["general"]))
         .collect();
     let mut o = open(cx, many, vec![]);
     o.cx.simulate_resize(size(px(700.0), px(400.0)));
     o.cx.run_until_parked();
-    let before = at(&mut o, "your-picture");
+    let before = at(&mut o, "home");
     o.shell(|s, _, cx| {
         s.switch_workspace(13, cx);
         cx.notify();
     });
-    assert_eq!(at(&mut o, "your-picture"), before);
+    assert_eq!(at(&mut o, "home"), before);
     assert!(at(&mut o, "rail").top() >= before.bottom());
     o.tab_to("Workspace Place 1");
     o.press("shift-tab");
-    assert!(keys_on(&mut o).is_some_and(|on| on.starts_with("Your place")));
+    assert!(keys_on(&mut o).is_some_and(|on| on.starts_with("Home")));
 }
 
 #[gpui::test]
@@ -560,7 +592,7 @@ fn your_call_is_at_the_bottom_there_too(cx: &mut TestAppContext) {
     o.shell(|s, _, cx| s.on_event(Some(ClientEvent::InboxChanged), cx));
     o.press(THERE);
     assert!(in_your_place(&mut o));
-    let (call, settings) = (at(&mut o, "your-call"), at(&mut o, "your-settings"));
+    let (call, settings) = (at(&mut o, "your-call"), at(&mut o, "open-settings"));
     assert!(call.bottom() <= settings.top());
     let tree = a11y_tree::tree(o.cx);
     assert!(
@@ -574,46 +606,34 @@ fn your_call_is_at_the_bottom_there_too(cx: &mut TestAppContext) {
 fn settings_go_over_it_and_lead_back_to_it(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &names(["Mira"]));
     o.press(THERE);
-    click(&mut o, "your-settings");
-    assert!(drawn(&mut o, "settings") && !drawn(&mut o, "your-place"));
-    a11y_tree::tree(o.cx).labelled("Back to For you");
+    click(&mut o, "open-settings");
+    assert!(drawn(&mut o, "settings") && drawn(&mut o, "your-place"));
     o.press("escape");
     assert!(in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()));
 }
 
 #[gpui::test]
-fn your_picture_leads_out_of_the_settings_and_asks_first_if_something_is_lost(
-    cx: &mut TestAppContext,
-) {
+fn its_key_leads_out_of_the_settings_and_asks_first_if_something_is_lost(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &[]);
-    let ways: [(&str, Way); 2] = [
-        ("the picture", |o| click(o, "your-picture")),
-        ("its key", |o| o.press(THERE)),
-    ];
-    for (way, go) in ways {
-        o.press("cmd-1");
-        o.press("cmd-,");
-        go(&mut o);
-        assert!(!drawn(&mut o, "settings"), "{way}");
-        assert!(
-            in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()),
-            "{way}"
-        );
+    o.press("cmd-1");
+    o.press("cmd-,");
+    o.press(THERE);
+    assert!(!drawn(&mut o, "settings"));
+    assert!(in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()));
 
-        o.press("cmd-1");
-        o.press("cmd-,");
-        o.shell(|s, _, cx| {
-            let settings = s.settings_page().expect("open");
-            settings.update(cx, crate::settings::show_a_secret);
-        });
-        go(&mut o);
-        a11y_tree::tree(o.cx).one("AlertDialog");
-        assert!(drawn(&mut o, "settings"), "{way}: not yet");
-        assert!(!o.shell(|s, _, _| s.in_your_place()), "{way}: not yet");
-        o.shell(|s, window, cx| s.answered(crate::confirm::Answer::Yes, window, cx));
-        assert!(!drawn(&mut o, "settings"), "{way}: left");
-        assert!(in_your_place(&mut o), "{way}: left");
-    }
+    o.press("cmd-1");
+    o.press("cmd-,");
+    o.shell(|s, _, cx| {
+        let settings = s.settings_popup().expect("open");
+        settings.update(cx, crate::settings::show_a_secret);
+    });
+    o.press(THERE);
+    a11y_tree::tree(o.cx).one("AlertDialog");
+    assert!(drawn(&mut o, "settings"), "not yet");
+    assert!(!o.shell(|s, _, _| s.in_your_place()), "not yet");
+    o.shell(|s, window, cx| s.answered(crate::confirm::Answer::Yes, window, cx));
+    assert!(!drawn(&mut o, "settings"), "left");
+    assert!(in_your_place(&mut o), "left");
 }
 
 #[gpui::test]
@@ -644,26 +664,6 @@ fn a_community_without_channels_still_takes_the_window(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn your_place_says_when_there_is_no_connection(cx: &mut TestAppContext) {
-    let (mut o, _) = home(cx, &[]);
-    o.press(THERE);
-    let name = o.shell(|s, _, _| s.client.user().display_name);
-    let row = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).buttons_in("Your place")[0].clone();
-    let without = row(&mut o);
-    assert!(drawn(&mut o, "under-your-name"), "{without}");
-    assert_ne!(without, format!("{name}, your profile and status"));
-    o.shell(|s, _, cx| {
-        s.client.pretend_online();
-        s.connection = yapp_client_core::ConnectionState::Online;
-        cx.notify();
-    });
-    assert!(!drawn(&mut o, "under-your-name"));
-    // Only now is it known.
-    a11y_tree::tree(o.cx).labelled("Friends, nobody online");
-    assert_eq!(row(&mut o), format!("{name}, your profile and status"));
-}
-
-#[gpui::test]
 fn search_is_said_with_this_systems_key(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &[]);
     o.press(THERE);
@@ -671,7 +671,7 @@ fn search_is_said_with_this_systems_key(cx: &mut TestAppContext) {
     let all = std::cell::RefCell::new(&mut said);
     shortcut::testing::with_both_names(&mut o, |o| {
         o.shell(|_, _, cx| cx.notify());
-        let rows = a11y_tree::tree(o.cx).buttons_in("Your place");
+        let rows = a11y_tree::tree(o.cx).buttons_in("Home");
         let search = rows.into_iter().find(|row| row.starts_with("Search"));
         all.borrow_mut().extend(search);
     });

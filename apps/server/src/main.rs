@@ -14,7 +14,7 @@ use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::client_addr::{PerAddressIpv6, TrustedProxies};
 use yapp_server::seed::{self, SeedOutcome};
-use yapp_server::{config, db, invites, picture_notes};
+use yapp_server::{config, db, invites, picture_notes, recovery};
 
 #[derive(Parser)]
 #[command(name = "yapp-server", version, about = "YAPP application server")]
@@ -296,6 +296,13 @@ enum AdminCommand {
         #[arg(long)]
         delete: Option<String>,
     },
+    /// How people said their calls were ("How was the call?"): how many good and how many
+    /// with bad sound, for each app version and system. Who said it isn't kept.
+    CallAnswers {
+        /// Only answers from the last this long: `7d`. By whole days.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Bar someone from making apps, or with --revoke lift the bar: every app of theirs
     /// is killed (switched off on every workspace, recorded in each) and they can't
     /// register more, so a kill can't be dodged by registering under a new id. Lifting
@@ -325,6 +332,11 @@ enum AdminCommand {
         #[arg(long)]
         look_only: bool,
     },
+    /// Make one recovery code for someone who has none left, and print it. It works once,
+    /// for 24 hours, under "Forgot password?" in the app; the server needn't be restarted.
+    /// Check it's really them first: this is a way into the account. They're told in the
+    /// app that you made one, and an earlier one you made stops working.
+    RecoveryCode { username: String },
     /// List the workspaces whose icon, banner or name people reported, with what they
     /// saw; or take one's icon and banner away, give it another name, or let it choose again.
     Looks {
@@ -399,6 +411,10 @@ enum GamesCommand {
         /// It comes back, and with it the server's own updates of it.
         #[arg(long, value_name = "GAME")]
         shipped: Option<String>,
+        /// Go on without the files that a web game can't use. Else they stop the adding, as a
+        /// game often can't start without them.
+        #[arg(long, conflicts_with = "shipped")]
+        leave_out: bool,
     },
     /// List the approved games.
     List,
@@ -830,6 +846,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::CallAnswers { since },
+        } => {
+            use yapp_server::call_answers;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let age = since
+                .as_deref()
+                .map(yapp_server::crash_reports::parse_age)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let now = time::OffsetDateTime::now_utc();
+            let tallies = call_answers::tallies(&pool, age, now).await?;
+            print!("{}", call_answers::describe(&tallies));
+            Ok(())
+        }
+        Command::Admin {
             command:
                 AdminCommand::Looks {
                     take_away,
@@ -925,10 +957,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             match what {
-                GamesCommand::Add { folder, shipped } => {
+                GamesCommand::Add {
+                    folder,
+                    shipped,
+                    leave_out,
+                } => {
+                    let no_use = match leave_out {
+                        true => operator::NoUse::LeaveOut,
+                        false => operator::NoUse::Refuse,
+                    };
                     let from_folder = folder.is_some();
                     let added = match (folder, shipped) {
-                        (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
+                        (Some(folder), _) => {
+                            Some(operator::add(&pool, &store, &folder, no_use).await?)
+                        }
                         (None, name) => {
                             let name = name.unwrap_or_default();
                             shipped::switch_on(&pool, &store, &pages, &name).await?
@@ -1019,6 +1061,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::RecoveryCode { username },
+        } => {
+            let username = Username::parse(&username)?;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let made = recovery::by_operator::make(&pool, &username).await?;
+            println!("{}", describe_code(username.as_str(), &made));
+            Ok(())
+        }
+        Command::Admin {
             command: AdminCommand::CreateUser { username, admin },
         } => {
             let username = Username::parse(&username)?;
@@ -1036,6 +1088,36 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// A new recovery code, for whoever runs the server to pass on.
+fn describe_code(username: &str, made: &recovery::by_operator::Made) -> String {
+    let t = made.works_until;
+    let mut said = format!(
+        "recovery code for {username} ({}):\n\n  {}\n\nIt works once, until {} at {:02}:{:02} UTC, \
+         and isn't shown again. They enter it in the app under \"Forgot password?\" and \
+         choose a new password.",
+        made.user,
+        made.shown,
+        t.date(),
+        t.hour(),
+        t.minute(),
+    );
+    if made.replaced {
+        said += "\nThe code you made for them before no longer works.";
+    }
+    if made.signed_in_on > 0 {
+        let s = if made.signed_in_on == 1 { "" } else { "s" };
+        said += &format!(
+            "\n{username} is still signed in on {} device{s}, and is told there that you made \
+             this. Be sure it's really them who asked.",
+            made.signed_in_on
+        );
+    }
+    if made.deletion_asked {
+        said += "\nThey asked for this account to be deleted; using the code keeps it.";
+    }
+    said
 }
 
 #[cfg(test)]

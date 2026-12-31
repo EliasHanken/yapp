@@ -16,9 +16,9 @@ use yapp_domain::{ChannelId, MessageId, Seq, UserId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::{InboxItemDto, MAX_INBOX_DONE};
 
+use super::Cache;
 use super::codec::{blob, opt_uuid_at, uuid_at};
 use super::view::MessageView;
-use super::{Cache, read_state};
 use crate::error::{ClientError, Result};
 
 /// Whether message `m` answers item `i`, as the server decides it: `m` quotes it, or is
@@ -128,7 +128,7 @@ pub(crate) struct InboxChanges {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UnreadNews {
     pub(crate) unread: u32,
-    /// Not everything of it was sent silently (#165).
+    /// Something of it was to reach you ([`Cache::waiting`]).
     pub(crate) loud: bool,
     /// The newest of it, as far as it's held here.
     pub(crate) latest: Option<MessageView>,
@@ -350,25 +350,8 @@ impl Cache {
         }
         let read = self.read_up_to(channel, me)?;
         let latest = self.others_messages_after(channel, me, read, 1)?.pop();
-        let loud = self.inner.reads.with(|conn| {
-            let (held, loud): (u32, u32) = conn
-                .prepare_cached(
-                    "SELECT count(*), count(*) FILTER (WHERE NOT silent) FROM
-                     (SELECT silent FROM messages WHERE channel_id = ?1 AND seq > ?2
-                      AND NOT deleted AND author_id <> ?3 ORDER BY seq DESC LIMIT ?4)",
-                )?
-                .query_row(
-                    params![
-                        blob(channel.as_uuid()),
-                        read.get(),
-                        blob(me.as_uuid()),
-                        read_state::UNREAD_COUNT_CAP
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-            // Of what was never held here nobody knows: count it.
-            Ok(loud > 0 || unread > held)
-        })?;
+        // Someone blocked has no row at all.
+        let loud = self.waiting(channel, me, |_| false)? > 0;
         Ok(UnreadNews {
             unread,
             loud,

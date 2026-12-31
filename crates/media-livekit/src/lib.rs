@@ -90,9 +90,12 @@ pub mod clips;
 mod core_audio;
 mod devices;
 mod direct;
+mod ear;
 mod even;
 mod gate;
 mod headless;
+#[cfg(any(target_os = "windows", test))]
+mod lost;
 mod meter;
 pub mod neteq;
 mod noise;
@@ -107,6 +110,7 @@ mod sent;
 mod share;
 mod signalling;
 pub mod soundboard;
+pub mod speech;
 mod stats;
 mod taking_out;
 mod unheard;
@@ -283,8 +287,8 @@ impl CallEngine for LiveKitEngine {
     ) -> BoxFuture<'static, Result<Box<dyn OpenCamera>, CallError>> {
         match self.cameras.clone() {
             Some(cameras) => {
-                let segmenter = camera::effects::selfie();
-                Box::pin(camera::own_view(cameras, segmenter, request))
+                let finders = camera::effects::finders();
+                Box::pin(camera::own_view(cameras, finders, request))
             }
             None => Box::pin(async { Err(CallError::Camera("this app has no camera".into())) }),
         }

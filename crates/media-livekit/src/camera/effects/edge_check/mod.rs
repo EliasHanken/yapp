@@ -10,10 +10,10 @@ mod scene;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::compositor::{Background, Compositor, STRONG, model_input};
+use super::compositor::{Background, Compositor, STRONG};
 use super::frame::I420;
-use super::masks::Segmenter;
-use super::model::{MASK_H, MASK_W, Selfie};
+use super::masks::Outline;
+use super::model::Selfie;
 use measure::{Made, Score, matte_of, score};
 use scene::{H, Scene, Shot, W, scenes};
 
@@ -33,22 +33,16 @@ const DRAWN: usize = 32;
 struct Take {
     name: String,
     shots: Vec<Shot>,
-    masks: Vec<Vec<u8>>,
+    masks: Vec<Outline>,
 }
 
 impl Take {
-    fn new(scene: &Scene, model: &mut Selfie) -> Take {
+    fn new(scene: &Scene, mut find: impl FnMut(&Shot) -> Outline) -> Take {
         let shots: Vec<Shot> = (0..FRAMES).map(|n| scene.shot(n as u32)).collect();
-        let mut input = vec![0.0; MASK_W * MASK_H * 3];
-        let masks = shots.iter().map(|shot| {
-            let mut mask = vec![0u8; MASK_W * MASK_H];
-            model_input(&shot.frame, &mut input);
-            model.segment(&input, &mut mask).expect("a mask");
-            mask
-        });
+        let masks = shots.iter().map(&mut find).collect();
         Take {
             name: scene.name.replace(", ", "-"),
-            masks: masks.collect(),
+            masks,
             shots,
         }
     }
@@ -59,23 +53,64 @@ impl Take {
 fn measure_camera_edges() {
     let pictures = std::env::var_os("YAPP_EDGE_PICTURES").map(PathBuf::from);
     let mut model = Selfie::load().expect("the model loads");
-    println!(
-        "{:<18}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
-        "", "off", "jagged", "shown", "lost", "halo", "fringe", "flicker", "worst", "ms"
-    );
+    headings();
     for scene in scenes() {
-        let take = Take::new(&scene, &mut model);
+        let take = Take::new(&scene, |shot| model.find(&shot.frame).expect("a mask"));
         for later in LATER {
-            let (score, worst, ms) = scored(&take, later, pictures.as_deref());
-            let numbers: String = score.values().iter().map(|v| format!("{v:>8.2}")).collect();
-            println!("{:<17}{later}{numbers}{worst:>8.2}{ms:>8.2}", take.name);
+            line(&take, later, EVERY.max(later), pictures.as_deref());
         }
     }
 }
 
-/// The mean score over a take with masks there `later`, in frames, the most room shown in
-/// one, and the median time for a blurred frame.
-fn scored(take: &Take, later: usize, pictures: Option<&Path>) -> (Score, f64, f64) {
+/// An outline for every picture, as on a Mac: the picture's own, or one or two pictures late.
+/// Apple's doesn't take drawn people for people, so the true outline at its size stands in
+/// for it: this says what the rest does to a good outline, not how good Apple's is.
+#[test]
+#[ignore = "a measurement over drawn people, run by hand in release"]
+fn measure_camera_edges_with_an_outline_for_every_picture() {
+    let pictures = std::env::var_os("YAPP_EDGE_PICTURES").map(PathBuf::from);
+    headings();
+    for scene in scenes() {
+        let take = Take::new(&scene, true_outline);
+        for later in [0, 1, 2] {
+            line(&take, later, later.max(1), pictures.as_deref());
+        }
+    }
+}
+
+/// The true outline of `shot`, 512×384 over the whole picture.
+fn true_outline(shot: &Shot) -> Outline {
+    let (w, h) = (512, 384);
+    let pixel = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        let (xs, ys) = (x * W / w..(x + 1) * W / w, y * H / h..(y + 1) * H / h);
+        let (mut sum, mut n) = (0.0, 0.0);
+        for y in ys {
+            for x in xs.clone() {
+                (sum, n) = (sum + shot.matte[y * W + x], n + 1.0);
+            }
+        }
+        (sum / n * 255.0) as u8
+    };
+    Outline::new(w, h, (0..w * h).map(pixel).collect())
+}
+
+fn headings() {
+    println!(
+        "{:<18}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        "", "off", "jagged", "shown", "lost", "halo", "fringe", "flicker", "worst", "ms"
+    );
+}
+
+fn line(take: &Take, later: usize, every: usize, pictures: Option<&Path>) {
+    let (score, worst, ms) = scored(take, later, every, pictures);
+    let numbers: String = score.values().iter().map(|v| format!("{v:>8.2}")).collect();
+    println!("{:<17}{later}{numbers}{worst:>8.2}{ms:>8.2}", take.name);
+}
+
+/// The mean score over a take with a mask of `every` so manieth frame, there `later`, in
+/// frames; the most room shown in one, and the median time for a blurred frame.
+fn scored(take: &Take, later: usize, every: usize, pictures: Option<&Path>) -> (Score, f64, f64) {
     let (black, white, image) = (flat(16), flat(235), backdrop());
     let blur = || Background::Blur { radius: STRONG };
     let looks = [
@@ -91,20 +126,22 @@ fn scored(take: &Take, later: usize, pictures: Option<&Path>) -> (Score, f64, f6
     let mut before: Option<Vec<f32>> = None;
     let (mut total, mut worst, mut times) = (Score::default(), 0.0f64, Vec::new());
     for (n, shot) in take.shots.iter().enumerate() {
-        let every = EVERY.max(later);
         let mask = n.checked_sub(later).map(|n| &take.masks[n / every * every]);
         for ((compositor, look), out) in compositors.iter_mut().zip(&looks).zip(&mut outs) {
             match mask {
                 Some(mask) => {
                     let from = Instant::now();
-                    compositor.composite(&shot.frame, mask, look, out);
+                    match later {
+                        0 => compositor.composite_own(&shot.frame, mask, look, out),
+                        _ => compositor.composite(&shot.frame, mask, look, out),
+                    }
                     if matches!(look, Background::Blur { .. }) {
                         times.push(from.elapsed().as_secs_f64() * 1e3);
                     }
                 }
                 None => compositor.fully(&shot.frame, look, out),
             }
-            if n.is_multiple_of(every) {
+            if later > 0 && n.is_multiple_of(every) {
                 compositor.asked();
             }
         }
@@ -153,9 +190,9 @@ fn backdrop() -> I420 {
     out
 }
 
-fn save_mask(path: &Path, mask: &[u8]) {
-    let mut out = I420::new(MASK_W, MASK_H);
-    for (y, &m) in out.y.iter_mut().zip(mask) {
+fn save_mask(path: &Path, mask: &Outline) {
+    let mut out = I420::new(mask.w, mask.h);
+    for (y, &m) in out.y.iter_mut().zip(&mask.pixels) {
         *y = (16 + u32::from(m) * 219 / 255) as u8;
     }
     save(path, &out);

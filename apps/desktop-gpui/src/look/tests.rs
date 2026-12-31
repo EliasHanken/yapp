@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
+use super::steps::{At, Card, MadeUpCall, Playing, Press, Stands, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -61,12 +61,27 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             folded: false,
             chip: false,
             held: false,
+            agent: false,
+            asking: false,
+            asked: false,
+            silent: false,
             alone: false,
             second: false,
+            picking: false,
             watched: false,
             theirs: false,
             plays: false,
+            bot_plays: false,
             yours_plays: false,
+            unheard: false,
+            seen: false,
+            stopping: false,
+            thrown: false,
+            watching: false,
+            speaks: false,
+            you_speak: false,
+            last_speaks: false,
+            devices: false,
         }))
     };
     let both = MadeUpCall {
@@ -81,12 +96,27 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         folded: false,
         chip: false,
         held: false,
+        agent: false,
+        asking: false,
+        asked: false,
+        silent: false,
         alone: false,
         second: false,
+        picking: false,
         watched: false,
         theirs: false,
         plays: false,
+        bot_plays: false,
         yours_plays: false,
+        unheard: false,
+        seen: false,
+        stopping: false,
+        thrown: false,
+        watching: false,
+        speaks: false,
+        you_speak: false,
+        last_speaks: false,
+        devices: false,
     };
     assert_eq!(one("call 4 out aside"), Ok(Step::Call(both)));
     let shares = MadeUpCall {
@@ -100,12 +130,23 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
     assert_eq!(one("call 4 sound terminal"), Ok(Step::Call(shares)));
     let sounds = MadeUpCall {
         plays: true,
+        bot_plays: true,
         yours_plays: true,
         aside: false,
         out: false,
         ..both
     };
-    assert_eq!(one("call 4 plays yours-plays"), Ok(Step::Call(sounds)));
+    assert_eq!(
+        one("call 4 plays bot-plays yours-plays"),
+        Ok(Step::Call(sounds))
+    );
+    let thrown = MadeUpCall {
+        thrown: true,
+        aside: false,
+        out: false,
+        ..both
+    };
+    assert_eq!(one("call 4 thrown"), Ok(Step::Call(thrown)));
     assert_eq!(one("call 9"), call(9, false, false, false));
     assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
     assert_eq!(one("call 25 cameras"), call(25, true, false, false));
@@ -140,6 +181,23 @@ fn who_plays_is_told_by_game() {
     assert_eq!(one("playing"), Ok(Step::Playing(vec![])), "nobody any more");
     let yours = Step::Yours("Moon Lander".into(), Playing::Stopped);
     assert_eq!(one("yours Moon Lander stopped"), Ok(yours));
+}
+
+#[test]
+fn how_cards_stand_is_told_one_by_one() {
+    let card = |stands, people: &[&str]| Card {
+        stands,
+        people: people.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let four = vec![
+        card(Stands::Waits, &["bob"]),
+        card(Stands::Plays, &["bob", "you"]),
+        card(Stands::Over, &[]),
+        card(Stands::Late, &[]),
+    ];
+    let read = one("cards waits bob; plays bob you; over; late");
+    assert_eq!(read, Ok(Step::Cards(four)));
+    assert!(one("cards sleeps").is_err() && one("cards").is_err());
 }
 
 #[test]
@@ -179,6 +237,7 @@ fn what_cant_be_read_says_which_line() {
         "yours Lantern",
         "yours Lantern soon",
         "no-games please",
+        "call-over now",
         "games-inside please",
         "frames glide",
         "frames glide 8",

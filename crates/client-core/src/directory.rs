@@ -84,7 +84,7 @@ impl Shared {
     /// (or nothing being there) costs no request.
     pub(crate) async fn catch_up_new_directs(&self) -> Result<(), ClientError> {
         let held = self.cache.resume_map()?;
-        for direct in self.cache.directs(self.user.id)? {
+        for direct in self.cache.directs(self.user.id, |_| false)? {
             let empty_here = held.get(&direct.id).is_none_or(|s| s.get() == 0)
                 && !self.cache.has_sent_messages(direct.id)?;
             if direct.latest_seq.get() == 0 || !empty_here {

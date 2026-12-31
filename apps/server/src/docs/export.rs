@@ -4,6 +4,8 @@
 //! - **Theirs is every page they wrote in**, whoever else did: letters of several people can't be
 //!   told apart for long. It's there as it is now, which they can read in the app; never an old
 //!   version or an edit, as what was taken out of a page isn't there for its readers.
+//! - **So is every page an agent of theirs made**, as it's theirs in the app too, and the pictures
+//!   that agents they have now added to any of these pages.
 //! - **Of comments, their own only**, on pages they see. The words one is about are the page's:
 //!   those are told as the app tells them, to whoever may change it.
 //! - Whether they see a page is asked of [`super::tree`], as everywhere: one that's closed to them,
@@ -51,7 +53,7 @@ pub(crate) struct Wrote {
     pages: std::vec::IntoIter<DocId>,
 }
 
-/// A page or folder they wrote in, as they see it now.
+/// A page or folder of theirs, as they see it now.
 #[derive(Debug, Serialize)]
 pub(crate) struct Page {
     #[serde(flatten)]
@@ -70,7 +72,7 @@ struct Version {
     since: OffsetDateTime,
 }
 
-/// A picture they added to a page.
+/// A picture that they or an agent of theirs added to a page.
 #[derive(Debug, FromRow)]
 pub(crate) struct Picture {
     pub(crate) id: Uuid,
@@ -135,8 +137,9 @@ impl Wrote {
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT d.id FROM workspace_docs d \
              JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
-             WHERE d.workspace_id = $1 AND EXISTS (SELECT 1 FROM workspace_doc_authors a \
-             WHERE a.doc_id = d.id AND a.user_id = $2) ORDER BY lower(v.title), d.id",
+             WHERE d.workspace_id = $1 AND (d.made_by = $2 \
+             OR EXISTS (SELECT 1 FROM workspace_doc_authors a \
+             WHERE a.doc_id = d.id AND a.user_id = $2)) ORDER BY lower(v.title), d.id",
         )
         .bind(place.id)
         .bind(user.as_uuid())
@@ -152,7 +155,7 @@ impl Wrote {
         }))
     }
 
-    /// The next page they wrote in, by title; none at the end.
+    /// The next page of theirs, by title; none at the end.
     pub(crate) async fn next_page(&mut self) -> Result<Option<Page>, AppError> {
         let Some(id) = self.pages.next() else {
             return Ok(None);
@@ -183,11 +186,13 @@ impl Wrote {
         }))
     }
 
-    /// The pictures they added that `page` shows.
+    /// The pictures that they and their agents added, and that `page` shows.
     pub(crate) async fn pictures(&mut self, page: &Page) -> Result<Vec<Picture>, AppError> {
         let mut pictures: Vec<Picture> = sqlx::query_as(
             "SELECT id, size, content_type FROM workspace_doc_pictures \
-             WHERE doc_id = $1 AND added_by = $2 ORDER BY created_at, id",
+             WHERE doc_id = $1 AND (added_by = $2 \
+             OR added_by IN (SELECT bot_id FROM agents WHERE owner_id = $2)) \
+             ORDER BY created_at, id",
         )
         .bind(page.doc.summary.id.as_uuid())
         .bind(self.user.as_uuid())

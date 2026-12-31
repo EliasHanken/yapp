@@ -72,26 +72,41 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 - Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
-  pictures 18 (sidebar rows), 24 (Details), 28 (messages, the call's box).
+  pictures 18 (sidebar rows), 24 (Details, the call's box), 28 (messages, you at the foot).
 - The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
   meanwhile: the room, the microphone and Leave (`sidebar.rs`).
-- Your picture is at the top of the rail, over a hairline, with your status and one red number:
-  what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
+- Home is at the top of the rail, a house over a hairline (`your_place.rs`; `HOME_ICON` is its
+  icon everywhere). It has a sidebar of its own, with what's yours.
   That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
   and All messages unfolds the rest 50 at a time.
-- A community's sidebar has only the community's things: its rows, channels and rooms, and Run
-  at its foot for those who help with that. Friends, messages and what's yours are in your place.
-- Your call is one box at the foot of every sidebar (`call_box.rs`). While the call isn't on
-  screen, the box also has who's in it and the screen you watched, and its name leads back. In
-  the call's own community the faces are left out: they're listed at the room.
+- **Red is for you, and only that.** A red number (`pill::Count::ForYou`) is a mention, a reply, a
+  private message or a request: on Home, on a community's icon and on their rows. Never one
+  from someone you blocked, or sent silently. Other new messages have the accent's number on
+  a row, and a quiet dot on an icon.
+- A green speaker on a community's icon: a friend is in a voice room there.
+- A community's sidebar has only the community's things: its rows, channels and rooms. Friends,
+  messages and what's yours are in Home. Run is first in the menu under the community's
+  name, for those who help with that; the name has a number while reports wait for them.
+- You are at the foot of every sidebar (`profile_bar.rs`): your picture and name open your card,
+  the badge on the picture or a right-click how you're shown, the gear Settings, with a dot while
+  an update waits. When what you're up to ends is in the tooltip: the words need the room.
+- Your call stands over you in the same box (`call_box.rs`): the room's name, how long you've been
+  in it, and a small face for each of the others (`call_faces.rs`), lit while they speak and with
+  a sign for muted, camera or screen. What doesn't fit is a number, and whoever speaks from there
+  gets the last place, unless you're on the face that has it. Its community is in the
+  tooltip of the name. While the call isn't on screen the name leads back, and what others
+  share is over the faces: a small picture of what you watch, and a line with Watch for each of
+  the rest, or one line for more than two. The picture folds to such a line, and begins as one in
+  a short window. The box in the settings has neither the time nor the faces.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
-- Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
-  (168 in a window under 760), with the way back on top and your call at its foot; the page is
-  a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a
-  lot gets a page like this; a dialog is for one question or one small form.
+- Your settings and the page that runs a community lie over the app in the middle of the window,
+  960 × 700 or all there is but 16 around (`paged.rs`). Nothing fills the window. The list on the
+  left is 212 wide, 168 in a small window; the page is a column of at most 640 in the middle, under
+  a 20 px title, with Close in the corner. Your call is at the foot of your settings' list, in
+  short in a small window (`settings_popup.rs`).
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
@@ -126,9 +141,27 @@ dimmed and with the reason in its tooltip. So nothing slides under a press when 
 comes up.
 
 By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
-stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a right-click opens the
-choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
-are the choices Settings has, made with the same calls.
+stops of their own, so no arrow lands on Leave by mistake.
+
+**Quick settings.** The microphone, headphones, camera and share have a panel with the few things
+people change in a call (`call_menu.rs`): in the bar, in the call box and in the rail. Its first
+line is what a press on the button does, in the tooltip's place. The choices are the ones Settings
+has, made with the same calls; those of the first three are in More too.
+
+- It opens clear of its button (`Edge::OverMiddle`, `OverLeft`, `Beside`), so the button can still
+  be pressed. The call box's open over its top edge, all four in the same place, and beside it in a
+  low window: nothing in the box is covered, Leave least of all. The box under the settings' list
+  has none.
+- **By the pointer** (`call_menu/rest.rs`) it opens after 350 ms of rest, and the next button's at
+  once while one is open. It stays while the pointer heads for the panel, whatever it crosses
+  (`heads_to`, as for a submenu), and closes 200 ms after it left, or 400 ms after it stopped on the
+  way. A step aside on the way opens the next button's only if it stays there for 100 ms. It goes for
+  whatever else opens, and Esc closes it first, wherever the keys are. It never takes the keys, and
+  never opens after a press on the button or Esc until the pointer has been away, in a drag, over
+  something else that's open, or while you write.
+- **A right-click, ↓ or ⇧F10** opens the same at once, with the keys in it. That, or a press inside,
+  pins it until Esc or a press outside.
+- **How loud you are** is what the ring around your face shows. No microphone is opened for it.
 
 ### Arranging a call's tiles
 
@@ -238,7 +271,7 @@ mockup's colour keeps its other jobs:
 │ ws1  │ channels   │  grouped by author + 5 min        │ members     │
 │ ws2  │            │  day separators                   │             │
 │ +    │ your call  ├──────────────────────────────────┤             │
-│      │ Run        │ composer (delivery state visible) │             │
+│      │ you, gear  │ composer (delivery state visible) │             │
 └──────┴────────────┴──────────────────────────────────┴─────────────┘
           ⌘K / Ctrl+K: everything in the app: places, people, actions, settings, messages
 ```
@@ -295,8 +328,10 @@ mockup's colour keeps its other jobs:
   what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
   the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
   is left out, never shown as none; only who is there is asked for, and its line has its place
-  until that comes. While the hint beside your picture shows, it goes under that. By keyboard the
-  icon's name says what's unread and how many are in voice. Your picture has a plain tooltip.
+  until that comes. While the hint beside Home shows, it goes under that. It says more of the
+  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. By
+  keyboard the icon's name has the number and that a friend is in a voice room, or else how many
+  are. Home has a plain tooltip.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most

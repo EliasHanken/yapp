@@ -9,6 +9,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::{ShareDto, ShareKind};
 
 use crate::a11y_tree::tree;
+use crate::one_sign::shell_tests::{back, elsewhere};
 use crate::share::shell_tests::{can_share, share_is};
 use crate::shell_fixture::{Opened, person};
 use crate::stage::TileId;
@@ -110,7 +111,9 @@ impl Call<'_> {
 
     /// What the line that you share says to a screen reader after its name.
     fn line(&mut self) -> Option<String> {
+        elsewhere(&mut self.o);
         let tree = tree(self.o.cx);
+        back(&mut self.o);
         let mut lines = tree.with_role("Region").into_iter();
         let line = lines.find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Sharing")));
         line.expect("the line").description.clone()
@@ -297,7 +300,8 @@ fn the_line_that_you_share_says_who_watches_and_so_does_its_menu(cx: &mut TestAp
     let says = format!("{ada} and {bo} are watching.");
     assert_eq!(call.line().as_deref(), Some(&*says));
 
-    call.o.tab_to("About what you share");
+    elsewhere(&mut call.o);
+    call.o.tab_to("More about what you share");
     call.o.press("enter");
     let tree = tree(call.o.cx);
     let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
@@ -328,7 +332,8 @@ fn the_line_that_you_share_names_the_apps_that_cant_say(cx: &mut TestAppContext)
     call.watched(&[], &[b]);
     let unknown = format!("Not known for all: {bo}'s app is too old to say if they watch.");
     assert_eq!(call.line(), Some(unknown.clone()));
-    call.o.tab_to("About what you share");
+    elsewhere(&mut call.o);
+    call.o.tab_to("More about what you share");
     call.o.press("enter");
     assert!(call.says(&unknown), "and its menu");
     call.watched(&[a], &[b]);

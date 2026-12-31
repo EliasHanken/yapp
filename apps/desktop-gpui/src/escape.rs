@@ -32,7 +32,7 @@ pub(crate) enum Layer {
     CallDetails,
     /// The call's sounds (`soundboard.rs`).
     Sounds,
-    /// Your settings, in the page's place (`settings_page.rs`).
+    /// Your settings, over the app (`settings_popup.rs`).
     Settings,
     /// The sidebar, lying over the page (`sidebar.rs`).
     Sidebar,
@@ -206,10 +206,6 @@ impl Shell {
         let Some(before) = &self.keys_before_enlarged else {
             return;
         };
-        // It's large still, under them.
-        if self.settings_page().is_some() {
-            return;
-        }
         // A terminal keeps them with the chat beside it, to be scrolled with; a tile has them
         // back once it's on the stage again.
         let waits = self.is_open(Layer::EnlargedShare, cx)

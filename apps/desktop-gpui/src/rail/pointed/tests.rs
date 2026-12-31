@@ -220,11 +220,11 @@ fn a_room_names_a_few_and_counts_the_rest() {
 
 #[test]
 fn unread_is_said_as_the_sidebar_counts_it() {
-    let says = |channels, mentions, more_mentions| {
+    let says = |channels, for_you, more_for_you| {
         let unread = Unread {
             channels,
-            mentions,
-            more_mentions,
+            for_you,
+            more_for_you,
             ..Unread::default()
         };
         unread.says()
@@ -233,15 +233,15 @@ fn unread_is_said_as_the_sidebar_counts_it() {
     let said = |c, m, more| says(c, m, more).expect("said");
     assert_eq!(said(1, 0, false), "Unread in 1 channel");
     assert_eq!(said(2, 0, true), "Unread in 2 channels");
-    assert_eq!(said(1, 1, false), "1 mention, unread in 1 channel");
-    assert_eq!(said(2, 3, false), "3 mentions, unread in 2 channels");
+    assert_eq!(said(1, 1, false), "1 for you, unread in 1 channel");
+    assert_eq!(said(2, 3, false), "3 for you, unread in 2 channels");
     assert_eq!(
         said(2, 3, true),
-        "3+ mentions, unread in 2 channels",
+        "3+ for you, unread in 2 channels",
         "when this device hasn't all that's new"
     );
-    assert_eq!(said(2, 1, true), "1+ mentions, unread in 2 channels");
-    assert_eq!(said(2, 400, true), "99+ mentions, unread in 2 channels");
+    assert_eq!(said(2, 1, true), "1+ for you, unread in 2 channels");
+    assert_eq!(said(2, 400, true), "99+ for you, unread in 2 channels");
 }
 
 #[gpui::test]
@@ -437,12 +437,12 @@ fn while_messages_are_on_their_way_there_may_be_more(cx: &mut TestAppContext) {
     h.arrived(vec![message(ids[0], 1, &mira, &hello)]);
     assert_eq!(
         unread(&mut h).as_deref(),
-        Some("1+ mentions, unread in 1+ channels")
+        Some("1+ for you, unread in 1+ channels")
     );
     h.arrived(vec![message(ids[1], 1, &mira, "news")]);
     assert_eq!(
         unread(&mut h).as_deref(),
-        Some("1 mention, unread in 2 channels")
+        Some("1 for you, unread in 2 channels")
     );
 }
 
@@ -506,7 +506,7 @@ fn a_room_you_cant_see_isnt_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_muted_channel_counts_only_for_mentions(cx: &mut TestAppContext) {
+fn a_muted_channel_counts_only_with_something_for_you(cx: &mut TestAppContext) {
     let mut work = workspace("Work", Role::Member, &["general", "news"]);
     for channel in &mut work.channels {
         (channel.latest_seq, channel.muted) = (seq(1), true);
@@ -529,7 +529,7 @@ fn a_muted_channel_counts_only_for_mentions(cx: &mut TestAppContext) {
     let lines = h.lines();
     assert_eq!(
         lines.last().map(String::as_str),
-        Some("1 mention, unread in 1 channel")
+        Some("1 for you, unread in 1 channel")
     );
 }
 
@@ -625,6 +625,30 @@ fn a_screen_reader_hears_how_many_are_in_voice(cx: &mut TestAppContext) {
     tree.labelled("Workspace Home, open");
 }
 
+/// The icon has a speaker then, and says so: not also how many.
+#[gpui::test]
+fn a_friend_in_voice_is_said_once(cx: &mut TestAppContext) {
+    let mut work = workspace("Work", Role::Member, &["Helpdesk"]);
+    work.channels[0].medium = ChannelMedium::Voice;
+    let (helpdesk, tom) = (work.channels[0].id, person("Tom"));
+    let mut h = here(
+        cx,
+        vec![workspace("Home", Role::Member, &["general"]), work],
+    );
+    let friends = json!({
+        "friends": [{"user": tom, "since": "2026-01-01T00:00:00Z", "status": "online"}],
+        "incoming": [], "outgoing": [], "blocked": [],
+    });
+    let friends = serde_json::from_value(friends).expect("friends");
+    h.o.shell(|s, _, cx| {
+        s.show_friends(true, friends, cx);
+        s.client.pretend_voice(vec![sit(tom.id, helpdesk)]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(h.o.cx);
+    tree.labelled("Workspace Work, a friend is in a voice room");
+}
+
 #[gpui::test]
 fn signing_out_forgets_who_was_there(cx: &mut TestAppContext) {
     let ida = person("Ida");
@@ -637,18 +661,18 @@ fn signing_out_forgets_who_was_there(cx: &mut TestAppContext) {
     });
 }
 
-/// Your own place, over the workspaces, is no workspace: it says its name and its keys.
+/// Home, over the workspaces, is no workspace: it says its name and its keys.
 #[gpui::test]
-fn your_own_place_has_a_plain_tooltip(cx: &mut TestAppContext) {
+fn home_has_a_plain_tooltip(cx: &mut TestAppContext) {
     let mut h = two(cx, &[]);
-    let yours = h.bounds("your-picture".into()).expect("yours").center();
-    h.move_to(yours);
+    let home = h.bounds("home".into()).expect("Home").center();
+    h.move_to(home);
     h.after(510);
-    assert!(h.bounds("tooltip: Your place".into()).is_some());
+    assert!(h.bounds("tooltip: Home".into()).is_some());
     assert!(h.card().is_none());
     let first = h.icon(0).center();
     h.move_to(first);
     h.after(510);
-    assert!(h.bounds("tooltip: Your place".into()).is_none());
+    assert!(h.bounds("tooltip: Home".into()).is_none());
     assert!(h.card().is_some(), "the first workspace has it");
 }

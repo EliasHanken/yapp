@@ -23,9 +23,14 @@ use crate::shell::{ModalKind, Shell};
 use crate::terminals::WORDS_WIDE;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
+use crate::ui::menu::MenuItem;
 
 /// Share one more, beside the one that's on.
 pub(crate) const ANOTHER: &str = "Share another screen or window…";
+
+/// Show another in the share that's on: those who watch go on watching.
+pub(crate) const SWITCH: &str = "Switch what you share…";
+pub(crate) const SWITCH_ICON: Icon = Icon::Switch;
 
 /// What pressing the stage's share button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +99,44 @@ fn share_button(
     }
 }
 
+/// Said in the place of a share you haven't picked yet, beside the one that's on.
+pub(crate) const PICKING: &str = PICKING_ON_EACH[cfg!(target_os = "macos") as usize];
+
+/// [`PICKING`] elsewhere, and on a Mac.
+pub(crate) const PICKING_ON_EACH: [&str; 2] = [
+    "Pick a screen or window in the system's picker",
+    "Pick a screen or window in the Mac's picker",
+];
+
+/// One more share beside the one that's on, as the menus and tiles of that one have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Another {
+    /// You can share one.
+    Offered,
+    /// You're picking it in the system's picker.
+    Picking,
+}
+
+impl Another {
+    /// Its row in a menu, which does `action`.
+    pub(crate) fn row<A: Clone + PartialEq + 'static>(self, action: A) -> MenuItem<A> {
+        let words = match self {
+            Another::Offered => ANOTHER,
+            Another::Picking => PICKING,
+        };
+        let row = MenuItem::new(action, words).icon(Icon::Share);
+        row.enabled(self == Another::Offered)
+    }
+}
+
+/// Whether your share in `slot` is being picked in the system's picker, beside one that's on.
+pub(crate) fn is_being_picked(client: &ClientHandle, slot: ShareSlot) -> bool {
+    let picking = ScreenShare::Starting(ShareTarget::SystemPicker);
+    client.your_share(slot) == picking
+        && (ShareSlot::BOTH.into_iter())
+            .any(|other| matches!(client.your_share(other), ScreenShare::On(_)))
+}
+
 /// What starts a share beside the one you have on, and in which place: the one that's free.
 /// `None` unless you may have two here now.
 fn another_action(client: &ClientHandle) -> Option<(ShareSlot, ShareAction)> {
@@ -111,6 +154,41 @@ fn another_action(client: &ClientHandle) -> Option<(ShareSlot, ShareAction)> {
         &client.share_support().picking,
     )?;
     matches!(action, ShareAction::SystemPicker | ShareAction::OurPicker).then_some((free, action))
+}
+
+/// What shows something else in the share in `slot`. `None` unless it's on, and nothing of
+/// yours is on its way: one thing is picked at a time.
+fn switch_action(client: &ClientHandle, slot: ShareSlot) -> Option<ShareAction> {
+    let is_on = |slot| matches!(client.your_share(slot), ScreenShare::On(_));
+    let busy = ShareSlot::BOTH.into_iter().any(|slot| {
+        client.switching_share(slot).is_some()
+            || matches!(client.your_share(slot), ScreenShare::Starting(_))
+    });
+    (is_on(slot) && !busy).then_some(())?;
+    // As for a share that isn't there yet.
+    let action = share_button(
+        client.voice_here().is_some() && client.may_here(ChannelUse::Share),
+        client.call_state() == CallState::Connected,
+        &ScreenShare::Off,
+        &client.share_support().picking,
+    )?;
+    (action != ShareAction::Wait).then_some(action)
+}
+
+/// You picked something else to show in a share that was over by then.
+const ENDED_BEFORE: &str = "Your share had already stopped. Share again.";
+
+/// What to tell you when something else couldn't be shown in your share; nothing when you
+/// called it off, or the share ended.
+fn switch_error(e: &ShareError) -> Option<String> {
+    let why = match e {
+        ShareError::Cancelled | ShareError::Stopped => return None,
+        ShareError::Failed(why) => why.clone(),
+        e => return start_error(e),
+    };
+    Some(format!(
+        "Couldn't switch: {why}. Others still see what you shared before."
+    ))
 }
 
 /// What to tell you when your share went from `before` to `now`: why it stopped, or why
@@ -140,10 +218,13 @@ pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<Stri
 #[derive(Debug, Default)]
 pub(crate) struct YourShare {
     slot: ShareSlot,
-    /// As last seen, to tell what changed.
+    /// As last seen, to tell what changed, and how often it had come to show something else.
     seen: ScreenShare,
-    /// What you picked in the app's own picker (the system's picker doesn't say).
-    pub title: Option<String>,
+    pub(crate) switches: u64,
+    /// What you picked for it in the app's own picker, by name (the system's doesn't say). Kept
+    /// with what it's the name of, so that a switch never leaves the name of the one before, nor
+    /// none: which of them counts is for the share itself to say.
+    names: Vec<(ShareTarget, String)>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
     /// The sound you were told all of what goes along with it: once for each share.
@@ -159,9 +240,27 @@ impl YourShare {
         }
     }
 
-    /// Your share is `now`: say why if it stopped by itself or couldn't start, unless that's
-    /// for `unseen` to say.
-    pub(crate) fn changed(&mut self, now: ScreenShare, unseen: &mut EndedUnseen) {
+    /// You picked `target` for it, called `title` if that's known.
+    pub(crate) fn picked(&mut self, target: ShareTarget, title: Option<String>) {
+        if let Some(title) = title {
+            self.names.retain(|(of, _)| *of != target);
+            self.names.push((target, title));
+        }
+    }
+
+    /// What `target` was called as you picked it.
+    pub(crate) fn name_of(&self, target: ShareTarget) -> Option<&str> {
+        let mut names = self.names.iter();
+        names.find(|(of, _)| *of == target).map(|(_, name)| &**name)
+    }
+
+    /// Your share is `now`, and came to show something else that many times (`switches`): say
+    /// why if it stopped by itself or couldn't start, unless that's for `unseen` to say.
+    pub(crate) fn changed(&mut self, now: ScreenShare, switches: u64, unseen: &mut EndedUnseen) {
+        if std::mem::replace(&mut self.switches, switches) != switches {
+            // It came, also if it had been given up.
+            self.note = None;
+        }
         if now == ScreenShare::Stopping {
             // Why is said once it has stopped, and by what it was before this.
             return;
@@ -169,14 +268,13 @@ impl YourShare {
         let shown = Shown::share(self.slot);
         match now {
             ScreenShare::Stopped(_) if unseen.ended(shown) => self.note = None,
+            // Something else about it changed, or a switch came to nothing: that note stays.
+            _ if now == self.seen => {}
             ScreenShare::Starting(_) | ScreenShare::On(_) => {
                 self.note = None;
                 unseen.on_again(shown);
             }
             _ => self.note = share_note(&self.seen, &now).or(self.note.take()),
-        }
-        if now.target().is_none() {
-            self.title = None;
         }
         if matches!(now, ScreenShare::Starting(_)) || now.target() != self.seen.target() {
             self.told_of_sound = None;
@@ -225,11 +323,100 @@ impl Shell {
         another_action(&self.client).is_some()
     }
 
+    /// One more beside the one you share, if there can be one or you're picking it.
+    pub(crate) fn another_share(&self) -> Option<Another> {
+        let mut both = ShareSlot::BOTH.into_iter();
+        match both.any(|slot| is_being_picked(&self.client, slot)) {
+            true => Some(Another::Picking),
+            false => self.may_share_another().then_some(Another::Offered),
+        }
+    }
+
     /// Share one more beside it, if you may now.
     pub(crate) fn share_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((slot, action)) = another_action(&self.client) {
             self.does_share(slot, action, window, cx);
         }
+    }
+
+    /// Whether your share in `slot` could show something else now.
+    pub(crate) fn may_switch(&self, slot: ShareSlot) -> bool {
+        switch_action(&self.client, slot).is_some()
+    }
+
+    /// The shares that could.
+    pub(crate) fn shares_to_switch(&self) -> Vec<ShareSlot> {
+        let both = ShareSlot::BOTH.into_iter();
+        both.filter(|slot| self.may_switch(*slot)).collect()
+    }
+
+    /// Pick something else to show in your share in `slot`. Until that's there others see
+    /// what they see now, and closing the picker changes nothing.
+    pub(crate) fn switch_share(
+        &mut self,
+        slot: ShareSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match switch_action(&self.client, slot) {
+            Some(ShareAction::SystemPicker) => {
+                self.start_switch(slot, ShareTarget::SystemPicker, None, false, cx)
+            }
+            Some(ShareAction::OurPicker) => {
+                let now = self.client.your_share(slot).target();
+                self.open_share_picker(slot, now, window, cx)
+            }
+            Some(ShareAction::Stop | ShareAction::Wait) | None => {}
+        }
+    }
+
+    /// Show `target`, called `title`, in your share in `slot`. Its sound is off then, unless
+    /// you asked for it `with_sound`.
+    fn start_switch(
+        &mut self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        title: Option<String>,
+        with_sound: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.client.your_share(slot), ScreenShare::On(_)) {
+            // It ended while you picked, and why may stand there still.
+            self.your_share_changed();
+            let note = &mut self.follows_share(slot).note;
+            note.get_or_insert_with(|| ENDED_BEFORE.to_owned());
+            return cx.notify();
+        }
+        let switches = self.client.share_switches(slot);
+        let follows = self.follows_share(slot);
+        follows.picked(target, title);
+        follows.note = None;
+        let job = self.rt.spawn(self.client.switch_share(slot, target));
+        cx.spawn(async move |this, cx| {
+            let Ok(done) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match done {
+                    // Not if something else took its place meanwhile.
+                    Ok(()) if this.client.your_share(slot) == ScreenShare::On(target) => {
+                        // The news of it may not have been here yet.
+                        this.your_share_changed();
+                        this.follows_share(slot).told_of_sound = None;
+                        if with_sound {
+                            this.turn_share_sound(true, cx);
+                        }
+                    }
+                    Ok(()) => {}
+                    // It came after all, just as it was given up: then nothing failed.
+                    Err(_) if this.client.share_switches(slot) != switches => {}
+                    Err(e) => this.follows_share(slot).note = switch_error(&e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn does_share(
@@ -243,19 +430,26 @@ impl Shell {
             ShareAction::SystemPicker => {
                 self.start_share(slot, ShareTarget::SystemPicker, None, false, cx)
             }
-            ShareAction::OurPicker => self.open_share_picker(slot, window, cx),
+            ShareAction::OurPicker => self.open_share_picker(slot, None, window, cx),
             ShareAction::Stop => self.stop_share(slot, cx),
             ShareAction::Wait => {}
         }
     }
 
-    /// The app's own picker, over the chat; picking in it starts the share.
-    fn open_share_picker(&mut self, slot: ShareSlot, window: &mut Window, cx: &mut Context<Self>) {
+    /// The app's own picker, over the chat; picking in it starts the share, or shows that
+    /// `instead` of what's shared now.
+    fn open_share_picker(
+        &mut self,
+        slot: ShareSlot,
+        instead: Option<ShareTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.modal_is(ModalKind::SharePicker) {
             return self.close_modal(window, cx);
         }
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| SharePickerDialog::new(slot, rt, client, theme, cx));
+        let dialog = cx.new(|cx| SharePickerDialog::new(slot, instead, rt, client, theme, cx));
         let sub = cx.subscribe_in(
             &dialog,
             window,
@@ -263,7 +457,10 @@ impl Shell {
                 this.close_modal(window, cx);
                 if let SharePickerEvent::Picked { source, with_sound } = event {
                     let title = Some(source.title.clone());
-                    this.start_share(slot, source.target, title, *with_sound, cx);
+                    match instead {
+                        Some(_) => this.start_switch(slot, source.target, title, *with_sound, cx),
+                        None => this.start_share(slot, source.target, title, *with_sound, cx),
+                    }
                 }
             },
         );
@@ -283,7 +480,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let follows = self.follows_share(slot);
-        follows.title = title;
+        follows.names.clear();
+        follows.picked(target, title);
         follows.note = None;
         let job = self.rt.spawn(self.client.start_share(slot, target));
         cx.spawn(async move |this, cx| {
@@ -321,7 +519,8 @@ impl Shell {
                 ShareSlot::First => &mut self.your_share,
                 ShareSlot::Second => &mut self.your_second_share,
             };
-            follows.changed(now, &mut self.ended_unseen);
+            let switches = self.client.share_switches(slot);
+            follows.changed(now, switches, &mut self.ended_unseen);
         }
     }
 
@@ -456,6 +655,8 @@ impl Shell {
 pub(crate) mod shell_tests;
 
 #[cfg(test)]
+mod switch_tests;
+#[cfg(test)]
 mod two_tests;
 
 #[cfg(test)]
@@ -572,24 +773,45 @@ mod tests {
     fn your_share_keeps_what_you_picked_while_it_runs_and_a_note_once_it_fails() {
         let mut unseen = EndedUnseen::default();
         let mut yours = YourShare {
-            title: Some("Notes".into()),
+            names: vec![(WINDOW, "Notes".into())],
             ..YourShare::default()
         };
-        yours.changed(ScreenShare::Starting(WINDOW), &mut unseen);
+        yours.changed(ScreenShare::Starting(WINDOW), 0, &mut unseen);
         yours.changed(
             ScreenShare::Stopped(ShareStop::Failed("it's gone".into())),
+            0,
             &mut unseen,
         );
         assert_eq!(yours.note.as_deref(), Some("Couldn't share: it's gone"));
-        assert_eq!(yours.title, None, "nothing shared any more");
 
-        yours.title = Some("Budget".into());
-        yours.changed(ScreenShare::Starting(WINDOW), &mut unseen);
+        yours.picked(WINDOW, Some("Budget".into()));
+        yours.changed(ScreenShare::Starting(WINDOW), 0, &mut unseen);
         assert_eq!(yours.note, None, "sharing again clears the note");
-        yours.changed(ScreenShare::On(WINDOW), &mut unseen);
-        assert_eq!(yours.title.as_deref(), Some("Budget"));
-        yours.changed(ScreenShare::Stopped(ShareStop::You), &mut unseen);
-        assert_eq!((yours.title, yours.note), (None, None));
+        yours.changed(ScreenShare::On(WINDOW), 0, &mut unseen);
+        assert_eq!(yours.name_of(WINDOW), Some("Budget"));
+
+        // Another in its place: each has its own name at any time, also before the answer.
+        let screen = ShareTarget::Screen(1);
+        yours.picked(screen, Some("Screen 1".into()));
+        assert_eq!(yours.name_of(WINDOW), Some("Budget"));
+        yours.changed(ScreenShare::On(screen), 0, &mut unseen);
+        assert_eq!(yours.name_of(screen), Some("Screen 1"));
+        assert_eq!(yours.name_of(ShareTarget::Screen(2)), None);
+        yours.changed(ScreenShare::Stopped(ShareStop::You), 0, &mut unseen);
+        assert_eq!(yours.note, None);
+    }
+
+    /// News of the share before, which you hadn't been told of yet.
+    #[test]
+    fn what_you_just_picked_keeps_its_name_whatever_is_heard_of_the_one_before() {
+        let mut unseen = EndedUnseen::default();
+        let mut yours = YourShare::default();
+        yours.changed(ScreenShare::On(ShareTarget::Screen(1)), 0, &mut unseen);
+        yours.picked(WINDOW, Some("Notes".into()));
+        yours.changed(ScreenShare::Stopped(ShareStop::You), 0, &mut unseen);
+        yours.changed(ScreenShare::Starting(WINDOW), 0, &mut unseen);
+        yours.changed(ScreenShare::On(WINDOW), 0, &mut unseen);
+        assert_eq!(yours.name_of(WINDOW), Some("Notes"));
     }
 
     #[test]

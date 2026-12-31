@@ -30,6 +30,8 @@ pub struct Here {
     pub sharing: bool,
     /// You share one, and could share another beside it now.
     pub may_share_another: bool,
+    /// Whether the first and the second share could show something else now.
+    pub may_switch: [bool; 2],
     /// The second of two is on, or on its way.
     pub sharing_second: bool,
     /// A terminal of yours could be shared in your call from this app.
@@ -61,6 +63,8 @@ pub struct Here {
     /// A tile of your call could be popped out now, and one is out.
     pub can_pop_out: bool,
     pub popped_out: bool,
+    /// You put the call's picture away, and it could be in the corner now.
+    pub call_put_away: bool,
     /// Those in your call you could talk aside to, too, and whether you've chosen anyone.
     pub to_aside: Vec<ToAside>,
     pub talking_aside: bool,
@@ -102,6 +106,7 @@ impl Shell {
             ),
             sharing: client.your_share(ShareSlot::First).target().is_some(),
             may_share_another: self.may_share_another(),
+            may_switch: ShareSlot::BOTH.map(|slot| self.may_switch(slot)),
             sharing_second: client.your_share(ShareSlot::Second).target().is_some(),
             terminal: crate::terminal_start::offered(client, cx),
             only_sound: crate::only_sound::offered(client) && self.call_is_connected(),
@@ -119,6 +124,7 @@ impl Shell {
             call_open: self.call_in_view(),
             can_pop_out: self.next_to_pop_out().is_some(),
             popped_out: self.any_popped_out(),
+            call_put_away: self.call_picture_is_away(),
             to_aside: self.to_aside(),
             talking_aside: self.talks_aside(),
             capture: crate::quick_capture::available(cx),

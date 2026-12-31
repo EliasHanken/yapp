@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::your_microphone;
+use crate::call_button::Tip;
 use crate::keys;
 use crate::shell::Shell;
 use crate::stage::{TileAction, TileId, named};
@@ -99,8 +100,8 @@ pub(crate) struct OnLarge {
     pub watched_by: Option<AnyElement>,
     /// They come with the pointer and the keys, in this order.
     pub buttons: Vec<AnyElement>,
-    /// It stands there all the while.
-    pub ends: Option<AnyElement>,
+    /// They stand there all the while: its sound, what it shows, one more, and its end.
+    pub ends: Vec<AnyElement>,
 }
 
 impl Shell {
@@ -246,10 +247,10 @@ impl Shell {
             .bg(c.bg.opacity(0.92))
             .shadow_md()
             .child(
-                self.render_microphone("full-screen-voice", cx)
+                self.render_microphone("full-screen-voice", Tip::Tooltip, cx)
                     .track_focus(&self.over_picture.first),
             )
-            .children(self.camera_button_in("full-screen-camera", cx))
+            .children(self.camera_button_in("full-screen-camera", Tip::Tooltip, cx))
             .children(theirs.map(|user| self.render_share_volume_button(user, cx)))
             .children(sound.map(|s| self.render_sound_switch("full-screen-sound", &s, cx)))
             .children(stop)
@@ -337,7 +338,7 @@ impl Shell {
             .flex()
             .gap(px(4.0))
             .child(come)
-            .children(on.ends.map(|ends| backed().child(ends)));
+            .children(on.ends.into_iter().map(|one| backed().child(one)));
         [label.into_any_element(), buttons.into_any_element()]
     }
 
