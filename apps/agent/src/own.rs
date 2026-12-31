@@ -136,6 +136,11 @@ impl Own {
         self.0.join("job-pages.json")
     }
 
+    /// One of these that couldn't be read. While it's there, some of the pages are missing.
+    pub fn made_unread(&self) -> PathBuf {
+        self.0.join("job-pages.unread.json")
+    }
+
     /// Make the folder, or make it private again.
     pub fn make(&self) -> Result<()> {
         create_private_dir(self.all())?;

@@ -61,8 +61,15 @@ const SHUT: &str = "Nothing goes into this page any more: other people could see
     the channel (reply).";
 const MOVED: &str = "This is the page of a job, or in one, and it doesn't stand where your person wants \
     those any more. Give it to your person with your answer in the channel (reply).";
+const LOST: &str = "Nobody knows now whether this is the page of a job, and it isn't in the place for those: the \
+    list of them on your person's computer can't be read. The start of yapp-agent says what they can \
+    do. Give it to your person with your answer in the channel (reply).";
 const TOO_OLD: &str = "This YAPP server doesn't say who sees a page, so nothing of yours goes into one \
     while your person has a place for the pages of jobs. Tell them, and give it to them with your \
+    answer in the channel (reply).";
+/// The same, but there's no such place.
+const TOO_OLD_FOR_ANY: &str = "This YAPP server doesn't say what a page is in, so nothing of yours goes into \
+    one: it may be in the page of an earlier job. Tell your person, and give it to them with your \
     answer in the channel (reply).";
 
 impl Gate<'_> {
@@ -90,7 +97,7 @@ impl Gate<'_> {
     /// there. In all other pages the AI may what the server lets it.
     async fn ai_may(&self, page: DocId, made: &Made) -> Result<(), Held> {
         let place = self.me.pages_in.as_ref();
-        if place.is_none() && made.is_empty() {
+        if place.is_none() && made.is_empty() && !made.is_lost() {
             return Ok(());
         }
         let within = match self.within(page).await {
@@ -107,6 +114,7 @@ impl Gate<'_> {
         match place.filter(|place| within.contains(&place.page)) {
             Some(place) => self.fits(place).await,
             None if made.has_one_of(&within) => Err(held(MOVED)),
+            None if made.is_lost() => Err(held(LOST)),
             None => Ok(()),
         }
     }
@@ -136,6 +144,7 @@ impl Gate<'_> {
             } => {
                 self.looks();
                 match self.client.doc(page).await {
+                    Ok(_) if self.me.pages_in.is_none() => TOO_OLD_FOR_ANY.to_owned(),
                     Ok(_) => TOO_OLD.to_owned(),
                     Err(_) => not_changed(left),
                 }

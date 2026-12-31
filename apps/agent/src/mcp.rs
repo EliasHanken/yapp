@@ -269,15 +269,12 @@ impl Way {
 
     /// The pages that jobs made before.
     fn made(&self) -> Made {
-        let own = self.own.as_ref();
-        let kept = own.and_then(|own| std::fs::read_to_string(own.made()).ok());
-        kept.map(|kept| Made::read(&kept)).unwrap_or_default()
+        self.own.as_ref().map(Made::before).unwrap_or_default()
     }
 
     fn keep_made(&self, made: &Made) {
         if let Some(own) = &self.own {
-            // If that fails, the next one goes by where they stand alone.
-            let _ = own.put(&own.made(), &made.kept(), Kind::Kept);
+            made.keep(own);
         }
     }
 

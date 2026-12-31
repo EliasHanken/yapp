@@ -11,6 +11,7 @@ use panel_helper::terminal_safe;
 use yapp_agent::check::Way;
 use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
+use yapp_agent::job_page::Made;
 use yapp_agent::keep::Place;
 use yapp_agent::line::Line;
 use yapp_agent::own::Own;
@@ -257,6 +258,9 @@ async fn run(todo: Todo) -> Result<ExitCode> {
                 eprintln!("{}", terminal_safe(&new));
             }
             if let Some(word) = mcp::word_at_the_start(&own).await {
+                eprintln!("{}", terminal_safe(&word));
+            }
+            if let Some(word) = Made::word_at_the_start(&own) {
                 eprintln!("{}", terminal_safe(&word));
             }
             if let Some(word) = place::word_at_the_start(&own).await {

@@ -565,6 +565,38 @@ async fn the_page_of_an_old_job_is_known_after_a_restart(pool: PgPool) {
     assert!(called(&pool, "Room 12").await.is_empty());
 }
 
+/// Any page may be a job's then, and its person is told at each start until they looked after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn without_the_list_of_job_pages_the_ai_stays_in_the_place(pool: PgPool) {
+    let (mut team, jobs) = with_a_place(&pool).await;
+    let elsewhere = team.env.page("Elsewhere", "").await;
+    team.env.let_in(&elsewhere, "write").await;
+    close(&mut team).await;
+    std::fs::write(team.own.made(), "?").unwrap();
+    for _ in 0..2 {
+        let start = starts(&team).await;
+        assert!(start.contains("job-pages.unread.json"), "{start}");
+    }
+    team.open().await;
+    team.first_order(ORDER).await;
+    for (tool, with) in by_itself(&elsewhere, "Room 12") {
+        let why = use_ours(&mut team, tool, with).await.unwrap_err();
+        assert!(why.contains("Nobody knows now"), "{tool}: {why}");
+    }
+    for (tool, with) in by_itself(&jobs, "Fine") {
+        use_ours(&mut team, tool, with).await.unwrap();
+    }
+    close(&mut team).await;
+    std::fs::remove_file(team.own.made_unread()).unwrap();
+    let start = starts(&team).await;
+    assert!(!start.contains("job-pages"), "{start}");
+    team.open().await;
+    team.first_order("@atlas and now elsewhere").await;
+    for (tool, with) in by_itself(&elsewhere, "Fine") {
+        use_ours(&mut team, tool, with).await.unwrap();
+    }
+}
+
 /// Straight into the place itself, past `show`: that goes by the same rule.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_ai_puts_nothing_into_the_place_that_a_job_couldnt(pool: PgPool) {
