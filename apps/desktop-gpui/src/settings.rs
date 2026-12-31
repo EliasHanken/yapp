@@ -1292,14 +1292,16 @@ impl Paged for SettingsPanel {
         }
     }
 
+    fn more_of(&self, tab: SettingsTab) -> Option<&'static str> {
+        let no_codes = tab == SettingsTab::Account && self.recovery.needs_codes();
+        no_codes.then_some("No saved recovery codes")
+    }
+
     fn beside(&self, tab: SettingsTab, cx: &App) -> Option<AnyElement> {
         match tab {
             // A quiet reminder: the account has no saved recovery codes.
             SettingsTab::Account if self.recovery.needs_codes() => Some(
                 div()
-                    .id("settings-account-dot")
-                    .role(Role::Label)
-                    .aria_value("No saved recovery codes")
                     .size(px(6.0))
                     .rounded_full()
                     .bg(self.theme.colors.accent)
@@ -1580,7 +1582,7 @@ mod tests {
             ),
             (
                 SettingsTab::Account,
-                |p| p.recovery.pretend_left(0),
+                |p| p.recovery.pretend_left(Remote::Loaded(Some(0))),
                 &["None left. Make new ones so you can set a new password if you forget it."],
             ),
         ];
@@ -1594,10 +1596,32 @@ mod tests {
             let tree = a11y_tree::tree(cx);
             tree.explains(says);
             assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
-            // The dot beside Account.
+            // The dot beside Account, read after the tab's name.
             let dot = "No saved recovery codes";
-            assert_eq!(tree.has("Label", dot), tab == SettingsTab::Account);
+            let account = tree.with_role("Tab").into_iter();
+            let mut account = account.filter(|n| n.label.as_deref() == Some("Account"));
+            let says = account.next().and_then(|n| n.description.as_deref());
+            let there = tab == SettingsTab::Account;
+            assert_eq!(says, there.then_some(dot), "{tab:?}");
+            assert_eq!(tree.times_said(dot), usize::from(there));
         }
+    }
+
+    #[gpui::test]
+    fn why_it_isnt_known_how_many_codes_are_left_is_said_at_once(cx: &mut TestAppContext) {
+        const WHY: &str = "Can't reach the server.";
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Account);
+        view.update(cx, |p, cx| {
+            p.recovery.pretend_left(Remote::Failed(WHY.into()));
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            tree.said().contains(&("Assertive", WHY)),
+            "{:?}",
+            tree.said()
+        );
+        assert_eq!(tree.times_said(WHY), 1);
     }
 
     fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {

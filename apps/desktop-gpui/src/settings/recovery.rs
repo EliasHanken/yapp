@@ -18,7 +18,8 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::problem::outcome;
+use crate::ui::note::note;
+use crate::ui::problem::{outcome, problem};
 
 pub(super) struct RecoveryCodesState {
     /// Codes left; `None` from a server that makes none.
@@ -76,8 +77,8 @@ pub(super) fn needs_codes(left: &Remote<Option<u8>>) -> bool {
 
 impl RecoveryCodesState {
     #[cfg(test)]
-    pub(super) fn pretend_left(&mut self, codes: u8) {
-        self.left = Remote::Loaded(Some(codes));
+    pub(super) fn pretend_left(&mut self, left: Remote<Option<u8>>) {
+        self.left = left;
     }
 
     pub(super) fn needs_codes(&self) -> bool {
@@ -170,18 +171,19 @@ impl SettingsPanel {
             return section(&t, "Recovery codes").child(sheet.clone());
         }
         let left = match &state.left {
-            Remote::Loading => "Loading…".to_owned(),
-            Remote::Failed(e) => e.clone(),
-            Remote::Loaded(None) => "This server doesn't make recovery codes.".to_owned(),
-            Remote::Loaded(Some(0)) => {
-                "None left. Make new ones so you can set a new password if you forget it."
-                    .to_owned()
-            }
-            Remote::Loaded(Some(n)) => {
-                format!("{n} left. Each sets a new password once, if you forget yours.")
-            }
+            Remote::Loading => note("Loading…", &t),
+            Remote::Failed(e) => problem(e.clone(), &t),
+            Remote::Loaded(None) => note("This server doesn't make recovery codes.", &t),
+            Remote::Loaded(Some(0)) => note(
+                "None left. Make new ones so you can set a new password if you forget it.",
+                &t,
+            ),
+            Remote::Loaded(Some(n)) => note(
+                format!("{n} left. Each sets a new password once, if you forget yours."),
+                &t,
+            ),
         };
-        let note = state.note.clone().map(|r| outcome(r, &t));
+        let went = state.note.clone().map(|r| outcome(r, &t));
         let offered = matches!(state.left, Remote::Loaded(Some(_)));
         let label = if state.busy {
             "Making…"
@@ -189,7 +191,7 @@ impl SettingsPanel {
             "Make new codes"
         };
         section(&t, "Recovery codes")
-            .child(crate::ui::note::note(left, &t))
+            .child(left)
             .when(offered, |d| {
                 d.child(form::field("Password", &state.password, &t, window, cx))
                     .child(div().flex().child(
@@ -198,7 +200,7 @@ impl SettingsPanel {
                         ),
                     ))
             })
-            .children(note)
+            .children(went)
     }
 }
 

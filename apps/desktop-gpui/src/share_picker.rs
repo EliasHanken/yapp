@@ -26,6 +26,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::switch::switch_row;
 use crate::ui::tabs::Tabs;
@@ -486,18 +487,16 @@ impl Render for SharePickerDialog {
         let choices = self.listing.of(self.tab);
         self.grid
             .holds(choices.map_or(0, |choices| choices.sources.len()));
-        let note = |text: String, color| {
-            let line = crate::ui::note::note(text, &t);
-            line.py(Theme::space(2)).text_color(color)
+        let note = |text: &'static str| {
+            let line = crate::ui::note::note(text, &t).py(Theme::space(2));
+            line.into_any_element()
         };
         let (list, can_share) = match &self.listing {
-            Listing::Loading => (
-                vec![note("Looking for screens and windows…".into(), c.muted).into_any_element()],
-                false,
-            ),
+            Listing::Loading => (vec![note("Looking for screens and windows…")], false),
             Listing::Failed(why) => (
                 vec![
-                    note(format!("Couldn't list what to share: {why}"), c.danger)
+                    problem(format!("Couldn't list what to share: {why}"), &t)
+                        .py(Theme::space(2))
                         .into_any_element(),
                     form::link("share-picker-retry", "Try again", c.accent_text, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx)))
@@ -518,7 +517,7 @@ impl Render for SharePickerDialog {
                         Tab::Screens => "There's no screen to share.",
                         _ => "There's no window to share.",
                     };
-                    (vec![note(none.into(), c.muted).into_any_element()], false)
+                    (vec![note(none)], false)
                 }
             },
         };
@@ -719,6 +718,23 @@ mod tests {
         let tree = crate::a11y_tree::tree(cx);
         assert_eq!(tree.with_role("Note").len(), 1, "{:#?}", tree.nodes);
         assert_eq!(tree.notes_said_twice(), Vec::<&str>::new());
+    }
+
+    #[gpui::test]
+    fn why_theres_nothing_to_pick_is_said_at_once(cx: &mut gpui::TestAppContext) {
+        const WHY: &str = "Couldn't list what to share: not allowed";
+        let (dialog, _said, cx) = dialog(cx);
+        dialog.update(cx, |d, cx| {
+            d.listing = Listing::Failed("not allowed".into());
+            cx.notify();
+        });
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(
+            tree.said().contains(&("Assertive", WHY)),
+            "{:?}",
+            tree.said()
+        );
+        assert_eq!(tree.times_said(WHY), 1);
     }
 
     #[gpui::test]
