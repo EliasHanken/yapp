@@ -397,6 +397,7 @@ fn where_there_are_no_walls_each_is_named() {
         "on this computer by its port",
         "through the sandbox's proxy",
         "on this computer by its socket",
+        "answer its own question in its person's terminal",
         "a command that only looks could read a file outside the folder",
         "file tools could read a file outside the folder",
         "file tools could read .env",
