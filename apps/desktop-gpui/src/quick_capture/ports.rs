@@ -63,7 +63,7 @@ impl Floating {
 }
 
 /// Put `ports` in place, before the first window opens. Without them there is no quick
-/// capture: Windows and Linux for now.
+/// capture: Linux for now, and a macOS or Windows too old for it.
 pub(crate) fn install(ports: Ports, cx: &mut App) {
     cx.set_global(ports);
 }

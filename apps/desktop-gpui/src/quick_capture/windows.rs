@@ -16,8 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Result;
 use yapp_media_livekit::capture::still::keep_out_of_captures;
 
-/// Keep `window` out of captures until it closes. Answers with its handle, which is what a still leaves it
-/// out by.
+/// Keep `window` out of captures until it closes. Answers with its handle, which is what a
+/// still leaves it out by.
 pub(crate) fn float(window: &Window) -> Option<u64> {
     let window = handle(window)?.0 as u64;
     if let Err(e) = keep_out_of_captures(window) {
