@@ -3,6 +3,7 @@
 //! socket in the agent's own folder. No command of the AI reaches that one: the sandbox shuts every
 //! socket and that folder.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -10,11 +11,15 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, copy};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::{AbortHandle, JoinSet};
 use yapp_mcp_lines::{Line, next_line};
 
-use crate::mcp::{REVISION, answer, edit_page, error, read_page, take_task, the_hooks_tool, told};
+use crate::mcp::{
+    REVISION, add_picture, answer, edit_page, error, make_page, read_page, take_task,
+    the_hooks_tool, told,
+};
 use crate::own::Own;
-use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER};
+use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER, SHOW};
 
 const LINE_BYTES: usize = 1024 * 1024;
 /// What waits for the worker at once.
@@ -35,6 +40,11 @@ impl Call {
     /// Whoever asked may be gone.
     pub fn say(self, said: Result<String, String>) {
         let _ = self.back.send(said);
+    }
+
+    /// Nobody waits for the answer any more.
+    pub fn is_given_up(&self) -> bool {
+        self.back.is_closed()
     }
 }
 
@@ -102,7 +112,7 @@ pub async fn pipe(own: &Path) -> Result<()> {
 }
 
 /// Speak MCP on `line`. Each call is answered by itself: the hook asks about a step while one of our
-/// tools still works.
+/// tools still works. One that the AI takes back, or whose line is gone, is given up.
 async fn serve(line: UnixStream, to_us: mpsc::Sender<Call>) {
     let (input, mut out) = line.into_split();
     let mut input = BufReader::new(input);
@@ -118,7 +128,12 @@ async fn serve(line: UnixStream, to_us: mpsc::Sender<Call>) {
             }
         }
     });
+    // What still waits ends with the line.
+    let mut calls = JoinSet::new();
+    let mut open: HashMap<String, AbortHandle> = HashMap::new();
     while let Ok(Some(line)) = next_line(&mut input, LINE_BYTES).await {
+        while calls.try_join_next().is_some() {}
+        open.retain(|_, call| !call.is_finished());
         let message = match &line {
             Line::Message(bytes) => serde_json::from_slice::<Value>(bytes).ok(),
             Line::TooLong => None,
@@ -126,6 +141,12 @@ async fn serve(line: UnixStream, to_us: mpsc::Sender<Call>) {
         let Some(message) = message else {
             continue;
         };
+        if message["method"] == "notifications/cancelled" {
+            if let Some(call) = open.remove(&message["params"]["requestId"].to_string()) {
+                call.abort();
+            }
+            continue;
+        }
         let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) else {
             continue;
         };
@@ -142,10 +163,12 @@ async fn serve(line: UnixStream, to_us: mpsc::Sender<Call>) {
             "tools/call" => {
                 let tool = params["name"].as_str().unwrap_or_default().to_owned();
                 let with = params["arguments"].clone();
-                tokio::spawn(async move {
+                let its_id = id.to_string();
+                let waits = calls.spawn(async move {
                     let said = call(&to_us, tool, with).await;
                     let _ = say.send(answer(&id, &said)).await;
                 });
+                open.insert(its_id, waits);
                 continue;
             }
             _ => {
@@ -167,7 +190,7 @@ async fn call(to_us: &mpsc::Sender<Call>, tool: String, with: Value) -> Value {
     }
 }
 
-fn tools() -> [Value; 8] {
+fn tools() -> [Value; 11] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
         json!({ "type": "array", "items": { "type": "string" },
@@ -215,7 +238,8 @@ fn tools() -> [Value; 8] {
              person reads it as a message of its own. The result first, then the rest. If you \
              need an answer from them before you can go on, ask it here, with your own pick.",
             json!({
-                "result": text("What they have now, in plain words, up to 2000 characters"),
+                "result": text("What they have now, in a few plain sentences. What's longer goes \
+                    into the job's page with show, before this"),
                 "where": text("Where it is, such as a page's title"),
                 "decided_for_you": texts("What you decided without asking, each with why"),
                 "not_checked": text("What nobody tried or checked, honestly. If there's nothing: \
@@ -223,6 +247,21 @@ fn tools() -> [Value; 8] {
             }),
             &["result", "not_checked"],
         ),
+        tool(
+            SHOW,
+            "Add to the page that your job has in Docs, if your person chose a place for one: what \
+             you make, as it's ready. The page has your title, your steps and the result by itself. \
+             People who don't code read it.",
+            json!({
+                "add": text("Something that's ready, as Markdown for the end of the page: whole \
+                    paragraphs, up to 6000 letters"),
+                "how": text("If there's code: how it was made, what was changed and which tests \
+                    ran. It goes into a page of its own inside, for those who want it"),
+            }),
+            &[],
+        ),
+        add_picture(),
+        make_page(),
         read_page(),
         edit_page(),
         take_task(),

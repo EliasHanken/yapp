@@ -12,15 +12,21 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use tokio::time::timeout;
+use yapp_bot::Client;
 use yapp_bot::types::{AGENTS_PAGES, AGENTS_READERS, AgentDocDto, AgentReadersDto};
-use yapp_bot::{BotToken, Client};
 use yapp_domain::{ChannelId, DocId};
 
-use crate::config::{Config, PagesIn};
+use crate::bridge::May;
+use crate::config::{Ai, Config, PagesIn};
+use crate::empty::Empty;
+use crate::folder::Around;
+use crate::job::shown::{quoted, titled};
 use crate::job_page::Not;
+use crate::keep::Keep;
 use crate::own::Own;
 use crate::pages::{Left, answer};
 use crate::setup::Talk;
+use crate::tool;
 use crate::yapp::AT_THE_START;
 
 /// Who sees the page that jobs have theirs in, and who reads the channel that the agent works in.
@@ -48,7 +54,12 @@ pub(crate) async fn who(
     })
 }
 
-async fn of_page(client: &Client, page: DocId, asked: &impl Fn()) -> Result<AgentReadersDto, Left> {
+/// Who sees `page` now.
+pub(crate) async fn of_page(
+    client: &Client,
+    page: DocId,
+    asked: &impl Fn(),
+) -> Result<AgentReadersDto, Left> {
     let ask = || {
         asked();
         client.doc_readers(page)
@@ -72,22 +83,50 @@ impl Who {
         if !self.channel.everyone && !place.from_closed {
             return Err(Not::ForSomeOnly);
         }
-        let others = self.page.everyone || self.page.digest != place.readers;
-        if !place.everyone && others {
-            return Err(Not::OthersSeeIt);
+        let told = Told {
+            everyone: place.everyone,
+            digest: place.readers.clone(),
+        };
+        match told.fits(&self.page) {
+            true => Ok(()),
+            false => Err(Not::OthersSeeIt),
         }
-        Ok(())
     }
 
     fn see_the_page(&self) -> String {
-        let people = match self.page.people {
-            1 => "1 person".to_owned(),
-            more => format!("{more} people"),
-        };
-        match self.page.everyone {
-            true => format!("everybody in the community, {people} now and whoever joins"),
-            false => format!("{people}, as that page or what it's in is for some only"),
+        who_they_are(&self.page)
+    }
+}
+
+/// Who saw a page when its owner said yes to something that goes in there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    everyone: bool,
+    digest: String,
+}
+
+impl Told {
+    pub fn of(readers: &AgentReadersDto) -> Told {
+        Told {
+            everyone: readers.everyone,
+            digest: readers.digest.clone(),
         }
+    }
+
+    /// Whether those who see it `now` are no others. If it was everybody, whoever joins is one of them.
+    pub fn fits(&self, now: &AgentReadersDto) -> bool {
+        self.everyone || !now.everyone && now.digest == self.digest
+    }
+}
+
+pub(crate) fn who_they_are(readers: &AgentReadersDto) -> String {
+    let people = match readers.people {
+        1 => "1 person".to_owned(),
+        more => format!("{more} people"),
+    };
+    match readers.everyone {
+        true => format!("everybody in the community, {people} now and whoever joins"),
+        false => format!("{people}, as that page or what it's in is for some only"),
     }
 }
 
@@ -131,11 +170,12 @@ fn told(agent: &str, page: &str, who: &Who, from_closed: bool) -> String {
         false => " If it's others one day, it asks you again.",
     };
     format!(
-        "Each longer job of @{agent} gets a page inside \"{page}\".\n\
+        "Each longer job of @{agent} gets a page inside this one:\n\n{}\n\n\
          Who sees it: {}.{again}\n\
          They see what you asked for, word for word, and what the agent makes of it.\n\
          {closed}\
          The channel sees what each of these pages is called.",
+        titled(page),
         who.see_the_page()
     )
 }
@@ -153,10 +193,7 @@ pub async fn choose(
     // Not under a console that's open: it goes by what was there at its start.
     let _held = own.hold()?;
     let config = Config::read(&own)?;
-    if config.ai.is_some() {
-        bail!("Jobs of an agent that yapp-agent runs itself make no pages yet.");
-    }
-    let client = Client::new(config.server.as_str(), BotToken::from_file(&own.token())?)?;
+    let client = Client::new(config.server.as_str(), Keep::token_of(&own, &config)?)?;
     let me = client.me().await?;
     let knows = |feature| me.features.iter().any(|f| f == feature);
     if !knows(AGENTS_PAGES) || !knows(AGENTS_READERS) {
@@ -181,8 +218,32 @@ pub async fn choose(
         readers: who.page.digest,
         from_closed,
     });
-    Config { pages_in, ..config }.keep(&own)?;
-    talk.say("Done. It counts from the next start of its console.")
+    let config = Config { pages_in, ..config };
+    config.keep(&own)?;
+    talk.say("Done. It counts from the agent's next start.")?;
+    if let Some(ai) = &config.ai
+        && only_reads(agents, ai).await
+    {
+        talk.say(ONLY_READS)?;
+    }
+    Ok(())
+}
+
+const ONLY_READS: &str = "This agent only reads for now, as each start of it says, and why. As long as that's \
+    so, its jobs make no page.";
+
+/// Whether the agent with this `ai`, which yapp-agent starts itself, may only look now. If that can't
+/// be found out, its next start says it.
+async fn only_reads(agents: &Path, ai: &Ai) -> bool {
+    let looks = async {
+        let (around, empty) = (
+            Around::with(agents, ai.settings.clone())?,
+            Empty::new(agents)?,
+        );
+        let version = tool::version(tool::by_id(&ai.tool)?, &ai.program, &empty).await?;
+        anyhow::Ok(May::today(&around, version).0)
+    };
+    looks.await.is_ok_and(|may| may == May::LookOnly)
 }
 
 /// The jobs of the agent called `name` get no page any more. What's said then.
@@ -198,15 +259,12 @@ pub fn nowhere(agents: &Path, name: &str) -> Result<&'static str> {
     Ok("Done. Its jobs make no page. Those that are there stay.")
 }
 
-/// For whoever starts the console: where the pages of its jobs go, if they go anywhere, and who sees
-/// them.
-pub async fn word_at_the_start(own: &Own) -> Option<String> {
+/// For whoever starts the agent: where the pages of its jobs go, if they go anywhere, and who sees
+/// them. One that `only_reads` makes none yet.
+pub async fn word_at_the_start(own: &Own, only_reads: bool) -> Option<String> {
     let config = Config::read(own).ok()?;
-    let place = config.pages_in?;
-    let client = Client::new(
-        config.server.as_str(),
-        BotToken::from_file(&own.token()).ok()?,
-    );
+    let place = config.pages_in.as_ref()?;
+    let client = Client::new(config.server.as_str(), Keep::token_of(own, &config).ok()?);
     let client = client.ok()?;
     let looks = async {
         let page = client.docs().await.ok()?;
@@ -222,19 +280,23 @@ pub async fn word_at_the_start(own: &Own) -> Option<String> {
         ));
     };
     let agent = own.path().file_name().unwrap_or_default().display();
-    Some(match who.fit(&place) {
+    Some(match who.fit(place) {
         Ok(()) => format!(
-            "Pages of jobs go inside \"{}\". Who sees them: {}.",
-            page.title,
+            "{} inside {}. Who sees them: {}.",
+            match only_reads {
+                true => "Once it may do more than read, pages of jobs go",
+                false => "Pages of jobs go",
+            },
+            quoted(&page.title),
             who.see_the_page()
         ),
         Err(Not::ForSomeOnly) => "Pages of jobs: none, as not everybody can read the channel it \
             works in. The results stand there."
             .to_owned(),
         Err(_) => format!(
-            "Pages of jobs: none for now. Other people can see \"{}\" than when you chose it: {}. If \
-             that's right, close this console and choose it again: yapp-agent pages-in {agent} {}",
-            page.title,
+            "Pages of jobs: none for now. Other people can see {} than when you chose it: {}. If \
+             that's right, end this one and choose it again: yapp-agent pages-in {agent} {}",
+            quoted(&page.title),
             who.see_the_page(),
             page.id
         ),

@@ -24,10 +24,10 @@ use crate::setup::Env;
 const PROMISE: &str = "I'll look at the shop. You get a list.";
 
 /// Forge, connected and running.
-struct Work {
-    env: Env,
-    ai: MadeUp,
-    own: Own,
+pub struct Work {
+    pub env: Env,
+    pub ai: MadeUp,
+    pub own: Own,
     worker: Option<Child>,
     /// What it says at its computer.
     says: Arc<Mutex<String>>,
@@ -40,7 +40,7 @@ impl Drop for Work {
 }
 
 impl Work {
-    async fn new(pool: &PgPool) -> Work {
+    pub async fn new(pool: &PgPool) -> Work {
         let env = Env::new(pool).await;
         env.home.claude_is_signed_in(KEY);
         let line = env.new_agent("Forge").await;
@@ -65,7 +65,7 @@ impl Work {
         work
     }
 
-    async fn start(&mut self) {
+    pub async fn start(&mut self) {
         self.start_and_hear(true).await;
     }
 
@@ -92,14 +92,24 @@ impl Work {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
-    fn cut_off(&mut self) {
+    pub fn cut_off(&mut self) {
         if let Some(mut worker) = self.worker.take() {
             let _ = worker.kill();
             let _ = worker.wait();
         }
     }
 
-    async fn says_here(&self, part: &str) -> String {
+    /// Its person ends it, as with Ctrl+C.
+    pub async fn closes(&mut self) {
+        let mut worker = self.worker.take().unwrap();
+        let id = worker.id().to_string();
+        let ended = Command::new("/bin/kill").args(["-INT", &id]).status();
+        assert!(ended.unwrap().success());
+        let ended = tokio::task::spawn_blocking(move || worker.wait());
+        assert!(ended.await.unwrap().unwrap().success());
+    }
+
+    pub async fn says_here(&self, part: &str) -> String {
         let begun = Instant::now();
         loop {
             let says = self.says.lock().unwrap().clone();
@@ -111,7 +121,12 @@ impl Work {
         }
     }
 
-    fn types(&mut self, line: &str) {
+    /// Its terminal is gone.
+    pub fn nobody_is_here(&mut self) {
+        drop(self.worker.as_mut().unwrap().stdin.take());
+    }
+
+    pub fn types(&mut self, line: &str) {
         let input = self.worker.as_mut().unwrap().stdin.as_mut().unwrap();
         writeln!(input, "{line}").unwrap();
     }
@@ -123,12 +138,12 @@ impl Work {
         written["id"].as_str().unwrap().to_owned()
     }
 
-    async fn write(&self, body: &str) -> String {
+    pub async fn write(&self, body: &str) -> String {
         self.write_as(&self.env.session, body).await
     }
 
     /// What it wrote in answer to `order`, oldest first.
-    async fn answers(&self, pool: &PgPool, order: &str) -> Vec<String> {
+    pub async fn answers(&self, pool: &PgPool, order: &str) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT m.body FROM messages m JOIN users u ON u.id = m.author_id \
              WHERE u.username = 'forge-bot' AND m.reply_to::text = $1 ORDER BY m.id",
@@ -140,7 +155,7 @@ impl Work {
     }
 
     /// The same, once `is` is so.
-    async fn until(
+    pub async fn until(
         &self,
         pool: &PgPool,
         order: &str,
@@ -160,12 +175,12 @@ impl Work {
     }
 }
 
-fn begin() -> Value {
+pub fn begin() -> Value {
     json!({ "use": { "tool": "begin", "with": { "will": "I'll look at the shop",
         "you_get": "You get a list.", "title": "The shop", "steps": ["Look", "Write it down"] } } })
 }
 
-fn finish(result: &str) -> Value {
+pub fn finish(result: &str) -> Value {
     json!({ "use": { "tool": "finish", "with": { "result": result,
         "not_checked": "nothing I know of" } } })
 }
@@ -328,7 +343,7 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     work.types("what?");
     work.says_here("make three").await;
     // Nobody can answer any more.
-    drop(work.worker.as_mut().unwrap().stdin.take());
+    work.nobody_is_here();
     let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
     work.until(&pool, &order, over).await;
     let picked: Vec<_> = work.ai.notes("answer");

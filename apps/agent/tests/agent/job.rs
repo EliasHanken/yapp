@@ -9,7 +9,7 @@ use yapp_agent::config::{Config, PagesIn};
 
 use crate::channel::Team;
 use crate::made_up_console::{OURS, words};
-use crate::setup::typed;
+use crate::setup::{called, typed};
 
 const ORDER: &str = "@atlas plan a weekend by the sea";
 
@@ -81,32 +81,9 @@ fn first() -> Value {
     json!({ "title": "A weekend", "steps": [{ "text": "Look for places" }, { "text": "Add it up" }] })
 }
 
-/// The ids of the pages called `title`.
-async fn called(pool: &PgPool, title: &str) -> Vec<String> {
-    let ids = sqlx::query_scalar(
-        "SELECT d.id::text FROM workspace_docs d \
-         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
-         WHERE v.title = $1",
-    );
-    ids.bind(title).fetch_all(pool).await.unwrap()
-}
-
 /// The page called `title`, once it says `part`.
 async fn page(team: &Team, pool: &PgPool, title: &str, part: &str) -> (String, Value) {
-    let mut last = None;
-    for _ in 0..200 {
-        let ids = called(pool, title).await;
-        assert!(ids.len() < 2, "one page for a job");
-        if let Some(id) = ids.into_iter().next() {
-            let page = team.env.reads(&id).await;
-            if page["text"].as_str().unwrap().contains(part) {
-                return (id, page);
-            }
-            last = Some(page);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("it never said {part}: {last:?}");
+    team.env.once_it_says(pool, title, part).await
 }
 
 /// The bodies of what the agent said.
@@ -563,6 +540,38 @@ async fn the_page_of_an_old_job_is_known_after_a_restart(pool: PgPool) {
         use_ours(&mut team, tool, with).await.unwrap();
     }
     assert!(called(&pool, "Room 12").await.is_empty());
+}
+
+/// Any page may be a job's then, and its person is told at each start until they looked after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn without_the_list_of_job_pages_the_ai_stays_in_the_place(pool: PgPool) {
+    let (mut team, jobs) = with_a_place(&pool).await;
+    let elsewhere = team.env.page("Elsewhere", "").await;
+    team.env.let_in(&elsewhere, "write").await;
+    close(&mut team).await;
+    std::fs::write(team.own.made(), "?").unwrap();
+    for _ in 0..2 {
+        let start = starts(&team).await;
+        assert!(start.contains("job-pages.unread.json"), "{start}");
+    }
+    team.open().await;
+    team.first_order(ORDER).await;
+    for (tool, with) in by_itself(&elsewhere, "Room 12") {
+        let why = use_ours(&mut team, tool, with).await.unwrap_err();
+        assert!(why.contains("Nobody knows now"), "{tool}: {why}");
+    }
+    for (tool, with) in by_itself(&jobs, "Fine") {
+        use_ours(&mut team, tool, with).await.unwrap();
+    }
+    close(&mut team).await;
+    std::fs::remove_file(&team.own.made_unread()[0]).unwrap();
+    let start = starts(&team).await;
+    assert!(!start.contains("job-pages"), "{start}");
+    team.open().await;
+    team.first_order("@atlas and now elsewhere").await;
+    for (tool, with) in by_itself(&elsewhere, "Fine") {
+        use_ours(&mut team, tool, with).await.unwrap();
+    }
 }
 
 /// Straight into the place itself, past `show`: that goes by the same rule.

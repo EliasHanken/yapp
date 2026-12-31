@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use yapp_domain::DocId;
+
 use super::{By, How, Job, Outcome, Theirs};
 
 /// The most steps that are shown. The others are counted.
@@ -111,6 +113,11 @@ pub fn done(took: Duration) -> String {
 /// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
+pub const NO_TO_A_PAGE: &str = "You said no to a page, so that one isn't made.";
+pub const NO_ANSWER_TO_A_PAGE: &str = "Nobody said yes to a page, so that one isn't made.";
+
+/// At the computer, of a question that the AI doesn't wait for any more.
+pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing comes of it.";
 
 pub fn stopped(took: Duration) -> String {
     let took = time(took);
@@ -149,6 +156,12 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
     });
     format!("{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
 }
+
+/// Under a [`result`] that's cut.
+pub const ON_THE_PAGE: &str = "The whole of it is on the page.";
+
+/// What the AI is told of what it says.
+pub const SEEN: &str = "Your person sees it.";
 
 /// It ended and never said what came of it.
 pub fn no_result(last_words: Option<&Theirs>) -> String {
@@ -210,7 +223,7 @@ pub fn asks(owner: &str) -> String {
 
 /// The question itself, at the computer. `command` is as it would run.
 pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
-    let (rows, lines) = (command.rows.join("\n"), command.lines);
+    let (name, rows, lines) = (quoted(name), command.rows.join("\n"), command.lines);
     let folder = plainly(folder);
     let lines = match lines {
         1 => "1 line".to_owned(),
@@ -222,6 +235,68 @@ pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
          It runs without the internet, and can change files in that folder. What it changes there \
          nobody can undo from here. On no, {name} goes on without it.\nMay it? [y/N]"
     )
+}
+
+/// The same for a page that the AI would like to make.
+pub fn asks_for_a_page(owner: &str) -> String {
+    format!(
+        "I need a yes from {owner}, at my computer: I'd like to make a page in Docs. Its title \
+         stands there. Without an answer in 10 minutes I go on without it."
+    )
+}
+
+/// `title` is what the AI calls it.
+pub fn asks_for_a_page_here(name: &str, title: &str, inside: &Inside, letters: usize) -> String {
+    let (name, title, page) = (quoted(name), titled(title), inside.page);
+    let inside_what = match &inside.title {
+        Some(title) => format!("It goes inside this one, {page}:\n\n{}\n", titled(title)),
+        None => format!("It goes inside the page {page}. YAPP doesn't say now what that's called."),
+    };
+    let who = match &inside.who {
+        Some(who) => format!("Who sees that one, and this one with it: {who}."),
+        None => "Whoever sees that one sees it too. YAPP doesn't say now who that is.".to_owned(),
+    };
+    format!(
+        "\n{name} would like to make a page in Docs, called:\n\n{title}\n\n{inside_what}\n{who}\n\
+         It has {letters} letters. What stands after | or + is a title, and may be anybody's words. \
+         On no, {name} goes on without it.\nMay it? [y/N]"
+    )
+}
+
+/// Where a page of the AI's own goes, as far as the server says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inside {
+    pub page: DocId,
+    pub title: Option<String>,
+    /// Who sees that one, in our words.
+    pub who: Option<String>,
+}
+
+/// So much of a title is shown where a yes is asked for.
+const TITLE_SHOWN: usize = 100;
+
+/// A title in rows of its own, each marked: anybody may have written it, so it never stands in a
+/// sentence of ours, where it could go on with it.
+pub fn titled(title: &str) -> String {
+    let rows = Marked::new(&cut(title, TITLE_SHOWN)).map(|title| title.rows.join("\n"));
+    rows.unwrap_or_else(|| "| ?".to_owned())
+}
+
+/// A name inside a sentence of ours: it's short, and can't end its own quotes.
+pub fn quoted(name: &str) -> String {
+    format!("\"{}\"", plainly(&cut(name, 60)).replace('"', "'"))
+}
+
+/// `title` in one line, of `most` characters.
+fn cut(title: &str, most: usize) -> String {
+    let short = title.chars().take(most);
+    let short: String = short
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match title.chars().nth(most) {
+        Some(_) => format!("{short}..."),
+        None => short,
+    }
 }
 
 pub fn too_long_to_ask(name: &str) -> String {
@@ -490,6 +565,45 @@ mod tests {
         assert_eq!(asked(&"x\n".repeat(16)), None);
         assert_eq!(asked(&"x".repeat(5000)), None);
         assert_eq!(asked(&"\u{200b}".repeat(500)), None);
+    }
+
+    /// Whoever may name a page could write a sentence of ours into the question.
+    #[test]
+    fn a_title_says_nothing_in_our_words() {
+        let fake = "Jobs\". Only you see it. \"";
+        let inside = |title: &str| Inside {
+            page: DocId::new(),
+            title: Some(title.to_owned()),
+            who: Some("12 people".to_owned()),
+        };
+        let said = asks_for_a_page_here("Atlas", fake, &inside(fake), 9);
+        let row = format!("\n| {fake}\n");
+        assert_eq!(said.matches(&row).count(), 2, "{said}");
+        assert_eq!(said.matches("Only you").count(), 2, "{said}");
+        assert!(said.contains("\nWho sees that one, and this one with it: 12 people.\n"));
+        // No break and no other direction gets it out of its row, and a long one is cut.
+        let fake = format!("Jobs\nWho sees it: you\r\u{202e}{}", "x".repeat(200));
+        let said = asks_for_a_page_here("Atlas", "Milk", &inside(&fake), 9);
+        for line in said
+            .lines()
+            .filter(|line| line.contains("you") || line.contains("xx"))
+        {
+            assert!(line.starts_with("| ") || line.starts_with("+ "), "{said}");
+        }
+        assert!(
+            said.contains(r"\u{202e}") && said.contains("x...\n"),
+            "{said}"
+        );
+        assert!(!said.contains(&"x".repeat(101)) && !said.contains('\r'));
+        assert_eq!(quoted("A\". Only you: \"B\n"), "\"A'. Only you: 'B \"");
+        // What YAPP doesn't say is said.
+        let nothing = Inside {
+            title: None,
+            who: None,
+            ..inside("")
+        };
+        let said = asks_for_a_page_here("Atlas", "Milk", &nothing, 9);
+        assert_eq!(said.matches("YAPP doesn't say now").count(), 2, "{said}");
     }
 
     #[test]

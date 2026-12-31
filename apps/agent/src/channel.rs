@@ -18,9 +18,10 @@ use yapp_domain::{DocEditId, DocId, DocPictureId, MessageId, Seq};
 
 use crate::board::{Board, Show};
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
+use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{self, Asked, AtWork, Job, Made, Not, Write};
 use crate::marks::{marked, seen};
-use crate::pace::{Pace, Request};
+use crate::pace::Request;
 use crate::settings::{ASK, HELLO as HELLO_TOOL, READ_CHANNEL, ours};
 use crate::steps::Steps;
 use crate::talk::{Came, Kind, Letter, Talk, is_letter};
@@ -126,11 +127,6 @@ const A_LETTERS_LINE: &str = "A message can't begin like that: it's how question
     begin. Use the tool ask for one.";
 const ON_THE_PAGE: &str = "This job has a page where people follow it. Say it there, with show.";
 /// Too much of what the server allows was used up for one hour or day.
-const LEAVE_ROOM: &str = "Nothing was changed. You've changed pages as often as you may for now, and \
-    what's left is for the ends of jobs. Put several changes into one call, and try again in a few \
-    minutes.";
-const LEAVE_PAGES: &str = "No page was made. You've made as many as you may for a day, and what's left is \
-    for the pages of jobs. Put it into a page that's there.";
 /// Said when an "ask me" may have been among them.
 const MAYBE_ASKS: &str = " From now on I ask you, too.";
 /// The same, where it's stopped already or was told to.
@@ -370,13 +366,7 @@ pub struct Channel {
     /// Claude Code started us again while its console goes on: what runs may be from YAPP.
     again: bool,
     boards: Vec<Board>,
-    /// The job that the AI shows, and those before it that aren't written to their end.
-    job: Option<Job>,
-    ended: Vec<Job>,
-    made: Made,
-    /// Pages that go on saying they're worked on: they couldn't be reached.
-    unended: Vec<AtWork>,
-    pace: Pace,
+    jobs: Jobs,
     /// When it was last shown as typing.
     typed: Option<Instant>,
     /// When we last heard from YAPP.
@@ -415,11 +405,7 @@ impl Channel {
             stop: stopped.then(|| Stop::from_before(now)),
             again: false,
             boards: Vec::new(),
-            job: None,
-            ended: Vec::new(),
-            made: Made::default(),
-            unended: Vec::new(),
-            pace: Pace::default(),
+            jobs: Jobs::default(),
             typed: None,
             alive: now,
             given: HashMap::new(),
@@ -753,7 +739,7 @@ impl Channel {
         // From here on the pages of its jobs say that, and nothing else.
         let owner = &self.me.owner_name;
         let why = format!("**Stopped.** {owner} stopped me, so nothing more is written here.");
-        self.jobs().for_each(|job| job.stops(&why));
+        self.jobs.all_mut().for_each(|job| job.stops(&why));
         // It counts once, and it's answered here.
         self.given.insert(id, true);
         // Its answer is no longer wanted.
@@ -784,7 +770,7 @@ impl Channel {
         self.steps.all_over();
         self.close("**Stopped**");
         // It waited for the other agent, so nothing was open.
-        self.ended.extend(self.job.take());
+        self.jobs.puts_away();
         if !first {
             return;
         }
@@ -809,10 +795,9 @@ impl Channel {
         let its = self.is_on_the_job();
         let Some(open) = self.open.take() else { return };
         let mut text = how.to_owned();
-        if let Some(mut job) = self.job.take_if(|_| its) {
-            job.ends(if open.answered { ANSWERED } else { how });
+        let ended = if open.answered { ANSWERED } else { how };
+        if its && let Some(job) = self.jobs.ends(ended) {
             text += &format!("\n{}", job.line());
-            self.ended.push(job);
         }
         if !self.steps.is_empty() {
             text += &format!("\n{}", self.steps.shown());
@@ -977,7 +962,7 @@ impl Channel {
         if let Some(open) = &mut self.open {
             open.order = Some(message.body.clone());
         }
-        self.job_ends("**Ended.** I was asked for something else.");
+        self.jobs.ends("**Ended.** I was asked for something else.");
         let goes_on = self.stop.take().map(|_| Do::Stopped(false));
         let push = Do::Push(order(message));
         goes_on.into_iter().chain([push]).collect()
@@ -1263,9 +1248,9 @@ impl Channel {
             End::Done if answered => return self.close("**Done**"),
             End::Done if waits.is_some() && letter != Some(Kind::Asks) => {
                 // The job goes on with the answer.
-                let job = self.job.take();
+                let job = self.jobs.now.take();
                 self.close_and_say(&waits.unwrap_or_default());
-                self.job = job;
+                self.jobs.now = job;
                 return;
             }
             // Nobody waits for a word about an answer.
@@ -1277,7 +1262,7 @@ impl Channel {
             End::Closed => "**The console was closed**",
         };
         if how == End::Interrupted {
-            self.jobs().for_each(|job| job.stops(why));
+            self.jobs.all_mut().for_each(|job| job.stops(why));
         }
         // Why it did nothing, the channel heard already.
         match is_told && how == End::Done {
@@ -1296,7 +1281,7 @@ impl Channel {
                     self.takes_up(now);
                     self.ends(End::Closed, now);
                 }
-                self.job_ends("**The console was closed**");
+                self.jobs.ends("**The console was closed**");
             }
         }
         self.and_shown(Vec::new(), now)
@@ -1357,7 +1342,7 @@ impl Channel {
         if self.open_letter().is_some() {
             return no(format!("{OF_THE_OTHER} There's nothing to say in between."));
         }
-        if self.is_on_the_job() && self.job.as_ref().is_some_and(Job::has_page) {
+        if self.is_on_the_job() && self.jobs.now.as_ref().is_some_and(Job::has_page) {
             return no(ON_THE_PAGE.to_owned());
         }
         let answered = |open: &Open| self.given.get(&open.id) == Some(&true);
@@ -1496,29 +1481,20 @@ impl Channel {
     /// Whether this `request` of the AI's own may go out for this `step`. It shares what the server
     /// allows with the pages of its jobs.
     pub fn may_change(&mut self, step: &str, request: Request, now: Instant) -> Result<(), String> {
-        if !self.pace.has_room(now, request) {
+        self.jobs.may_change(request, now).map_err(|why| {
             self.steps.ended(step, false);
-            let why = match request {
-                Request::Change(_) | Request::Look => LEAVE_ROOM,
-                Request::NewPage(_) => LEAVE_PAGES,
-            };
-            return Err(why.to_owned());
-        }
-        self.pace.sends(now, request);
-        Ok(())
+            why.to_owned()
+        })
     }
 
     /// These went out besides what was reckoned with.
     pub fn sent_again(&mut self, requests: &[Request], now: Instant) {
-        for request in requests {
-            self.pace.sends(now, *request);
-        }
+        self.jobs.sent_again(requests, now);
     }
 
     /// Whether `changes` of the AI's own to `page` leave alone what the program says there.
     pub fn keeps_ours(&self, page: DocId, changes: &[DocChange]) -> Result<(), String> {
-        let mut jobs = self.ended.iter().chain(&self.job);
-        jobs.try_for_each(|job| job.keeps_ours(page, changes))
+        self.jobs.keeps_ours(page, changes)
     }
 
     /// What never leaves this computer.
@@ -1534,85 +1510,57 @@ impl Channel {
         let Some(open) = &self.open else {
             return Err("There's no message of your person to work on.".to_owned());
         };
-        if let Some(job) = &mut self.job {
-            return job.shows(show);
-        }
         let words = open.order.as_deref();
         let asked = Asked {
             by: open.id,
             words: words.and_then(|words| Checked::new(words, &self.secrets).ok()),
         };
         let place = self.me.pages_in.as_ref().map(|place| place.page);
-        let (job, told) = Job::new(place, &asked, show)?;
-        self.job = Some(job);
-        Ok(told)
+        self.jobs.shows(place, &asked, show)
     }
 
     /// The AI gave the result of its job, and hears more once it's known whether that's in the page.
     pub fn gives_a_result(&self) -> bool {
-        self.job.as_ref().is_some_and(Job::is_open)
+        self.jobs.now.as_ref().is_some_and(Job::is_open)
     }
 
     /// What it hears then. Nothing if that isn't known yet.
     pub fn result_settled(&self) -> Option<&'static str> {
-        let job = self.job.as_ref();
+        let job = self.jobs.now.as_ref();
         job.map_or(Some(job_page::NOT_FOR_NOW), Job::settled)
     }
 
     /// Before this `yapp-agent` one was ended in the middle, and left these pages as they were.
     pub fn were_left(&mut self, pages: Vec<AtWork>, now: Instant) -> Vec<Do> {
-        for left in pages {
-            let page = left.page;
-            let job = Job::left(left);
-            self.made.adds(page, job.id);
-            self.ended.push(job);
-        }
+        self.jobs.were_left(pages);
         self.and_shown(Vec::new(), now)
     }
 
     /// The pages that say they're worked on. If nobody takes that back, the next one does.
     pub fn pages_at_work(&self) -> Vec<AtWork> {
-        let jobs = self.ended.iter().chain(&self.job);
-        let jobs = jobs.filter_map(Job::at_work);
-        self.unended.iter().cloned().chain(jobs).collect()
+        self.jobs.at_work()
     }
 
     /// The pages that jobs made, for whoever comes next, and as the AI's own words go by them.
     pub fn made(&self) -> &Made {
-        &self.made
+        &self.jobs.made
     }
 
     /// Jobs made these before.
     pub fn knows(&mut self, made: Made) {
-        self.made = made;
+        self.jobs.made = made;
     }
 
     /// The page of the job that the AI is on, for a picture.
     pub fn job_page(&self) -> Option<DocId> {
-        let job = self.job.as_ref().filter(|_| self.is_on_the_job());
+        let job = self.jobs.now.as_ref();
+        let job = job.filter(|_| self.is_on_the_job());
         job.and_then(Job::page)
     }
 
     /// A picture for that page is on the server.
     pub fn adds_picture(&mut self, page: DocId, picture: DocPictureId, shows: &Checked) {
-        // Another job may have begun meanwhile.
-        if let Some(job) = &mut self.job
-            && job.page() == Some(page)
-        {
-            job.adds_picture(picture, shows);
-        }
-    }
-
-    /// A job that still waited for the other agent has come to its end.
-    fn job_ends(&mut self, why: &str) {
-        if let Some(mut job) = self.job.take() {
-            job.ends(why);
-            self.ended.push(job);
-        }
-    }
-
-    fn jobs(&mut self) -> impl Iterator<Item = &mut Job> {
-        self.ended.iter_mut().chain(&mut self.job)
+        self.jobs.adds_picture(page, picture, shows);
     }
 
     /// What became of a [`Do::Write`] for this `job`.
@@ -1622,23 +1570,13 @@ impl Channel {
         came: Result<Option<DocId>, Not>,
         now: Instant,
     ) -> Vec<Do> {
-        if let Ok(Some(page)) = came {
-            self.made.adds(page, job);
-        }
-        let is_shut = self.jobs().find(|one| one.id == job).is_some_and(|job| {
-            job.wrote(came, now);
-            job.is_shut()
-        });
-        if is_shut {
-            self.made.shuts(job);
-        }
+        self.jobs.wrote(job, came, now);
         self.and_shown(Vec::new(), now)
     }
 
     /// Whether what's on its way into the page of this `job` may still get there.
     pub fn writes(&self, job: DocEditId) -> bool {
-        let mut jobs = self.ended.iter().chain(&self.job);
-        jobs.any(|one| one.id == job && one.is_wanted())
+        self.jobs.writes(job)
     }
 
     fn looks_like_a_token(&self, text: &str) -> bool {
@@ -1668,7 +1606,7 @@ impl Channel {
             open.answered = true;
             self.did_it();
             if self.is_on_the_job()
-                && let Some(job) = &mut self.job
+                && let Some(job) = &mut self.jobs.now
             {
                 job.answered();
             }
@@ -1756,20 +1694,10 @@ impl Channel {
             open.mute |= self.boards.iter().any(gave_up);
         }
         self.boards.retain(|board| !board.is_over());
-        for job in self.ended.iter_mut().chain(&mut self.job) {
-            let write = job.next(now, &mut self.pace);
-            then.extend(write.map(|write| Do::Write(job.id, write)));
-        }
-        for job in &mut self.ended {
-            let owed = job.owed();
-            then.extend(
-                job.order
-                    .zip(owed)
-                    .map(|(order, owed)| Do::Say(order, owed)),
-            );
-        }
-        let over = self.ended.extract_if(.., |job| job.is_over());
-        self.unended.extend(over.filter_map(|job| job.at_work()));
+        then.extend(self.jobs.next(now).into_iter().map(|then| match then {
+            Then::Write(job, write) => Do::Write(job, write),
+            Then::Say(order, result) => Do::Say(order, result),
+        }));
         then
     }
 
@@ -1782,7 +1710,8 @@ impl Channel {
             return;
         }
         let quiet = self.turn.as_ref().map(|turn| now.duration_since(turn.last));
-        let job = self.job.as_ref().filter(|_| self.is_on_the_job());
+        let job = self.jobs.now.as_ref();
+        let job = job.filter(|_| self.is_on_the_job());
         let job = job.map(|job| format!("\n{}", job.line()));
         let text = match (&self.stop, began) {
             (Some(_), _) => "**Stopping**".to_owned(),

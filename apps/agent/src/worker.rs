@@ -6,6 +6,8 @@
 //! the job up, a promise that changes, something to look at (once an hour at most), the end. All
 //! else changes the one that's there.
 
+mod docs;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -16,7 +18,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use panel_helper::terminal_safe;
 use serde_json::Value;
 use time::OffsetDateTime;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
 use uuid::Uuid;
 use yapp_bot::Client;
@@ -39,16 +41,16 @@ use crate::job_page::Made;
 use crate::keep::Keep;
 use crate::orders::{Came, Door, No, Order, Said};
 use crate::own::{self, Own};
-use crate::pages::{Ask, Off, What};
+use crate::pages::{Ask, What};
 use crate::settings::{
-    BEGIN, Below, COMMAND, EDIT_PAGE, FINISH, HOOK, MODE, MORE, NOW, Places, READ_PAGE, READY,
-    TAKE_TASK, TOOLS,
+    BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, SHOW, TOOLS,
 };
 use crate::steps::Steps;
 use crate::tools::{Call, Desk};
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
-use crate::{settings, setup, start, tool};
+use crate::{place, settings, setup, start, tool};
+use docs::Docs;
 
 const TICK: Duration = Duration::from_millis(500);
 const AT_ONCE: usize = 32;
@@ -72,6 +74,7 @@ const LAST_WORDS: usize = 16_000;
 const LAST_WORDS_SHOWN: usize = 2000;
 /// How long the last messages may take when the program ends.
 const LAST_POSTS: Duration = Duration::from_secs(5);
+const TWICE: &str = "This is finished already, and its result is in its page.";
 
 type Starting = Pin<Box<dyn Future<Output = Result<Begun>>>>;
 
@@ -115,14 +118,33 @@ struct Now {
 
 /// A question that waits for its person.
 struct Open {
-    id: Asked,
+    what: Waits,
     until: Instant,
 }
 
-/// A page that the AI waits for.
-struct Page {
-    back: oneshot::Sender<Result<String, String>>,
-    off: Off,
+/// What waits for a yes.
+enum Waits {
+    /// A step of the AI tool's own.
+    Step(Asked),
+    /// A page that the AI would like to make.
+    Page(Call, What),
+}
+
+impl Waits {
+    /// What the channel reads of a no, once the job is over.
+    fn no(&self, answered: bool) -> &'static str {
+        match (self, answered) {
+            (Waits::Step(_), true) => shown::NO_TO_A_COMMAND,
+            (Waits::Step(_), false) => shown::NO_ANSWER,
+            (Waits::Page(..), true) => shown::NO_TO_A_PAGE,
+            (Waits::Page(..), false) => shown::NO_ANSWER_TO_A_PAGE,
+        }
+    }
+
+    /// The AI gave up waiting, so nothing comes of a yes any more. Of a step it says so itself.
+    fn is_given_up(&self) -> bool {
+        matches!(self, Waits::Page(call, _) if call.is_given_up())
+    }
 }
 
 /// Something that happens.
@@ -179,7 +201,7 @@ struct Worker {
     looks: Option<Order>,
     /// The number of each post, and which message its board answers, if it's one of a board.
     posts: HashMap<u64, Option<MessageId>>,
-    pages: HashMap<u64, Page>,
+    docs: Docs,
     number: u64,
     /// The steps of the last job.
     steps: String,
@@ -207,6 +229,13 @@ pub async fn run(own: &Own) -> Result<()> {
     let name = me.map_or_else(|_| "Your agent".to_owned(), |me| me.user.display_name);
     let setup = Setup::look(own, &ai, name, token.expose().to_owned()).await?;
     tell(&setup.at_the_start());
+    if let Some(word) = Made::word_at_the_start(own) {
+        tell(&word);
+    }
+    let only_reads = setup.today.0 == May::LookOnly;
+    if let Some(word) = place::word_at_the_start(own, only_reads).await {
+        tell(&word);
+    }
 
     let secrets = setup.secrets.clone();
     let (to_us, heard) = mpsc::channel(AT_ONCE);
@@ -232,7 +261,7 @@ pub async fn run(own: &Own) -> Result<()> {
         waiting: VecDeque::new(),
         looks: None,
         posts: HashMap::new(),
-        pages: HashMap::new(),
+        docs: Docs::default(),
         number: 0,
         steps: String::new(),
         told_strangers: None,
@@ -466,6 +495,7 @@ impl Worker {
                     .filter(|message| message.author.id == me.agent);
                 self.ours.extend(its.map(|message| message.id));
                 self.me = Some(me);
+                self.docs.were_left(&self.setup.own);
                 self.tells_of_the_one_before();
             }
             Heard::Words(words) => {
@@ -475,13 +505,12 @@ impl Worker {
             }
             Heard::Looked(id, looked) => self.has_looked(id, &looked),
             Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
-            Heard::Page(id, came, _) => {
-                if let Some(page) = self.pages.remove(&id) {
-                    let _ = page.back.send(came.map(|got| got.text));
+            Heard::Page(..) | Heard::Wrote(..) => {
+                if let Some(wanted) = self.docs.has_come(heard) {
+                    self.asks_for_a_page(wanted);
                 }
             }
-            // Its jobs have no pages.
-            Heard::Wrote(..) | Heard::Closed(_) => {}
+            Heard::Closed(_) => {}
         }
     }
 
@@ -564,7 +593,8 @@ impl Worker {
             return shown::how_it_is(None, Duration::ZERO, Beside::default(), Duration::ZERO);
         };
         let (took, silent) = (now.began.elapsed(), now.seen.elapsed());
-        shown::how_it_is(Some(&now.job), took, self.beside(now), silent)
+        let how = shown::how_it_is(Some(&now.job), took, self.beside(now), silent);
+        self.docs.under(how)
     }
 
     fn beside(&self, now: &Now) -> Beside {
@@ -580,7 +610,8 @@ impl Worker {
         let waited = !self.waiting.is_empty() || self.looks.is_some();
         self.waiting.clear();
         self.looks = None;
-        self.calls_off();
+        let owner = self.owner();
+        self.docs.stops(&owner);
         let Some(now) = &mut self.now else {
             let text = match waited {
                 true => shown::STOPPED_EARLY,
@@ -595,13 +626,6 @@ impl Worker {
             && ai.cancel().is_ok()
         {
             now.stops = Some(Instant::now() + ENDS);
-        }
-    }
-
-    /// No page is changed any more for the AI.
-    fn calls_off(&mut self) {
-        for (_, page) in self.pages.drain() {
-            page.off.call();
         }
     }
 
@@ -728,6 +752,7 @@ impl Worker {
                     .iter()
                     .map(|task| (task.title.as_str(), how(task.how)));
                 now.job.plans(tasks, secrets);
+                self.shows_its_steps();
             }
             Ok(Tells::Step(step)) => {
                 let tool = match step.kind {
@@ -774,7 +799,8 @@ impl Worker {
             }
             Ok(Tells::Asks(question)) => self.is_asked(question),
             Ok(Tells::Withdrawn(id)) => {
-                now.question.take_if(|open| open.id == id);
+                now.question
+                    .take_if(|open| matches!(&open.what, Waits::Step(step) if *step == id));
             }
             // The first that waits is the one. If it didn't get in, it has its own turn later.
             Ok(Tells::Steered(true)) => {
@@ -794,10 +820,16 @@ impl Worker {
         let command = question
             .command
             .filter(|_| question.kind == Kind::Run && may_run);
-        let Some(command) = command.filter(|_| now.question.is_none() && self.somebody) else {
+        let Some(command) = command else {
             let _ = ai.may(&question.id, false);
             return;
         };
+        // The AI can't be told why, but it knows that there's one question at a time.
+        if !self.somebody || now.question.is_some() {
+            let _ = ai.may(&question.id, false);
+            self.may_ask(shown::NO_ANSWER);
+            return;
+        }
         let Some(command) = Marked::new(&command) else {
             let _ = ai.may(&question.id, false);
             return tell(&shown::too_long_to_ask(&self.setup.name));
@@ -807,7 +839,7 @@ impl Worker {
         let folder = self.setup.folder.display().to_string();
         tell(&shown::asks_here(&self.setup.name, &command, &folder));
         now.question = Some(Open {
-            id: question.id,
+            what: Waits::Step(question.id),
             until: Instant::now() + ASKS_FOR,
         });
         let answers = now.order.id();
@@ -815,31 +847,48 @@ impl Worker {
         self.says(answers, shown::asks(&self.owner()));
     }
 
+    /// Whether its person can be asked something now: one question at a time. Where nobody is there
+    /// it's a no, which the channel reads as `no`.
+    fn may_ask(&mut self, no: &'static str) -> bool {
+        let Some(now) = &mut self.now else {
+            return false;
+        };
+        if !self.somebody {
+            now.no.get_or_insert(no);
+        }
+        self.somebody && now.question.is_none()
+    }
+
     /// Somebody typed `line` here, or nobody can any more.
     fn is_answered(&mut self, line: Option<String>) {
         self.somebody = line.is_some();
         let yes =
             line.is_some_and(|line| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"));
-        let no = match self.somebody {
-            true => shown::NO_TO_A_COMMAND,
-            false => shown::NO_ANSWER,
-        };
-        self.answers(yes, no);
+        self.answers(yes, self.somebody);
     }
 
-    /// `no` is what the channel reads of a no, once the job is over.
-    fn answers(&mut self, yes: bool, no: &'static str) {
+    /// After a no the job isn't told as done. It's one that somebody `answered`, or not.
+    fn answers(&mut self, yes: bool, answered: bool) {
         let now = self.now.as_mut();
         let open = now.and_then(|now| {
             let open = now.question.take()?;
-            now.no = now.no.or((!yes).then_some(no));
+            if open.what.is_given_up() {
+                now.no.get_or_insert(open.what.no(false));
+                tell(shown::GIVEN_UP);
+                return None;
+            }
+            now.no = now.no.or((!yes).then(|| open.what.no(answered)));
             Some(open)
         });
-        if let (Some(open), At::Works(ai)) = (open, &mut self.at) {
+        let (Some(open), At::Works(ai)) = (open, &mut self.at) else {
+            return;
+        };
+        match open.what {
             // If it doesn't listen any more, that shows by itself.
-            let _ = ai.may(&open.id, yes);
-            tell(if yes { "Yes, this once." } else { "No." });
+            Waits::Step(id) => drop(ai.may(&id, yes)),
+            Waits::Page(call, page) => self.may_make(call, page, yes),
         }
+        tell(if yes { "Yes, this once." } else { "No." });
     }
 
     async fn turn_ended(&mut self, end: End) {
@@ -847,7 +896,13 @@ impl Worker {
         let last = || Theirs::text(&now.last_words, LAST_WORDS_SHOWN, &self.setup.secrets);
         let said = match (end, &now.job.result) {
             _ if now.stops.is_some() => return self.ends(shown::stopped, None).await,
-            (_, Some(outcome)) => shown::result(&now.job, outcome, &self.setup.name),
+            (_, Some(outcome)) => {
+                let result = shown::result(&now.job, outcome, &self.setup.name);
+                match outcome.is_cut && self.docs.has_the_result() {
+                    true => format!("{result}\n{}", shown::ON_THE_PAGE),
+                    false => result,
+                }
+            }
             (End::Done, None) => match (last(), &now.job.promise) {
                 // A short answer is simply that.
                 (Some(answer), None) => answer.as_str().to_owned(),
@@ -870,26 +925,28 @@ impl Worker {
     /// what it left running.
     async fn ends(&mut self, how: impl FnOnce(Duration) -> String, result: Option<String>) {
         self.ends_the_ai().await;
-        self.calls_off();
+        self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
         };
         now.steps.all_over();
         self.steps = now.steps.shown();
-        let text = how(now.began.elapsed());
+        let how = how(now.began.elapsed());
+        let order = now.order.id();
+        let text = self.docs.ends(order, how, now.job.result.is_some());
+        match self.docs.waits_for_its_page(order) {
+            true => now.board.says(text),
+            false => now.board.ends(text),
+        }
         match result {
             // One that nobody saw begin needs no word that it's over.
             Some(result) => {
                 self.says(now.order.id(), result);
                 if now.board.was_shown() {
-                    now.board.ends(text);
                     self.boards.push(now.board);
                 }
             }
-            None => {
-                now.board.ends(text);
-                self.boards.push(now.board);
-            }
+            None => self.boards.push(now.board),
         }
         Job::forget(&self.setup.own);
     }
@@ -927,18 +984,29 @@ impl Worker {
                 self.said_ready = Some(Instant::now());
                 Some(shown::ready(ready))
             }),
+            FINISH if self.docs.is_finished() => Err(TWICE.to_owned()),
             FINISH => now.job.finishes(&call.with, secrets).map(|()| None),
-            READ_PAGE | EDIT_PAGE | TAKE_TASK => return self.wants_a_page(call),
+            SHOW => return self.adds(call),
+            tool if PAGES.contains(&tool) => return self.wants_a_page(call),
             _ => Err("No such tool".to_owned()),
         };
         let told = said.map(|new| {
             if let Some(new) = new {
                 self.says(answers, new);
             }
-            "Your person sees it.".to_owned()
         });
         self.keeps_the_job();
-        call.say(told);
+        let told = told.and_then(|()| match call.tool.as_str() {
+            BEGIN => self.begins_a_page(),
+            _ => {
+                self.shows_its_steps();
+                Ok(())
+            }
+        });
+        match told {
+            Ok(()) if call.tool == FINISH => self.finishes(call),
+            told => call.say(told.map(|()| shown::SEEN.to_owned())),
+        }
     }
 
     /// The hook's question about a step, or its word of something. Nothing runs without a job.
@@ -983,33 +1051,6 @@ impl Worker {
         }
     }
 
-    fn wants_a_page(&mut self, call: Call) {
-        let what = match What::read(&call.tool, &call.with, &self.setup.secrets) {
-            Ok(what) => what,
-            Err(why) => return call.say(Err(why)),
-        };
-        if what.changes() && self.setup.today.0 == May::LookOnly {
-            let why = "You can only read in Docs here for now. Do without it, and say so.";
-            return call.say(Err(why.to_owned()));
-        }
-        self.number += 1;
-        let (id, off) = (self.number, Off::default());
-        let ask = Ask {
-            id,
-            off: off.clone(),
-            what,
-            // Its jobs have no pages.
-            made: Made::default(),
-        };
-        match self.asks.try_send(ask) {
-            Ok(()) => {
-                let back = call.back;
-                self.pages.insert(id, Page { back, off });
-            }
-            Err(_) => call.say(Err("Too much at once. Try it again in a moment.".to_owned())),
-        }
-    }
-
     async fn tick(&mut self) {
         let now = Instant::now();
         let without = self.setup.config.pause_without_server;
@@ -1023,8 +1064,9 @@ impl Worker {
                 tell(&paused);
                 return self.ends(shown::ended, Some(paused)).await;
             }
-            if job.question.as_ref().is_some_and(|open| open.until <= now) {
-                self.answers(false, shown::NO_ANSWER);
+            let is_over = |open: &Open| open.until <= now || open.what.is_given_up();
+            if job.question.as_ref().is_some_and(is_over) {
+                self.answers(false, false);
             }
         }
         self.takes_up();
@@ -1032,6 +1074,13 @@ impl Worker {
 
     /// Bring what people see up to now.
     fn shows(&mut self) {
+        // First: one whose page is written to its end is forgotten then.
+        for (order, text) in self.docs.came_late() {
+            if let Some(board) = self.boards.iter_mut().find(|b| b.answers == order) {
+                board.ends(text);
+            }
+        }
+        self.writes();
         let instant = Instant::now();
         let beside = self.now.as_ref().map(|now| self.beside(now));
         let mut shows = Vec::new();
@@ -1039,7 +1088,8 @@ impl Worker {
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
-                now.board.says(shown::work(&now.job, took, beside));
+                now.board
+                    .says(self.docs.under(shown::work(&now.job, took, beside)));
             }
             let lately = |at: Instant| at.elapsed() < TYPES_EVERY;
             if !now.board.was_shown() && !now.typed.is_some_and(lately) {
@@ -1121,13 +1171,16 @@ impl Worker {
         }
         self.shows();
         let last = async {
-            while !self.posts.is_empty()
+            while (!self.posts.is_empty() || self.docs.writes_still())
                 && let Some(heard) = self.heard.recv().await
             {
-                if let Heard::Posted(post, posted) = heard {
-                    self.is_posted(post, posted.ok());
-                    self.shows();
+                match heard {
+                    Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
+                    // Nobody is asked any more.
+                    Heard::Page(..) | Heard::Wrote(..) => drop(self.docs.has_come(heard)),
+                    _ => continue,
                 }
+                self.shows();
             }
         };
         let _ = timeout(LAST_POSTS, last).await;

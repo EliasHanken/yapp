@@ -10,6 +10,7 @@ use yapp_domain::{ChannelId, UserId};
 
 use super::*;
 use crate::job_page::{Piece, Write};
+use crate::own::Own;
 use crate::pages::put_down;
 
 /// What it does with a request that writes. After the first one other people see the place.
@@ -218,4 +219,37 @@ async fn it_says_that_the_server_is_too_old() {
         ..gate
     };
     assert!(gate.may(server.page).await.is_ok());
+    // Some page of an earlier job is known, and there's no place any more.
+    let mut made = Made::default();
+    made.adds(DocId::new(), DocEditId::new());
+    let by = By::Ai(&made);
+    let held = Gate { by, ..gate }.may(server.page).await.unwrap_err();
+    assert_eq!(held.told, TOO_OLD_FOR_ANY);
+}
+
+/// The list can't be read: then only what stands in the place, and fits, is written.
+#[tokio::test]
+async fn without_the_list_it_writes_only_in_the_place() {
+    let data = tempfile::tempdir().unwrap();
+    let own = Own::at(data.path().to_owned());
+    std::fs::write(own.made(), "?").unwrap();
+    let made = Made::before(&own);
+    let server = Server::new(Does::Lost).await;
+    let (client, sent) = (server.client(), Sent::default());
+    let gate = |me| Gate {
+        client: &client,
+        me,
+        sent: &sent,
+        by: By::Ai(&made),
+    };
+    assert!(gate(&server.me).may(server.page).await.is_ok());
+    let elsewhere = DocId::new();
+    let held = gate(&server.me).may(elsewhere).await.unwrap_err();
+    assert_eq!(held.told, LOST);
+    let nowhere = Me {
+        pages_in: None,
+        ..server.me.clone()
+    };
+    let held = gate(&nowhere).may(server.page).await.unwrap_err();
+    assert_eq!(held.told, LOST);
 }

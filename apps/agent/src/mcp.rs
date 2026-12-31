@@ -248,36 +248,23 @@ impl Way {
 
     /// The pages that the `yapp-agent` before this one left in the middle.
     fn left_at_work(&self) -> Vec<AtWork> {
-        let kept = self
-            .own
-            .as_ref()
-            .map(|own| std::fs::read_to_string(own.at_work()));
-        kept.and_then(Result::ok)
-            .map(|kept| AtWork::read(&kept))
-            .unwrap_or_default()
+        self.own.as_ref().map(AtWork::left).unwrap_or_default()
     }
 
     fn keep_at_work(&self, pages: &[AtWork]) {
         if let Some(own) = &self.own {
-            // If that fails, one that's ended in the middle stays like that.
-            let _ = match pages.is_empty() {
-                true => std::fs::remove_file(own.at_work()).map_err(Into::into),
-                false => own.put(&own.at_work(), &AtWork::kept(pages), Kind::Kept),
-            };
+            AtWork::keep(pages, own);
         }
     }
 
     /// The pages that jobs made before.
     fn made(&self) -> Made {
-        let own = self.own.as_ref();
-        let kept = own.and_then(|own| std::fs::read_to_string(own.made()).ok());
-        kept.map(|kept| Made::read(&kept)).unwrap_or_default()
+        self.own.as_ref().map(Made::before).unwrap_or_default()
     }
 
     fn keep_made(&self, made: &Made) {
         if let Some(own) = &self.own {
-            // If that fails, the next one goes by where they stand alone.
-            let _ = own.put(&own.made(), &made.kept(), Kind::Kept);
+            made.keep(own);
         }
     }
 
@@ -1167,14 +1154,7 @@ fn tools() -> [Value; 13] {
         edit_page(),
         take_task(),
         show(),
-        ours_tool(
-            MAKE_PAGE,
-            "Make a page in Docs inside one that you may change, when your person asks for one. \
-             Whoever sees that one sees it too. The page of a job makes itself: use show for that.",
-            json!({ "page": text("The id of the page it's made in"),
-                "title": text("What it's called, up to 80 characters, without @"),
-                "text": text("What it says, in Markdown") }),
-        ),
+        make_page(),
         add_picture(),
         ours_tool(
             ASK,
@@ -1210,6 +1190,18 @@ pub(crate) fn take_task() -> Value {
                 "task": text("The task's words, without the box, on one line") } } })
 }
 
+pub(crate) fn make_page() -> Value {
+    let word = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "name": MAKE_PAGE,
+        "description": "Make a page in Docs inside one that you may change, when your person asks \
+            for one. Whoever sees that one sees it too. The page of a job makes itself.",
+        "inputSchema": { "type": "object", "additionalProperties": false,
+            "required": ["page", "title", "text"], "properties": {
+            "page": word("The id of the page it's made in"),
+            "title": word("What it's called, up to 80 characters, without @"),
+            "text": word("What it says, in Markdown") } } })
+}
+
 fn show() -> Value {
     let word = |about: &str| json!({ "type": "string", "description": about });
     json!({ "name": SHOW,
@@ -1235,7 +1227,7 @@ fn show() -> Value {
                 which tests ran. It goes into a page of its own inside, for those who want it.") } } })
 }
 
-fn add_picture() -> Value {
+pub(crate) fn add_picture() -> Value {
     let word = |about: &str| json!({ "type": "string", "description": about });
     json!({ "name": ADD_PICTURE,
         "description": "Draw a picture into a page: a poster, a plan or a chart. You write it as \
@@ -1246,7 +1238,7 @@ fn add_picture() -> Value {
             "svg": word("The whole SVG with its width and height, 1600 pixels a side at most"),
             "shows": word("What it shows, for those who can't see it, on one line"),
             "page": word("The id of a page you may change. Without it, it goes into the page of the \
-                job you show.") } } })
+                job you're on.") } } })
 }
 
 pub(crate) fn read_page() -> Value {

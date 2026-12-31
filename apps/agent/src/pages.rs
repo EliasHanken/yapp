@@ -27,9 +27,11 @@ use yapp_domain::{DocPictureId, change_doc, check_changes};
 
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
 use crate::draw::{self, Source};
+use crate::job::shown::Inside;
 use crate::job_page::{Made, Not, Piece, Write, caption, weight};
 use crate::marks::marked;
 use crate::pace::Request;
+use crate::place::{self, Told};
 use crate::said;
 use crate::settings::{ADD_PICTURE, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK};
 use crate::words::Me;
@@ -81,6 +83,8 @@ pub enum What {
     Picture(Picture),
     /// The page of a job begins or grows. Only the program asks for that.
     Write(Write),
+    /// What's told of this page to the agent's owner, before they say yes to another inside.
+    Whose(DocId),
     /// What was said last in the agent's channel.
     Channel,
 }
@@ -91,6 +95,8 @@ pub struct NewPage {
     pub parent: DocId,
     pub title: Checked,
     pub text: Checked,
+    /// Who sees the one it goes into, as the agent's owner was told before their yes, if they were.
+    pub told: Option<Told>,
 }
 
 impl NewPage {
@@ -118,12 +124,19 @@ pub struct Got {
     /// What the AI is told.
     pub text: String,
     pub picture: Option<DocPictureId>,
+    /// Of [`What::Whose`]: what its owner is told, and who sees it, if the server said that.
+    pub inside: Option<Inside>,
+    pub told: Option<Told>,
 }
 
 impl From<String> for Got {
     fn from(text: String) -> Got {
-        let picture = None;
-        Got { text, picture }
+        Got {
+            text,
+            picture: None,
+            inside: None,
+            told: None,
+        }
     }
 }
 
@@ -182,6 +195,7 @@ impl What {
                     parent: id()?,
                     title,
                     text: word("text")?,
+                    told: None,
                 };
                 return Ok(What::Make(page));
             }
@@ -289,6 +303,17 @@ pub async fn serve(
             What::Read(page, from) => read(client, page, from, goes_on).await,
             What::Change(page, changes) => change(gate, page, changes, &mut lost, goes_on).await,
             What::Make(page) => make(gate, page, &mut lost, goes_on).await,
+            What::Whose(page) => {
+                let told = Ok(whose(client, page, &sent, goes_on).await);
+                if heard
+                    .send(Heard::Page(id, told, sent.again()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             What::Channel => said::read(client, me, goes_on).await,
             What::Picture(_) if pictures.len() >= PICTURES_AT_ONCE => {
                 Err("Two pictures are on their way already. Wait for one of them.".to_owned())
@@ -420,6 +445,23 @@ async fn read(
     Ok(format!("The page {}. {may}{more}\n{text}", page.doc.id))
 }
 
+/// What `page` is called and who sees it, as far as the server says it.
+async fn whose(client: &Client, page: DocId, sent: &Sent, goes_on: impl Fn() -> bool) -> Got {
+    let looks = || sent.one(Request::Look);
+    looks();
+    let found = answer(goes_on, || client.doc(page)).await.ok();
+    let readers = place::of_page(client, page, &looks).await.ok();
+    Got {
+        inside: Some(Inside {
+            page,
+            title: found.map(|found| found.doc.title),
+            who: readers.as_ref().map(place::who_they_are),
+        }),
+        told: readers.as_ref().map(Told::of),
+        ..String::new().into()
+    }
+}
+
 /// The requests that nobody answered. Asked for again, each is still the same one.
 #[derive(Default)]
 struct Lost(
@@ -453,7 +495,17 @@ impl Lost {
             (one.parent, &one.title, &one.text) == (page.parent, &page.title, &page.text)
         };
         match self.1.iter().position(same) {
-            Some(found) => (self.1.remove(found).1, true),
+            // What its owner was told is as of now.
+            Some(found) => {
+                let told = page.told;
+                (
+                    NewPage {
+                        told,
+                        ..self.1.remove(found).1
+                    },
+                    true,
+                )
+            }
             None => (page, false),
         }
     }
@@ -509,7 +561,7 @@ async fn make(
 ) -> Result<String, String> {
     let (page, was_lost) = lost.as_before(page);
     let request = page.request();
-    match gate.sends_page(&request, goes_on).await {
+    match gate.sends_page(&request, page.told.as_ref(), goes_on).await {
         Ok(made) => Ok(format!(
             "The page is there: {} {}.",
             made.id,
@@ -556,6 +608,8 @@ async fn add_picture(
                 picture_address(kept.id)
             ),
             picture: Some(kept.id),
+            inside: None,
+            told: None,
         }),
         Err(left) => Err(not(&not_changed(&left))),
     }
@@ -571,7 +625,7 @@ async fn put_down(
     let (page, id, pieces) = match write {
         Write::Page(page) => {
             let by = By::Job;
-            let made = Gate { by, ..gate }.sends_page(page, goes_on).await;
+            let made = Gate { by, ..gate }.sends_page(page, None, goes_on).await;
             return made.map(|made| Some(made.id)).map_err(|left| not(&left));
         }
         Write::Pieces(page, id, pieces) => (*page, *id, pieces),
@@ -929,6 +983,7 @@ mod tests {
             parent: DocId::from_uuid(uuid::Uuid::nil()),
             title: Checked::new(title, &[]).unwrap(),
             text: Checked::new("", &[]).unwrap(),
+            told: None,
         };
         let (mut lost, first) = (Lost::default(), page("Plan"));
         lost.keep_page(first.clone());

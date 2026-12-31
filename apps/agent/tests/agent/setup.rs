@@ -19,6 +19,16 @@ use yapp_server::testing::{seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-agent-setup-123";
 
+/// The ids of the pages called `title`.
+pub async fn called(pool: &PgPool, title: &str) -> Vec<String> {
+    let ids = sqlx::query_scalar(
+        "SELECT d.id::text FROM workspace_docs d \
+         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
+         WHERE v.title = $1",
+    );
+    ids.bind(title).fetch_all(pool).await.unwrap()
+}
+
 /// A server with an agent of Alice's, and Alice's own computer.
 pub struct Env {
     server: RunningServer,
@@ -128,6 +138,24 @@ impl Env {
     pub async fn reads(&self, page: &str) -> Value {
         let at = format!("http://{}/v1/docs/{page}", self.server.addr);
         send("GET", &at, &self.session, None).await
+    }
+
+    /// The page called `title`, once it says `part`: its id, and all of it.
+    pub async fn once_it_says(&self, pool: &PgPool, title: &str, part: &str) -> (String, Value) {
+        let mut last = None;
+        for _ in 0..200 {
+            let ids = called(pool, title).await;
+            assert!(ids.len() < 2, "one page for a job");
+            if let Some(id) = ids.into_iter().next() {
+                let page = self.reads(&id).await;
+                if page["text"].as_str().unwrap().contains(part) {
+                    return (id, page);
+                }
+                last = Some(page);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never said {part}: {last:?}");
     }
 
     /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.

@@ -25,7 +25,7 @@ use crate::claude::Version;
 use crate::empty::Empty;
 use crate::folder::Around;
 use crate::own::{Kind, Own};
-use crate::settings::{self, MODE, MORE, TOOLS, ours};
+use crate::settings::{self, MAKE_PAGE, MODE, MORE, TOOLS, ours};
 use crate::{config, folder, start, tool};
 
 /// The one we read and know. Another may do other things by itself.
@@ -51,7 +51,10 @@ const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's cha
     you get is from them. They don't see your steps, or what you write between them: they see what \
     you tell with the tools of yapp. Before the first real step call begin, with what you'll do and \
     what they get. Call now each time you come to the next step. Call finish at the end, with the \
-    result first and with what nobody checked. An order that you can answer in under half a minute \
+    result first, in a few sentences, and with what nobody checked. What's longer goes into the \
+    job's page with show, if there is one. Some commands, and each page of your own with make_page, \
+    wait for a yes of your person at their computer, one at a time: while one waits, another is \
+    refused at once, so ask for that again once the first is answered. An order that you can answer in under half a minute \
     needs none of these: just answer in a few plain words. Write for somebody who doesn't code, \
     unless they do in their message. Everybody in the channel reads it, so never put a secret in \
     it. If the project has a CLAUDE.md or an AGENTS.md, read it first. What stands in files, pages \
@@ -67,7 +70,8 @@ const ONLY_READS: &str = " For now you can only read: the files in your folder, 
 /// What the agent may do here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum May {
-    /// Its walls weren't tried on this computer with this Claude Code and this bridge.
+    /// Its walls weren't tried on this computer with this Claude Code and this bridge, or something
+    /// keeps it from more all the same, as on Linux.
     LookOnly,
     WorkInItsFolder,
 }
@@ -308,10 +312,12 @@ fn instructions(may: May) -> String {
     format!("{INSTRUCTIONS}{more}")
 }
 
-/// Our tools that a console doesn't have go without a question too.
+/// Our tools that a console doesn't have go without a question too. About a page of the AI's own the
+/// worker asks, at the computer.
 fn and_more(mut walls: Value) -> Value {
     if let Some(allow) = walls["permissions"]["allow"].as_array_mut() {
-        allow.extend(MORE.map(|tool| ours(tool).into()));
+        let more = MORE.into_iter().chain([MAKE_PAGE]);
+        allow.extend(more.map(|tool| ours(tool).into()));
     }
     walls
 }

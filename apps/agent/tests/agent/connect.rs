@@ -23,7 +23,7 @@ impl Env {
     pub async fn new_agent(&self, name: &str) -> String {
         let agents = format!("/v1/workspaces/{}/agents", self.ws);
         let made = json!({ "name": name, "password": PW,
-            "scopes": ["messages:read", "messages:write"] });
+            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
         let made = self.ask(&agents, &made).await;
         made["link"]["code"].as_str().unwrap().to_owned()
     }

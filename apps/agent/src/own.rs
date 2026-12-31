@@ -136,6 +136,15 @@ impl Own {
         self.0.join("job-pages.json")
     }
 
+    /// Where those that couldn't be read are set aside, each beside the ones before. While one is
+    /// there, some of the pages are missing.
+    pub fn made_unread(&self) -> [PathBuf; 9] {
+        std::array::from_fn(|n| match n {
+            0 => self.0.join("job-pages.unread.json"),
+            n => self.0.join(format!("job-pages.unread-{}.json", n + 1)),
+        })
+    }
+
     /// Make the folder, or make it private again.
     pub fn make(&self) -> Result<()> {
         create_private_dir(self.all())?;
