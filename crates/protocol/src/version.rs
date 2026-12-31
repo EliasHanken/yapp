@@ -397,6 +397,11 @@ pub const PANELS_2: &str = "panels.v2";
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
 
+/// The server makes a bot that answers its own command ([`crate::making::MakeBotRequest`]), which
+/// only its maker has until they let everyone use it. A server without it has no such routes. An
+/// app without it sees such a bot as any other, once everyone may use it.
+pub const APPS_ANSWER: &str = "apps.answer.v1";
+
 /// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
 /// /v1/voice/watching`, and the `voice.company` frame, which reaches only the
 /// devices in the call that name this. An app that names it says so before it receives
@@ -584,6 +589,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_CARD,
     BOTS_VOICE,
     VOICE_ASK,
+    APPS_ANSWER,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -593,7 +599,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `apps.answer.v1` waits for the app's pages.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, APPS_ANSWER];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

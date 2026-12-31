@@ -35,15 +35,15 @@ const T: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(200);
 
 /// A server with Thursday installed, whose program runs from `folder`.
-struct Env {
-    srv: RunningServer,
+pub struct Env {
+    pub srv: RunningServer,
     pool: PgPool,
-    s: Seeded,
-    http: reqwest::Client,
-    alice: String,
-    bob: ClientHandle,
-    app: InstallAppResponse,
-    folder: tempfile::TempDir,
+    pub s: Seeded,
+    pub http: reqwest::Client,
+    pub alice: String,
+    pub bob: ClientHandle,
+    pub app: InstallAppResponse,
+    pub folder: tempfile::TempDir,
     _data: tempfile::TempDir,
     said: Arc<Mutex<Vec<String>>>,
 }
@@ -51,6 +51,15 @@ struct Env {
 impl Env {
     /// Thursday may do `scopes`, and `script` answers for it, every `every`.
     async fn new(pool: PgPool, scopes: &[&str], every: &str, script: &str) -> Env {
+        let widget =
+            "[[widgets]]\nid = \"thursday\"\nslot = \"channel.panel\"\ntitle = \"Thursday\"\n";
+        let toml = format!("run = [\"sh\", \"panel.sh\"]\nevery = \"{every}\"\n");
+        let files = [("panel.toml", toml.as_str()), ("panel.sh", script)];
+        Env::with(pool, scopes, widget, &files).await
+    }
+
+    /// The same with `has` in its manifest, and `files` in its folder.
+    pub async fn with(pool: PgPool, scopes: &[&str], has: &str, files: &[(&str, &str)]) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
         let state = AppState::with_config(server_pool(&pool), Config::default());
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
@@ -65,8 +74,7 @@ impl Env {
         let alice = alice["token"].as_str().unwrap().to_owned();
         let manifest = format!(
             "manifest = 1\nid = \"com.example.thursday\"\nname = \"Thursday\"\n\
-             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = {scopes:?}\n\
-             [[widgets]]\nid = \"thursday\"\nslot = \"channel.panel\"\ntitle = \"Thursday\"\n"
+             version = \"1.0.0\"\nhost_api = \"^1\"\nscopes = {scopes:?}\n{has}"
         );
         let manifest = json!({ "manifest": manifest });
         let app = ask(&http, &origin, "POST", &alice, "/v1/apps", manifest).await;
@@ -79,9 +87,9 @@ impl Env {
             .prefix("a panel é")
             .tempdir()
             .unwrap();
-        let toml = format!("run = [\"sh\", \"panel.sh\"]\nevery = \"{every}\"\n");
-        std::fs::write(folder.path().join("panel.toml"), toml).unwrap();
-        std::fs::write(folder.path().join("panel.sh"), script).unwrap();
+        for (name, text) in files {
+            std::fs::write(folder.path().join(name), text).unwrap();
+        }
         let data = tempfile::tempdir().unwrap();
         let bob = sign_in(&origin, data.path(), "bob").await;
         Env {
@@ -115,7 +123,7 @@ impl Env {
     }
 
     /// Start the helper.
-    async fn run(&self) -> JoinHandle<Error> {
+    pub async fn run(&self) -> JoinHandle<Error> {
         let link = Link {
             server: origin(&self.srv),
             installation_id: self.app.installation.id,
@@ -131,12 +139,13 @@ impl Env {
     }
 
     /// Start it for `link`.
-    async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
+    pub async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
         let panel = Panel::in_folder(self.folder.path()).unwrap();
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
-        tokio::spawn(async move { serve(client, program, panel.every, &link, out, LOOK).await })
+        let how = (panel.kind, panel.every);
+        tokio::spawn(async move { serve(client, program, how, &link, out, LOOK).await })
     }
 
     /// The words on Bob's page.
@@ -161,7 +170,7 @@ impl Env {
     }
 
     /// Bob is told `words`, alone.
-    async fn told(&self, words: &str) {
+    pub async fn told(&self, words: &str) {
         eventually(words, async || {
             told(&self.bob, self.s.a_general).contains(words)
         })
@@ -169,7 +178,7 @@ impl Env {
     }
 
     /// What's in the general channel's chat.
-    async fn chat(&self) -> Vec<String> {
+    pub async fn chat(&self) -> Vec<String> {
         sqlx::query_scalar("SELECT body FROM messages WHERE channel_id::text = $1 ORDER BY seq")
             .bind(self.s.a_general.to_string())
             .fetch_all(&self.pool)
@@ -177,19 +186,19 @@ impl Env {
             .unwrap()
     }
 
-    fn said(&self) -> String {
+    pub fn said(&self) -> String {
         self.said.lock().unwrap().join("\n")
     }
 
     /// What the script wrote to `file`.
-    fn wrote(&self, file: &str) -> String {
+    pub fn wrote(&self, file: &str) -> String {
         std::fs::read_to_string(self.folder.path().join(file)).unwrap_or_default()
     }
 }
 
 /// `who`'s app, with its files in `data`, once it's connected: what a panel tells one person
 /// alone goes only to the apps that are connected at that moment.
-async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
+pub async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
     let mut config = ClientConfig::new(origin.clone(), data.to_owned());
     config.token_store = TokenStore::File;
     let app = ClientHandle::login(config, who, PW, None).await.unwrap();
@@ -229,17 +238,17 @@ async fn press(who: &ClientHandle, channel: ChannelId, key: &PanelKey, custom_id
 }
 
 /// What only `who` reads in `channel`.
-fn told(who: &ClientHandle, channel: ChannelId) -> String {
+pub fn told(who: &ClientHandle, channel: ChannelId) -> String {
     let cards = who.answer_cards(channel, true);
     let words = cards.iter().map(|card| card.message.body.as_str());
     words.collect::<Vec<_>>().join("\n")
 }
 
-fn origin(srv: &RunningServer) -> Url {
+pub fn origin(srv: &RunningServer) -> Url {
     Url::parse(&format!("http://{}", srv.addr)).unwrap()
 }
 
-async fn ask(
+pub async fn ask(
     http: &reqwest::Client,
     origin: &Url,
     method: &str,
@@ -259,7 +268,7 @@ async fn ask(
     serde_json::from_slice(&r.bytes().await.unwrap()).unwrap_or(Value::Null)
 }
 
-async fn eventually(what: &str, check: impl AsyncFn() -> bool) {
+pub async fn eventually(what: &str, check: impl AsyncFn() -> bool) {
     let started = Instant::now();
     while !check().await {
         assert!(started.elapsed() < T, "never: {what}");

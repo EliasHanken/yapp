@@ -41,11 +41,12 @@ struct Row {
 /// its buttons there: reachable by `widgets`, the widget in its approved manifest.
 async fn declaring(
     conn: &mut PgConnection,
+    person: UserId,
     channel: ChannelId,
     installation: InstallationId,
     widget: &str,
 ) -> Result<Reachable, AppError> {
-    commands::reachable_one(conn, channel, Scope::Widgets, installation)
+    commands::reachable_one(conn, person, channel, Scope::Widgets, installation)
         .await?
         .filter(|r| {
             let mut widgets = r.manifest.widgets_in(WidgetSlot::ChannelDetails);
@@ -67,7 +68,7 @@ pub async fn set(
     let tree = WidgetTree::parse(req.content).map_err(AppError::InvalidRequest)?;
     let mut conn = state.pool.acquire().await?;
     may_post(&mut conn, bot, channel).await?;
-    let to = declaring(&mut conn, channel, bot.installation, widget).await?;
+    let to = declaring(&mut conn, bot.user.id, channel, bot.installation, widget).await?;
     let row: Row = sqlx::query_as(
         "INSERT INTO app_widgets (installation_id, widget_id, channel_id, content) \
          VALUES ($1, $2, $3, $4) \
@@ -97,7 +98,7 @@ pub async fn clear(
     require(bot, Scope::Widgets)?;
     let mut conn = state.pool.acquire().await?;
     may_post(&mut conn, bot, channel).await?;
-    declaring(&mut conn, channel, bot.installation, widget).await?;
+    declaring(&mut conn, bot.user.id, channel, bot.installation, widget).await?;
     let gone = sqlx::query(
         "DELETE FROM app_widgets \
          WHERE installation_id = $1 AND widget_id = $2 AND channel_id = $3",
@@ -125,7 +126,7 @@ pub async fn list(
     if !authz::can_read(&mut conn, person, channel).await? {
         return Err(AppError::NotFound);
     }
-    let reachable = commands::reachable(&mut conn, channel, Scope::Widgets).await?;
+    let reachable = commands::reachable(&mut conn, person, channel, Scope::Widgets).await?;
     let installations: Vec<Uuid> = reachable
         .iter()
         .map(|r| r.to.installation.as_uuid())
@@ -156,12 +157,13 @@ pub async fn list(
 /// in `channel`: declared, set there, and holding that button.
 pub async fn pressable(
     conn: &mut PgConnection,
+    person: UserId,
     channel: ChannelId,
     installation: InstallationId,
     widget: &str,
     custom_id: &str,
 ) -> Result<Reachable, AppError> {
-    let to = declaring(conn, channel, installation, widget).await?;
+    let to = declaring(conn, person, channel, installation, widget).await?;
     let content: Option<Json<Vec<WidgetNode>>> = sqlx::query_scalar(
         "SELECT content FROM app_widgets \
          WHERE installation_id = $1 AND widget_id = $2 AND channel_id = $3",

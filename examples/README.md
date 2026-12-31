@@ -17,6 +17,7 @@ you want, and tell your AI what to change. They use only what everyone has: the 
 | [`harbor`](harbor) | A rented server: what runs on it, restarts, new versions | Several programs on one machine |
 | [`machine`](machine) | Not a bot: asks a machine how it is, reads its logs, restarts things | Bots for a machine of yours |
 | [`demo-bot`](demo-bot) | Dice, reminders and a daily standup | Commands ([the guide](../docs/guides/first-bot.md)) |
+| [`bots`](bots) | Bots that answer, each one small Python file: whose plants need water | A question people ask often. The page in the app that makes one comes with the next part of #1079 |
 | [`lantern`](lantern) | A word game with a new word every day | A web game |
 
 See them all at work, with people in them:

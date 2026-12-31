@@ -110,17 +110,36 @@ pub fn write(path: &Path, secret: &str) -> Result<()> {
         keep_out_of_git(parent)?;
     }
     // By one name, so what a stopped computer left of a secret goes with the next.
-    put(path, "new", &format!("{secret}\n")).with_context(|| format!("writing {}", path.display()))
+    put(path, NEW, &format!("{secret}\n")).with_context(|| format!("writing {}", path.display()))
+}
+
+/// What a new file ends with until it's whole.
+const NEW: &str = "new";
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".");
+    beside.push(ending);
+    PathBuf::from(beside)
+}
+
+/// Take the bot's token out of `project`, and a new one that was never finished.
+pub fn remove_token(project: &Path) -> io::Result<()> {
+    let file = token_file(project);
+    for file in [beside(&file, NEW), file] {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Put a private file with `text` at `path`, in place of what's there. It's written beside it
 /// first, under the same name with `ending`: a fresh one each time, so an old one's looser mode
 /// can't carry over, and a link there is replaced and not followed.
 fn put(path: &Path, ending: &str, text: &str) -> io::Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".");
-    beside.push(ending);
-    let beside = PathBuf::from(beside);
+    let beside = beside(path, ending);
     match std::fs::remove_file(&beside) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}

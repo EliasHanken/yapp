@@ -96,7 +96,7 @@ async fn get(
     let mut conn = pool.acquire().await?;
     let workspace = workspace_of(&mut conn, viewer, channel).await?;
     standing::ensure_may_view(&mut conn, viewer, workspace, Power::ManageChannels).await?;
-    response(&mut conn, channel).await
+    response(&mut conn, viewer, channel).await
 }
 
 /// Have `channel` seen and used as `req` says, as `actor`. Returns what holds then, and what
@@ -152,7 +152,7 @@ async fn set(
         && added.is_empty()
         && (&now.limited, &listed) == (&wanted.limited, &wanted.roles)
     {
-        return Ok((response(&mut tx, channel).await?, None));
+        return Ok((response(&mut tx, actor, channel).await?, None));
     }
     store(&mut tx, workspace, channel, &wanted).await?;
     if !authz::can_read(&mut tx, actor, channel).await? {
@@ -164,7 +164,7 @@ async fn set(
     let gained = after.difference(&before).copied().collect();
     let lost: Vec<UserId> = before.difference(&after).copied().collect();
     ensure_none_above(&mut tx, workspace, standing.level(), &lost).await?;
-    let access = response(&mut tx, channel).await?;
+    let access = response(&mut tx, actor, channel).await?;
     let detail = in_words(&mut tx, channel, &access).await?;
     let changed = match now.everyone() && !req.everyone {
         true => AuditAction::ChannelClosed,
@@ -465,6 +465,7 @@ async fn readers(
 
 async fn response(
     conn: &mut PgConnection,
+    viewer: UserId,
     channel: ChannelId,
 ) -> Result<ChannelAccessResponse, AppError> {
     let now = stored(&mut *conn, channel).await?;
@@ -487,20 +488,27 @@ async fn response(
             .collect(),
         people: match everyone {
             true => Vec::new(),
-            false => people(conn, channel).await?,
+            false => people(conn, viewer, channel).await?,
         },
         may_open: now.may_open,
     })
 }
 
-/// Those added to the private `channel` by name.
-async fn people(conn: &mut PgConnection, channel: ChannelId) -> Result<Vec<UserDto>, AppError> {
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+/// Those added to the private `channel` by name, whom `viewer` may know of.
+async fn people(
+    conn: &mut PgConnection,
+    viewer: UserId,
+    channel: ChannelId,
+) -> Result<Vec<UserDto>, AppError> {
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM channel_members cm JOIN users u ON u.id = cm.user_id \
-         WHERE cm.channel_id = $1 ORDER BY lower(u.username)",
-    )
+         WHERE cm.channel_id = $1 AND ",
+        crate::apps::live::known_to!("u.id", "$2"),
+        " ORDER BY lower(u.username)",
+    ))
     .bind(channel.as_uuid())
+    .bind(viewer.as_uuid())
     .fetch_all(conn)
     .await?;
     let dto = |(id, username, name, avatar, bot)| user_dto(id, username, name, avatar, bot);

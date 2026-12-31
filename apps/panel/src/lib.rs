@@ -6,8 +6,10 @@
 //! it isn't kept in a box; it's kept from the bot's token as far as that goes.
 
 pub mod check;
+mod check_bot;
 pub mod computer;
 pub mod contract;
+mod crowd;
 pub mod folder;
 pub mod http;
 pub mod link;
@@ -25,3 +27,6 @@ pub use words::{Output, shown, terminal_safe};
 #[cfg(test)]
 #[cfg(unix)]
 mod e2e;
+#[cfg(test)]
+#[cfg(unix)]
+mod e2e_bot;
