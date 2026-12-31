@@ -34,6 +34,7 @@ use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
 use crate::apps::live::known_to;
+use crate::apps::making::bots;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::{self, Content, Page, Revision};
@@ -61,24 +62,24 @@ pub(super) async fn may_read(
     }
 }
 
-/// Whether it may show anything to others: not while only its maker has it.
-fn ensure_open(bot: &BotPrincipal) -> Result<(), AppError> {
-    match bot.trying {
-        true => Err(AppError::Conflict(
+/// Whether it may show anything to others: not while only its maker has it, nor once they may no
+/// longer have it here.
+async fn may_speak(conn: &mut PgConnection, bot: &BotPrincipal) -> Result<(), AppError> {
+    if bot.trying {
+        return Err(AppError::Conflict(
             "only its maker has this bot so far: it can answer them, and says nothing to others",
-        )),
-        false => Ok(()),
+        ));
     }
+    bots::ensure_had(conn, bot).await
 }
 
-/// Step 4, for writing in a channel: what people need to post or edit. Not while only its maker
-/// has the bot.
+/// Step 4, for writing in a channel: what people need to post or edit, and [`may_speak`].
 pub(crate) async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
 ) -> Result<(), AppError> {
-    ensure_open(bot)?;
+    may_speak(conn, bot).await?;
     authz::ensure_can_post(conn, bot.user.id, channel).await
 }
 
@@ -246,8 +247,11 @@ pub async fn react(
 ) -> Result<(), AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::ReactionsWrite)?;
-    ensure_open(bot)?;
-    may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
+    {
+        let mut conn = state.pool.acquire().await?;
+        may_speak(&mut conn, bot).await?;
+        may_read(&mut conn, bot, channel).await?;
+    }
     let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     chat::react(state, bot.user.id, channel, message, emoji, on).await?;
     Ok(())

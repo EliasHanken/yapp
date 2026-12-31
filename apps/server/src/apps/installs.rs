@@ -22,7 +22,7 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::AuditAction;
 
-use crate::apps::live::app_live;
+use crate::apps::live::{app_live, installation_live};
 use crate::apps::outbox;
 use crate::apps::panels::{self, Placed};
 use crate::apps::registry::{self, manifest_value, may_see, needs_newer_server, shown, stored};
@@ -360,6 +360,11 @@ pub(super) struct Managed {
     official: bool,
     /// It's somebody's agent ([`super::agents`]).
     agent: bool,
+    /// Only who made it has it so far ([`super::making::bots`]).
+    pub trying: bool,
+    developer_id: Option<Uuid>,
+    /// It runs: neither it nor its app is switched off.
+    pub live: bool,
 }
 
 impl Managed {
@@ -396,13 +401,15 @@ pub(super) async fn managed(
 
 /// Lock `installation`, whoever asks.
 async fn locked(db: &mut PgConnection, installation: InstallationId) -> Result<Managed, AppError> {
-    let row: Option<Managed> = sqlx::query_as(
+    let row: Option<Managed> = sqlx::query_as(concat!(
         "SELECT i.workspace_id, i.bot_id, i.version_id, v.manifest, v.scopes, \
-                u.display_name AS bot_name, a.official, a.agent \
+                u.display_name AS bot_name, a.official, a.agent, i.trying, a.developer_id, ",
+        installation_live!(),
+        " AS live \
          FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id JOIN apps a ON a.id = i.app_id \
          WHERE i.id = $1 FOR UPDATE OF i",
-    )
+    ))
     .bind(installation.as_uuid())
     .fetch_optional(db)
     .await?;
@@ -590,7 +597,8 @@ pub(super) async fn give_token(
 /// Lock `installation` for `actor`, who may have its bot's token: they manage the workspace's
 /// apps and read all the bot does. Whatever the bot's scopes are: a token outlives an upgrade
 /// that adds to them, and one that only writes would still post where `actor` can't. Refused
-/// for an official app: its token is the bots' process's alone.
+/// for an official app: its token is the bots' process's alone. While someone is trying a bot
+/// they made it's theirs alone: with it come what they write to the bot, and its answers.
 pub(super) async fn may_have_token(
     tx: &mut PgConnection,
     actor: UserId,
@@ -600,6 +608,11 @@ pub(super) async fn may_have_token(
     if row.official {
         return Err(AppError::Conflict(
             "this bot comes with YAPP and runs on this server: nobody uses its token",
+        ));
+    }
+    if row.trying && row.developer_id != Some(actor.as_uuid()) {
+        return Err(AppError::Conflict(
+            "whoever made this bot is trying it: until everyone may use it, only they link it",
         ));
     }
     let workspace = WorkspaceId::from_uuid(row.workspace_id);

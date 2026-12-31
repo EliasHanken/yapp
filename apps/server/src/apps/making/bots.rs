@@ -9,18 +9,22 @@
 //!   apps sees that it's there, by its name, in their list and in the audit log.
 //! - **Then they let everyone use it** ([`open`]), which is in the audit log. There's no way back:
 //!   it can be switched off or removed.
-//! - **It answers while its maker may have it here** ([`may_have`]), asked at every use.
+//! - **It answers while its maker may have it here** ([`may_have`]), asked at every use, again
+//!   before a use that waited is sent, and at whatever the bot says ([`ensure_had`]).
 
 use std::time::Instant;
 
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
+use uuid::Uuid;
+use yapp_app_manifest::Scope;
 use yapp_domain::{ChannelId, InstallationId, Power, UserId, WorkspaceId, command_name};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{MadeBotDto, MadeBotResponse, MakeBotRequest};
 
 use super::{code_for, ensure_made_by, let_in, manifest, put_in, turn, was_let_in};
 use crate::app::AppState;
+use crate::apps::bot::BotPrincipal;
 use crate::apps::developers::Developer;
 use crate::apps::installs::{self, Arrival};
 use crate::apps::outbox;
@@ -49,6 +53,42 @@ pub(in crate::apps) async fn may_have(
         Ok(_) => Ok(true),
         Err(e @ AppError::Internal(_)) => Err(e),
         Err(_) => Ok(false),
+    }
+}
+
+/// `bot` may still say something: any may but one the server made with a command, whose maker may
+/// no longer have it where it is.
+pub(in crate::apps) async fn ensure_had(
+    conn: &mut PgConnection,
+    bot: &BotPrincipal,
+) -> Result<(), AppError> {
+    if !bot.made || !bot.scopes.contains(&Scope::Commands) {
+        return Ok(());
+    }
+    match bot.maker {
+        Some(maker) if may_have(conn, maker, bot.workspace).await? => Ok(()),
+        _ => Err(AppError::Forbidden),
+    }
+}
+
+/// Whether the use `id` of a command may still go to its bot, as [`ensure_had`] has it.
+pub(in crate::apps) async fn may_be_asked(pool: &PgPool, id: Uuid) -> anyhow::Result<bool> {
+    let mut conn = pool.acquire().await?;
+    let made: Option<(Option<Uuid>, Uuid)> = sqlx::query_as(
+        "SELECT a.developer_id, i.workspace_id FROM app_interactions x \
+         JOIN app_installations i ON i.id = x.installation_id JOIN apps a ON a.id = i.app_id \
+         WHERE x.id = $1 AND x.scope = 'commands' AND a.made AND NOT a.agent",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match made {
+        None => Ok(true),
+        Some((None, _)) => Ok(false),
+        Some((Some(maker), workspace)) => {
+            let (maker, workspace) = (UserId::from_uuid(maker), WorkspaceId::from_uuid(workspace));
+            Ok(may_have(&mut conn, maker, workspace).await?)
+        }
     }
 }
 
@@ -146,21 +186,23 @@ pub(super) async fn open(
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
     ensure_made_by(&mut tx, actor, installation).await?;
-    // The workspace before the person, as wherever someone is moderated.
-    let row = installs::managed(&mut tx, actor, installation).await?;
+    // The maker, then the installation, as where a code is made and used.
     if Developer::lock(&mut tx, actor).await?.barred {
         return Err(AppError::Forbidden);
     }
-    let opened =
-        sqlx::query("UPDATE app_installations SET trying = false WHERE id = $1 AND trying")
-            .bind(installation.as_uuid())
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-            > 0;
-    if !opened {
+    let row = installs::managed(&mut tx, actor, installation).await?;
+    if !row.trying {
         return Ok(());
     }
+    if !row.live {
+        return Err(AppError::Conflict(
+            "this bot is switched off: switch it on first, then let everyone use it",
+        ));
+    }
+    sqlx::query("UPDATE app_installations SET trying = false WHERE id = $1")
+        .bind(installation.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
     let bot = UserId::from_uuid(row.bot_id);
     outbox::member_joined(&mut tx, workspace, bot).await?;

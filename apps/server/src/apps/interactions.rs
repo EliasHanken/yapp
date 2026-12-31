@@ -51,6 +51,7 @@ use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
 use crate::apps::kept_answers::Held;
 use crate::apps::limits::Use;
+use crate::apps::making::bots;
 use crate::apps::outbox;
 use crate::apps::panels;
 use crate::apps::widgets;
@@ -340,6 +341,11 @@ pub async fn answer(
         ));
     }
     let take_there = req.take_there;
+    // Asked again, for its maker may have lost it since someone used it. A page's own answers to
+    // who pressed there aren't its command's.
+    if scope == Scope::Commands {
+        bots::ensure_had(&mut *state.pool.acquire().await?, bot).await?;
+    }
     let reply = match Said::parse(bot, req)? {
         Said::Later => return later(state, bot, id, UserId::from_uuid(pending.user_id)).await,
         Said::Answer(reply) => reply,
@@ -354,6 +360,7 @@ pub async fn answer(
     let person = UserId::from_uuid(pending.user_id);
     if matches!(reply, Reply::InChannel { .. }) {
         let mut conn = state.pool.acquire().await?;
+        bots::ensure_had(&mut conn, bot).await?;
         authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
         // Only widgets and panels come under this scope.
         let may_say = scope != Scope::Widgets || may_start(&mut conn, person, channel).await?;

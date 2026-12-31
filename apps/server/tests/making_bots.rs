@@ -4,6 +4,8 @@
 
 #[path = "support/apps.rs"]
 mod app_support;
+#[path = "support/bot_gateway.rs"]
+mod bot_ws;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -396,4 +398,144 @@ async fn it_answers_while_its_maker_may_have_it_here(pool: PgPool) {
     let gone = "DELETE FROM memberships WHERE user_id = $1 AND $2 = ''";
     b.sql(gone, s.bob.as_uuid(), "").await;
     assert!(!works(&b.alice).await, "its maker left");
+}
+
+/// Whoever holds its token is sent its maker's tries, and answers them.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_its_maker_gets_a_token_while_its_being_tried(pool: PgPool) {
+    let b = Bots::new(pool).await;
+    let plants = b.plants(b.c.s.a_general).await;
+    let new_token = format!("/v1/installations/{}/token", plants.id);
+    let r = b.c.post_json(&b.bob, &new_token, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let said = r.text().await.unwrap();
+    assert!(
+        said.contains("whoever made") && !said.contains("soak"),
+        "{said}"
+    );
+    // The one its maker has goes on, for nothing was changed.
+    assert_eq!(b.c.bot_me(&plants.token).await.status(), StatusCode::OK);
+    let path = format!("/v1/installations/{}/link", plants.id);
+    let r = b.c.post_json(&b.bob, &path, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let r = b.c.post_json(&b.alice, &new_token, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(b.open(&b.alice, plants.id).await, StatusCode::NO_CONTENT);
+    let r = b.c.post_json(&b.bob, &new_token, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK, "as for any app");
+}
+
+/// What was asked before goes unanswered, and what waits isn't sent.
+#[sqlx::test(migrations = "./migrations")]
+async fn it_stops_once_its_maker_may_no_longer_have_it(pool: PgPool) {
+    let b = Bots::new(pool).await;
+    let (s, general) = (b.c.s, b.c.s.a_general);
+    let body = json!({ "name": "Soak", "writes": true });
+    let r = b.make(&b.bob, general, body).await;
+    let made: MadeBotResponse = r.json().await.unwrap();
+    let id = made.installation_id;
+    let body = json!({ "code": made.link.code, "computer": "ADA-LAPTOP" });
+    let ask = b.c.http.post(b.c.url("/v1/app-links")).json(&body);
+    let traded: TradeCodeResponse = ask.send().await.unwrap().json().await.unwrap();
+    let token = traded.token;
+    assert_eq!(b.open(&b.bob, id).await, StatusCode::NO_CONTENT);
+
+    let of_bot = format!("/v1/bot/channels/{general}/messages");
+    let post = |body: &str| json!({ "client_message_id": Uuid::now_v7(), "body": body });
+    let r = b.c.post_json(&token, &of_bot, &post("Here")).await;
+    let here: Value = r.json().await.unwrap();
+    let here = format!("{of_bot}/{}", here["id"].as_str().unwrap());
+    let r = b.soak(&b.alice, general, id).await;
+    let asked: InteractResponse = r.json().await.unwrap();
+    let answer = format!("/v1/bot/interactions/{}/answer", asked.interaction_id);
+
+    b.role(s.bob, "member").await;
+    for body in [
+        json!({ "later": true }),
+        json!({}),
+        json!({ "body": "Still here", "ephemeral": true }),
+        json!({ "body": "Still here" }),
+    ] {
+        let r = b.c.post_json(&token, &answer, &body).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{body}");
+    }
+    let r = b.c.post_json(&token, &of_bot, &post("Still here")).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let edit = b.c.http.patch(b.c.url(&here)).bearer_auth(&token);
+    let edit = edit.json(&json!({ "body": "Still here" })).send().await;
+    assert_eq!(edit.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(b.chat().await, ["Here"]);
+
+    // It connects only now, and what alice asked for was waiting.
+    let mut ws = bot_ws::gateway(&b.c, &token).await;
+    let sent = bot_ws::next(&mut ws, Duration::from_secs(2)).await;
+    assert!(sent.is_none(), "{sent:?}");
+    b.role(s.bob, "admin").await;
+    let r = b.soak(&b.alice, general, id).await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    bot_ws::event(&mut ws).await;
+}
+
+/// By its id, which somebody may have from elsewhere.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_thats_being_tried_is_nobody_by_its_id(pool: PgPool) {
+    let b = Bots::new(pool).await;
+    let plants = b.plants(b.c.s.a_general).await;
+    let look = async |token: &str, user: UserId| {
+        let r = b.c.get(token, &format!("/v1/users/{user}/profile")).await;
+        (r.status(), r.text().await.unwrap())
+    };
+    let block = async |user: UserId| {
+        let url = b.c.url(&format!("/v1/account/blocks/{user}"));
+        let r = b.c.http.put(url).bearer_auth(&b.bob).send().await.unwrap();
+        r.status()
+    };
+    let nobody = UserId::new();
+    assert_eq!(look(&b.bob, plants.bot).await, look(&b.bob, nobody).await);
+    assert_eq!(block(plants.bot).await, block(nobody).await);
+    assert_eq!(look(&b.alice, plants.bot).await.0, StatusCode::OK);
+    assert_eq!(b.open(&b.alice, plants.id).await, StatusCode::NO_CONTENT);
+    assert_eq!(look(&b.bob, plants.bot).await.0, StatusCode::OK);
+    assert!(block(plants.bot).await.is_success());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bot_thats_switched_off_isnt_opened(pool: PgPool) {
+    let b = Bots::new(pool).await;
+    let plants = b.plants(b.c.s.a_general).await;
+    let turn = async |to: &str| {
+        let path = format!("/v1/installations/{}/{to}", plants.id);
+        let r = b.c.post_json(&b.bob, &path, &json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    };
+    turn("disable").await;
+    let path = format!("/v1/installations/{}/open", plants.id);
+    let r = b.c.post_json(&b.alice, &path, &json!({})).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert!(r.text().await.unwrap().contains("switched off"));
+    let log = b.c.audit(&b.bob, b.c.s.ws_a).await;
+    let opened = |(did, _): &(AuditAction, String)| *did == AuditAction::AppEnabled;
+    assert!(!log.iter().any(opened), "{log:?}");
+    let look: MadeBotDto = b.look(&b.alice, plants.id).await.json().await.unwrap();
+    assert!(look.trying);
+    turn("enable").await;
+    assert_eq!(b.open(&b.alice, plants.id).await, StatusCode::NO_CONTENT);
+}
+
+/// Both need the maker and the bot: neither may hold one of them and wait for the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn opening_and_a_new_code_at_once_both_work(pool: PgPool) {
+    let b = Bots::new(pool).await;
+    let plants = b.plants(b.c.s.a_general).await;
+    let sql = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
+    let held = b.c.hold(sql, &[plants.id.as_uuid()]).await;
+    let path = format!("/v1/installations/{}/link", plants.id);
+    let nothing = json!({});
+    let code = b.c.post_json(&b.alice, &path, &nothing);
+    let (opened, code) = (b.c)
+        .one_behind_the_other(held, b.open(&b.alice, plants.id), code)
+        .await;
+    assert_eq!(opened, StatusCode::NO_CONTENT);
+    assert_eq!(code.status(), StatusCode::OK);
 }
