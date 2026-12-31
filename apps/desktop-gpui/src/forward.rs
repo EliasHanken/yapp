@@ -17,6 +17,7 @@ use crate::search::{ChannelEntry, SelectNext, SelectPrev};
 use crate::shell::{ModalKind, Shell};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::ui::note::note;
 use crate::ui::row::Row;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -202,12 +203,10 @@ impl Render for ForwardPicker {
                     .children(rows)
                     .when(empty, |d| {
                         d.child(
-                            div()
+                            note("No channel or conversation matches", &t)
                                 .px(Theme::space(3))
                                 .py(Theme::space(2))
-                                .text_size(px(t.size.small))
-                                .text_color(c.muted)
-                                .child("No channel or conversation matches"),
+                                .text_size(px(t.size.small)),
                         )
                     })
                     .scrolls_with(&self.scroll, &t),
@@ -301,6 +300,19 @@ mod tests {
             context: context.into(),
             kind: EntryKind::Channel(Icon::Channel),
         }
+    }
+
+    #[gpui::test]
+    fn a_name_nobody_has_is_said_to_match_nothing(cx: &mut gpui::TestAppContext) {
+        let targets = vec![entry("# general", "Team")];
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            ForwardPicker::new(targets, Theme::load(true), window, cx)
+        });
+        picker.update(cx, |p, cx| {
+            p.input.update(cx, |i, cx| i.set_text("nowhere", cx));
+            p.update_query(cx);
+        });
+        crate::a11y_tree::tree(cx).explains(&["No channel or conversation matches"]);
     }
 
     #[test]
