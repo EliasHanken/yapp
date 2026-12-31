@@ -35,6 +35,7 @@ pub async fn run(own: &Own) -> Result<()> {
             version: None,
             auto: None,
             gits: None,
+            more: &[],
         },
         heard: File::options().append(true).open(heard(own))?,
     };

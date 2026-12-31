@@ -16,6 +16,7 @@ use crate::claude::Version;
 use crate::config::{Ai, Config, List};
 use crate::empty::Empty;
 use crate::folder::{self, Around};
+use crate::job::shown::plainly;
 use crate::keep::{Keep, Place};
 use crate::key::{Fingerprint, KeyPair};
 use crate::line::Line;
@@ -261,7 +262,7 @@ impl Agent {
             found.owner_name,
             found.owner_username,
             setup::hears(&found.agent),
-            folder.display(),
+            plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
             may(May::on(own.all(), self.version)),

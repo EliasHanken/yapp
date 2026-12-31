@@ -85,6 +85,13 @@ impl MadeUp {
             .collect()
     }
 
+    /// From here on it was never sent anything, and knows no session.
+    pub fn forgets(&self) {
+        for file in ["saw", "sessions", "turns"] {
+            let _ = fs::remove_file(self.here.join(file));
+        }
+    }
+
     /// The parameters of each `method` it was sent.
     pub fn asked(&self, method: &str) -> Vec<Value> {
         let saw = self.saw().into_iter();

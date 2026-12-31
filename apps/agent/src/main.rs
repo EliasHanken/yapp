@@ -16,7 +16,7 @@ use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
-use yapp_agent::{alone, check, claude};
+use yapp_agent::{alone, check, claude, config, tools, worker};
 use yapp_agent::{connect, look, mcp, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
@@ -49,7 +49,7 @@ enum Todo {
         runs: Vec<String>,
     },
     /// Connect this computer to an agent that you made in YAPP, with the line from there. Run it in
-    /// the project's folder. For now it only sets the agent up: nothing starts one like this yet.
+    /// the project's folder. After that, `yapp-agent run` starts the agent.
     #[command(hide = true)]
     Connect {
         /// The line's last word, such as yapp.example/K7QM-4M2B
@@ -64,6 +64,20 @@ enum Todo {
         /// computer where nobody sits. Off a Mac it's always so.
         #[arg(long)]
         keep_in_a_file: bool,
+    },
+    /// Run an agent that you connected, until you end it with Ctrl+C.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Run {
+        /// Its name, as in @forge-bot. The only one there is, if you name none.
+        name: Option<String>,
+    },
+    /// For the AI tool that `run` starts: passes its calls on.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Tools {
+        #[arg(long)]
+        agent: PathBuf,
     },
     /// For `run` and `check`: becomes this program, away from the terminal.
     #[cfg(unix)]
@@ -216,6 +230,10 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             }
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
+        #[cfg(unix)]
+        Todo::Run { name } => worker::run(&config::one(&Own::of_all()?, name.as_deref())?).await?,
+        #[cfg(unix)]
+        Todo::Tools { agent } => tools::pipe(&agent).await?,
         #[cfg(unix)]
         Todo::Alone { program, args } => alone::becomes(&program, &args)?,
         #[cfg(unix)]

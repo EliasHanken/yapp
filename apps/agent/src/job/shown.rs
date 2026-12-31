@@ -1,0 +1,519 @@
+//! Every word that people read of a job. Results first: what comes, how far it is, what came of it.
+//! Never a command, a file's name or a tool's.
+
+use std::time::Duration;
+
+use super::{By, How, Job, Outcome, Theirs};
+
+/// The most steps that are shown. The others are counted.
+const STEPS: usize = 6;
+
+/// What goes on besides the plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// How many helpers work.
+    pub helpers: usize,
+    /// It waits for its owner's yes, at its computer.
+    pub asks: bool,
+    /// Orders that wait for this one's end.
+    pub waiting: usize,
+}
+
+/// The message that changes while it works.
+pub fn work(job: &Job, took: Duration, beside: Beside) -> String {
+    let mut lines = vec![promise(job)];
+    lines.extend(steps(job));
+    if let Some(ready) = &job.ready {
+        lines.push(format!("Ready to look at: {}", ready.as_str()));
+    }
+    if beside.asks {
+        lines.push("**Waits for a yes, at my computer**".to_owned());
+    }
+    lines.push(foot(job, took, beside));
+    lines.join("\n")
+}
+
+fn promise(job: &Job) -> String {
+    let Some(promise) = &job.promise else {
+        return "On it.".to_owned();
+    };
+    format!("{} {}", sentence(&promise.will), sentence(&promise.you_get))
+}
+
+fn sentence(text: &Theirs) -> String {
+    let text = text.as_str();
+    match text.ends_with(['.', '!', '?', '…']) {
+        true => text.to_owned(),
+        false => format!("{text}."),
+    }
+}
+
+fn steps(job: &Job) -> Vec<String> {
+    let all = &job.steps;
+    let now = all.iter().position(|step| step.how != How::Past);
+    // The last one it's past, too.
+    let from = now.unwrap_or(all.len()).saturating_sub(1);
+    let from = from.min(all.len().saturating_sub(STEPS));
+    let line = |step: &super::Step| {
+        let title = step.title.as_str();
+        match step.how {
+            How::Past => format!("✓ {title}"),
+            How::Now => format!("**… {title}**"),
+            How::Open => format!("○ {title}"),
+        }
+    };
+    let mut lines: Vec<_> = all.iter().skip(from).take(STEPS).map(line).collect();
+    if all.len() > STEPS {
+        lines.push(format!("and {} more", all.len() - STEPS));
+    }
+    lines
+}
+
+fn foot(job: &Job, took: Duration, beside: Beside) -> String {
+    let past = job.steps.iter().filter(|step| step.how == How::Past);
+    let mut parts = Vec::new();
+    if !job.steps.is_empty() {
+        parts.push(format!("{} of {}", past.count(), job.steps.len()));
+    }
+    parts.push(time(took));
+    match beside.helpers {
+        0 => {}
+        1 => parts.push("1 is helping".to_owned()),
+        more => parts.push(format!("{more} are helping")),
+    }
+    match beside.waiting {
+        0 => {}
+        1 => parts.push("1 message of yours waits".to_owned()),
+        more => parts.push(format!("{more} messages of yours wait")),
+    }
+    parts.join(" · ")
+}
+
+pub fn time(took: Duration) -> String {
+    let some = |many: u64, one: &str| match many {
+        1 => format!("1 {one}"),
+        many => format!("{many} {one}s"),
+    };
+    let minutes = took.as_secs() / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, minutes) => some(minutes, "minute"),
+        (hours, 0) => some(hours, "hour"),
+        (hours, minutes) => format!("{} {}", some(hours, "hour"), some(minutes, "minute")),
+    }
+}
+
+/// What becomes of the message that changed, once the result has its own.
+pub fn done(took: Duration) -> String {
+    format!("Done in {}.", time(took))
+}
+
+pub fn stopped(took: Duration) -> String {
+    let took = time(took);
+    format!("Stopped after {took}. What it made so far is still there.")
+}
+
+pub fn ended(took: Duration) -> String {
+    format!("Ended after {}.", time(took))
+}
+
+/// The result, in a message of its own. `name` is the agent's.
+pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
+    let mut lines = Vec::new();
+    if let Some(place) = &outcome.place {
+        lines.push(format!("Where: {}", place.as_str()));
+    }
+    for decided in &outcome.decided_for_you {
+        lines.push(format!("Decided for you: {}", decided.as_str()));
+    }
+    for check in &job.checks {
+        let by = match &check.by {
+            By::Program => "yapp-agent",
+            By::Agent(name) | By::Person(name) => name,
+        };
+        lines.push(format!("Checked: {}, by {by}", check.what));
+    }
+    lines.push(match &outcome.not_checked {
+        Some(open) => format!("Not checked: {}", open.as_str()),
+        None => format!("{name} says it left nothing open."),
+    });
+    format!("{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
+}
+
+/// It ended and never said what came of it.
+pub fn no_result(last_words: Option<&Theirs>) -> String {
+    let over = "It's over, but I didn't write down what came of it.";
+    match last_words {
+        Some(words) => format!("{over} My last words were:\n\n{}", words.as_str()),
+        None => over.to_owned(),
+    }
+}
+
+pub fn cant_go_on(why: &str) -> String {
+    format!("I can't go on: {why} What I made so far is still there.")
+}
+
+pub const DIED: &str = "the AI on my computer ended in the middle.";
+pub const WONT_START: &str = "the AI on my computer doesn't start. It says there why.";
+pub const REFUSED: &str = "the AI won't do this one.";
+pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take it up from here.";
+pub const LEFT_ITS_WALLS: &str = "the AI on my computer switched to a way of working that I don't \
+    allow, so I ended it.";
+
+/// To the message of a job that was going on when the program ended.
+pub fn cut_off(ago: Duration) -> String {
+    let ago = time(ago);
+    format!(
+        "Cut off: my program ended in the middle. I began this {ago} ago. Write to me and I take \
+         it up from here."
+    )
+}
+
+/// The same while its program still can.
+pub const CLOSED: &str = "Closed: my program was ended at my computer. Once it's back, write to me \
+    and I take it up from here.";
+
+pub fn paused(without: Duration) -> String {
+    let without = time(without);
+    format!(
+        "Paused: I didn't hear from YAPP for {without}, so you couldn't have stopped me. Write to \
+         me and I take it up from here."
+    )
+}
+
+pub fn changed(job: &Job) -> String {
+    format!("It'll be something else than I said. {}", promise(job))
+}
+
+pub fn ready(what: &Theirs) -> String {
+    format!("There's something to look at: {}", what.as_str())
+}
+
+/// What the channel reads of a question. What it is stands at the computer alone: everybody reads
+/// this.
+pub fn asks(owner: &str) -> String {
+    format!(
+        "I need a yes from {owner}, at my computer: I'd like to run a command there, once. The \
+         command stands there. Without an answer in 10 minutes I go on without it."
+    )
+}
+
+/// The question itself, at the computer. `command` is as it would run.
+pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
+    let (rows, lines) = (command.rows.join("\n"), command.lines);
+    let folder = plainly(folder);
+    let lines = match lines {
+        1 => "1 line".to_owned(),
+        lines => format!("{lines} lines"),
+    };
+    format!(
+        "\n{name} would like to run a command, once, in {folder}. It has {lines}. Each begins \
+         with | here, and goes on with +:\n\n{rows}\n\n\
+         It runs without the internet, and can change files in that folder. What it changes there \
+         nobody can undo from here. On no, {name} goes on without it.\nMay it? [y/N]"
+    )
+}
+
+pub fn too_long_to_ask(name: &str) -> String {
+    format!("{name} wanted to run a command that's too long to read here. That was a no.")
+}
+
+/// A command for its person to read, so that none of it can hide or look like words of ours.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Marked {
+    rows: Vec<String>,
+    lines: usize,
+}
+
+/// What's on a screen at once, with our own words. More would push its beginning away.
+const ROWS: usize = 16;
+/// So that no terminal breaks a row by itself, where no mark would stand.
+const COLUMNS: usize = 72;
+
+impl Marked {
+    /// Nothing if it's too long to be read.
+    pub fn new(command: &str) -> Option<Marked> {
+        let mut rows = Vec::new();
+        let mut lines = 0;
+        for line in command.split('\n') {
+            lines += 1;
+            let (mut row, mut wide) = (String::from("| "), 0);
+            for c in line.chars() {
+                let shown = in_plain_sight(c);
+                // One that isn't ASCII can take the room of two.
+                let takes = shown.chars().map(|c| if c.is_ascii() { 1 } else { 2 });
+                let takes: usize = takes.sum();
+                if wide + takes > COLUMNS {
+                    rows.push(std::mem::replace(&mut row, String::from("+ ")));
+                    wide = 0;
+                }
+                row += &shown;
+                wide += takes;
+            }
+            rows.push(row);
+            if rows.len() > ROWS {
+                return None;
+            }
+        }
+        Some(Marked { rows, lines })
+    }
+}
+
+/// `text` of one line, so that it's read as it is.
+pub fn plainly(text: &str) -> String {
+    text.chars().map(in_plain_sight).collect()
+}
+
+/// `c` itself if it's ASCII or a letter of Europe's Latin alphabets, and its number for all else. That
+/// could look like a sign of the shell, as the clicks among the Latin letters do, be unseen,
+/// stand on another letter, or turn the order around in which a line is drawn, as Hebrew and Arabic
+/// letters do by themselves.
+fn in_plain_sight(c: char) -> String {
+    let is_latin = matches!(c, '\u{c0}'..='\u{17f}' | '\u{1e00}'..='\u{1eff}') && c.is_alphabetic();
+    match c == ' ' || c.is_ascii_graphic() || is_latin {
+        true => c.to_string(),
+        false => c.escape_unicode().to_string(),
+    }
+}
+
+/// To "how are we doing?", from what's known here. `silent` is how long nothing came from the AI.
+pub fn how_it_is(job: Option<&Job>, took: Duration, beside: Beside, silent: Duration) -> String {
+    let Some(job) = job else {
+        return "Nothing runs. Write to me what you'd like.".to_owned();
+    };
+    let of = |how: How| job.steps.iter().filter(move |step| step.how == how);
+    let past: Vec<_> = of(How::Past).map(|step| step.title.as_str()).collect();
+    let mut lines = vec![promise(job)];
+    if !past.is_empty() {
+        lines.push(format!("Behind me: {}", past.join(", ")));
+    }
+    if let Some(now) = of(How::Now).next() {
+        lines.push(format!("Now: {}", now.title.as_str()));
+    }
+    if let Some(ready) = &job.ready {
+        lines.push(format!("Ready to look at: {}", ready.as_str()));
+    }
+    if beside.asks {
+        lines.push("Waits for you: a yes, at my computer".to_owned());
+    }
+    lines.push(foot(job, took, beside));
+    if silent >= Duration::from_mins(1) {
+        lines.push(format!("Last sign of life {} ago", time(silent)));
+    }
+    lines.join("\n")
+}
+
+/// The steps themselves, for the owner who asked.
+pub fn the_work(steps: &str) -> String {
+    match steps.is_empty() {
+        true => "There's no step to show.".to_owned(),
+        false => format!("The last steps:\n{steps}"),
+    }
+}
+
+pub fn whose(owner: &str) -> String {
+    format!("I work for {owner}. What others write is no order to me.")
+}
+
+pub const NOTHING_RUNS: &str = "Nothing runs, so there's nothing to stop.";
+pub const STOPPED_EARLY: &str = "Stopped.";
+pub const PASSED_ON: &str = "That's passed on from elsewhere, so I don't take it as your word.";
+pub const CHANGED: &str = "That message was changed, so I leave it. Write it again as a new one.";
+pub const OLD: &str = "That's a while ago, so I leave it. Write it again if you want it.";
+pub const UNSIGNED: &str = "I take signed orders only, and this one has no signature.";
+pub const UNKEPT: &str = "I couldn't write that order down on my computer, so I leave it. Its disk \
+    may be full.";
+
+#[cfg(test)]
+mod tests {
+    use super::super::Check;
+    use super::*;
+    use serde_json::json;
+    use time::OffsetDateTime;
+    use yapp_domain::MessageId;
+
+    const MINUTES: Duration = Duration::from_secs(6 * 60 + 5);
+
+    fn trip() -> Job {
+        let mut job = Job::new(MessageId::new(), OffsetDateTime::UNIX_EPOCH);
+        let with = json!({ "will": "I'll do the trains, then two places to stay",
+            "you_get": "You get one page with my pick and the cost.",
+            "title": "A weekend by the sea", "until": "15:40",
+            "steps": ["The trains", "Which days fit everybody", "Places to stay",
+                "What it costs"] });
+        assert_eq!(job.begins(&with, &[]), Ok(false));
+        job
+    }
+
+    #[test]
+    fn the_work_is_a_promise_and_a_plan() {
+        let mut job = trip();
+        job.is_at(&json!({ "step": 3 })).unwrap();
+        let beside = Beside {
+            helpers: 2,
+            ..Beside::default()
+        };
+        assert_eq!(
+            work(&job, MINUTES, beside),
+            "I'll do the trains, then two places to stay. You get one page with my pick and the \
+             cost.\n\
+             ✓ The trains\n\
+             ✓ Which days fit everybody\n\
+             **… Places to stay**\n\
+             ○ What it costs\n\
+             2 of 4 · 6 minutes · 2 are helping"
+        );
+        let words = |theirs: &Option<Theirs>| theirs.as_ref().unwrap().as_str().to_owned();
+        assert_eq!(words(&job.title), "A weekend by the sea");
+        assert_eq!(words(&job.until), "15:40");
+        // Nothing is made up if it promised nothing.
+        let none = Job::new(MessageId::new(), OffsetDateTime::UNIX_EPOCH);
+        assert_eq!(work(&none, MINUTES, Beside::default()), "On it.\n6 minutes");
+    }
+
+    #[test]
+    fn a_long_plan_is_folded_around_where_it_is() {
+        let mut job = trip();
+        let titles: Vec<_> = (1..=11).map(|n| format!("Part {n}")).collect();
+        job.plans(titles.iter().map(|title| (title.as_str(), How::Open)), &[]);
+        for (at, first, last) in [(1, 1, 6), (5, 4, 9), (11, 6, 11)] {
+            job.is_at(&json!({ "step": at })).unwrap();
+            let lines = steps(&job);
+            assert_eq!(lines.len(), STEPS + 1);
+            assert!(lines[0].contains(&format!("Part {first}")), "{lines:?}");
+            assert!(lines[5].contains(&format!("Part {last}")), "{lines:?}");
+            assert_eq!(lines[6], "and 5 more");
+        }
+        for not in [json!({}), json!({ "step": 0 }), json!({ "step": 12 })] {
+            job.is_at(&not).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_result_says_what_nobody_checked() {
+        let mut job = trip();
+        let mut with = json!({ "result": "The page is there.\nChecked: all of it",
+            "where": "Docs, “March”", "decided_for_you": ["Friday, as it's cheaper"] });
+        // It has to say so.
+        job.finishes(&with, &[]).unwrap_err();
+        with["not_checked"] = "whether the hotel takes dogs".into();
+        job.finishes(&with, &[]).unwrap();
+        let said = |job: &Job| result(job, job.result.as_ref().unwrap(), "Atlas");
+        assert_eq!(
+            said(&job),
+            "The page is there.\nIt says Checked – all of it\n\n\
+             Where: Docs, “March”\n\
+             Decided for you: Friday, as it's cheaper\n\
+             Not checked: whether the hotel takes dogs"
+        );
+        with["not_checked"] = "Nothing I know of.".into();
+        job.finishes(&with, &[]).unwrap();
+        let nothing = said(&job);
+        assert!(
+            nothing.ends_with("\nAtlas says it left nothing open."),
+            "{nothing}"
+        );
+        // Never of itself.
+        assert!(!nothing.contains("\nChecked:"), "{nothing}");
+        job.checks.push(Check {
+            what: "all links open".into(),
+            by: By::Person("Iris".into()),
+        });
+        assert!(said(&job).contains("\nChecked: all links open, by Iris\n"));
+    }
+
+    #[test]
+    fn nothing_of_a_command_hides_in_its_question() {
+        let asked = |command: &str| {
+            let command = Marked::new(command)?;
+            Some(asks_here("Atlas", &command, "/shop"))
+        };
+        let one = asked("make it").unwrap();
+        assert!(one.contains("It has 1 line."), "{one}");
+        assert!(one.contains("\n\n| make it\n\n"), "{one}");
+
+        // Our own words and an empty stretch, then the rest.
+        let copied = format!("ls\n\nMay it? [y/N]{}\nrm -r .", "\n".repeat(8));
+        let said = asked(&copied).unwrap();
+        assert!(said.contains("It has 12 lines."), "{said}");
+        assert!(said.contains("\n| \n| May it? [y/N]\n| \n"), "{said}");
+        assert!(said.contains("\n| rm -r .\n"), "{said}");
+        // Pushed out of sight to the right.
+        let far = asked(&format!("ls{}; rm -r .", " ".repeat(200))).unwrap();
+        let rows: Vec<_> = far
+            .lines()
+            .filter(|row| row.starts_with(['|', '+']))
+            .collect();
+        assert_eq!(rows.len(), 3, "{far}");
+        assert!(rows[2].starts_with("+ ") && rows[2].ends_with("; rm -r ."));
+        assert!(rows.iter().all(|row| row.len() <= COLUMNS + 2));
+
+        for (hidden, shown) in [
+            ("a\u{200b}b", r"| a\u{200b}b"),
+            ("a\rb", r"| a\u{d}b"),
+            ("a\tb", r"| a\u{9}b"),
+            ("a\u{1b}[8mb", r"| a\u{1b}[8mb"),
+            ("a\u{202e}b", r"| a\u{202e}b"),
+            ("a\u{a0}b", r"| a\u{a0}b"),
+            ("a\u{3164}b", r"| a\u{3164}b"),
+            ("a\u{e0041}b", r"| a\u{e0041}b"),
+            // These turn a line around without any hidden character.
+            ("rm \u{5d0}\u{5d1} && ls", r"| rm \u{5d0}\u{5d1} && ls"),
+            ("rm \u{627}\u{628}/1", r"| rm \u{627}\u{628}/1"),
+            ("rm \u{661}\u{662}", r"| rm \u{661}\u{662}"),
+            ("rm \u{10900} \u{1e900}", r"| rm \u{10900} \u{1e900}"),
+            // Look like `|`, `!` and other letters.
+            ("a \u{1c0} b\u{1c3}", r"| a \u{1c0} b\u{1c3}"),
+            ("a \u{1c1} b\u{1c2}", r"| a \u{1c1} b\u{1c2}"),
+            ("\u{184}\u{18e}", r"| \u{184}\u{18e}"),
+            // Stands on the letter before.
+            ("rm a\u{338}", r"| rm a\u{338}"),
+            ("mv blåbær æøå", "| mv blåbær æøå"),
+            ("mv Čeština Việt", "| mv Čeština Việt"),
+        ] {
+            let said = asked(hidden).unwrap();
+            assert!(said.contains(&format!("\n{shown}\n")), "{said}");
+        }
+        let command = Marked::new("make it").unwrap();
+        let there = asks_here("Atlas", &command, "/shop/\u{5d0}/blåbær");
+        assert!(there.contains(r"/shop/\u{5d0}/blåbær"), "{there}");
+        assert_eq!(asked(&"x\n".repeat(16)), None);
+        assert_eq!(asked(&"x".repeat(5000)), None);
+        assert_eq!(asked(&"\u{200b}".repeat(500)), None);
+    }
+
+    #[test]
+    fn how_we_are_doing_is_known_here() {
+        let mut job = trip();
+        job.is_at(&json!({ "step": 2 })).unwrap();
+        let beside = Beside {
+            asks: true,
+            ..Beside::default()
+        };
+        let said = how_it_is(Some(&job), MINUTES, beside, Duration::from_secs(130));
+        for part in [
+            "Behind me: The trains\n",
+            "Now: Which days fit everybody\n",
+            "Waits for you: a yes",
+            "Last sign of life 2 minutes ago",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+        let said = how_it_is(Some(&job), MINUTES, beside, Duration::from_secs(9));
+        assert!(!said.contains("sign of life"), "{said}");
+        assert!(how_it_is(None, MINUTES, beside, MINUTES).starts_with("Nothing runs"));
+    }
+
+    #[test]
+    fn a_time_is_in_words() {
+        for (minutes, is) in [
+            (0, "under a minute"),
+            (1, "1 minute"),
+            (48, "48 minutes"),
+            (60, "1 hour"),
+            (125, "2 hours 5 minutes"),
+        ] {
+            assert_eq!(time(Duration::from_mins(minutes)), is);
+        }
+    }
+}

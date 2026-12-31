@@ -30,6 +30,8 @@ pub struct Guard {
     /// Each `.git` further down when the console was started, where the sandbox can't keep a
     /// command from making another ([`crate::settings::Below::Each`]).
     pub gits: Option<Gits>,
+    /// Tools of ours that it has besides [`OURS`].
+    pub more: &'static [&'static str],
     /// Its person started it at the computer for Auto.
     pub auto: Option<Auto>,
 }
@@ -269,7 +271,7 @@ impl Guard {
             );
             return shut(why, MODE_IS_ANOTHER);
         }
-        if !TOOLS.contains(&tool) && !OURS.iter().any(|name| tool == ours(name)) {
+        if !TOOLS.contains(&tool) && !OURS.iter().chain(self.more).any(|name| tool == ours(name)) {
             return no("This tool isn't on the agent's list. Do without it.");
         }
         None
@@ -358,6 +360,7 @@ mod tests {
             wrong: None,
             version: Version::read("2.1.358"),
             gits: None,
+            more: &[],
             auto: None,
         };
         (home, guard)

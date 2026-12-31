@@ -12,3 +12,4 @@ mod made_up_console;
 mod pages;
 mod setup;
 mod together;
+mod worker;

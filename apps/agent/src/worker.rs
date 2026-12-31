@@ -1,0 +1,1145 @@
+//! `yapp-agent run`: one agent that we start ourselves, from its owner's word to the result. It
+//! listens in the agent's channel, starts the AI for each order and ends it after, shows how far the
+//! job is in one message that changes, and says what came of it in a new one.
+//!
+//! **When the channel gets a new message is decided here and not by the AI:** a question that holds
+//! the job up, a promise that changes, something to look at (once an hour at most), the end. All
+//! else changes the one that's there.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use panel_helper::terminal_safe;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
+use uuid::Uuid;
+use yapp_bot::Client;
+use yapp_bot::types::BotMessageDto;
+use yapp_domain::MessageId;
+
+use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
+use crate::board::Board;
+use crate::bridge::{self, Bridge, May};
+use crate::claude::Version;
+use crate::config::{self, Config};
+use crate::empty::Empty;
+use crate::ends::Ends;
+use crate::folder::{self, Around};
+use crate::guard::Guard;
+use crate::job::shown::{self, Beside, Marked};
+use crate::job::{How, Job, Theirs};
+use crate::keep::Keep;
+use crate::orders::{Came, Door, No, Order, Said};
+use crate::own::{self, Own};
+use crate::pages::{Ask, Off, What};
+use crate::settings::{
+    BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, TOOLS,
+};
+use crate::steps::Steps;
+use crate::tools::{Call, Desk};
+use crate::words::{Me, Word};
+use crate::yapp::{self, Heard, Post, Wish, Wishes};
+use crate::{settings, setup, start, tokens, tool};
+
+const TICK: Duration = Duration::from_millis(500);
+const AT_ONCE: usize = 32;
+/// An answer that comes sooner needs no word about the work.
+const QUICK: Duration = Duration::from_secs(30);
+/// An app shows somebody as typing for a few seconds.
+const TYPES_EVERY: Duration = Duration::from_secs(3);
+/// How long a question waits for its person. Then it's a no.
+const ASKS_FOR: Duration = Duration::from_mins(10);
+/// How often the channel hears of a question, and of something to look at. In between it stands in
+/// the message that changes.
+const ASKS_EVERY: Duration = Duration::from_mins(10);
+const READY_EVERY: Duration = Duration::from_mins(60);
+/// How often a promise may change with a message of its own, in one job.
+const CHANGES: u8 = 3;
+/// How long the AI may take to end its turn after a Stop. Then it's ended.
+const ENDS: Duration = Duration::from_millis(700);
+const TELLS_STRANGERS: Duration = Duration::from_mins(10);
+const MOST_WAITING: usize = 20;
+/// How much of what the AI says is kept, for the end.
+const LAST_WORDS: usize = 16_000;
+const LAST_WORDS_SHOWN: usize = 2000;
+/// How long the last messages may take when the program ends.
+const LAST_POSTS: Duration = Duration::from_secs(5);
+
+type Starting = Pin<Box<dyn Future<Output = Result<Begun>>>>;
+
+/// The AI, right after its start.
+struct Begun {
+    ai: Box<Ai>,
+    session: String,
+    version: Version,
+    may: May,
+}
+
+/// Where its AI is.
+enum At {
+    Rest,
+    Starting(Starting),
+    Works(Box<Ai>),
+}
+
+/// The order it's on.
+struct Now {
+    job: Job,
+    order: Order,
+    board: Board,
+    began: Instant,
+    /// The last time the AI showed that it's there.
+    seen: Instant,
+    typed: Option<Instant>,
+    steps: Steps,
+    helpers: HashSet<String>,
+    question: Option<Open>,
+    /// The words since its last step.
+    last_words: String,
+    changes: u8,
+    /// Its owner said stop, and by then it's ended.
+    stops: Option<Instant>,
+}
+
+/// A question that waits for its person.
+struct Open {
+    id: Asked,
+    until: Instant,
+}
+
+/// A page that the AI waits for.
+struct Page {
+    back: oneshot::Sender<Result<String, String>>,
+    off: Off,
+}
+
+/// Something that happens.
+enum Event {
+    Heard(Option<Heard>),
+    Called(Call),
+    Typed(Option<String>),
+    Began(Result<Begun>),
+    Told(Result<Tells>),
+    Tick,
+    Ends,
+}
+
+/// What stays the same while it runs.
+struct Setup {
+    own: Own,
+    name: String,
+    config: config::Ai,
+    folder: PathBuf,
+    ours: PathBuf,
+    bridge: Bridge,
+    /// Where the AI tool is started.
+    empty: Empty,
+    walls: Value,
+    may: May,
+    guard: Guard,
+    /// Never part of a message.
+    secrets: Vec<String>,
+}
+
+struct Worker {
+    setup: Setup,
+    door: Door,
+    desk: Desk,
+    heard: mpsc::Receiver<Heard>,
+    wishes: mpsc::Sender<Wish>,
+    asks: mpsc::Sender<Ask>,
+    typed: mpsc::Receiver<String>,
+    /// Somebody may still type.
+    somebody: bool,
+    clock: Interval,
+    me: Option<Me>,
+    /// Its own messages.
+    ours: HashSet<MessageId>,
+    at: At,
+    now: Option<Now>,
+    /// The boards of jobs that are over, until they've said so.
+    boards: Vec<Board>,
+    waiting: VecDeque<Order>,
+    /// One of them is read once more, right before it's begun.
+    looks: Option<Order>,
+    /// The number of each post, and which message its board answers, if it's one of a board.
+    posts: HashMap<u64, Option<MessageId>>,
+    pages: HashMap<u64, Page>,
+    number: u64,
+    /// The steps of the last job.
+    steps: String,
+    told_strangers: Option<Instant>,
+    said_asks: Option<Instant>,
+    said_ready: Option<Instant>,
+    /// When a Stop could have come last.
+    last_heard: Instant,
+}
+
+/// Run the agent in `own` until its program is ended, or the server doesn't know it any more.
+pub async fn run(own: &Own) -> Result<()> {
+    let _held = own.hold()?;
+    own.check_private()?;
+    let config = Config::read(own)?;
+    let Some(ai) = config.ai.clone() else {
+        bail!(
+            "This agent is started in a terminal, with {}",
+            own.start().display()
+        );
+    };
+    let keep = Keep::at(own, ai.secrets)?;
+    let token = keep.token()?;
+    let client = Client::new(config.server.as_str(), token.clone())?;
+    let me = client.me().await;
+    let name = me.map_or_else(|_| "Your agent".to_owned(), |me| me.user.display_name);
+    let setup = Setup::look(own, &ai, name, token.expose().to_owned()).await?;
+    tell(&setup.at_the_start());
+
+    let (to_us, heard) = mpsc::channel(AT_ONCE);
+    let (wishes, channel) = mpsc::channel(AT_ONCE);
+    let (asks, pages) = mpsc::channel(AT_ONCE);
+    let mut clock = interval(TICK);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut worker = Worker {
+        door: Door::of(own)?,
+        desk: Desk::open(own)?,
+        setup,
+        heard,
+        wishes,
+        asks,
+        typed: typed(),
+        somebody: true,
+        clock,
+        me: None,
+        ours: HashSet::new(),
+        at: At::Rest,
+        now: None,
+        boards: Vec::new(),
+        waiting: VecDeque::new(),
+        looks: None,
+        posts: HashMap::new(),
+        pages: HashMap::new(),
+        number: 0,
+        steps: String::new(),
+        told_strangers: None,
+        said_asks: None,
+        said_ready: None,
+        last_heard: Instant::now(),
+    };
+    tokio::spawn(yapp::run(client, config, to_us, Wishes { channel, pages }));
+    worker.works().await
+}
+
+impl Setup {
+    /// Look around before anything starts, as a console does ([`start::place`]).
+    async fn look(own: &Own, ai: &config::Ai, name: String, token: String) -> Result<Setup> {
+        let tool = tool::by_id(&ai.tool)?;
+        let around = Around {
+            // Where its person keeps the tool's settings, whatever this terminal says.
+            claude: ai
+                .settings
+                .clone()
+                .unwrap_or(Around::here(own.all())?.claude),
+            ..Around::here(own.all())?
+        };
+        let path = std::env::var_os("PATH").context("There's no PATH here.")?;
+        let ours_ = start::ours()?;
+        let programs = start::Programs {
+            ours: &ours_,
+            claude: &ai.program,
+            path: Some(&path),
+        };
+        let (_, folder) = start::place(own, &around, &programs)?;
+        let bridge = Bridge::find(own.all(), &path)?;
+        bridge.node.is_outside(&folder, own.all())?;
+        let empty = Empty::new(own.all())?;
+        let version = tool::version(tool, &ai.program, &empty).await?;
+        let pays = tool::pays(tool, &ai.program, ai.settings.as_deref(), &empty).await?;
+        tool::may_start(tool, pays.unwrap_or(ai.pays), tool::own_plan_is_on())?;
+
+        let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let below = Below::here(&folder)?;
+        let sign_ins = around.sign_ins();
+        let places = Places {
+            project: &folder,
+            agents: &around.agents,
+            sign_ins: &sign_ins,
+        };
+        let walls = settings::claude(&places, &[], &secret, &below)?;
+        let gits = match below {
+            Below::Anywhere => None,
+            Below::Each(_) => Some(folder::bans_below(&folder, None, true)?),
+        };
+        let guard = Guard {
+            secret: secret.clone(),
+            folder: folder.clone(),
+            home: around.home,
+            wrong: None,
+            version: Some(version),
+            gits,
+            more: &MORE,
+            auto: None,
+        };
+        Ok(Setup {
+            own: own.clone(),
+            name,
+            config: ai.clone(),
+            folder,
+            ours: ours_,
+            bridge,
+            empty,
+            walls,
+            may: May::on(own.all(), version),
+            guard,
+            secrets: vec![secret, token],
+        })
+    }
+
+    fn at_the_start(&self) -> String {
+        let may = match self.may {
+            May::WorkInItsFolder => "It works in that folder.",
+            May::LookOnly => {
+                "It only reads for now, there and in Docs: its walls weren't tried on this computer, with this \
+                 Claude Code. To try them: yapp-agent check --connected"
+            }
+        };
+        let (name, folder) = (&self.name, self.folder.display());
+        format!("{name} is there, in {folder}. {may}\nEnd it with Ctrl+C.")
+    }
+
+    /// Start the AI, and go on with the session before if there's one. Claude Code renews itself
+    /// while we run, so which one it is, and what it may do, is looked at each time.
+    fn start(&self) -> Result<Starting> {
+        let (program, settings) = (self.config.program.clone(), self.config.settings.as_deref());
+        let (bridge, empty) = (&self.bridge, &self.empty);
+        let command = bridge.command(&self.ours, &program, settings, empty);
+        let tool = tool::by_id(&self.config.tool)?;
+        let kept = std::fs::read_to_string(session_file(&self.own)).ok();
+        let (folder, ours) = (self.folder.clone(), self.ours.clone());
+        let (own, walls) = (self.own.clone(), self.walls.clone());
+        Ok(Box::pin(async move {
+            let empty = Empty::new(own.all())?;
+            let version = tool::version(tool, &program, &empty).await?;
+            let may = May::on(own.all(), version);
+            let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
+            let session = bridge::session(&folder, &ours, &own, walls, may, before)?;
+            let mut ai = Ai::start(command).await?;
+            let (session, _) = ai.open(&session).await?;
+            Ok(Begun {
+                ai: Box::new(ai),
+                session,
+                version,
+                may,
+            })
+        }))
+    }
+}
+
+fn session_file(own: &Own) -> PathBuf {
+    own.path().join("session")
+}
+
+/// For whoever sits at the computer. Their terminal may be gone, and the AI still has to be ended.
+fn tell(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", terminal_safe(text));
+}
+
+/// What somebody types here, line by line. Where nobody can, it ends at once.
+fn typed() -> mpsc::Receiver<String> {
+    let (line, typed) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        for read in std::io::stdin().lines() {
+            let Ok(read) = read else { return };
+            if line.blocking_send(read).is_err() {
+                return;
+            }
+        }
+    });
+    typed
+}
+
+impl Worker {
+    async fn works(&mut self) -> Result<()> {
+        let mut ends = Ends::new()?;
+        loop {
+            let event = tokio::select! {
+                biased;
+                // First: a tool that floods must not hold up a Stop.
+                () = ends.asked() => Event::Ends,
+                event = self.event() => event,
+            };
+            let goes_on = match event {
+                Event::Heard(Some(Heard::Closed(why))) => Err(anyhow!(why)),
+                Event::Heard(None) => Err(anyhow!("The way to YAPP is gone.")),
+                Event::Heard(Some(heard)) => {
+                    self.hears(heard).await;
+                    Ok(true)
+                }
+                Event::Called(call) => {
+                    self.is_called(call);
+                    Ok(true)
+                }
+                Event::Typed(line) => {
+                    self.is_answered(line);
+                    Ok(true)
+                }
+                Event::Began(began) => {
+                    self.began(began).await;
+                    Ok(true)
+                }
+                Event::Told(told) => {
+                    self.told(told).await;
+                    Ok(true)
+                }
+                Event::Tick => {
+                    self.tick().await;
+                    Ok(true)
+                }
+                Event::Ends => Ok(false),
+            };
+            match goes_on {
+                Ok(true) => self.shows(),
+                Ok(false) => {
+                    self.closes().await;
+                    return Ok(());
+                }
+                // No Stop could come through any more either.
+                Err(why) => {
+                    self.ends_the_ai().await;
+                    return Err(why);
+                }
+            }
+        }
+    }
+
+    async fn event(&mut self) -> Event {
+        let ai = async {
+            match &mut self.at {
+                At::Rest => std::future::pending().await,
+                At::Starting(starting) => Event::Began(starting.await),
+                At::Works(ai) => Event::Told(ai.next().await),
+            }
+        };
+        tokio::select! {
+            biased;
+            heard = self.heard.recv() => Event::Heard(heard),
+            _ = self.clock.tick() => Event::Tick,
+            line = self.typed.recv(), if self.somebody => Event::Typed(line),
+            Some(call) = self.desk.calls.recv() => Event::Called(call),
+            event = ai => event,
+        }
+    }
+
+    async fn hears(&mut self, heard: Heard) {
+        if heard.brings_words() {
+            self.last_heard = Instant::now();
+        }
+        match heard {
+            Heard::Open(me, before) => {
+                let its = before
+                    .iter()
+                    .filter(|message| message.author.id == me.agent);
+                self.ours.extend(its.map(|message| message.id));
+                self.me = Some(me);
+                self.tells_of_the_one_before();
+            }
+            Heard::Words(words) => {
+                for message in &words {
+                    self.word(message).await;
+                }
+            }
+            Heard::Looked(id, looked) => self.has_looked(id, &looked),
+            Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
+            Heard::Page(id, came) => {
+                if let Some(page) = self.pages.remove(&id) {
+                    let _ = page.back.send(came);
+                }
+            }
+            Heard::Closed(_) => {}
+        }
+    }
+
+    /// The program before this one ended in the middle of a job.
+    fn tells_of_the_one_before(&mut self) {
+        let Some(job) = Job::left(&self.setup.own) else {
+            return;
+        };
+        Job::forget(&self.setup.own);
+        let ago = OffsetDateTime::now_utc() - job.began;
+        let text = shown::cut_off(Duration::try_from(ago).unwrap_or_default());
+        self.post(Some(job.order), job.message, text, None);
+    }
+
+    /// Something was said in the channel.
+    async fn word(&mut self, message: &BotMessageDto) {
+        let Some(me) = self.me.clone() else { return };
+        let works = self.now.is_some() || !self.waiting.is_empty() || self.looks.is_some();
+        let (ours, now) = (&self.ours, OffsetDateTime::now_utc());
+        let is_ours = |id: MessageId| ours.contains(&id);
+        let took = self.door.take(Came::new(message), &me, is_ours, works, now);
+        let text = match took {
+            Ok(Said::Stop(id)) => return self.stops(id),
+            Ok(Said::Order(order)) => return self.order(order),
+            Err(No::Word(Word::Stranger)) => {
+                let lately = |at: Instant| at.elapsed() < TELLS_STRANGERS;
+                if self.told_strangers.is_some_and(lately) {
+                    return;
+                }
+                self.told_strangers = Some(Instant::now());
+                shown::whose(&me.owner_name)
+            }
+            Err(No::Word(Word::PassedOn)) => shown::PASSED_ON.to_owned(),
+            Err(No::Word(Word::Changed)) => shown::CHANGED.to_owned(),
+            Err(No::Word(Word::Old)) => shown::OLD.to_owned(),
+            Err(No::Unsigned) => shown::UNSIGNED.to_owned(),
+            Err(No::Unkept) => shown::UNKEPT.to_owned(),
+            Err(No::Again | No::Word(Word::Nothing | Word::Order)) => return,
+        };
+        self.says(message.id, text);
+    }
+
+    fn order(&mut self, order: Order) {
+        match asks_about_it(order.text()) {
+            Some(About::HowItIs) => {
+                let text = self.how_it_is();
+                return self.says(order.id(), text);
+            }
+            Some(About::TheWork) => {
+                let now = self.now.as_ref().map(|now| now.steps.shown());
+                let steps = now.unwrap_or_else(|| self.steps.clone());
+                return self.says(order.id(), shown::the_work(&steps));
+            }
+            None => {}
+        }
+        let owner = self.owner();
+        if let (At::Works(ai), Some(now)) = (&mut self.at, &self.now)
+            && ai.can.steer
+            && now.stops.is_none()
+            // One at a time, so it's clear which one went in.
+            && self.waiting.is_empty()
+            && ai.steer(&bridge::frame(&owner, order.text())).is_ok()
+        {
+            // It counts as waiting until the tool says that it's in.
+            self.waiting.push_back(order);
+            return;
+        }
+        if self.waiting.len() < MOST_WAITING {
+            self.waiting.push_back(order);
+        }
+    }
+
+    fn owner(&self) -> String {
+        let me = self.me.as_ref();
+        me.map_or_else(|| "your person".to_owned(), |me| me.owner_name.clone())
+    }
+
+    fn how_it_is(&self) -> String {
+        let Some(now) = &self.now else {
+            return shown::how_it_is(None, Duration::ZERO, Beside::default(), Duration::ZERO);
+        };
+        let (took, silent) = (now.began.elapsed(), now.seen.elapsed());
+        shown::how_it_is(Some(&now.job), took, self.beside(now), silent)
+    }
+
+    fn beside(&self, now: &Now) -> Beside {
+        Beside {
+            helpers: now.helpers.len(),
+            asks: now.question.is_some(),
+            waiting: self.waiting.len(),
+        }
+    }
+
+    /// Its owner says stop: nothing that waits is begun, and the AI is ended.
+    fn stops(&mut self, id: MessageId) {
+        let waited = !self.waiting.is_empty() || self.looks.is_some();
+        self.waiting.clear();
+        self.looks = None;
+        self.calls_off();
+        let Some(now) = &mut self.now else {
+            let text = match waited {
+                true => shown::STOPPED_EARLY,
+                false => shown::NOTHING_RUNS,
+            };
+            return self.says(id, text.to_owned());
+        };
+        now.question = None;
+        // At once if there's no turn to end.
+        now.stops = Some(Instant::now());
+        if let At::Works(ai) = &mut self.at
+            && ai.cancel().is_ok()
+        {
+            now.stops = Some(Instant::now() + ENDS);
+        }
+    }
+
+    /// No page is changed any more for the AI.
+    fn calls_off(&mut self) {
+        for (_, page) in self.pages.drain() {
+            page.off.call();
+        }
+    }
+
+    /// Begin with the next that waits, once it's sure that it still stands there.
+    fn takes_up(&mut self) {
+        if self.now.is_some() || self.looks.is_some() || self.me.is_none() {
+            return;
+        }
+        let Some(order) = self.waiting.pop_front() else {
+            return;
+        };
+        let look = order.seq().map(|seq| Wish::Look(order.id(), seq));
+        if look.is_some_and(|look| self.wishes.try_send(look).is_ok()) {
+            self.looks = Some(order);
+        }
+    }
+
+    fn has_looked(&mut self, id: MessageId, looked: &Result<Option<BotMessageDto>, String>) {
+        let Some(order) = self.looks.take_if(|order| order.id() == id) else {
+            return;
+        };
+        match looked {
+            Ok(now) if order.is_still(now.as_ref()) => self.begins(order),
+            // Taken back.
+            Ok(None) => {}
+            Ok(Some(now)) if now.deleted => {}
+            Ok(Some(_)) => self.says(id, shown::CHANGED.to_owned()),
+            Err(why) => tell(&format!("An order couldn't be read once more: {why}")),
+        }
+    }
+
+    fn begins(&mut self, order: Order) {
+        if !self.setup.guard.is_right() {
+            let why = "something turned up in my folder that could steer the tools there.";
+            tell(
+                "Settings of its own or a new git folder turned up in the agent's folder. Look \
+                  what's in there.",
+            );
+            return self.says(order.id(), shown::cant_go_on(why));
+        }
+        match self.setup.start() {
+            Ok(starting) => self.at = At::Starting(starting),
+            Err(why) => {
+                tell(&format!("{why:#}"));
+                return self.says(order.id(), shown::cant_go_on(shown::WONT_START));
+            }
+        }
+        let now = Instant::now();
+        let job = Job::new(order.id(), OffsetDateTime::now_utc());
+        self.now = Some(Now {
+            board: Board::new(order.id(), false),
+            job,
+            order,
+            began: now,
+            seen: now,
+            typed: None,
+            steps: Steps::default(),
+            helpers: HashSet::new(),
+            question: None,
+            last_words: String::new(),
+            changes: 0,
+            stops: None,
+        });
+        self.keeps_the_job();
+    }
+
+    async fn began(&mut self, began: Result<Begun>) {
+        self.at = At::Rest;
+        let owner = self.owner();
+        let Some(now) = &mut self.now else { return };
+        let begun = began.and_then(|mut begun| {
+            let was = std::mem::replace(&mut self.setup.may, begun.may);
+            self.setup.guard.version = Some(begun.version);
+            if was != begun.may {
+                tell(&self.setup.at_the_start());
+            }
+            let kept = self.setup.own.put(
+                &session_file(&self.setup.own),
+                &begun.session,
+                own::Kind::Kept,
+            );
+            // Without it the next order begins anew, and that's no harm.
+            if let Err(why) = kept {
+                tell(&format!("{why:#}"));
+            }
+            begun.ai.prompt(&bridge::frame(&owner, now.order.text()))?;
+            Ok(begun.ai)
+        });
+        match begun {
+            Ok(ai) => {
+                now.seen = Instant::now();
+                self.at = At::Works(ai);
+            }
+            Err(why) => {
+                tell(&format!("{why:#}"));
+                self.ends(shown::ended, Some(shown::cant_go_on(shown::WONT_START)))
+                    .await;
+            }
+        }
+    }
+
+    async fn told(&mut self, told: Result<Tells>) {
+        let secrets = &self.setup.secrets;
+        let Some(now) = &mut self.now else { return };
+        now.seen = Instant::now();
+        match told {
+            Err(why) => {
+                tell(&format!("{why:#}"));
+                self.ends(shown::ended, Some(shown::cant_go_on(shown::DIED)))
+                    .await;
+            }
+            Ok(Tells::Ended(end)) => self.turn_ended(end).await,
+            // A Stop holds whatever else it tells.
+            Ok(_) if now.stops.is_some() => {}
+            Ok(Tells::Plan(tasks)) => {
+                let how = |how| match how {
+                    TaskHow::Done => How::Past,
+                    TaskHow::Now => How::Now,
+                    TaskHow::Open => How::Open,
+                };
+                let tasks = tasks
+                    .iter()
+                    .map(|task| (task.title.as_str(), how(task.how)));
+                now.job.plans(tasks, secrets);
+            }
+            Ok(Tells::Step(step)) => {
+                let tool = match step.kind {
+                    Some(Kind::Read) => "Read",
+                    Some(Kind::Edit) => "Edit",
+                    Some(Kind::Run) => "Bash",
+                    Some(Kind::Other) | None => "",
+                };
+                now.steps.begins(&step.id, tool);
+                let file = step.file.as_deref();
+                // What lies elsewhere isn't named: that alone could tell something.
+                let file = file.filter(|file| folder::holds(&self.setup.folder, file.as_ref()));
+                if let Some(file) = file {
+                    now.steps.is_about(&step.id, file, secrets);
+                }
+                match step.how {
+                    Some(acp::How::Done) => now.steps.ended(&step.id, true),
+                    Some(acp::How::Failed) => now.steps.ended(&step.id, false),
+                    Some(acp::How::Open) | None => {}
+                }
+                now.last_words.clear();
+            }
+            Ok(Tells::Said(text)) => {
+                if now.last_words.len() < LAST_WORDS {
+                    now.last_words.push_str(&text);
+                }
+            }
+            Ok(Tells::Helper(id, works)) => {
+                match works {
+                    true => now.helpers.insert(id),
+                    false => now.helpers.remove(&id),
+                };
+            }
+            Ok(Tells::Mode(mode)) if mode == MODE => {}
+            Ok(Tells::Mode(_)) => {
+                tell("The AI tool went into another mode, so it was ended.");
+                self.ends(shown::ended, Some(shown::cant_go_on(shown::LEFT_ITS_WALLS)))
+                    .await;
+            }
+            Ok(Tells::Asks(question)) => self.is_asked(question),
+            Ok(Tells::Withdrawn(id)) => {
+                now.question.take_if(|open| open.id == id);
+            }
+            // The first that waits is the one. If it didn't get in, it has its own turn later.
+            Ok(Tells::Steered(true)) => {
+                self.waiting.pop_front();
+            }
+            Ok(Tells::Steered(false) | Tells::Own { .. }) => {}
+        }
+    }
+
+    /// May it run a command? Everything else that would need a yes is a no at this level.
+    fn is_asked(&mut self, question: Question) {
+        let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now) else {
+            return;
+        };
+        let may_run = self.setup.may.tools().contains(&"Bash");
+        let command = question
+            .command
+            .filter(|_| question.kind == Kind::Run && may_run);
+        let Some(command) = command.filter(|_| now.question.is_none() && self.somebody) else {
+            let _ = ai.may(&question.id, false);
+            return;
+        };
+        let Some(command) = Marked::new(&command) else {
+            let _ = ai.may(&question.id, false);
+            return tell(&shown::too_long_to_ask(&self.setup.name));
+        };
+        setup::forget_what_was_typed();
+        while self.typed.try_recv().is_ok() {}
+        let folder = self.setup.folder.display().to_string();
+        tell(&shown::asks_here(&self.setup.name, &command, &folder));
+        now.question = Some(Open {
+            id: question.id,
+            until: Instant::now() + ASKS_FOR,
+        });
+        let answers = now.order.id();
+        let lately = |at: Instant| at.elapsed() < ASKS_EVERY;
+        if !self.said_asks.is_some_and(lately) {
+            self.said_asks = Some(Instant::now());
+            self.says(answers, shown::asks(&self.owner()));
+        }
+    }
+
+    /// Somebody typed `line` here, or nobody can any more.
+    fn is_answered(&mut self, line: Option<String>) {
+        self.somebody = line.is_some();
+        let yes =
+            line.is_some_and(|line| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"));
+        self.answers(yes);
+    }
+
+    fn answers(&mut self, yes: bool) {
+        let open = self.now.as_mut().and_then(|now| now.question.take());
+        if let (Some(open), At::Works(ai)) = (open, &mut self.at) {
+            // If it doesn't listen any more, that shows by itself.
+            let _ = ai.may(&open.id, yes);
+            tell(if yes { "Yes, this once." } else { "No." });
+        }
+    }
+
+    async fn turn_ended(&mut self, end: End) {
+        let Some(now) = &self.now else { return };
+        let last = || Theirs::text(&now.last_words, LAST_WORDS_SHOWN, &self.setup.secrets);
+        let said = match (end, &now.job.result) {
+            _ if now.stops.is_some() => return self.ends(shown::stopped, None).await,
+            (_, Some(outcome)) => shown::result(&now.job, outcome, &self.setup.name),
+            (End::Done, None) => match (last(), &now.job.promise) {
+                // A short answer is simply that.
+                (Some(answer), None) => answer.as_str().to_owned(),
+                (last, _) => shown::no_result(last.as_ref()),
+            },
+            (End::TooLong, None) => shown::cant_go_on(shown::TOO_LONG),
+            (End::Refused, None) => shown::cant_go_on(shown::REFUSED),
+            (End::Cancelled | End::Failed, None) => shown::cant_go_on(shown::DIED),
+        };
+        let how = match end {
+            End::Done => shown::done,
+            _ => shown::ended,
+        };
+        self.ends(how, Some(said)).await;
+    }
+
+    /// The job is over: its message says `how`, and `result` is a new one. The AI ends too, with
+    /// what it left running.
+    async fn ends(&mut self, how: fn(Duration) -> String, result: Option<String>) {
+        self.ends_the_ai().await;
+        self.calls_off();
+        let Some(mut now) = self.now.take() else {
+            return;
+        };
+        now.steps.all_over();
+        self.steps = now.steps.shown();
+        let text = how(now.began.elapsed());
+        match result {
+            // One that nobody saw begin needs no word that it's over.
+            Some(result) => {
+                self.says(now.order.id(), result);
+                if now.board.was_shown() {
+                    now.board.ends(text);
+                    self.boards.push(now.board);
+                }
+            }
+            None => {
+                now.board.ends(text);
+                self.boards.push(now.board);
+            }
+        }
+        Job::forget(&self.setup.own);
+    }
+
+    async fn ends_the_ai(&mut self) {
+        if let At::Works(ai) = std::mem::replace(&mut self.at, At::Rest) {
+            ai.end().await;
+        }
+    }
+
+    /// One of our tools, called by the AI or by its tool's hook.
+    fn is_called(&mut self, call: Call) {
+        if call.tool == HOOK {
+            let verdict = self.may_step(&call.with);
+            return call.say(Ok(verdict.to_string()));
+        }
+        let secrets = &self.setup.secrets;
+        let Some(now) = self.now.as_mut().filter(|now| now.stops.is_none()) else {
+            return call.say(Err("Your person stopped this. Do nothing more.".to_owned()));
+        };
+        now.seen = Instant::now();
+        let answers = now.order.id();
+        let said = match call.tool.as_str() {
+            BEGIN => now.job.begins(&call.with, secrets).map(|changed| {
+                let tells = changed && now.changes < CHANGES;
+                now.changes += u8::from(tells);
+                tells.then(|| shown::changed(&now.job))
+            }),
+            NOW => now.job.is_at(&call.with).map(|()| None),
+            READY => now.job.is_ready(&call.with, secrets).map(|()| {
+                let lately = |at: Instant| at.elapsed() < READY_EVERY;
+                let ready = now.job.ready.as_ref();
+                let ready = ready.filter(|_| !self.said_ready.is_some_and(lately))?;
+                self.said_ready = Some(Instant::now());
+                Some(shown::ready(ready))
+            }),
+            FINISH => now.job.finishes(&call.with, secrets).map(|()| None),
+            page if PAGES.contains(&page) => return self.wants_a_page(call),
+            _ => Err("No such tool".to_owned()),
+        };
+        let told = said.map(|new| {
+            if let Some(new) = new {
+                self.says(answers, new);
+            }
+            "Your person sees it.".to_owned()
+        });
+        self.keeps_the_job();
+        call.say(told);
+    }
+
+    /// The hook's question about a step, or its word of something. Nothing runs without a job.
+    fn may_step(&self, asked: &Value) -> Value {
+        let guard = &self.setup.guard;
+        let event = asked["event"].as_str().unwrap_or_default();
+        if event == COMMAND {
+            return guard.look_at_command(asked, false).answer();
+        }
+        if event != "PreToolUse" {
+            return json!({});
+        }
+        let tool = asked["tool"].as_str().unwrap_or_default();
+        let kept_from = TOOLS.contains(&tool) && !self.setup.may.tools().contains(&tool);
+        let stopped = self.now.as_ref().is_none_or(|now| now.stops.is_some());
+        if stopped || kept_from {
+            let why = match stopped {
+                true => "Your person stopped this. Do nothing more.",
+                false => "You can only read files here for now. Do without it, and say so.",
+            };
+            return crate::guard::Verdict::No(why.to_owned()).answer();
+        }
+        guard.look(asked).answer()
+    }
+
+    fn wants_a_page(&mut self, call: Call) {
+        let what = match What::read(&call.tool, &call.with) {
+            Ok(what) => what,
+            Err(why) => return call.say(Err(why)),
+        };
+        if what.changes() && self.setup.may == May::LookOnly {
+            let why = "You can only read in Docs here for now. Do without it, and say so.";
+            return call.say(Err(why.to_owned()));
+        }
+        let secrets: Vec<&str> = self.setup.secrets.iter().map(String::as_str).collect();
+        if what
+            .puts()
+            .iter()
+            .any(|text| tokens::looks_like_one(text, &secrets))
+        {
+            let why = "This was held back: something in it looks like a token or a password. \
+                       Write it without.";
+            return call.say(Err(why.to_owned()));
+        }
+        self.number += 1;
+        let (id, off) = (self.number, Off::default());
+        let ask = Ask {
+            id,
+            off: off.clone(),
+            what,
+        };
+        match self.asks.try_send(ask) {
+            Ok(()) => {
+                let back = call.back;
+                self.pages.insert(id, Page { back, off });
+            }
+            Err(_) => call.say(Err("Too much at once. Try it again in a moment.".to_owned())),
+        }
+    }
+
+    async fn tick(&mut self) {
+        let now = Instant::now();
+        let without = self.setup.config.pause_without_server;
+        let without = Duration::from_mins(without.into());
+        if let Some(job) = &self.now {
+            if job.stops.is_some_and(|by| by <= now) {
+                return self.ends(shown::stopped, None).await;
+            }
+            if self.last_heard.elapsed() >= without {
+                let paused = shown::paused(without);
+                tell(&paused);
+                return self.ends(shown::ended, Some(paused)).await;
+            }
+            if job.question.as_ref().is_some_and(|open| open.until <= now) {
+                self.answers(false);
+            }
+        }
+        self.takes_up();
+    }
+
+    /// Bring what people see up to now.
+    fn shows(&mut self) {
+        let instant = Instant::now();
+        let beside = self.now.as_ref().map(|now| self.beside(now));
+        let mut shows = Vec::new();
+        if let (Some(now), Some(beside)) = (&mut self.now, beside) {
+            let took = now.began.elapsed();
+            let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
+            if said && now.stops.is_none() {
+                now.board.says(shown::work(&now.job, took, beside));
+            }
+            let lately = |at: Instant| at.elapsed() < TYPES_EVERY;
+            if !now.board.was_shown() && !now.typed.is_some_and(lately) {
+                now.typed = Some(instant);
+                let _ = self.wishes.try_send(Wish::Typing);
+            }
+            shows.extend(now.board.next(instant));
+        }
+        for board in &mut self.boards {
+            shows.extend(board.next(instant));
+        }
+        self.boards.retain(|board| !board.is_over());
+        for show in shows {
+            self.post(Some(show.answers), show.at, show.text, Some(show.answers));
+        }
+    }
+
+    /// A new message, in answer to `answers`: a change of an old one tells nobody.
+    fn says(&mut self, answers: MessageId, text: String) {
+        self.post(Some(answers), None, text, None);
+    }
+
+    fn post(
+        &mut self,
+        answers: Option<MessageId>,
+        changes: Option<MessageId>,
+        text: String,
+        board: Option<MessageId>,
+    ) {
+        self.number += 1;
+        let id = self.number;
+        let post = Post {
+            id,
+            answers,
+            changes,
+            text,
+        };
+        self.posts.insert(id, board);
+        if self.wishes.try_send(Wish::Post(post)).is_err() {
+            self.is_posted(id, None);
+        }
+    }
+
+    fn is_posted(&mut self, post: u64, message: Option<MessageId>) {
+        self.ours.extend(message);
+        let Some(board) = self.posts.remove(&post) else {
+            return;
+        };
+        let Some(answers) = board else {
+            if message.is_none() {
+                tell("A message didn't get to YAPP.");
+            }
+            return;
+        };
+        if let Some(now) = &mut self.now
+            && now.order.id() == answers
+        {
+            now.board.came(message);
+            now.job.message = message.or(now.job.message);
+            self.keeps_the_job();
+        } else if let Some(board) = self.boards.iter_mut().find(|b| b.answers == answers) {
+            board.came(message);
+        }
+    }
+
+    /// For the program after this one, if this is cut off.
+    fn keeps_the_job(&self) {
+        let kept = self.now.as_ref().map(|now| now.job.keep(&self.setup.own));
+        if let Some(Err(why)) = kept {
+            tell(&format!("{why:#}"));
+        }
+    }
+
+    /// Its person ends the program: the AI ends, and the channel hears why it's silent.
+    async fn closes(&mut self) {
+        if self.now.is_some() {
+            self.ends(shown::ended, Some(shown::CLOSED.to_owned()))
+                .await;
+        }
+        self.shows();
+        let last = async {
+            while !self.posts.is_empty()
+                && let Some(heard) = self.heard.recv().await
+            {
+                if let Heard::Posted(post, posted) = heard {
+                    self.is_posted(post, posted.ok());
+                    self.shows();
+                }
+            }
+        };
+        let _ = timeout(LAST_POSTS, last).await;
+    }
+}
+
+/// What the owner asks of the program, and the AI needn't hear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum About {
+    HowItIs,
+    TheWork,
+}
+
+/// Whether `text` is one of these and nothing else, but for names. Anything more is an order.
+fn asks_about_it(text: &str) -> Option<About> {
+    const HOW: [&str; 11] = [
+        "how are we doing",
+        "how are you doing",
+        "how is it going",
+        "hows it going",
+        "how far are you",
+        "how far are we",
+        "how long",
+        "how long will it take",
+        "are you done",
+        "are we there yet",
+        "status",
+    ];
+    let words = text
+        .split_whitespace()
+        .filter(|word| !word.starts_with('@'));
+    let words: Vec<String> = words
+        .map(|word| {
+            let word: String = word.chars().filter(|c| c.is_alphanumeric()).collect();
+            word.to_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    let said = words.join(" ");
+    match said.as_str() {
+        "show the work" | "show me the work" => Some(About::TheWork),
+        said if HOW.contains(&said) => Some(About::HowItIs),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_these_words_are_for_the_program() {
+        for (text, about) in [
+            ("@atlas how are we doing?", Some(About::HowItIs)),
+            ("How's it going, @atlas-bot?", Some(About::HowItIs)),
+            ("@atlas Status!", Some(About::HowItIs)),
+            ("@atlas show the work", Some(About::TheWork)),
+            ("@atlas how are we doing with the budget?", None),
+            ("@atlas show the work to Iris", None),
+            ("@atlas", None),
+        ] {
+            assert_eq!(asks_about_it(text), about, "{text}");
+        }
+    }
+}

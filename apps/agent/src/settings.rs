@@ -51,7 +51,7 @@ pub const OURS: [&str; 9] = [
     READ_REQUEST,
     READ_CHANNEL,
 ];
-/// Those that only an agent has that we start ourselves (`tools`): its promise, where it
+/// Those that only an agent has that we start ourselves ([`crate::tools`]): its promise, where it
 /// is, something to look at, and the result.
 pub const BEGIN: &str = "begin";
 pub const NOW: &str = "now";
