@@ -11,6 +11,7 @@ pub mod computer;
 pub mod contract;
 mod crowd;
 pub mod folder;
+pub mod for_app;
 pub mod http;
 pub mod link;
 mod newer;

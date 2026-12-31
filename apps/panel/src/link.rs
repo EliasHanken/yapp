@@ -2,6 +2,7 @@
 //! app's token, once. What it's linked to is kept in `.yapp/link.toml`; the token outside the
 //! folder ([`crate::tokens`]), or in `.yapp/bot-token` where that can't be. The code is never kept.
 
+use std::fmt;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -67,6 +68,18 @@ pub enum Origin {
     Elsewhere,
 }
 
+/// Another helper holds the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
+impl fmt::Display for Busy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("What's in this folder is running already, in another window.")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// A folder with a panel's program, held by this helper alone.
 #[derive(Debug)]
 pub struct Folder {
@@ -93,9 +106,7 @@ impl Folder {
         let held = held.with_context(|| format!("Can't write in {}", path.display()))?;
         match held.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                bail!("What's in this folder is running already, in another window.")
-            }
+            Err(TryLockError::WouldBlock) => return Err(Busy.into()),
             Err(TryLockError::Error(e)) => {
                 return Err(e)
                     .context("Can't tell whether what's in this folder is running already");
@@ -123,12 +134,11 @@ impl Folder {
     /// What's known of where `link` comes from. All that's in the folder may be somebody else's
     /// word, so only what the helper wrote down outside it makes it this one's.
     pub fn origin(&self, link: &Link) -> Origin {
-        let is_here = link.computer_id.is_some() && link.computer_id == self.here.id;
-        match (&self.tokens, self.token_outside(link)) {
-            _ if !is_here => Origin::Elsewhere,
-            (Some(tokens), Some(_)) if tokens.is_of_folder(link, &self.path) => Origin::Here,
-            (_, Some(_)) => Origin::Elsewhere,
-            (_, None) => Origin::Unsure,
+        match self.token_outside(link) {
+            _ if !is_of(&self.here, link) => Origin::Elsewhere,
+            _ if is_from_here(&self.path, link, &self.here, self.tokens.as_ref()) => Origin::Here,
+            Some(_) => Origin::Elsewhere,
+            None => Origin::Unsure,
         }
     }
 
@@ -212,6 +222,14 @@ impl Folder {
         match self.client(link) {
             Ok(client) => !client.me().await.is_err_and(|e| is_unknown(&e)),
             Err(_) => false,
+        }
+    }
+
+    /// The server doesn't know the token of `link` any more: this folder has none then, and only a
+    /// new code links it.
+    pub fn forget_token(&self, link: &Link) {
+        if let Some(tokens) = &self.tokens {
+            tokens.forget(link, &self.path);
         }
     }
 
@@ -310,6 +328,17 @@ fn link_file(folder: &Path) -> PathBuf {
     secrets::dir(folder).join("link.toml")
 }
 
+fn is_of(here: &Computer, link: &Link) -> bool {
+    link.computer_id.is_some() && link.computer_id == here.id
+}
+
+/// Whether `link` was made in `folder` on the computer `here`, and its token is in `tokens`. For
+/// a folder that isn't held.
+pub fn is_from_here(folder: &Path, link: &Link, here: &Computer, tokens: Option<&Tokens>) -> bool {
+    is_of(here, link)
+        && tokens.is_some_and(|all| all.of(link).is_some() && all.is_of_folder(link, folder))
+}
+
 /// What `folder` is linked to, if it is.
 pub fn of(folder: &Path) -> Result<Option<Link>> {
     let file = link_file(folder);
@@ -334,9 +363,10 @@ pub fn is_refused(e: &yapp_bot::Error) -> bool {
     is_unknown(e) || is_switched_off(e) || matches!(e, yapp_bot::Error::TokenRefused(_))
 }
 
-/// The server doesn't know this token (any more).
+/// The server doesn't know this token (any more), in its own words: a 401 alone may be from
+/// something in between, such as a proxy that wants a password.
 pub fn is_unknown(e: &yapp_bot::Error) -> bool {
-    matches!(e, yapp_bot::Error::Api { status: 401, .. })
+    matches!(e, yapp_bot::Error::Api { status: 401, .. }) && e.is(ErrorCode::Unauthorized)
 }
 
 /// The app is there but switched off, so its token may work again.

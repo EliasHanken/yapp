@@ -377,6 +377,30 @@ pub fn let_everyone_use_bot(name: &str, command: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Starting `program` in `folder` for the bot or panel `name`. Another computer that runs it now,
+/// if `ends` names one, is cut off by that. The folder is on a line of its own and in quotes: its
+/// name may be somebody else's words.
+pub fn start_here(name: &str, program: &str, folder: &str, ends: Option<&str>) -> Ask {
+    let ends = match ends {
+        Some(computer) => format!(" {computer} was linked to it before. It ends there."),
+        None => String::new(),
+    };
+    // A Mac takes what an app starts for the app itself, and doesn't ask again.
+    let yapps = match cfg!(target_os = "macos") {
+        true => ", and use what you allowed YAPP, such as the microphone",
+        false => "",
+    };
+    Ask {
+        title: format!("Start {name} on this computer?"),
+        detail: format!(
+            "YAPP starts \u{201c}{program}\u{201d} in this folder:\n{folder}\nIt can do all that \
+             you can do on this computer, such as read and change your files{yapps}. Start only \
+             what you asked your AI for.{ends}"
+        ),
+        action: "Start it",
+    }
+}
+
 /// Removing one of YAPP's own bots, `name` (its app's id `app`), from `workspace`.
 pub fn remove_official_app(name: &str, app: &str, workspace: &str) -> Ask {
     let ends = match app {
