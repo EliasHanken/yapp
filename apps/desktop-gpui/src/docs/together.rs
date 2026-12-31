@@ -143,6 +143,12 @@ pub(crate) struct Together {
     _subs: Vec<Subscription>,
 }
 
+/// Only agents wrote what's new in it. What they write is made to be read, and grows while you look.
+fn is_an_agents(doc: &DocSummaryDto) -> bool {
+    let mut wrote = doc.changed_by.iter().chain(&doc.authors);
+    doc.more_authors == 0 && doc.changed_by.is_some() && wrote.all(|who| who.bot)
+}
+
 impl Focusable for Together {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.editor {
@@ -333,6 +339,7 @@ impl Together {
             None => {
                 let now = self.live.now();
                 if now.state == LiveState::Live || now.doc.is_some() {
+                    self.previews = now.doc.as_ref().is_some_and(is_an_agents);
                     self.editor = Some(self.new_editor(cx));
                     is_new = true;
                 }

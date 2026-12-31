@@ -1777,7 +1777,10 @@ impl Channel {
             (true, _) if self.steps.asked() => {
                 " My console asked for a yes to one step. If it still does, say no there."
             }
-            (true, true) => " A command still runs, and I can't end that from here.",
+            (true, true) => {
+                " A command still runs, and I can't end that from here: it goes on until it's done. \
+                 To end it now, press Esc in my console."
+            }
             (true, false) => " One step is still open.",
             (false, _) => " The AI may still write a little.",
         };

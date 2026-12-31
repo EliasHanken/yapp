@@ -575,6 +575,7 @@ fn a_part_that_isnt_clear_takes_nothing_from_the_others() {
         ("node a; cp ideas.txt b", &[], &[], &["node"], &["cp"]),
         // At once, so nobody knows what the name says by then.
         ("cp ideas.txt a | node b", &[], &[], &["node"], &["cp"]),
+        ("rm -rf . | foo", &[], &[], &["foo"], &["rm"]),
         ("rm -rf . | cat a | foo", &[], &[], &["foo"], &["rm", "cat"]),
     ] {
         let does = Does::Partly {
@@ -905,5 +906,73 @@ fn deleting_a_folder_never_only_looks() {
         "sh -c 'rm -r photos'",
     ] {
         assert_ne!(shop.does(command), Does::OnlyLooks, "{command}");
+    }
+}
+
+/// Any other script can write files and start programs, so there it's one that we don't know.
+#[test]
+fn one_replacement_by_sed_is_told_and_no_other() {
+    let shop = Shop::new();
+    let sed = |rest: &str| match cfg!(target_os = "macos") {
+        true => format!("sed -i '' {rest}"),
+        false => format!("sed -i {rest}"),
+    };
+    let changes = |files: &[&str]| Does::Changes {
+        changes: files.iter().map(|file| (*file).to_owned()).collect(),
+        deletes: vec![],
+    };
+    for (rest, files) in [
+        (
+            "'s/less > FREE_FROM/less >= FREE_FROM/' ideas.txt",
+            &["ideas.txt"][..],
+        ),
+        (
+            "'s/a\\/b/c/g' ideas.txt index.html",
+            &["ideas.txt", "index.html"],
+        ),
+        ("'s/a/w e/2' ideas.txt", &["ideas.txt"]),
+    ] {
+        assert_eq!(shop.does(&sed(rest)), changes(files), "{rest}");
+    }
+    let unknown = Does::Partly {
+        changes: vec![],
+        deletes: vec![],
+        programs: vec![Program::Named("sed".into())],
+        unclear: vec![],
+    };
+    for rest in [
+        "'s/a/id/e' ideas.txt",
+        "'s/a/b/w out.txt' ideas.txt",
+        "'s/a/b/gw out.txt' ideas.txt",
+        "'s/a/b/;w out.txt' ideas.txt",
+        "'s/a/b/;e id' ideas.txt",
+        "'s/[/]a/b/' ideas.txt",
+        "'s/a/b' ideas.txt",
+        "'s/a/b/\\e' ideas.txt",
+        "'s|a|b|' ideas.txt",
+        "'1e id' ideas.txt",
+        "'w out.txt' ideas.txt",
+        "-e 's/a/b/' ideas.txt",
+        "-f ideas.txt index.html",
+        "'s/a/b/\nw out.txt' ideas.txt",
+        "'s/a/b\\\nw x/' ideas.txt",
+    ] {
+        assert_eq!(shop.does(&sed(rest)), unknown, "{rest}");
+    }
+    for command in [
+        "sed 's/a/b/' ideas.txt",
+        "sed -n 1,5p ideas.txt",
+        "sed -i.bak 's/a/b/' ideas.txt",
+    ] {
+        assert_eq!(shop.does(command), unknown, "{command}");
+    }
+    // Files elsewhere, or none.
+    for rest in [
+        "'s/a/b/' ../secret.txt",
+        "'s/a/b/' out",
+        "'s/a/b/'",
+        "'s/a/b/' ideas.txt -n",
+    ] {
+        assert_eq!(shop.does(&sed(rest)), Does::Unclear, "{rest}");
     }
 }
