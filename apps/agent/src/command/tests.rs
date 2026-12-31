@@ -442,6 +442,12 @@ fn what_could_move_the_shell_is_known() {
     ] {
         assert!(may_move(command, here), "{command}");
     }
+    // To the folder it's a move from everywhere else.
+    let sub = shop.folder.join("sub");
+    for at in [None, Some(&*sub)] {
+        assert!(may_move(&format!("cd {folder} && ls"), Here { at, ..here }));
+        assert!(!may_move("ls", Here { at, ..here }));
+    }
 }
 
 #[test]

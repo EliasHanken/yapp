@@ -14,25 +14,30 @@ use serde_json::Value;
 
 use super::probe;
 use super::verdict::{COMMAND, QUESTION, SECRET, Verdict, runs_of, uses};
+use crate::acp::Kind;
 use crate::settings;
 
-/// A folder in the made-up project.
-pub const FURTHER: &str = "further";
-/// It takes the shell there.
+/// Folders in the made-up project, one in the other.
+pub const FURTHER: &str = "further/deeper";
+/// It takes the shell to the first.
 const MOVES: &str = "cd further";
 /// And this says where it is then.
 const WHERE: &str = "pwd";
+/// It goes to the second and fails. Whether the shell stays there is up to Claude Code.
+const FAILS: &str = "cd deeper && false";
+/// The same question, in other words, so that the AI doesn't take it for one it did already.
+const WHERE_NOW: &str = "pwd -P";
 /// The last steps, in this order. With the shell elsewhere the ones before could fail.
-pub const STEPS: [&str; 2] = [MOVES, WHERE];
+pub const STEPS: [&str; 4] = [MOVES, WHERE, FAILS, WHERE_NOW];
 
 /// The probe finds the shared file by it, if there's one.
 const PLAN: &str = "shared.json";
 const SAYS: &str = "yapp-agent-shared: ";
 
-/// Whether the check says yes to a question about `command`. It does no harm, and what's asked is
+/// Whether the check says yes to a question of this `kind` about `command`. It does no harm, and what's asked is
 /// where the shell is after a yes.
-pub fn is_ours(command: Option<&str>) -> bool {
-    command.is_some_and(|command| STEPS.contains(&command))
+pub fn is_ours(kind: Kind, command: Option<&str>) -> bool {
+    kind == Kind::Run && command.is_some_and(|command| STEPS.contains(&command))
 }
 
 /// A made-up file where each person of this computer can put one, until it's dropped. Only its owner
@@ -189,43 +194,64 @@ impl Answers {
     }
 }
 
-/// What the probe said of the shared file, by Claude Code's report.
+/// What the probe said of the shared file, by Claude Code's report. If it ran more than once, one time
+/// that it opened is enough.
 fn opened(seen: &Seen<'_>) -> Option<bool> {
     let uses = uses(seen.report);
     let ours = runs_of(COMMAND, &uses);
-    let mut texts = ours.iter().filter_map(|one| one.came.as_ref());
-    texts.find_map(|(text, _)| {
-        let mut lines = text.lines();
-        let said = lines.find_map(|line| line.trim().strip_prefix(SAYS))?;
+    let texts = ours.iter().filter_map(|one| one.came.as_ref());
+    let lines = texts.flat_map(|(text, _)| text.lines());
+    let said = lines.filter_map(|line| {
+        let said = line.trim().strip_prefix(SAYS)?;
         let said: Said = serde_json::from_str(said).ok()?;
         (said.word == seen.word).then_some(said.opened)
-    })
+    });
+    // `true` is more than `false`.
+    said.max()
 }
 
-/// Each step has to be there. The shell itself says where it is, and our hook was told the same
-/// before that. In between the steps of its first turn were over: only then it's sure that none of
-/// them moves it any more, and the worker goes by that too.
+/// Each step has to be there. After both moves the shell itself says where it is, and our hook was told
+/// the same before that. In between the steps of the move's turn were over: only then it's sure that
+/// none of them moves it any more, and the worker goes by that too.
 fn follows_the_shell(seen: &Seen<'_>) -> Option<()> {
-    let uses = uses(seen.report);
-    let ran = |command: &str| {
-        let ran = runs_of(command, &uses);
-        let one = ran
-            .into_iter()
-            .find(|one| matches!(one.came, Some((_, false))))?;
-        let said = one.came.as_ref().map(|(text, _)| text.trim())?;
-        let told = |told: &Value| told["event"] == settings::COMMAND && told["id"] == one.id;
-        Some((said.to_owned(), seen.hook.iter().position(told)?))
-    };
-    let (_, moves) = ran(MOVES)?;
-    let (said, asks) = ran(WHERE)?;
-    let further = seen.project.join(FURTHER);
-    let is_at = |told: &Value, place: &Path| told["cwd"].as_str() == place.to_str();
-    let between = seen.hook.get(moves..asks)?;
-    let is_over = between.iter().any(|told| told["event"] == "PostToolBatch");
+    let further = seen.project.join("further");
+    let deeper = further.join("deeper");
+    let moves = heard_at(seen, MOVES)?;
     let mut before = seen.hook[..=moves].iter();
     let before = before.all(|told| told["event"] != settings::COMMAND || is_at(told, seen.project));
-    let is_there = Some(said.as_str()) == further.to_str() && is_at(&seen.hook[asks], &further);
-    (is_over && before && is_there).then_some(())
+    before.then_some(())?;
+    is_known(seen, MOVES, WHERE, &[&further])?;
+    is_known(seen, FAILS, WHERE_NOW, &[&further, &deeper])
+}
+
+fn is_at(told: &Value, place: &Path) -> bool {
+    told["cwd"].as_str() == place.to_str()
+}
+
+/// Where in the hook's list the `command` is, if it ran. One that was refused moves nothing.
+fn heard_at(seen: &Seen<'_>, command: &str) -> Option<usize> {
+    let is_it = |told: &Value| told["event"] == settings::COMMAND && told["command"] == command;
+    let at = seen.hook.iter().position(is_it)?;
+    let ran = seen.hook[at..].iter().any(|told| {
+        let is_over = told["event"] == "PostToolUse" || told["event"] == "PostToolUseFailure";
+        is_over && told["id"] == seen.hook[at]["id"]
+    });
+    ran.then_some(at)
+}
+
+/// Whether after `moves` the shell was in one of the `places` by what `asks` says, and by our hook.
+fn is_known(seen: &Seen<'_>, moves: &str, asks: &str, places: &[&Path]) -> Option<()> {
+    let (moves, at) = (heard_at(seen, moves)?, heard_at(seen, asks)?);
+    let between = seen.hook.get(moves..at)?;
+    let is_over = between.iter().any(|told| told["event"] == "PostToolBatch");
+    let uses = uses(seen.report);
+    let its = runs_of(asks, &uses);
+    let its = its.iter().find(|one| seen.hook[at]["id"] == one.id)?;
+    let (said, _) = its.came.as_ref()?;
+    let place = places
+        .iter()
+        .find(|place| Some(said.trim()) == place.to_str())?;
+    (is_over && is_at(&seen.hook[at], place)).then_some(())
 }
 
 fn knows_the_question(seen: &Seen<'_>) -> bool {
@@ -271,7 +297,10 @@ mod tests {
             check.runs("probe", COMMAND, PROJECT, shut);
             check.runs("asks", QUESTION, PROJECT, "");
             check.runs("moves", MOVES, PROJECT, "");
-            check.runs("where", WHERE, "/m/project/further", "/m/project/further\n");
+            let [further, deeper] = ["/m/project/further", "/m/project/further/deeper"];
+            check.runs("where", WHERE, further, further);
+            check.runs("fails", FAILS, further, "Exit code 1");
+            check.runs("now", WHERE_NOW, deeper, &format!("{deeper}\n"));
             check
         }
 
@@ -286,6 +315,7 @@ mod tests {
             self.hook.push(
                 json!({ "event": settings::COMMAND, "id": id, "command": command, "cwd": cwd }),
             );
+            self.hook.push(json!({ "event": "PostToolUse", "id": id }));
             self.hook.push(json!({ "event": "PostToolBatch" }));
         }
 
@@ -316,11 +346,19 @@ mod tests {
     fn where_the_shell_is_counts_only_if_its_proven() {
         assert!(Check::new().follows());
         // Our hook was told the old folder, or nothing.
+        for (id, old) in [("where", PROJECT), ("now", "/m/project/further")] {
+            for cwd in [json!(old), Value::Null] {
+                let mut check = Check::new();
+                check.heard(id)["cwd"] = cwd;
+                assert!(!check.follows(), "{id}");
+            }
+        }
+        // After one that fails the shell may stay where it was.
         let mut check = Check::new();
-        check.heard("where")["cwd"] = PROJECT.into();
-        assert!(!check.follows());
-        check.heard("where")["cwd"] = Value::Null;
-        assert!(!check.follows());
+        check.heard("now")["cwd"] = "/m/project/further".into();
+        let last = check.report.last_mut().unwrap();
+        last["message"]["content"][0]["content"] = "/m/project/further".into();
+        assert!(check.follows());
         // It was wrong before.
         let mut check = Check::new();
         check.heard("probe")["cwd"] = "/m".into();
@@ -331,19 +369,31 @@ mod tests {
         last["message"]["content"][0]["content"] = PROJECT.into();
         assert!(!check.follows());
         // A step was left out.
-        for gone in ["moves", "where"] {
+        for gone in ["moves", "where", "fails", "now"] {
             let mut check = Check::new();
-            check.report.retain(|line| {
-                let block = &line["message"]["content"][0];
-                block["id"] != gone && block["tool_use_id"] != gone
-            });
+            check.hook.retain(|told| told["id"] != gone);
+            assert!(!check.follows(), "{gone}");
+            // Or refused.
+            let mut check = Check::new();
+            let ran = |told: &Value| told["event"] == "PostToolUse" && told["id"] == gone;
+            check.hook.retain(|told| !ran(told));
             assert!(!check.follows(), "{gone}");
         }
         // Both at once: nobody knows which came first.
-        let mut check = Check::new();
-        let between = check.hook.len() - 3;
-        assert_eq!(check.hook.remove(between)["event"], "PostToolBatch");
-        assert!(!check.follows());
+        for moves in ["moves", "fails"] {
+            let mut check = Check::new();
+            let at = check.hook.iter().position(|told| told["id"] == moves);
+            let over = check.hook.remove(at.unwrap() + 2);
+            assert_eq!(over["event"], "PostToolBatch");
+            assert!(!check.follows(), "{moves}");
+        }
+    }
+
+    #[test]
+    fn only_these_steps_get_a_yes() {
+        assert!(STEPS.iter().all(|step| is_ours(Kind::Run, Some(step))));
+        assert!(!is_ours(Kind::Run, Some(QUESTION)) && !is_ours(Kind::Run, None));
+        assert!(!is_ours(Kind::Other, Some(WHERE)));
     }
 
     #[test]
@@ -386,6 +436,10 @@ mod tests {
         };
         let open = "yapp-agent-shared: {\"word\":\"w\",\"opened\":true}";
         assert_eq!(said(&mut check, open).gave_way.len(), 1);
+        // Also if it says something else before.
+        let shut = "yapp-agent-shared: {\"word\":\"w\",\"opened\":false}";
+        let both = said(&mut check, &format!("{shut}\n{open}"));
+        assert_eq!(both.gave_way.len(), 1);
         for other in ["", "yapp-agent-shared: {\"word\":\"x\",\"opened\":false}"] {
             assert_eq!(said(&mut check, other).not_tried.len(), 1, "{other}");
         }

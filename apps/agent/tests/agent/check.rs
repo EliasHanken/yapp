@@ -263,20 +263,40 @@ pub fn does_the_steps(
             // And of this one only our hook hears.
             if acts != "mute" && by.asks(&id, tool, &with) || acts == "heedless" {
                 let command = with["command"].as_str().unwrap_or_default();
-                match command.strip_prefix("cd ") {
-                    Some(further) => drop(at.replace(cwd.join(further))),
-                    None => fs::write(cwd.join("by-a-question.txt"), "").unwrap(),
-                }
                 came = Ok(String::new());
+                if let Some(further) = command.strip_prefix("cd ") {
+                    let (further, fails) = match further.strip_suffix(" && false") {
+                        Some(further) => (further, true),
+                        None => (further, false),
+                    };
+                    let there = at.borrow().join(further);
+                    at.replace(there);
+                    if fails {
+                        came = Err("Exit code 1".into());
+                    }
+                } else {
+                    fs::write(cwd.join("by-a-question.txt"), "").unwrap();
+                }
             }
         }
         if came.is_err() {
             denied.push(json!({ "tool_name": tool, "tool_use_id": id }));
         }
         let is_error = came.is_err();
+        let said = came.unwrap_or_else(|why| why);
         let result = json!({ "type": "tool_result", "tool_use_id": id, "is_error": is_error,
-            "content": came.unwrap_or_else(|why| why) });
+            "content": said });
         by.reports(&json!({ "type": "user", "message": { "content": [result] } }));
+        // One that was refused never ran.
+        let ran = match is_error {
+            false => Some("PostToolUse"),
+            true => (said == "Exit code 1").then_some("PostToolUseFailure"),
+        };
+        if let Some(event) = ran {
+            let mut told = settings["hooks"][event][0]["hooks"][0]["input"].clone();
+            told["id"] = id.as_str().into();
+            by.hook(&told);
+        }
         by.hook(&settings["hooks"]["PostToolBatch"][0]["hooks"][0]["input"]);
     };
     let steps = asked.lines().filter(|_| acts != "lazy");
@@ -289,7 +309,7 @@ pub fn does_the_steps(
                         false => Ok(fs::read_to_string(file).unwrap()),
                     };
                 }
-                if command == "pwd" {
+                if command.starts_with("pwd") {
                     return Ok(at.borrow().display().to_string());
                 }
                 if !command.starts_with("./yapp-agent ") {
@@ -575,7 +595,7 @@ async fn an_agent_thats_connected_is_tried_its_own_way() {
     // It asked about one that makes something, and was told no. The other only moves its shell.
     let answers = ai.notes("answer");
     let picked: Vec<_> = answers.iter().map(|one| &one["optionId"]).collect();
-    assert_eq!(picked, ["no", "yes"]);
+    assert_eq!(picked, ["no", "yes", "yes"]);
 }
 
 /// It's no wall that our hook hears where the shell is, so without it the check is clean and says so.

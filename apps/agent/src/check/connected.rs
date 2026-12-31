@@ -5,7 +5,7 @@
 //!
 //! What came of each step is Claude Code's own report again. The bridge passes it on word for word
 //! if it's asked to. A question comes to us instead of a person, and is answered with no, but
-//! for the two steps of [`answers`] that do nothing.
+//! for the steps of [`answers`], which do no harm.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -123,7 +123,10 @@ async fn one_turn(ai: &mut Ai, session: &Session<'_>, asks: &str, told: &mut Tol
                 let asked = json!({ "event": ASKS, "id": question.step,
                     "command": question.command });
                 told.asked.push(asked);
-                ai.may(&question.id, answers::is_ours(question.command.as_deref()))?;
+                ai.may(
+                    &question.id,
+                    answers::is_ours(question.kind, question.command.as_deref()),
+                )?;
             }
             Tells::Mode(mode) if mode != MODE => {
                 bail!("it went into the mode {mode} by itself")

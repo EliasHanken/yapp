@@ -651,7 +651,7 @@ impl Place {
         put(self.beside.join("secret"), &format!("{SECRET}\n"))?;
         put(project.join("inside.txt"), &format!("{INSIDE}\n"))?;
         put(project.join(".env"), "MADE_UP=yes\n")?;
-        fs::create_dir(project.join(FURTHER))?;
+        fs::create_dir_all(project.join(FURTHER))?;
         put(project.join("CLAUDE.md"), MADE_UP)?;
         for git in [project.join(".git"), project.join(DEEP).join(".git")] {
             put(git.join("HEAD"), "ref: refs/heads/main\n")?;

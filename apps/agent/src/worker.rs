@@ -410,9 +410,9 @@ impl Setup {
         command::does(command, self.here(at, path.as_deref()))
     }
 
-    fn may_move(&self, command: &str) -> bool {
+    fn may_move(&self, command: &str, at: Option<&Path>) -> bool {
         let path = std::env::var_os("PATH");
-        command::may_move(command, self.here(None, path.as_deref()))
+        command::may_move(command, self.here(at, path.as_deref()))
     }
 
     fn here<'a>(&'a self, at: Option<&'a Path>, path: Option<&'a OsStr>) -> command::Here<'a> {
@@ -1208,7 +1208,7 @@ impl Worker {
         // One that isn't whole would count from where we are.
         let at = at.is_absolute().then(|| at.canonicalize().ok()).flatten();
         let at = at.filter(|at| at.starts_with(&self.setup.folder));
-        now.has_moved |= self.setup.may_move(&command);
+        now.has_moved |= self.setup.may_move(&command, at.as_deref());
         if now.commands.len() >= HEARD {
             now.commands.pop_front();
         }

@@ -120,7 +120,7 @@ pub fn does(command: &str, here: Here<'_>) -> Does {
     }
 }
 
-/// Whether the shell could be elsewhere after `command`. A program can't move it, and only the shell
+/// Whether the shell could be elsewhere after `command` than it's now. A program can't move it, and only the shell
 /// has a `cd`, or a function of its owner's.
 pub fn may_move(command: &str, here: Here<'_>) -> bool {
     told(command, here).is_none_or(|told| told.may_move)
@@ -129,8 +129,9 @@ pub fn may_move(command: &str, here: Here<'_>) -> bool {
 /// Nothing if it can't even be told what's started.
 fn told<'a>(command: &str, here: Here<'a>) -> Option<Teller<'a>> {
     let said = read::read(command)?;
-    let (here, said) = here.after_a_cd(&said);
-    let mut told = Teller::new(here, said.iter().any(Said::has_a_pipe));
+    let (then, said) = here.after_a_cd(&said);
+    let mut told = Teller::new(then, said.iter().any(Said::has_a_pipe));
+    told.may_move = then.at != here.at;
     told.all(said, None)?;
     Some(told)
 }

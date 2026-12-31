@@ -450,6 +450,10 @@ async fn where_the_shell_is_known_its_folder_counts(pool: PgPool) {
     let sub = work.env.home.shop().join("sub");
     fs::create_dir_all(&sub).unwrap();
     fs::write(sub.join("ideas.txt"), "x").unwrap();
+    fs::write(sub.join("out"), "x").unwrap();
+    let folder = work.env.home.shop();
+    std::os::unix::fs::symlink("/etc/hosts", folder.join("out")).unwrap();
+    let folder = folder.display();
     let there = |command: &str| json!({ "commands": { "command": command, "cwd": sub } });
     work.ai.plays(&[json!([
         { "runs": "cd sub" },
@@ -458,6 +462,11 @@ async fn where_the_shell_is_known_its_folder_counts(pool: PgPool) {
         there("cat ideas.txt"),
         there("rm ideas.txt"),
         there("cat ../../../secret"),
+        // Back in one moment with the next: by then `out` isn't the file in `sub` any more.
+        there(&format!("cd \"{folder}\" && ls")),
+        there("cat out"),
+        { "batch": "" },
+        there("cat out"),
         { "say": "Seen." }
     ])]);
     let order = work.write("@forge look").await;
@@ -465,6 +474,7 @@ async fn where_the_shell_is_known_its_folder_counts(pool: PgPool) {
         "| cat ideas.txt",
         "delete \"sub/ideas.txt\", in its folder.",
         "| cat ../../../secret",
+        "| cat out",
     ] {
         work.asks_here(asked).await;
         work.types("n");
@@ -473,7 +483,7 @@ async fn where_the_shell_is_known_its_folder_counts(pool: PgPool) {
     work.until(&pool, &order, over).await;
     let picked: Vec<_> = work.ai.notes("answer");
     let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
-    assert_eq!(picked, ["no", "yes", "no", "no"]);
+    assert_eq!(picked, ["no", "yes", "no", "no", "yes", "no", "yes"]);
 }
 
 /// The check didn't prove that the hook hears where the shell went. So after a command that could have moved
