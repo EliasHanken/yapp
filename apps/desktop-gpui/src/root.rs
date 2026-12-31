@@ -283,6 +283,9 @@ impl Root {
             crate::staying::follow(&shell, cx);
         }
         // A fixture is in no call.
+        if !fixture {
+            crate::going_here::signed_in(&client, &self.rt, cx);
+        }
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
         let capture = (!fixture)
@@ -314,6 +317,7 @@ impl Root {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
         crate::staying::signed_out(cx);
+        crate::going_here::signed_out(cx);
         crate::games::forget_lost(&self.rt, cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());

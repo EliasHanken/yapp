@@ -124,4 +124,4 @@ It starts the program once with `"why": "time"` and `"check": true`, and sends n
 
 Fix every problem it names, then check again, until there is none. If one comes back, read that block's lines above once more before you change anything else. The check presses no buttons, so go through your program yourself: does it have an answer for every button on the page, and for the first press of all?
 
-Then tell the person in two or three sentences what the panel does and what it doesn't. They go on in YAPP, at "Start it". It gives them a line that has to keep running in a terminal: the panel stands still while that window is closed or the computer sleeps.
+Then tell the person in two or three sentences what the panel does and what it doesn't. They go on in YAPP, at "Start it": they choose this folder there and press Start. Say where the folder is. The panel stands still while YAPP is closed or the computer sleeps. For a computer without YAPP open, the same page has a line for a terminal.

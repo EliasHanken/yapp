@@ -9,6 +9,7 @@ use gpui::{
 use super::line::System;
 use super::{Asked, Code, Helper, Kind, Making, Say, Start, Step};
 use crate::form;
+use crate::going_here::State;
 use crate::icons::{Icon, icon};
 use crate::rich_text::MONO;
 use crate::segmented::{segment, segmented};
@@ -223,7 +224,19 @@ impl Making {
             linked,
             self.render_brief(start, cx),
         );
-        let begin = ("Start it".to_owned(), linked, self.render_line(code, cx));
+        let begin = match self.is_started_here() {
+            Some(here) => {
+                let runs = here
+                    .one(start, cx)
+                    .is_some_and(|o| o.state == State::Running);
+                (linked || runs, self.render_here(here, start, cx))
+            }
+            None => {
+                let back = self.render_by_button(cx);
+                (linked, self.render_line(code, cx).children(back))
+            }
+        };
+        let begin = ("Start it".to_owned(), begin.0, begin.1);
         let steps = match &start.bot {
             None => {
                 let see = (self.see_it(start), came, self.render_running(start, cx));

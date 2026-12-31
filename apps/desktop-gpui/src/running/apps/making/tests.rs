@@ -18,6 +18,8 @@ use crate::form::testing::{
 use crate::shell_fixture::workspace;
 
 mod bots;
+#[cfg(unix)]
+mod here;
 
 const RUNS_OUT: OffsetDateTime = datetime!(2026-12-25 19:52 UTC);
 
