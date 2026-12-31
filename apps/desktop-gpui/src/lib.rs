@@ -160,6 +160,7 @@ mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
+mod news_said;
 mod notice;
 mod notifications;
 mod number_link;

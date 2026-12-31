@@ -332,6 +332,9 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("restart", About, "Updates"),
         ("tell me when", Notifications, ROOM_BELLS),
         ("bell", Notifications, ROOM_BELLS),
+        ("screen reader", Notifications, SAY_MESSAGES),
+        ("narrator", Notifications, SAY_MESSAGES),
+        ("read aloud", Notifications, SAY_MESSAGES),
         ("version", About, "Version"),
         ("about", About, "About and updates"),
     ] {

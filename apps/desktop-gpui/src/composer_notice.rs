@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui::accesskit::Live;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement as _, Styled, div, px,
@@ -18,6 +19,8 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::alert;
+use crate::ui::say;
 
 /// The line under the composer when something didn't work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +148,9 @@ impl Shell {
     ) {
         let notice = ComposerNotice::failed(what, e, Instant::now());
         let ticks = notice.is_wait();
+        if let Some(line) = notice.line(Instant::now()).filter(|_| ticks) {
+            self.say(line, Live::Assertive, cx);
+        }
         self.composer_notice = Some(notice);
         self.notice_ticker = ticks.then(|| {
             cx.spawn(async move |this, cx| {
@@ -199,10 +205,12 @@ impl Shell {
             true => (Icon::Limited, c.warning, c.text),
             false => (Icon::Failed, c.danger, c.danger),
         };
-        let element = div()
-            .id("composer-notice")
-            .role(Role::Status)
-            .aria_label(line.clone())
+        let element = match notice.is_wait() {
+            // Its words change every second: they were said as it began (`show_failure`).
+            true => (div().id("composer-notice").role(Role::Status)).aria_label(line.clone()),
+            false => alert(line.clone()),
+        };
+        let element = element
             .flex()
             .items_center()
             .gap(Theme::space(1))
@@ -216,12 +224,17 @@ impl Shell {
                     .child(line),
             )
             .child(
-                icon_button("composer-notice-close", Icon::Close, "Dismiss", &t)
-                    .size(px(20.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismiss_notice();
-                        cx.notify();
-                    })),
+                say::quiet(icon_button(
+                    "composer-notice-close",
+                    Icon::Close,
+                    "Dismiss",
+                    &t,
+                ))
+                .size(px(20.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_notice();
+                    cx.notify();
+                })),
             );
         Some(element.into_any_element())
     }
