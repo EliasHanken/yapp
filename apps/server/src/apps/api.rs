@@ -33,6 +33,7 @@ use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
+use crate::apps::live::known_to;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::{self, Content, Page, Revision};
@@ -60,12 +61,24 @@ pub(super) async fn may_read(
     }
 }
 
-/// Step 4, for writing in a channel: what people need to post or edit.
+/// Whether it may show anything to others: not while only its maker has it.
+fn ensure_open(bot: &BotPrincipal) -> Result<(), AppError> {
+    match bot.trying {
+        true => Err(AppError::Conflict(
+            "only its maker has this bot so far: it can answer them, and says nothing to others",
+        )),
+        false => Ok(()),
+    }
+}
+
+/// Step 4, for writing in a channel: what people need to post or edit. Not while only its maker
+/// has the bot.
 pub(crate) async fn may_post(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,
 ) -> Result<(), AppError> {
+    ensure_open(bot)?;
     authz::ensure_can_post(conn, bot.user.id, channel).await
 }
 
@@ -233,6 +246,7 @@ pub async fn react(
 ) -> Result<(), AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::ReactionsWrite)?;
+    ensure_open(bot)?;
     may_read(&mut *state.pool.acquire().await?, bot, channel).await?;
     let emoji = ReactionEmoji::parse(emoji).map_err(|e| AppError::InvalidRequest(e.to_string()))?;
     chat::react(state, bot.user.id, channel, message, emoji, on).await?;
@@ -250,12 +264,15 @@ pub async fn members(state: &AppState, bot: &BotPrincipal) -> Result<BotMembersR
     {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM memberships m JOIN users u ON u.id = m.user_id \
-         WHERE m.workspace_id = $1 ORDER BY lower(u.username)",
-    )
+         WHERE m.workspace_id = $1 AND (u.id = $2 OR ",
+        known_to!("u.id", "NULL"),
+        ") ORDER BY lower(u.username)",
+    ))
     .bind(bot.workspace.as_uuid())
+    .bind(bot.user.id.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     Ok(BotMembersResponse {

@@ -45,7 +45,7 @@ macro_rules! installations_where {
             "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
-            "u.avatar_id AS bot_avatar, i.last_delivery_at, i.last_delivery_error, ",
+            "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
             "CASE WHEN a.made THEN a.developer_id END AS made_by ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
@@ -144,7 +144,7 @@ pub async fn install(
         request.app_id,
         &latest,
         &manifest,
-        AuditAction::AppInstalled,
+        Arrival::for_all(AuditAction::AppInstalled),
     )
     .await?;
     let token = if official {
@@ -162,8 +162,27 @@ pub async fn install(
     Ok((installation_dto(pool, id).await?, token))
 }
 
+/// How an app comes into a workspace.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Arrival {
+    /// What the audit log calls that.
+    pub installed: AuditAction,
+    /// Only its maker has it at first ([`super::making::bots`]).
+    pub trying: bool,
+}
+
+impl Arrival {
+    /// Everyone has it at once.
+    pub(super) fn for_all(installed: AuditAction) -> Arrival {
+        Arrival {
+            installed,
+            trying: false,
+        }
+    }
+}
+
 /// Put `app` in `workspace` as `actor`, on its `latest` version, with a bot of its own that
-/// has no token yet; `installed` is what the audit log calls that. Who may, and what they
+/// has no token yet. Who may, and what they
 /// approved, the caller checked.
 pub(super) async fn place(
     tx: &mut PgConnection,
@@ -172,7 +191,7 @@ pub(super) async fn place(
     app: AppId,
     latest: &VersionRow,
     manifest: &Manifest,
-    installed: AuditAction,
+    Arrival { installed, trying }: Arrival,
 ) -> Result<(InstallationId, UserId), AppError> {
     let bot = create_bot(tx, manifest).await?;
     sqlx::query("INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'member')")
@@ -183,8 +202,8 @@ pub(super) async fn place(
     let id = InstallationId::new();
     let inserted = sqlx::query(
         "INSERT INTO app_installations \
-           (id, app_id, workspace_id, bot_id, version_id, installed_by) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (app_id, workspace_id) DO NOTHING",
+           (id, app_id, workspace_id, bot_id, version_id, installed_by, trying) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (app_id, workspace_id) DO NOTHING",
     )
     .bind(id.as_uuid())
     .bind(app.as_uuid())
@@ -192,6 +211,7 @@ pub(super) async fn place(
     .bind(bot.as_uuid())
     .bind(latest.id)
     .bind(actor.as_uuid())
+    .bind(trying)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -200,7 +220,10 @@ pub(super) async fn place(
             "this app is already installed in this workspace",
         ));
     }
-    outbox::member_joined(tx, workspace, bot).await?;
+    if !trying {
+        // Other bots hear of one that's being tried once everyone may use it.
+        outbox::member_joined(tx, workspace, bot).await?;
+    }
     outbox::app_installed(
         tx,
         id,
@@ -327,7 +350,7 @@ async fn move_to(
 #[derive(FromRow)]
 pub(super) struct Managed {
     pub workspace_id: Uuid,
-    bot_id: Uuid,
+    pub bot_id: Uuid,
     pub version_id: Uuid,
     pub manifest: String,
     /// The scopes approved for the version it runs on.
@@ -348,7 +371,7 @@ impl Managed {
     /// The app's name for the audit log: from its manifest, or its bot's name if this
     /// server can't read that at all (a newer server's), so admins can always switch it
     /// off and remove it.
-    fn audit_name(&self) -> String {
+    pub(super) fn audit_name(&self) -> String {
         match shown(&self.manifest) {
             Ok(manifest) => manifest.name().to_owned(),
             Err(e) => {
@@ -704,6 +727,7 @@ struct InstallationRow {
     bot_username: String,
     bot_display_name: String,
     bot_avatar: Option<Uuid>,
+    trying: bool,
     last_delivery_at: Option<OffsetDateTime>,
     last_delivery_error: Option<String>,
     made_by: Option<Uuid>,
@@ -711,6 +735,12 @@ struct InstallationRow {
 
 impl InstallationRow {
     fn into_dto(self) -> Result<InstallationDto, AppError> {
+        let mut manifest = manifest_value(&self.manifest)?;
+        // Its command is its maker's to know, who has it from [`super::making::bots`]. That the
+        // bot is here is for whoever manages apps to see, and to end.
+        if let Some(manifest) = manifest.as_object_mut().filter(|_| self.trying) {
+            manifest.remove("commands");
+        }
         Ok(InstallationDto {
             id: InstallationId::from_uuid(self.id),
             app_id: AppId::from_uuid(self.app_id),
@@ -722,7 +752,7 @@ impl InstallationRow {
                 self.bot_avatar,
                 true,
             ),
-            manifest: manifest_value(&self.manifest)?,
+            manifest,
             version: self.version,
             scopes: self.scopes,
             enabled: self.enabled,

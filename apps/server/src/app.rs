@@ -1372,6 +1372,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/installations/{id}/writes", post(making::let_write))
         .route("/v1/channels/{id}/panels/make", post(making::make))
+        .route("/v1/channels/{id}/bots/make", post(making::make_bot))
+        .route("/v1/installations/{id}/bot", get(making::bot))
+        .route("/v1/installations/{id}/open", post(making::open))
         .route("/v1/app-links", post(making::trade))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route(

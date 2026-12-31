@@ -42,6 +42,10 @@ pub struct BotPrincipal {
     pub asked: Asked,
     /// Whose agent it is ([`crate::apps::agents`]), if it's one.
     pub owner: Option<UserDto>,
+    /// The server made it for somebody ([`crate::apps::making`]), and not as an agent.
+    pub made: bool,
+    /// Only its maker can use it so far: it says nothing to anyone else.
+    pub trying: bool,
     /// Of the token it asked with, for what has to ask again whether it's still that one.
     pub(crate) token: BotTokenHash,
 }
@@ -122,6 +126,8 @@ struct TokenRow {
     avatar_id: Option<Uuid>,
     /// Its app was made for an agent.
     agent: bool,
+    made: bool,
+    trying: bool,
     /// Of an agent's own row, if that's there.
     owner_id: Option<Uuid>,
     owner_username: Option<String>,
@@ -166,7 +172,7 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
          v.version, v.scopes, \
          v.writes_per_minute, v.reads_per_minute, v.writes_per_day, \
          u.id AS bot_id, u.username, u.display_name, u.avatar_id, \
-         a.agent, g.owner_id, o.username AS owner_username, \
+         a.agent, a.made, i.trying, g.owner_id, o.username AS owner_username, \
          o.display_name AS owner_name, o.avatar_id AS owner_avatar \
          FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id \
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
@@ -218,6 +224,8 @@ pub async fn authenticate_any(state: &AppState, token: &str) -> Result<BotPrinci
             writes_per_day: row.writes_per_day.and_then(|n| u32::try_from(n).ok()),
         },
         owner,
+        made: row.made && !row.agent,
+        trying: row.trying,
     })
 }
 

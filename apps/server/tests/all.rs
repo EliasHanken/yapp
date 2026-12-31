@@ -79,6 +79,7 @@ mod link_cards;
 mod lockdown;
 mod looks;
 mod making;
+mod making_bots;
 mod manifest_fuzz;
 mod media;
 mod media_livekit;

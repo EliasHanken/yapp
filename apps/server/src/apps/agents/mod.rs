@@ -44,6 +44,7 @@ use crate::account;
 use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::developers::Developer;
+use crate::apps::installs::Arrival;
 use crate::apps::limits::Use;
 use crate::apps::live::installation_live;
 use crate::apps::making::{self, manifest};
@@ -128,7 +129,7 @@ async fn make(
     registry::ensure_room(&mut tx, &owner).await?;
     let ids = manifest::ids(&name, NAMELESS, &owner, &config.official_bots);
     let write = |id: &str| manifest::write_agent(id, &name, &scopes);
-    let made = (Origin::Agent, AuditAction::AgentAdded);
+    let made = (Origin::Agent, Arrival::for_all(AuditAction::AgentAdded));
     let (app, installation, bot) =
         making::put_in(&mut tx, config, &owner, workspace, (ids, write), made).await?;
     sqlx::query(
