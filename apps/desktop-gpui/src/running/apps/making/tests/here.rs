@@ -147,7 +147,11 @@ fn it_asks_once_with_the_program_and_the_folder_then_starts_and_stops(cx: &mut T
     m.starts();
     let (times, question) = m.asked();
     assert_eq!(times, 1);
-    for words in ["“python3 bot.py”", "/bots/plants", "all that you can do"] {
+    for words in [
+        "“python3 bot.py”",
+        "\n\"/bots/plants\"\n",
+        "all that you can do",
+    ] {
         assert!(question.contains(words), "{question}");
     }
     // Not before the yes, and no code is made for it either.
@@ -222,6 +226,50 @@ fn the_question_says_which_computer_is_cut_off(cx: &mut TestAppContext) {
     m.starts();
     let (_, question) = m.asked();
     assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+}
+
+/// A code they made for the line hides which computer is linked, but using it cuts that one off
+/// all the same. That's asked also when the program was said yes to before.
+#[gpui::test]
+fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_say("Start");
+
+    {
+        let mut link = m.o.server.link.lock().unwrap();
+        link.computer = Some(laptop(90, false));
+        link.code_runs_out_at = Some(RUNS_OUT);
+    }
+    m.o.press("Use another computer, or Terminal");
+    m.o.press("New code");
+    m.o.comes_to_say("--link QQQQ-2222");
+    m.o.press("Start it here with a button instead");
+    for runs_out_at in [Some(RUNS_OUT), None] {
+        m.o.server.link.lock().unwrap().code_runs_out_at = runs_out_at;
+        let page = m.o.page.clone();
+        let heard = run_jobs_until(&m.o.rt, m.o.cx, |cx| {
+            cx.executor().advance_clock(ASK_EVERY);
+            page.read_with(cx, |page, _| match &page.step {
+                Step::Start(start) => start.link.as_ref().is_some_and(|link| {
+                    link.computer.is_some() && link.code_runs_out_at == runs_out_at
+                }),
+                Step::Say(_) => false,
+            })
+        });
+        assert!(heard);
+        let before = m.asked().0;
+        m.starts();
+        let (times, question) = m.asked();
+        assert_eq!(times, before + 1, "{runs_out_at:?}");
+        assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    }
+    assert_eq!(m.told().len(), 1);
 }
 
 #[gpui::test]

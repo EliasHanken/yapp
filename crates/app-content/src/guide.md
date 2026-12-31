@@ -72,7 +72,7 @@ Good to know:
 - The program's clock is that computer's, so "19:00" means 19:00 there. An `at` carries its zone, and everyone reads it in their own.
 - It has {time_seconds} seconds, and {press_seconds} for a press. Give every web request a timeout of 10 seconds.
 - If something can't be reached, don't guess. Show what you knew last, with the tone `unsure` and since when. Don't end with an error: then nothing is sent at all.
-- It runs as the person who started the helper, with what they may do on that computer. To start something that goes on after the run, such as a game server: start it, send its output to a file, and end the program. So far this has only been tried on a Mac: on Windows or Linux, have the person try it before they count on it.
+- It runs as the person who started the helper, with what they may do on that computer. To start something that goes on after the run, such as a game server: start it, send its output to a file, and end the program. That works when the helper was started with the line for a terminal. Started with the button in YAPP, nothing goes on after the run on a Mac or Linux, and on Windows nothing after **Stop**. So far this has only been tried on a Mac: on Windows or Linux, have the person try it before they count on it.
 - If the program stops for good, YAPP says on the page that it hasn't heard from it. You do nothing for that.
 
 ## The page

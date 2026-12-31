@@ -67,14 +67,18 @@ one press away, for another computer.
   of JSON, since anyone on the computer can read what a program was started with. It answers with a line of JSON for each
   thing (`crates/helper-program`, `talk.rs`).
 - **One question before the first start of a folder.** `app-look` reads the folder and starts nothing. The question names
-  the program and the folder. A yes is kept in `started-here.json` in the app's data folder, for that account, bot, folder
-  and `run`. The helper gets that `run` and starts nothing if the folder says something else by then. A change in the
+  the program and the folder, and on a Mac that it can use what YAPP was allowed. A yes is kept in
+  `started-here.json` in the app's data folder, for that account, bot, folder and `run`. The helper gets that `run` and starts nothing if the folder says something else by then. A change in the
   program itself doesn't ask again: whoever's AI wrote it mends it all the time.
 - **The folder comes from the system's dialog,** or from an earlier yes. No link, message or server names one.
 - **A folder that wasn't linked in this place on this computer gets a new code by itself.** If another computer keeps the
-  bot going, the question says that it ends there. A folder that keeps another bot going isn't taken from it.
+  bot going, the question says that it ends there, also after an earlier yes. Back on the first one, the next Start is
+  refused once: the folder's link is over. The one after that gets a new code. A folder that keeps another bot going
+  isn't taken from it.
 - **It runs while YAPP is open.** The helper ends when its input closes, which happens however YAPP ends, and gives the
   program three seconds. On Windows a job object ends both, at once. Signing out stops all, and forgets the yeses.
+- **What a program leaves behind ends with it** on macOS and Linux, and on Windows with the helper. To start something that
+  goes on, such as a game server, use the line for a terminal.
 - **If the helper breaks** it's started again after 2, 10, 30 and 120 seconds, and then no more. What it says itself, such as
   that the app was removed, isn't tried again.
 - **What it says** is the last 200 lines, in memory only, with hidden characters written out. It's sent nowhere.

@@ -26,7 +26,16 @@ pub(crate) struct Kept {
     pub with_yapp: bool,
 }
 
+/// `account` as [`Kept`] has it.
+pub(crate) fn account(server: &str, user: impl std::fmt::Display) -> String {
+    format!("{server} {user}")
+}
+
 impl Kept {
+    fn is_at(&self, server: &str) -> bool {
+        (self.account.rsplit_once(' ')).is_some_and(|(at, _)| at == server)
+    }
+
     /// Whether a yes to this is one to `other` too.
     pub(crate) fn starts_the_same(&self, other: &Kept) -> bool {
         self.is_bot == other.is_bot && self.folder == other.folder && self.run == other.run
@@ -60,6 +69,23 @@ impl Yeses {
         let mut all = self.all();
         all.retain(|kept| kept.account != account);
         all.extend_from_slice(yeses);
+        self.write(&all)
+    }
+
+    /// Forget those at `server`, or all where there's none, but for `account`'s.
+    pub(crate) fn forget_at(&self, server: Option<&str>, but: Option<&str>) -> io::Result<()> {
+        let mut all = self.all();
+        let before = all.len();
+        all.retain(|kept| {
+            Some(kept.account.as_str()) == but || server.is_some_and(|server| !kept.is_at(server))
+        });
+        match all.len() == before {
+            true => Ok(()),
+            false => self.write(&all),
+        }
+    }
+
+    fn write(&self, all: &[Kept]) -> io::Result<()> {
         if all.is_empty() {
             return match std::fs::remove_file(&self.file) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -68,7 +94,7 @@ impl Yeses {
         }
         // Written whole beside it first, so that a crash can't leave half a file.
         let new = self.file.with_extension("json.new");
-        std::fs::write(&new, serde_json::to_vec(&all)?)?;
+        std::fs::write(&new, serde_json::to_vec(all)?)?;
         std::fs::rename(&new, &self.file)
     }
 }
@@ -101,6 +127,33 @@ mod tests {
         assert_eq!((yeses().of("ada"), yeses().of("bo")), (vec![], vec![bo]));
         yeses().keep("bo", &[]).unwrap();
         assert!(!dir.path().join(FILE).exists());
+    }
+
+    /// One is signed in at each server at most, so the others' are over.
+    #[test]
+    fn those_at_a_server_go_with_its_session() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let yeses = Yeses::in_dir(dir.path());
+        let all = [
+            "https://a.example ada",
+            "https://a.example bo",
+            "https://b.example ada",
+        ];
+        let fill = || {
+            for who in all {
+                yeses.keep(who, &[kept(who)]).unwrap();
+            }
+        };
+        let left = || all.map(|who| yeses.of(who).len());
+        fill();
+        yeses
+            .forget_at(Some("https://a.example"), Some(all[1]))
+            .unwrap();
+        assert_eq!(left(), [0, 1, 1]);
+        yeses.forget_at(Some("https://a.example"), None).unwrap();
+        assert_eq!(left(), [0, 0, 1]);
+        yeses.forget_at(None, None).unwrap();
+        assert_eq!(left(), [0, 0, 0]);
     }
 
     #[test]

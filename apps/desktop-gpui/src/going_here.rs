@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
+use url::Url;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{InstallationId, with_hidden_characters_written_out};
 use yapp_helper_program::going::{End, Going, News, Start, look};
@@ -81,6 +82,10 @@ pub(crate) fn signed_in(client: &ClientHandle, rt: &Jobs, cx: &mut App) {
     if of_theirs(cx).is_some_and(|here| here.read(cx).account == account) {
         return;
     }
+    let server = client.server_address();
+    if let Err(e) = Yeses::in_dir(&helper.data_dir).forget_at(Some(&server), Some(&account)) {
+        log::warn!("couldn't forget what others may start here: {e}");
+    }
     let here = cx.new(|cx| {
         let mut here = GoingHere::new(rt.clone(), helper, account);
         here.start_with_yapp(cx);
@@ -97,13 +102,26 @@ pub(crate) fn signed_out(cx: &mut App) {
     }
 }
 
+/// There's no session at `server`, or anywhere if there's none: it ended while YAPP was closed, or
+/// is forgotten. What was said yes to in it is over too.
+pub(crate) fn no_session_at(server: Option<&Url>, cx: &App) {
+    let Some(helper) = cx.try_global::<PanelHelper>() else {
+        return;
+    };
+    let server = server.map(|server| server.origin().ascii_serialization());
+    let forgotten = Yeses::in_dir(&helper.data_dir).forget_at(server.as_deref(), None);
+    if let Err(e) = forgotten {
+        log::warn!("couldn't forget what may be started here: {e}");
+    }
+}
+
 /// Those of whoever is signed in, if this YAPP can start any.
 pub(crate) fn of_theirs(cx: &App) -> Option<Entity<GoingHere>> {
     cx.try_global::<TheirOwn>()?.0.clone()
 }
 
 fn account_of(client: &ClientHandle) -> String {
-    format!("{} {}", client.server_address(), client.user().id)
+    kept::account(&client.server_address(), client.user().id)
 }
 
 impl GoingHere {

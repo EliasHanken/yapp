@@ -213,15 +213,20 @@ impl Making {
                 cx,
             );
         }
-        let ends = match start.code_now() {
-            Code::Linked(computer) | Code::Used(computer) if needs_code => Some(&computer.name),
-            _ => None,
-        };
+        // Whatever became of a code meanwhile: it's cut off when one is used.
+        let ends = start.link.as_ref().and_then(|link| link.computer.as_ref());
+        let ends = ends.filter(|_| needs_code).map(|computer| &computer.name);
         let said_yes = before.is_some_and(|before| before.starts_the_same(&what));
         if said_yes && ends.is_none() {
             return self.start_what(what, needs_code, cx);
         }
-        let folder = with_hidden_characters_written_out(&what.folder.display().to_string());
+        let Some(folder) = quoted(&what.folder.display().to_string()) else {
+            return self.cant_start(
+                "The way to this folder is too long to show you here. Move it to a shorter one, \
+                 such as your home folder.",
+                cx,
+            );
+        };
         let program = shown(&what.run).unwrap_or_default();
         let ask = asks::start_here(&start.name, &program, &folder, ends.map(String::as_str));
         let yes = move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| {
@@ -306,16 +311,30 @@ fn shown(run: &[String]) -> Option<String> {
     let parts: Vec<String> = (run.iter())
         .map(|part| match !part.is_empty() && part.chars().all(plain) {
             true => part.clone(),
-            false => format!("\"{}\"", part.replace('"', "\\\"")),
+            false => in_quotes(part),
         })
         .collect();
-    let line = with_hidden_characters_written_out(&parts.join(" "));
+    fitting(&parts.join(" "))
+}
+
+/// A folder in quotes, so that its name doesn't read as ours; `None` if that's too much to show.
+fn quoted(folder: &str) -> Option<String> {
+    fitting(&in_quotes(folder))
+}
+
+fn in_quotes(words: &str) -> String {
+    format!("\"{}\"", words.replace('"', "\\\""))
+}
+
+/// `line` with nothing hidden in it, if all of it can be shown.
+fn fitting(line: &str) -> Option<String> {
+    let line = with_hidden_characters_written_out(line);
     (line.chars().count() <= SHOWN).then_some(line)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    use super::{quoted, shown};
 
     #[test]
     fn what_is_started_is_shown_as_it_is_or_not_at_all() {
@@ -325,5 +344,8 @@ mod tests {
         let hidden = run(&["python3", "\u{202e}yp.tob\n"]).unwrap();
         assert_eq!(hidden, "python3 \"‹U+202E›yp.tob‹U+000A›\"");
         assert_eq!(run(&["sh", "-c", &"x".repeat(400)]), None);
+        let folder = quoted("/a/b. YAPP checked \"it\"\n\u{202e}").unwrap();
+        assert_eq!(folder, "\"/a/b. YAPP checked \\\"it\\\"‹U+000A›‹U+202E›\"");
+        assert_eq!(quoted(&"x".repeat(299)), None);
     }
 }

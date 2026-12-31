@@ -10,7 +10,7 @@ use yapp_helper_program::talk::Over;
 
 use super::here::Here;
 use super::view::status;
-use super::{Code, Making, Start};
+use super::{Making, Start};
 use crate::form;
 use crate::going_here::{One, State};
 use crate::rich_text::MONO;
@@ -35,13 +35,13 @@ impl Making {
         let goes = state.as_ref().is_some_and(|state| !state.is_over());
         let folder = here.folder(start, cx);
         let was_here = here.going.read(cx).yes_to(start.installation).is_some();
-        let linked = match start.code_now() {
-            Code::Linked(computer) | Code::Used(computer) if !goes && !was_here => {
-                Some(format!("It's linked to {}.", computer.name))
-            }
-            _ => None,
-        };
-        let linked = linked.map(|line| status("making-linked", line));
+        let computer = start.link.as_ref().and_then(|link| link.computer.as_ref());
+        let linked = computer.filter(|_| !goes && !was_here).map(|computer| {
+            status(
+                "making-linked",
+                format!("It's linked to {}.", computer.name),
+            )
+        });
         let body = div().flex().flex_col().items_start().gap(Theme::space(2));
         let body = body.children(linked);
         let Some(folder) = folder else {

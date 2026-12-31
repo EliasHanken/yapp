@@ -181,7 +181,11 @@ impl Root {
                 cx.notify();
             }
             Ok(Opened::Ready(client)) => self.signed_in(client, self.codes_put_off, window, cx),
-            Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
+            Ok(Opened::SignedOut) => {
+                let server = self.servers.as_ref().and_then(|servers| servers.usual());
+                crate::going_here::no_session_at(server.as_ref(), cx);
+                self.show_sign_in(None, None, window, cx)
+            }
             Ok(Opened::TooOld) => self.show_too_old(window, cx),
         }
     }
