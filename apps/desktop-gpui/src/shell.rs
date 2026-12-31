@@ -55,7 +55,7 @@ use crate::text_input::{
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::failed_state;
 use crate::ui::in_view;
 use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
@@ -358,7 +358,7 @@ pub struct Shell {
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
-    list_error: Option<String>,
+    pub(crate) list_error: Option<String>,
     /// The message you were brought to, marked for a moment, and how many there were.
     pub(crate) found: Option<crate::small_moves::Found>,
     pub(crate) times_found: usize,
@@ -3654,7 +3654,7 @@ impl Shell {
         }
         let t = self.theme;
         if let Some(e) = &self.list_error {
-            return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
+            return failed_state(e.clone(), &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
             self.watch_forum(cx);
