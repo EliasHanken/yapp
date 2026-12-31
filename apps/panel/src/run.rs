@@ -22,6 +22,7 @@ use yapp_app_content::program::PRESS;
 use yapp_bot::bot::UNHANDLED;
 use yapp_bot::{Bot, Client, Error, Interaction, PanelPage, WENT_WRONG};
 use yapp_domain::{ChannelId, ClientMessageId};
+use yapp_helper_program::talk::Tell;
 use yapp_protocol::events::Event;
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::InteractionAction;
@@ -74,6 +75,34 @@ const ONLY_THEM: &str = "This answer was for everyone, but only whoever asked ge
 const NO_COMMAND: &str = "It has no command in YAPP, so nobody can write to it. Was the code for a \
      panel?";
 
+/// Where it says how it goes.
+#[derive(Clone)]
+pub struct Window {
+    pub out: Output,
+    /// Who started it, if that's the app and not somebody in a terminal.
+    pub app: Option<Tells>,
+}
+
+/// Hears what isn't for people.
+pub type Tells = Arc<dyn Fn(Tell) + Send + Sync>;
+
+impl From<Output> for Window {
+    fn from(out: Output) -> Window {
+        Window { out, app: None }
+    }
+}
+
+/// How keeping it going ended.
+#[derive(Debug)]
+pub(crate) enum Ended {
+    /// It wasn't linked: the program isn't as it has to be.
+    NotLinked(ExitCode),
+    /// It isn't this folder's to run any more.
+    ForGood,
+    /// Something broke, which may be gone the next time.
+    Broke,
+}
+
 /// `yapp-panel run`: link the folder first if there's a `link` (a server and a code).
 pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> {
     let out: Output = Arc::new(|text| {
@@ -97,12 +126,16 @@ pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> 
     let stop = Stop::default();
     let going = async {
         tokio::select! {
-            ended = keep_going(folder, &panel, &held, way, Arc::clone(&out), &stop) => ended,
+            ended = keep_going(folder, &panel, &held, way, Arc::clone(&out).into(), &stop) => ended,
             never = newer::tell(Arc::clone(&out)) => match never {},
         }
     };
     let done = stop.or(going, async || interrupts.next().await).await;
-    done.unwrap_or(Ok(ExitCode::SUCCESS))
+    match done.transpose()? {
+        None => Ok(ExitCode::SUCCESS),
+        Some(Ended::NotLinked(code)) => Ok(code),
+        Some(Ended::ForGood | Ended::Broke) => Ok(ExitCode::FAILURE),
+    }
 }
 
 /// A folder that keeps another panel going is only linked anew if somebody says so. A link
@@ -179,7 +212,7 @@ fn quoted(name: &str) -> String {
 
 /// How the folder comes to its link.
 #[derive(Debug)]
-enum Way<'a> {
+pub(crate) enum Way<'a> {
     /// With a code, on this server.
     Anew(&'a Url, &'a str),
     /// It has this one: the same that was asked about, whatever is in the folder by now.
@@ -188,7 +221,7 @@ enum Way<'a> {
 
 /// What becomes of a token that's still in its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     /// Out of it.
     Moves,
     /// It's left there: nobody was there to say whose the folder is.
@@ -220,23 +253,27 @@ fn is_yes(is: &str, question: &str, otherwise: &str) -> Result<bool> {
     Ok(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-async fn keep_going(
+pub(crate) async fn keep_going(
     folder: &Path,
     panel: &Panel,
     held: &Folder,
     way: Way<'_>,
-    out: Output,
+    window: Window,
     stop: &Stop,
-) -> Result<ExitCode> {
+) -> Result<Ended> {
+    let out = Arc::clone(&window.out);
     let (program, link) = match way {
         Way::Anew(server, code) => {
             let (program, report) = check::try_out(panel, folder, None, &[], stop).await;
             let Some(program) = program.filter(|_| report.ok) else {
                 out(report.words());
-                out("Nothing was linked, so your code is still good.".to_owned());
-                return Ok(report.exit_code());
+                if window.app.is_none() {
+                    out("Nothing was linked, so your code is still good.".to_owned());
+                }
+                return Ok(Ended::NotLinked(report.exit_code()));
             };
             let link = held.link_to(server, code).await?;
+            window.tell(Tell::Linked);
             out(format!("Linked to {}.", link.name));
             if held.token_is_in_it() && held.looks_shared() {
                 out(
@@ -287,10 +324,15 @@ async fn keep_going(
         program,
         (panel.kind, panel.every),
         &link,
-        Arc::clone(&out),
+        window,
         SWITCHED_ON,
     );
     let ended = done.await;
+    let how = match &ended {
+        e if is_refused(e) => Ended::ForGood,
+        Error::Replaced => Ended::ForGood,
+        _ => Ended::Broke,
+    };
     out(match ended {
         e if is_refused(&e) => no_longer_linked(&link.name),
         Error::Replaced => format!(
@@ -299,7 +341,15 @@ async fn keep_going(
         ),
         e => e.to_string(),
     });
-    Ok(ExitCode::FAILURE)
+    Ok(how)
+}
+
+impl Window {
+    fn tell(&self, tell: Tell) {
+        if let Some(app) = &self.app {
+            app(tell);
+        }
+    }
 }
 
 /// Until it can't go on, and why. An app that's switched off may be switched on again: that's
@@ -309,14 +359,15 @@ pub async fn serve(
     program: Program,
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
-    out: Output,
+    window: impl Into<Window>,
     look: Duration,
 ) -> Error {
+    let window = window.into();
     loop {
         let (client, program) = (client.clone(), program.clone());
         let me = client.clone();
-        let ended = connected(client, program, (kind, every), link, Arc::clone(&out)).await;
-        if !is_refused(&ended) || !comes_back(&me, &link.name, &out, look).await {
+        let ended = connected(client, program, (kind, every), link, window.clone()).await;
+        if !is_refused(&ended) || !comes_back(&me, &link.name, &window.out, look).await {
             return ended;
         }
     }
@@ -360,8 +411,9 @@ async fn connected(
     program: Program,
     (kind, every): (Kind, Option<Duration>),
     link: &Link,
-    out: Output,
+    window: Window,
 ) -> Error {
+    let out = Arc::clone(&window.out);
     let (pressed, presses) = mpsc::channel(PRESSES);
     let moved = Arc::new(Notify::new());
     let over = Arc::new(watch::Sender::new(false));
@@ -371,7 +423,7 @@ async fn connected(
         kind,
         every,
         link: link.clone(),
-        out: Arc::clone(&out),
+        window,
         presses,
         moved: Arc::clone(&moved),
         over: Arc::clone(&over),
@@ -543,7 +595,7 @@ struct Runner {
     kind: Kind,
     every: Option<Duration>,
     link: Link,
-    out: Output,
+    window: Window,
     presses: mpsc::Receiver<Waiting>,
     /// The panel was added somewhere, or taken away.
     moved: Arc<Notify>,
@@ -630,9 +682,12 @@ impl Runner {
                         1 => "It's in 1 channel.".to_owned(),
                         n => format!("It's in {n} channels."),
                     };
-                    (self.out)(format!(
-                        "{name} on {server} is running. {place} Keep this window open; Ctrl-C stops it."
-                    ));
+                    let stops = match self.window.app {
+                        None => " Keep this window open; Ctrl-C stops it.",
+                        Some(_) => "",
+                    };
+                    (self.window.out)(format!("{name} on {server} is running. {place}{stops}"));
+                    self.window.tell(Tell::Running);
                 }
                 Ok(())
             }
@@ -662,7 +717,7 @@ impl Runner {
         if let Some(post) = answer.post {
             match self.chat(channel).await? {
                 Chat::Open => self.post(channel, post).await?,
-                Chat::Tried => (self.out)(said_at(
+                Chat::Tried => (self.window.out)(said_at(
                     "a message for the chat wasn't posted: only you see this panel yet",
                 )),
                 Chat::NoBox | Chat::Closed => {}
@@ -704,17 +759,24 @@ impl Runner {
         let Some(gave) = gave else {
             let reply = match self.kind {
                 // The one who can do something about it.
-                Kind::Bot if by_maker => Reply::Say(format!(
-                    "That went wrong. The window where {} runs says why: copy that to your AI.",
-                    self.link.name
-                )),
+                Kind::Bot if by_maker => Reply::Say(match self.window.app {
+                    None => format!(
+                        "That went wrong. The window where {} runs says why: copy that to your AI.",
+                        self.link.name
+                    ),
+                    Some(_) => format!(
+                        "That went wrong. \"What it says\" on {}'s page, in Apps, says why: copy \
+                         that for your AI.",
+                        self.link.name
+                    ),
+                }),
                 Kind::Bot | Kind::Panel => Reply::WentWrong,
             };
             let _ = answer.send(reply);
             return Ok(());
         };
         let took = started.elapsed().as_secs_f32();
-        (self.out)(said_at(&format!("{what}: answered in {took:.1} s")));
+        (self.window.out)(said_at(&format!("{what}: answered in {took:.1} s")));
         if self.kind == Kind::Bot {
             let reply = self.in_words(gave, private_only).await?;
             let _ = answer.send(reply);
@@ -767,7 +829,7 @@ impl Runner {
             }
         };
         if !may && !std::mem::replace(&mut self.said_no_post, true) {
-            (self.out)(said_at(ONLY_THEM));
+            (self.window.out)(said_at(ONLY_THEM));
         }
         Ok(may)
     }
@@ -782,7 +844,7 @@ impl Runner {
         let (gave, errors) = match self.program.once(asked, limit).await {
             Ok(ran) => (contract::read(&ran.wrote, self.kind), ran.errors),
             Err(why) => {
-                (self.out)(said_at(&format!("{what}: {why}{last}")));
+                (self.window.out)(said_at(&format!("{what}: {why}{last}")));
                 if let Failure::Ended { errors, .. } = &why {
                     self.errors(errors);
                 }
@@ -794,7 +856,7 @@ impl Runner {
             Ok(answer) => Some(answer),
             Err(problems) => {
                 let name = &self.link.name;
-                (self.out)(said_at(&format!(
+                (self.window.out)(said_at(&format!(
                     "{what}: {name} can't {can} this.{last}\n{}",
                     check::list(&problems)
                 )));
@@ -805,7 +867,7 @@ impl Runner {
 
     fn errors(&self, errors: &str) {
         if !errors.is_empty() {
-            (self.out)(check::as_errors(errors));
+            (self.window.out)(check::as_errors(errors));
         }
     }
 
@@ -852,7 +914,7 @@ impl Runner {
             Err(Error::Page(problems)) => {
                 self.places.wont_go(channel);
                 let name = &self.link.name;
-                (self.out)(said_at(&format!(
+                (self.window.out)(said_at(&format!(
                     "page: {name} can't show this. The last good page stays.\n{}",
                     check::list(&problems)
                 )));
@@ -896,7 +958,7 @@ impl Runner {
         match self.client.me().await {
             Ok(me) if me.scopes.iter().any(|s| s == "messages:write") => Ok(Chat::Open),
             Ok(_) => {
-                (self.out)(said_at(NO_POST));
+                (self.window.out)(said_at(NO_POST));
                 Ok(Chat::NoBox)
             }
             Err(e) => {
@@ -930,10 +992,10 @@ impl Runner {
                 return Err(e);
             }
             if e.is(ErrorCode::MissingScope) {
-                (self.out)(said_at(NO_POST));
+                (self.window.out)(said_at(NO_POST));
             } else {
                 let why = format!("a message for the chat wasn't posted: {e}");
-                (self.out)(said_at(&why));
+                (self.window.out)(said_at(&why));
             }
             return Ok(());
         }
@@ -952,14 +1014,14 @@ impl Runner {
             return Ok((*wait).max(Duration::from_secs(1)));
         }
         if !std::mem::replace(&mut self.away, true) {
-            (self.out)(no_answer(&e));
+            (self.window.out)(no_answer(&e));
         }
         Ok(TRY_AGAIN)
     }
 
     fn back(&mut self) {
         if std::mem::take(&mut self.away) {
-            (self.out)(said_at("the server is back"));
+            (self.window.out)(said_at("the server is back"));
         }
     }
 }
@@ -1029,7 +1091,7 @@ mod tests {
                 computer_id: None,
                 kept: None,
             },
-            out: Arc::new(|_| {}),
+            window: Window::from(Arc::new(|_| {}) as Output),
             presses: waiting,
             moved: Arc::default(),
             over: Arc::new(watch::Sender::new(false)),

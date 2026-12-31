@@ -79,18 +79,41 @@ impl Panel {
     }
 }
 
-/// Mostly somebody who never saw a terminal is in another folder than their program's, or saved
-/// the file with an ending that Windows and macOS don't show.
-fn none_in(folder: &Path) -> String {
-    for file in [BOT_FILE, FILE] {
+/// Why `folder` can't be used by somebody who picks it in YAPP: there's nothing of theirs in it.
+pub fn missing_in(folder: &Path) -> Option<String> {
+    if [BOT_FILE, FILE]
+        .iter()
+        .any(|file| folder.join(file).exists())
+    {
+        return None;
+    }
+    let nothing = || {
+        format!(
+            "There's no {BOT_FILE} or {FILE} in {}. Choose the folder that your AI made.",
+            folder.display()
+        )
+    };
+    Some(with_another_ending(folder).unwrap_or_else(nothing))
+}
+
+fn with_another_ending(folder: &Path) -> Option<String> {
+    [BOT_FILE, FILE].iter().find_map(|file| {
         let hidden = format!("{file}.txt");
-        if folder.join(&hidden).exists() {
-            return format!(
+        folder.join(&hidden).exists().then(|| {
+            format!(
                 "The file in {} is called {hidden}, though its ending may not be shown. Save it \
                  again as {file}.",
                 folder.display()
-            );
-        }
+            )
+        })
+    })
+}
+
+/// Mostly somebody who never saw a terminal is in another folder than their program's, or saved
+/// the file with an ending that Windows and macOS don't show.
+fn none_in(folder: &Path) -> String {
+    if let Some(why) = with_another_ending(folder) {
+        return why;
     }
     format!(
         "Your program isn't in {}. This has to start in the folder that your AI made, the one with \
