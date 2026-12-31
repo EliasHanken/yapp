@@ -517,6 +517,10 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 | **Unity** | Nothing: its default, Gzip, works, and so does Disabled. Brotli works only with Decompression Fallback on (all three are in Player, Publishing Settings). Build into a folder with a plain name, without spaces, as Unity calls its files after it |
 | **Godot 4** | Name the page `index.html`. Thread Support stays off (Export, Web), as it is from the start |
 
+Unity's own page shows the game at a fixed 960 × 600, and a smaller window cuts it off. To fill the window, change two lines
+in the exported `index.html`: `fullscreenContainer.style.width` from `"960px"` to `"100vw"`, and `.height` from `"600px"` to
+`"calc(100vh - 38px)"`, which leaves room for the bar below. Or use a template of your own that fills the window.
+
 `add` unpacks `.gz` files, and they keep their names, as the page asks for them. **A game has at most 64 MB and 2,000 files,
 counted unpacked,** and a server 50 games. `.unityweb` files stay packed and count as they are: the game unpacks them itself.
 If something can't work, `add` says what to change, and nothing is added or replaced. That goes for any file a web game can't
