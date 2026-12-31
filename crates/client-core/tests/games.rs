@@ -343,6 +343,68 @@ async fn a_package_that_isnt_the_approved_one_is_never_played(pool: PgPool) {
     assert_eq!(here.seen(), [""; 0]);
 }
 
+/// Where the package of the only game is on the server, and its packed copy.
+async fn files(here: &Here) -> [PathBuf; 2] {
+    let package = sqlx::query_scalar("SELECT package FROM games");
+    let package: uuid::Uuid = package.fetch_one(&here.env.pool).await.unwrap();
+    [package.to_string(), format!("{package}.gz")].map(|key| here.store.path(&key))
+}
+
+/// How many packages the apps under `folder` keep.
+fn kept_packages(folder: &Path) -> usize {
+    let folders = names(folder).into_iter().map(|name| folder.join(name));
+    let count = |one: PathBuf| match one.file_name().is_some_and(|name| name == "packages") {
+        true => names(&one).len(),
+        false => kept_packages(&one),
+    };
+    folders.filter(|one| one.is_dir()).map(count).sum()
+}
+
+/// What becomes of the only game, a large one, once `change` was made to its two files.
+async fn plays(here: &Here, change: impl FnOnce([PathBuf; 2]), wanted: GameNow) {
+    here.add("Snake", &"<p>snake".repeat(1000)).await;
+    change(files(here).await);
+    let alice = here.env.client("alice").await;
+    let game = the_game(&alice).await;
+    alice.play_game(game, here.window.clone()).await.unwrap();
+    becomes(&alice, game, wanted).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_package_that_comes_packed_is_played(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    // So it can only have come from the copy.
+    let spoil = |[package, _]: [PathBuf; 2]| std::fs::write(package, "other").unwrap();
+    plays(&here, spoil, GameNow::Open).await;
+    let seen = here.seen();
+    assert!(seen.len() == 1 && seen[0].ends_with(&"<p>snake".repeat(1000)));
+    assert_eq!(kept_packages(here.env.dir.path()), 1);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_package_that_comes_as_it_is_is_played(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    let no_copy = |[_, copy]: [PathBuf; 2]| std::fs::remove_file(copy).unwrap();
+    plays(&here, no_copy, GameNow::Open).await;
+    assert_eq!(here.seen().len(), 1);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_little_that_unpacks_to_a_lot_is_never_played_or_kept(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    let bomb = |[_, copy]: [PathBuf; 2]| {
+        let fast = flate2::Compression::fast();
+        let mut to = flate2::write::GzEncoder::new(std::fs::File::create(copy).unwrap(), fast);
+        for _ in 0..65 {
+            to.write_all(&[0; 1024 * 1024]).unwrap();
+        }
+        to.finish().unwrap();
+    };
+    plays(&here, bomb, GameNow::Stopped(GameStop::NotFetched)).await;
+    assert_eq!(here.seen(), [""; 0]);
+    assert_eq!(kept_packages(here.env.dir.path()), 0);
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_window_that_dies_is_said_and_can_be_opened_again(pool: PgPool) {
     let here = Here::new(pool, "#!/bin/sh\necho opened\nexit 1").await;

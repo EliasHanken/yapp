@@ -5,9 +5,11 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::error::{ClientError, UploadKind};
+use crate::games::sent::{SentPackage, Way};
 use crate::search::SearchScope;
 use crate::trying_out::{self, TryingOut};
 use bytes::Bytes;
+use reqwest::header::ACCEPT_ENCODING;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1585,16 +1587,7 @@ impl Api {
             .send()
             .await
             .map_err(transport)?;
-        let mut resp = check(resp).await?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(transport)? {
-            let length = (bytes.len() + chunk.len()) as u64;
-            if at_most.is_some_and(|most| length > most) {
-                return Ok(None);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(Some(bytes))
+        read(check(resp).await?, at_most).await
     }
 
     pub(crate) async fn save_message(
@@ -2127,14 +2120,37 @@ impl Api {
         Ok(r.known_to)
     }
 
-    /// `game`'s package, or `None` if it's longer than `at_most` bytes.
+    /// `game`'s package as it's sent, packed or not. `None` if that's longer than `at_most`
+    /// bytes, or in a way we didn't ask for.
     pub(crate) async fn game_package(
         &self,
         game: &GameDto,
         at_most: u64,
-    ) -> Result<Option<Vec<u8>>, ApiError> {
+    ) -> Result<Option<SentPackage>, ApiError> {
         let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
-        self.download(&path, Some(at_most)).await
+        self.download_sent(&path, at_most).await
+    }
+
+    async fn download_sent(
+        &self,
+        path: &str,
+        at_most: u64,
+    ) -> Result<Option<SentPackage>, ApiError> {
+        let resp = self
+            .http
+            .get(join(&self.base, path))
+            .bearer_auth(self.token.expose())
+            .header(ACCEPT_ENCODING, "gzip")
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        let resp = check(resp).await?;
+        let Some(way) = Way::of(resp.headers()) else {
+            return Ok(None);
+        };
+        let bytes = read(resp, Some(at_most)).await?;
+        Ok(bytes.map(|bytes| SentPackage { way, bytes }))
     }
 
     /// Add `file` to `workspace`'s sounds, called and marked as `label` says.
@@ -2338,6 +2354,19 @@ impl Api {
     }
 }
 
+/// The answer's bytes, or `None` if they are more than `at_most`: no more than that is taken.
+async fn read(mut resp: Response, at_most: Option<u64>) -> Result<Option<Vec<u8>>, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(transport)? {
+        let length = (bytes.len() + chunk.len()) as u64;
+        if at_most.is_some_and(|most| length > most) {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -2408,6 +2437,57 @@ mod tests {
             }
         });
         Url::parse(&url).unwrap()
+    }
+
+    /// What the app makes of a game's package that comes with these headers and this body, if it
+    /// takes 10 bytes at most.
+    async fn sent(headers: &'static str, body: &'static [u8]) -> Option<SentPackage> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                asked.push(connection.read_u8().await.unwrap());
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n{headers}\r\n");
+            let _ = connection.write_all(head.as_bytes()).await;
+            let _ = connection.write_all(body).await;
+            String::from_utf8(asked).unwrap().to_lowercase()
+        });
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[]).unwrap();
+        let api = Api::new(http, Url::parse(&url).unwrap(), Token::new("token".into()));
+        let sent = api.download_sent("/package", 10).await.unwrap();
+        let asked = server.await.unwrap();
+        assert!(asked.contains("\r\naccept-encoding: gzip\r\n"), "{asked}");
+        sent
+    }
+
+    #[tokio::test]
+    async fn a_package_is_read_to_the_limit_and_only_in_a_way_we_asked_for() {
+        let is = |way, bytes: &[u8]| {
+            let bytes = bytes.to_vec();
+            Some(SentPackage { way, bytes })
+        };
+        assert_eq!(
+            sent("", b"0123456789").await,
+            is(Way::AsItIs, b"0123456789")
+        );
+        let gzip = "content-encoding: gzip\r\n";
+        assert_eq!(
+            sent(gzip, b"0123456789").await,
+            is(Way::Gzip, b"0123456789")
+        );
+        // No length is said, so only counting can tell.
+        assert_eq!(sent("", b"0123456789x").await, None);
+        assert_eq!(sent(gzip, b"0123456789x").await, None);
+        for odd in [
+            "content-encoding: br\r\n",
+            "content-encoding: gzip, br\r\n",
+            "content-encoding: gzip\r\ncontent-encoding: gzip\r\n",
+        ] {
+            assert_eq!(sent(odd, b"x").await, None, "{odd}");
+        }
     }
 
     #[tokio::test]
