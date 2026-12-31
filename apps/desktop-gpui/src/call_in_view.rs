@@ -1,5 +1,5 @@
-//! Your call while you look at something else (issue #1026): the screen you watch is in the
-//! top right corner of the page. A press goes back to the call, X puts the picture away for
+//! Your call while you look at something else (issue #1026): the screen you watch, or else the
+//! camera of whoever talks (`whose_camera.rs`), is in the top right corner of the page. A press goes back to the call, X puts the picture away for
 //! this call, and a setting for good.
 //!
 //! In a channel it lies over the messages alone, so never on the message box, a thread or the
@@ -9,7 +9,9 @@
 //! call's box has the picture.
 //!
 //! It costs a picture, at most fifteen times a second: that draws the video again, and not
-//! the sections beside it (`sections.rs`). None is taken while nobody could see it.
+//! the sections beside it (`sections.rs`). None is taken while nobody could see it. A share
+//! is received anyway; a camera is received for this alone, one at a time and as small as it's
+//! drawn, and not while nobody could see it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,10 +21,10 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EntityId, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Pixels,
     Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    Task, Window, div, prelude::FluentBuilder as _, px, size,
 };
-use yapp_client_core::call::{ShareFrame, ShareId};
-use yapp_domain::ChannelId;
+use yapp_client_core::call::{ShareFrame, ShareId, TileSize};
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::ShareSlot;
 
 use crate::activity::PLACE_BESIDE_FROM;
@@ -30,12 +32,20 @@ use crate::friends::top::TWO;
 use crate::icons::{Icon, icon};
 use crate::live_call::rounded_off;
 use crate::one_sign::YappSeen;
+use crate::pop_out::rules::asked_size;
 use crate::sections::place;
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::ui::focus::keeps_focus;
 use crate::ui::icon_button::IconButton;
+use crate::voice::stranger;
 
+use whose_camera::{Look, Others, WhoseCamera};
+
+mod whose_camera;
+
+#[cfg(test)]
+mod camera_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -67,6 +77,11 @@ pub(crate) const ROOM_HIGH: f32 = HIGH + 2.0 * FROM_EDGE;
 const LEAST_UNDER: f32 = 300.0;
 /// How long a press goes to what's under it, after it came by itself.
 const NOT_YET: Duration = Duration::from_millis(500);
+/// How long the last camera's picture stays while the next one's first is on its way. After
+/// that there's a face.
+const PICTURE_BY: Duration = Duration::from_secs(3);
+/// How large that face is.
+const FACE: f32 = 72.0;
 /// What shows with the pointer on it.
 const GROUP: &str = "call-in-view";
 
@@ -88,6 +103,16 @@ impl Place {
     fn is_on_page(self) -> bool {
         matches!(self, Place::BesidePage | Place::AboveComments)
     }
+}
+
+/// What it's a picture of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// A share, and as which of how many.
+    Share(ShareId, usize, usize),
+    Camera(UserId),
+    /// Someone whose camera went off just now, or sent nothing yet.
+    Face(UserId),
 }
 
 /// The picture's place, and what you did with it.
@@ -115,6 +140,14 @@ pub(crate) struct CallInView {
     /// Of several shares: the one you had large, or went to here.
     chosen: Option<ShareId>,
     was_large: Option<ShareId>,
+    /// Whose camera it has while there's no share, and whose picture was last there.
+    whose: WhoseCamera,
+    look: Option<Look>,
+    last_drawn: Option<UserId>,
+    /// When it looks for the next camera by itself.
+    looks: Option<(Instant, Task<()>)>,
+    /// Pixels a point.
+    scale: f32,
     /// The window can be seen, and is read aloud.
     in_sight: bool,
     read_aloud: bool,
@@ -138,6 +171,11 @@ impl CallInView {
             away_for: None,
             chosen: None,
             was_large: None,
+            whose: WhoseCamera::default(),
+            look: None,
+            last_drawn: None,
+            looks: None,
+            scale: 1.0,
             in_sight: true,
             read_aloud: false,
             keys: cx.focus_handle(),
@@ -170,29 +208,41 @@ fn shown_of(shares: &[ShareId], chosen: Option<ShareId>) -> Option<(ShareId, usi
     Some((*shares.get(at)?, at))
 }
 
+/// Who talks, beside the picture's name.
+#[derive(Clone, PartialEq, Eq)]
+enum Talks {
+    /// The one it's a picture of.
+    Itself,
+    Other(SharedString),
+}
+
 /// Who talks, on the picture. It changes often, so it's drawn by itself.
 #[derive(Default)]
 struct Talker {
-    name: Option<SharedString>,
+    says: Option<Talks>,
     dot: Hsla,
 }
 
 impl Render for Talker {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let talks = self.name.clone().map(|name| {
+        let talks = self.says.clone().map(|says| {
+            let name = match says {
+                Talks::Itself => None,
+                Talks::Other(name) => Some(name),
+            };
             div()
                 .debug_selector(|| "call-in-view-talker".into())
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .child(div().flex_none().child("·"))
+                .children(name.is_some().then(|| div().flex_none().child("·")))
                 .child(
                     (div().flex_none().size(px(7.0)))
                         .rounded_full()
                         .bg(self.dot),
                 )
-                .child(div().min_w_0().truncate().child(name))
+                .children(name.map(|name| div().min_w_0().truncate().child(name)))
         });
         div().min_w_0().children(talks)
     }
@@ -231,18 +281,160 @@ impl Shell {
 
     /// The same, wherever you put it away.
     fn share_for_corner(&self) -> Option<(ShareId, usize, usize)> {
-        // Most of the time you're in no call, or looking at it.
-        self.call_elsewhere()?;
+        if !self.corner_is_free() {
+            return None;
+        }
         let view = &self.call_in_view;
-        if !view.on || self.any_popped_out() || self.others_see_yapp() {
-            return None;
-        }
-        if view.place? == Place::OverMessages && !view.room.get() {
-            return None;
-        }
         let shares = self.shares_you_watch();
         let (share, at) = shown_of(&shares, view.chosen)?;
         Some((share, at, shares.len()))
+    }
+
+    /// Whether the corner may have a picture of your call, if there's one.
+    fn corner_is_free(&self) -> bool {
+        let view = &self.call_in_view;
+        // Most of the time you're in no call, or looking at it.
+        if self.call_elsewhere().is_none() || !view.on {
+            return false;
+        }
+        let has_room = match view.place {
+            None => false,
+            Some(Place::OverMessages) => view.room.get(),
+            Some(_) => true,
+        };
+        has_room && !self.any_popped_out() && !self.others_see_yapp()
+    }
+
+    /// The others in your call, without those you blocked.
+    fn who_may_show(&self) -> Others {
+        let me = self.client.user_id();
+        let seats = (self.client.voice_here()).map(|room| self.client.voice_in(room));
+        let mut others = Others::default();
+        for seat in seats.into_iter().flatten() {
+            let user = seat.user_id;
+            if user == me || self.client.is_blocked(user) {
+                continue;
+            }
+            others.there.push(user);
+            if seat.camera {
+                others.on.push(user);
+            }
+        }
+        others
+    }
+
+    /// Look at whose camera the corner has. Returns whether that's another one now.
+    fn look_at_cameras(&mut self, cx: &mut Context<Self>) -> bool {
+        let before = self.call_in_view.look;
+        let share = self.share_in_corner();
+        // A share goes before a camera, once there's a picture of it.
+        let has_share = share.is_some_and(|(share, ..)| self.share_videos.has(share))
+            || (share.is_some() && before.is_none());
+        let free = self.call_in_view.away_for.is_none() && self.corner_is_free();
+        let now = cx.background_executor().now();
+        if has_share || !free {
+            let view = &mut self.call_in_view;
+            view.whose.rest();
+            (view.look, view.last_drawn, view.looks) = (None, None, None);
+            return before.is_some();
+        }
+        let others = self.who_may_show();
+        let still = !self.corner_in_sight();
+        let view = &mut self.call_in_view;
+        view.look = view.whose.look(&others, still, now);
+        if view.look != before {
+            // The new one's first picture is taken at once.
+            view.pictured = None;
+        }
+        // Until its first picture is there.
+        let waits = matches!(view.look, Some(Look::Camera(user)) if !self.camera_videos.has(user));
+        let since = view.whose.since().filter(|_| waits);
+        let first = since.map(|since| since + PICTURE_BY);
+        let first = first.filter(|by| *by > now);
+        let next = (!still).then(|| view.whose.next(&others)).flatten();
+        let next = first.into_iter().chain(next).min();
+        if view.looks.as_ref().map(|(at, _)| *at) != next {
+            view.looks = next.map(|at| {
+                let left = at.saturating_duration_since(now);
+                let looks = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(left).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.call_in_view.looks = None;
+                        cx.notify();
+                    });
+                });
+                (at, looks)
+            });
+        }
+        view.look != before
+    }
+
+    /// Whether anybody can see the corner.
+    fn corner_in_sight(&self) -> bool {
+        self.call_in_view.in_sight && !self.window_covered()
+    }
+
+    /// The camera to receive for the corner, and at what size in pixels: the one it shows,
+    /// while it can be seen.
+    pub(crate) fn camera_for_corner(&self) -> Option<(UserId, TileSize)> {
+        let Some(Look::Camera(user)) = self.call_in_view.look else {
+            return None;
+        };
+        let size = size(px(WIDE), px(HIGH));
+        self.corner_in_sight()
+            .then(|| (user, asked_size(size, self.call_in_view.scale)))
+    }
+
+    /// The cameras whose videos the corner still draws.
+    pub(crate) fn cameras_in_corner(&self) -> impl Iterator<Item = UserId> {
+        let shown = match self.call_in_view.look {
+            Some(Look::Camera(user)) => Some(user),
+            _ => None,
+        };
+        let last = self.call_in_view.last_drawn.filter(|_| shown.is_some());
+        shown.into_iter().chain(last)
+    }
+
+    /// What the corner has now.
+    fn in_corner(&self, now: Instant) -> Option<Of> {
+        if let Some((share, at, many)) = self.share_in_corner()
+            && self.share_videos.has(share)
+        {
+            return Some(Of::Share(share, at, many));
+        }
+        let view = &self.call_in_view;
+        let user = match view.look? {
+            Look::Face(user) => return Some(Of::Face(user)),
+            Look::Camera(user) if self.camera_videos.has(user) => return Some(Of::Camera(user)),
+            Look::Camera(user) => user,
+        };
+        // Its first picture is on its way: the last one stays meanwhile, if it may.
+        let soon = (view.whose.since()).is_some_and(|since| now < since + PICTURE_BY);
+        let last = view.last_drawn.filter(|last| {
+            soon && self.camera_videos.has(*last) && self.who_may_show().on.contains(last)
+        });
+        match last {
+            Some(last) => Some(Of::Camera(last)),
+            // It comes with a picture, and not with a face.
+            None => view.since.map(|_| Of::Face(user)),
+        }
+    }
+
+    /// The waiting picture of `user`'s camera, if the corner has it and may show a new one.
+    pub(crate) fn camera_picture_for_corner(
+        &mut self,
+        user: UserId,
+        cx: &mut Context<Self>,
+    ) -> Option<ShareFrame> {
+        let (wanted, _) = self.camera_for_corner()?;
+        if wanted != user
+            || !self.corner_may_take(cx, move |this, cx| this.camera_frame_came(user, cx))
+        {
+            return None;
+        }
+        let frame = self.client.camera_frame(user)?;
+        self.call_in_view.pictured = Some(cx.background_executor().now());
+        Some(frame)
     }
 
     /// Where it goes on what's open now, if there's room. A dialog lies over it.
@@ -393,9 +585,25 @@ impl Shell {
     ) -> Result<Option<ShareFrame>, ()> {
         let (shown, ..) = self.share_in_corner().ok_or(())?;
         // Nobody would see it: it waits for the next draw.
-        if shown != share || !self.call_in_view.in_sight || self.window_covered() {
+        if shown != share || !self.corner_in_sight() {
             return Ok(None);
         }
+        if !self.corner_may_take(cx, move |this, cx| this.share_frame_came(share, cx)) {
+            return Ok(None);
+        }
+        let frame = self.client.share_frame(share);
+        if frame.is_some() {
+            self.call_in_view.pictured = Some(cx.background_executor().now());
+        }
+        Ok(frame)
+    }
+
+    /// Whether it's time for a new picture. If not, it's asked for `again` once it is.
+    fn corner_may_take(
+        &mut self,
+        cx: &mut Context<Self>,
+        again: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
         let every = match (cx.reduce_motion(), self.call_in_view.read_aloud) {
             (true, _) => EVERY_STILL,
             (false, true) => EVERY_READ_ALOUD,
@@ -408,21 +616,17 @@ impl Shell {
                     cx.background_executor().timer(left).await;
                     let _ = this.update(cx, |this, cx| {
                         this.call_in_view.next = None;
-                        this.share_frame_came(share, cx);
+                        again(this, cx);
                     });
                 }));
             }
-            return Ok(None);
+            return false;
         }
-        let frame = self.client.share_frame(share);
-        if frame.is_some() {
-            self.call_in_view.pictured = Some(now);
-        }
-        Ok(frame)
+        true
     }
 
     /// Before each draw: what the corner goes by.
-    pub(crate) fn settle_call_in_view(&mut self, window: &Window, cx: &App) {
+    pub(crate) fn settle_call_in_view(&mut self, window: &Window, cx: &mut Context<Self>) {
         let place = (self.client.voice_here()).and_then(|_| self.place_for_call(window, cx));
         let view = &mut self.call_in_view;
         view.place = place;
@@ -430,8 +634,11 @@ impl Shell {
         let Some(call) = self.client.voice_here() else {
             view.away_for = None;
             view.chosen = None;
+            view.whose.forget();
+            (view.look, view.last_drawn, view.looks) = (None, None, None);
             return;
         };
+        view.scale = window.scale_factor();
         view.on = self.client.keeps_call_in_view();
         view.read_aloud = window.is_a11y_active();
         let large = self.enlarged_share;
@@ -443,28 +650,43 @@ impl Shell {
         if view.away_for != Some(call) {
             view.away_for = None;
         }
+        self.look_at_cameras(cx);
     }
 
     /// Someone began or stopped talking: the picture says who.
-    pub(crate) fn talker_changed(&self, cx: &mut Context<Self>) {
+    /// Whose camera is there may change with it, also for when you leave the call's page.
+    pub(crate) fn talker_changed(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let speakers = self.client.speakers().into_iter();
+        let speaking: Vec<UserId> = speakers.map(|speaker| speaker.user).collect();
+        self.call_in_view.whose.hear(&speaking, now);
+        if self.call_in_view.look.is_some() && self.look_at_cameras(cx) {
+            cx.notify();
+        }
         if self.call_in_view.since.is_none() {
             return;
         }
-        let name = self.who_talks();
+        let says = self.who_talks(self.in_corner(now));
         self.call_in_view.talker.update(cx, |talker, cx| {
-            if talker.name != name {
-                talker.name = name;
+            if talker.says != says {
+                talker.says = says;
                 cx.notify();
             }
         });
     }
 
-    /// The first of the others who talks.
-    fn who_talks(&self) -> Option<SharedString> {
+    /// Who talks beside what's shown: the one it's `of`, else the first of the others.
+    fn who_talks(&self, of: Option<Of>) -> Option<Talks> {
+        if let Some(Of::Camera(user) | Of::Face(user)) = of
+            && self.client.speakers().iter().any(|s| s.user == user)
+        {
+            return Some(Talks::Itself);
+        }
         let me = self.client.user_id();
         let speakers = self.client.speakers().into_iter();
         let mut others = speakers.filter(|s| s.user != me && !self.client.is_blocked(s.user));
-        others.next().map(|s| self.name_in_call(s.user).into())
+        let other = others.next()?;
+        Some(Talks::Other(self.name_in_call(other.user).into()))
     }
 
     /// Put it away for this call.
@@ -475,7 +697,9 @@ impl Shell {
 
     /// Whether you put it away, and it would be there otherwise.
     pub(crate) fn call_picture_is_away(&self) -> bool {
-        self.call_in_view.away_for.is_some() && self.share_for_corner().is_some()
+        self.call_in_view.away_for.is_some()
+            && self.corner_is_free()
+            && (self.share_for_corner().is_some() || !self.who_may_show().on.is_empty())
     }
 
     /// "Show the call's picture": back after X.
@@ -563,19 +787,44 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The picture itself.
+    fn render_of(&mut self, of: Of, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let user = match of {
+            Of::Share(share, ..) => {
+                let video = self.share_videos.draw(share, Fit::Whole, cx)?;
+                return Some(video.into_any_element());
+            }
+            Of::Camera(user) => {
+                self.call_in_view.last_drawn = Some(user);
+                let video = self.camera_videos.draw(user, Fit::Filled, cx)?;
+                return Some(video.into_any_element());
+            }
+            Of::Face(user) => user,
+        };
+        let person = self.client.known_user(user);
+        let person = person.unwrap_or_else(|| stranger(user));
+        let face = div()
+            .debug_selector(|| "call-in-view-face".into())
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.render_avatar(&person, FACE, cx));
+        Some(face.into_any_element())
+    }
+
     fn render_call_in_view(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let shown = (self.share_in_corner())
-            .and_then(|shown| Some((shown, self.share_videos.draw(shown.0, Fit::Whole, cx)?)));
-        let Some(((share, at, many), video)) = shown else {
+        let now = cx.background_executor().now();
+        let Some(of) = self.in_corner(now) else {
             self.call_in_view.since = None;
             self.call_in_view._wakes = None;
             return None;
         };
-        let now = cx.background_executor().now();
+        let picture = self.render_of(of, cx)?;
         let place = self.call_in_view.place?;
         // Somewhere else it came anew.
         let since = match self.call_in_view.since {
@@ -595,14 +844,31 @@ impl Shell {
         }
         let t = self.theme;
         let c = t.colors;
-        let who = self.who_talks();
+        let says = self.who_talks(Some(of));
         self.call_in_view.talker.update(cx, |talker, _| {
-            talker.name = who;
+            talker.says = says;
             talker.dot = c.success;
         });
-        let whose = self.whose_share(share);
+        // What it says on it, and what a screen reader says.
+        let (whose, spoken) = match of {
+            Of::Share(share, ..) => (self.whose_share(share), self.whose_share(share)),
+            Of::Camera(user) => {
+                let name = self.name_in_call(user);
+                (name.clone(), format!("{name}'s camera"))
+            }
+            Of::Face(user) => (self.name_in_call(user), self.name_in_call(user)),
+        };
+        let (at, many) = match of {
+            Of::Share(_, at, many) => (at, many),
+            Of::Camera(_) | Of::Face(_) => (0, 1),
+        };
+        let sign = match of {
+            Of::Share(..) => Some(Icon::Share),
+            Of::Camera(_) => Some(Icon::Camera),
+            Of::Face(_) => None,
+        };
         let room = self.call_name(self.client.voice_here()?);
-        let said = format!("The call in {room}, {whose}. Back to the call");
+        let said = format!("The call in {room}, {spoken}. Back to the call");
         let keys = match many {
             0 | 1 => "H puts it away for this call.",
             _ => "H puts it away for this call. Left and Right show another share.",
@@ -626,7 +892,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .child(icon(Icon::Share, 13.0, c.muted))
+            .children(sign.map(|sign| icon(sign, 13.0, c.muted)))
             .child(div().min_w_0().truncate().child(whose.clone()))
             .child(self.call_in_view.talker.clone());
         let keys_on_it = self.call_in_view.keys.clone();
@@ -683,7 +949,7 @@ impl Shell {
             .rounded(px(t.radius.lg))
             .overflow_hidden()
             .bg(c.rail)
-            .child(video)
+            .child(picture)
             .children(rounded_off(t.radius.lg, c.bg, &t))
             .child(label)
             .children(other);

@@ -14,6 +14,7 @@ use crate::shell::Quit;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::problem::{alert, outcome, problem};
+use crate::ui::say;
 use crate::update_notice::restart_button;
 use crate::updates::{self, DOWNLOAD_PAGE, RestartPress, Waiting};
 
@@ -88,9 +89,7 @@ impl Render for OlderYapp {
             .flex_col()
             .gap(Theme::space(2))
             .child(
-                div()
-                    .id("older-yapp-title")
-                    .role(Role::Heading)
+                say::quiet(div().id("older-yapp-title").role(Role::Heading))
                     .aria_label(TITLE)
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)

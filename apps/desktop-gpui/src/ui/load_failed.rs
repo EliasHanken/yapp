@@ -9,6 +9,7 @@ use gpui::{
 use super::button::secondary_button;
 use super::empty_state::empty_state;
 use super::problem::alert;
+use super::say;
 use crate::icons::Icon;
 use crate::theme::Theme;
 
@@ -33,7 +34,7 @@ pub fn load_failed(
 
 /// The Try again button, for the caller to add `.on_click` (load again).
 pub fn retry_button(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
-    secondary_button(id, "Try again", t)
+    say::quiet(secondary_button(id, "Try again", t))
 }
 
 #[cfg(test)]
@@ -67,5 +68,6 @@ mod tests {
             Some("Can't reach the server. Is the server running?")
         );
         assert_eq!(tree.one("Button").label.as_deref(), Some("Try again"));
+        assert_eq!(tree.said().len(), 1, "why, and not the button");
     }
 }

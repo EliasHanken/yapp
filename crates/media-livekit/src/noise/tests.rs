@@ -27,6 +27,48 @@ use super::rnnoise::Rnnoise;
 use super::{CaptureNoise, FRAME, NoiseControl, Running, Suppressor};
 use yapp_client_core::call::NoiseFallback;
 
+/// An M6 has no AMX unit, and the first instruction for it ends YAPP as you join a call. So only
+/// chips known to have one use it, and not whatever comes next (third_party/README.md).
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn only_macs_known_to_have_the_amx_unit_use_it() {
+    use tract_onnx::tract_core::tract_linalg::arm64::chip_has_amx;
+
+    for chip in ["M1", "M2", "M3", "M4", "M5"] {
+        for kind in ["", " Pro", " Max", " Ultra"] {
+            let name = format!("Apple {chip}{kind}");
+            assert!(chip_has_amx(&name), "{name}");
+            // As the system hands it over.
+            assert!(chip_has_amx(&format!("{name}\0")), "{name}");
+            assert!(!chip_has_amx(&format!("{name} (Virtual)")), "{name}");
+        }
+    }
+    // The empty one is a name that couldn't be read.
+    for name in [
+        "Apple M6",
+        "Apple M6 Pro",
+        "Apple M10",
+        "Apple",
+        "M1",
+        "\0",
+        "",
+    ] {
+        assert!(!chip_has_amx(name), "{name}");
+    }
+}
+
+/// Such a Mac takes the routines every chip has, and YAPP goes on.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_mac_that_doesnt_say_its_name_ends_nothing() {
+    use tract_onnx::tract_core::tract_linalg::arm64::{apple_get_syscall, chip_has_amx};
+
+    assert!(apple_get_syscall("machdep.cpu.brand_string").starts_with("Apple"));
+    let nothing = apple_get_syscall("yapp.no.such.key");
+    assert_eq!(nothing, "");
+    assert!(!chip_has_amx(&nothing));
+}
+
 pub(crate) fn fixture(name: &str) -> Vec<f32> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")

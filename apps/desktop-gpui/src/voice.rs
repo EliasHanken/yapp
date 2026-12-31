@@ -146,7 +146,7 @@ pub(crate) fn describe(name: &str, state: &VoiceStateDto) -> String {
 }
 
 /// Someone in voice this device doesn't know yet; they're being looked up.
-fn stranger(id: UserId) -> UserDto {
+pub(crate) fn stranger(id: UserId) -> UserDto {
     UserDto {
         id,
         username: String::new(),

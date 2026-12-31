@@ -163,9 +163,9 @@ const ALONE: &str = "Two minutes after the others have left, or after ten if nob
                      The call tells you half a minute before, so you can stay.";
 
 /// What keeping the call in view does, and when it doesn't.
-const IN_VIEW: &str = "While you do something else in YAPP, the screen you watch in your call \
-                       stays at the top right. Not while others can see YAPP in what you \
-                       share.";
+const IN_VIEW: &str = "While you do something else in YAPP, the screen you watch in your \
+                       call, or else the camera of whoever talks, stays at the top right. Not \
+                       while others can see YAPP in what you share.";
 
 /// Under Calls: what the question after one is.
 const ASKS: &str = "At most once a week, after a call of five minutes or more. You never have \

@@ -273,7 +273,20 @@ The console stays as it is. Beside it there's a second way, over the Agent Clien
 
 Still to come: a service that starts again by itself, and signed orders.
 
+### 14. A tab for each job (2026-12-31)
+
+An agent that works in a channel can have a tab there for its job: how it stands, one sentence, the plan, and which files changed, with how many lines came and went and why. It's a panel, so every app that knows panels shows it.
+
+- **Whoever manages the channel says yes once,** for each agent and each channel. Taking it back takes the agent's tabs there with it. Until then everything goes as before.
+- **The server decides at every word,** in the transaction that stores it: the agent's token, that it may run, that it may post there, that its owner reads the channel, and that yes. A tab is only for an order of the owner's in that channel, written to the agent after the yes, and only the agent that made it writes on it. The yes ends when the agent or its owner leaves the channel or is kept out of it.
+- **The agent sends what it has to say, never how it looks.** There's no field for a button, an address, code or what a test printed. The server writes "Working", "Done" and the like. The AI's words are the title, the sentence, the steps, the reasons and what nobody checked, each in its own place.
+- **No code and no output of commands.** A channel has more readers than the folder. Which files changed is compared by `yapp-agent`, not told by the AI.
+- **At most 3 of a channel's 5 panels are agents'.** Where several agents may, one has two at most. One that's over makes room for the next, another agent's an hour after its end, and goes after 7 days, unless somebody keeps it. One that was taken out doesn't come back. The agent's owner may keep it and take it out, as may whoever manages the channel.
+- **Over is over:** done, stopped, cut off or not finished, nothing on it changes any more. Switching the agent off stops its jobs' tabs. One whose program says nothing for two minutes is shown as not heard from.
+
 ## Alternatives considered
+
+- **Blocks from the agent, as a bot sends them for its panel:** no new requests, and then the AI's program decides what a tab looks like, with buttons and addresses. Lost to one shape that the server draws.
 
 - **Skipping the checks on a server, since nothing else is on it** (`bypassPermissions`): the docs allow it for closed containers. A stranger's text in the folder could then use the plan, the branch and the hosts without anything looking at it. Lost to Auto.
 - **Making a yes unnecessary with rules in our hook** (`allow`): fewer questions, and it goes around the AI tool's own check. Lost. For an agent that `yapp-agent` starts, commands that certainly only look have it since 2026-12-31, as an answer to that check (point 13).

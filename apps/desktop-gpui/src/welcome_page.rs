@@ -298,13 +298,16 @@ fn paragraphs(id: &'static str, text: &str, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The rules, and when they last changed.
-fn render_rules(page: &WelcomeDto, t: &Theme) -> Div {
+/// The rules, and when they last changed. While you're `reading` them, the top has said already
+/// what this is.
+fn render_rules(page: &WelcomeDto, reading: bool, t: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(Theme::space(2))
-        .child(heading("welcome-rules", "Rules", 2, t))
+        .when(!reading, |d| {
+            d.child(heading("welcome-rules", "Rules", 2, t))
+        })
         .child(paragraphs("welcome-rules-text", &page.rules, t))
         .children(updated(page).map(|updated| {
             div()
@@ -398,7 +401,7 @@ impl WelcomeSheet {
             parts.push(paragraphs("welcome-description", &page.description, &t));
         }
         if shows_rules(page, self.reading) {
-            parts.push(render_rules(page, &t).into_any_element());
+            parts.push(render_rules(page, self.reading, &t).into_any_element());
             return parts;
         }
         let things = things(page, self.agreed_now);
