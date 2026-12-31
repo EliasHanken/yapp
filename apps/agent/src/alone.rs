@@ -4,10 +4,9 @@
 //! its own question. So an AI tool gets a session of its own, which has no terminal. Only a new
 //! program can begin one, before it becomes the other: that's `yapp-agent alone`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 
-use anyhow::Result;
 use tokio::process::Command;
 
 /// The part of us that does it.
@@ -33,7 +32,7 @@ impl Alone {
 
 /// Leave the terminal, and become `program`. It comes back only if that failed.
 #[cfg(unix)]
-pub fn becomes(program: &OsStr, args: &[OsString]) -> Result<()> {
+pub fn becomes(program: &OsStr, args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt as _;
     nix::unistd::setsid()?;
     Err(std::process::Command::new(program).args(args).exec().into())
