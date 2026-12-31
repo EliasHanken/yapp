@@ -12,6 +12,7 @@ use yapp_client_core::call::{
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
 use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::share::ShareSlot;
 
 use super::{OLD_SERVER, SOUND_RECORDING_SETTINGS};
 use crate::a11y_tree::{A11yTree, tree};
@@ -746,6 +747,30 @@ fn the_picker_for_a_second_share_has_no_tab_for_only_sound(cx: &mut TestAppConte
     let tabs = ["Screens", "Windows"].map(str::to_owned);
     let names: Vec<String> = s.tabs().into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, tabs);
+}
+
+/// A sound can't take a picture's place: who picked one would think their screen is gone while
+/// others still see it.
+#[gpui::test]
+fn the_picker_for_switching_has_no_tab_for_only_sound(cx: &mut TestAppContext) {
+    let mut s = sharer(cx, &["Player"]);
+    let names = |s: &mut Sharer<'_>| -> Vec<String> {
+        s.tabs().into_iter().map(|(name, _)| name).collect()
+    };
+    // The same person has it when they start to share.
+    s.open_as_a_tab();
+    assert_eq!(names(&mut s), ["Screens", "Windows", "Only sound"]);
+    s.o.press("escape");
+    for now in [ShareTarget::Screen(1), ShareTarget::Window(7)] {
+        s.o.shell(|s, window, cx| {
+            s.client.pretend_sharing(now, ShareStarted::default());
+            s.switch_share(ShareSlot::First, window, cx);
+        });
+        s.o.run_jobs();
+        assert!(s.tree().has("Dialog", "Switch what you share"));
+        assert_eq!(names(&mut s), ["Screens", "Windows"], "from {now:?}");
+        s.o.press("escape");
+    }
 }
 
 /// Every tab whole, and the buttons to press, in the smallest window there can be.
