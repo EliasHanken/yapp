@@ -34,6 +34,8 @@ const SILENT: Duration = Duration::from_secs(30);
 const GIVEN_UP: Duration = Duration::from_secs(5 * 60);
 /// The AI did what its turn was for. If nobody tells us of the end, it's taken for over after this.
 const QUIET: Duration = Duration::from_secs(10);
+/// What waits in Claude Code begins as soon as the turn before is over, so within this.
+const SOON: Duration = Duration::from_secs(5);
 /// How quick an answer has to be to need no word about the work.
 const QUICK: Duration = Duration::from_secs(3);
 /// After this a Stop that isn't through yet says why.
@@ -182,6 +184,11 @@ struct Open {
     /// It went in while the AI was on the one before.
     aside: bool,
     answered: bool,
+    /// It's a letter of the other agent, and the AI took its words.
+    read: bool,
+    /// A turn ended like this with the letter still unread. It was the one before, unless no other
+    /// begins.
+    passed: Option<(End, Instant)>,
     /// The word about its work can't be changed, so there's none any more.
     mute: bool,
     /// How often the AI said something in between.
@@ -200,6 +207,8 @@ impl Open {
             began,
             aside: false,
             answered: false,
+            read: false,
+            passed: None,
             mute: false,
             says: 0,
             shut: None,
@@ -270,18 +279,30 @@ enum Other {
     GoesIn,
     /// A turn runs that may have them.
     MayRun,
-    /// That turn is over, and no order of the owner went in since.
-    Over,
+    /// The same, and none of them waits behind it: the hello came after them all.
+    Last,
+    /// That turn is over, and no order of the owner went in since. The time is there if one more may
+    /// begin [`SOON`] after: what was typed can have gone before them.
+    Over(Option<Instant>),
 }
 
 impl Other {
-    /// Once the hooks told us of `what`.
-    fn after(self, what: Tells<'_>) -> Other {
+    /// Once the hooks told us of `what`. `unread` says that a letter is there which the AI didn't
+    /// read yet: its own turn is still to come.
+    fn after(self, what: Tells<'_>, unread: bool, now: Instant) -> Other {
         match (self, what) {
             (Other::GoesIn, Tells::TurnBegan) => Other::MayRun,
-            (Other::MayRun, Tells::TurnEnded(_)) => Other::Over,
+            (Other::Over(_), Tells::TurnBegan) if self.may_begin(now) => Other::MayRun,
+            (Other::MayRun, Tells::TurnEnded(_)) if unread => Other::GoesIn,
+            (Other::MayRun, Tells::TurnEnded(_)) => Other::Over(Some(now)),
+            (Other::Last, Tells::TurnEnded(_)) => Other::Over(None),
             (same, _) => same,
         }
+    }
+
+    /// Whether a turn with them may begin right after the one that's over.
+    fn may_begin(self, now: Instant) -> bool {
+        matches!(self, Other::Over(Some(at)) if now.duration_since(at) < SOON)
     }
 }
 
@@ -599,7 +620,7 @@ impl Channel {
     /// when they went in, or it read them in the channel, until that turn is over, also if it was
     /// answered long before that.
     pub fn works_for_another(&self) -> bool {
-        matches!(self.other, Other::GoesIn | Other::MayRun)
+        matches!(self.other, Other::GoesIn | Other::MayRun | Other::Last)
     }
 
     /// The owner says in `message` who's asked from the next step on. Everybody there reads by whom,
@@ -881,8 +902,9 @@ impl Channel {
 
     /// The order goes in. With it a Stop is over.
     fn give(&mut self, message: &BotMessageDto, now: Instant) -> Vec<Do> {
-        // While the turn before may still run, an order doesn't change for whom that is.
-        if self.other == Other::Over {
+        // While the turn before may still run, or one may come before this order's own, an order
+        // doesn't change for whom that is.
+        if matches!(self.other, Other::Over(_)) && !self.other.may_begin(now) {
             self.other = Other::No;
         }
         self.given.insert(message.id, false);
@@ -1007,7 +1029,7 @@ impl Channel {
     pub fn told(&mut self, what: Tells<'_>, now: Instant) -> (bool, Vec<Do>) {
         let stops = self.stop.is_some();
         let mut ends = false;
-        self.other = self.other.after(what);
+        self.other = self.other.after(what, self.has_an_unread_letter(now), now);
         match what {
             // This may be typed for later, with the turn before still on.
             Tells::TurnBegan if stops => self.works(now),
@@ -1059,7 +1081,7 @@ impl Channel {
                 }
             }
             Tells::TurnEnded(_) if stops => self.has_stopped(),
-            Tells::TurnEnded(how) => self.ends(how),
+            Tells::TurnEnded(how) => self.ends(how, now),
         }
         let then = self.go_on(now);
         (ends, self.and_shown(then, now))
@@ -1121,15 +1143,37 @@ impl Channel {
         true
     }
 
-    fn ends(&mut self, how: End) {
+    /// Whether it's on a letter that the AI didn't read yet. For so long only: turn after turn may
+    /// be typed in the console.
+    fn has_an_unread_letter(&self, now: Instant) -> bool {
+        let is_unread =
+            |open: &Open| !open.read && !open.answered && now.duration_since(open.since) < LONG_AGO;
+        self.open_letter().is_some() && self.open.as_ref().is_some_and(is_unread)
+    }
+
+    fn ends(&mut self, how: End, now: Instant) {
+        let unread = self.has_an_unread_letter(now);
         self.steps.all_over();
         let was_on = self.turn.take().is_some();
         self.again = false;
         // One that went in and isn't begun yet comes in the next turn. This was the one before.
-        let Some(open) = &self.open else { return };
-        if !(open.began && was_on) && how != End::Closed {
-            return;
+        let Some(open) = &mut self.open else { return };
+        if how != End::Closed {
+            if !(open.began && was_on) {
+                return;
+            }
+            // Nor is it known whose turn that was, with a letter that nobody read.
+            if unread {
+                open.passed = Some((how, now));
+                return;
+            }
         }
+        self.is_over(how);
+    }
+
+    /// What it was on came to its end.
+    fn is_over(&mut self, how: End) {
+        let Some(open) = &self.open else { return };
         let answered = open.answered;
         let letter = self.open_letter().map(|letter| letter.kind);
         let other = self.talk.as_ref().filter(|talk| talk.waits());
@@ -1164,10 +1208,10 @@ impl Channel {
         match self.stop.is_some() {
             true => self.has_stopped(),
             false => {
-                self.ends(End::Closed);
+                self.ends(End::Closed, now);
                 while !self.asides.is_empty() {
                     self.takes_up(now);
-                    self.ends(End::Closed);
+                    self.ends(End::Closed, now);
                 }
             }
         }
@@ -1177,6 +1221,9 @@ impl Channel {
     /// The AI called `hello`.
     pub fn hello(&mut self, now: Instant) -> (Called, Vec<Do>) {
         if self.hello_seen {
+            if matches!(self.hook, Hook::Asked(_)) && self.works_for_another() {
+                self.other = Other::Last;
+            }
             self.hook = Hook::There;
             self.did_it();
             let told = self.after_a_stop("Hello. Your person's message comes next.");
@@ -1304,6 +1351,14 @@ impl Channel {
         if self.stop.is_some() {
             return Called::No(self.stopped());
         }
+        let is_there = self.open_letter().is_some();
+        if let Some(open) = self.open.as_mut().filter(|_| is_there) {
+            open.read = true;
+            // The turn that runs has the words, whatever it began with.
+            if self.other == Other::GoesIn {
+                self.other = Other::MayRun;
+            }
+        }
         let (Some(talk), Some(letter)) = (&self.talk, self.open_letter()) else {
             return Called::No("The other agent asks nothing, and answered nothing.".to_owned());
         };
@@ -1430,7 +1485,14 @@ impl Channel {
             && let Some(open) = &self.open
         {
             let last = self.turn.as_ref().map_or(open.since, |turn| turn.last);
-            if open.answered && now.duration_since(last) >= QUIET {
+            let passed = open.passed.filter(|_| self.turn.is_none());
+            if let Some((how, at)) = passed {
+                // Its own turn would have begun by now, so that was it.
+                if now.duration_since(at) >= SILENT {
+                    self.other = Other::Over(None);
+                    self.is_over(how);
+                }
+            } else if open.answered && now.duration_since(last) >= QUIET {
                 self.close("**Done**");
             } else if now.duration_since(last) >= GIVEN_UP && self.has_next() {
                 self.close_and_say("**No sign of life for 5 minutes.** I go on with the next one.");
