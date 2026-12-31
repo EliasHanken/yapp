@@ -10,6 +10,8 @@ a new one. The certificates came from a test authority, not from Let's Encrypt. 
 public name, ARM, and a real call. Please [open an issue](https://github.com/EliasHanken/yapp/issues) about
 anything that doesn't match.
 
+**From which version:** server 0.0.15. While an older one is the newest, setup says so and changes nothing.
+
 ## Before you start
 
 1. **Rent a server** with Ubuntu 24.04 or newer, and nothing else on it. Our own server

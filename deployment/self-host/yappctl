@@ -22,7 +22,7 @@ predeploy=/var/lib/yapp-predeploy
 backups=/var/backups/yapp
 keep=14                             # nightly backups
 applied=/opt/yapp/applied           # the release whose setup was finished here
-restoring=/opt/yapp/restoring       # there while a restore isn't finished: what it moved aside
+restoring=/opt/yapp/restoring       # there while a restore isn't finished: what each try moved aside
 log=/var/log/yappctl.log            # all that the scripts underneath say
 
 say() { printf '%s\n' "$*"; }
@@ -412,7 +412,7 @@ check() {
         note "the backups lie on this machine only: copy $backups somewhere else, or they are lost with it"
     fi
     if [ -f "$restoring" ]; then
-        missing "a restore stopped half-way. What was there before it is still here: the database yapp_$(cat "$restoring") and the folder $data.$(cat "$restoring"). To restore again: sudo yappctl restore <folder>"
+        missing "a restore stopped half-way. What was there before it is still here: $(kept_by "$(head -n 1 "$restoring")"). To restore again: sudo yappctl restore <folder>"
     fi
     if half_done; then missing "the last update or way back didn't finish: sudo yappctl setup"; fi
     used=$(df --output=pcent /var/lib/yapp | tail -n 1 | tr -dc 0-9)
@@ -539,7 +539,7 @@ connected() { # to the database, but not as one of the users in the SQL list $1
 }
 # What is there now is moved aside, and put back if anything fails.
 restore() {
-    local from=${1:-} made now answer new_key='' file odd
+    local from=${1:-} made now answer new_key='' file odd earlier
     is_set_up
     if [ -z "$from" ]; then
         say "Which one? sudo yappctl restore <folder>"
@@ -568,10 +568,12 @@ restore() {
     chgrp yapp "$copy" && chmod 0750 "$copy"
     step "stop, and move what is there aside"
     trap 'put_back "$aside"' EXIT
-    echo "$aside" > "$restoring"
+    # After one that was killed, that one's name stays first: it moved away what people had.
+    echo "$aside" >> "$restoring"
     systemctl stop yapp-backup.timer yapp-backup.service yapp-server
-    runuser -u postgres -- psql -qc "ALTER DATABASE yapp RENAME TO yapp_$aside"
-    mv "$data" "$data.$aside"
+    # One that was killed may have moved them already, and made nothing new in their place.
+    if has_database yapp; then runuser -u postgres -- psql -qc "ALTER DATABASE yapp RENAME TO yapp_$aside"; fi
+    [ ! -d "$data" ] || mv "$data" "$data.$aside"
     [ -z "$new_key" ] || [ ! -f "$key" ] || cp -p "$key" "$key.$aside"
     step "restore"
     runuser -u postgres -- createdb --owner yapp yapp
@@ -588,11 +590,13 @@ restore() {
     systemctl start yapp-server
     healthy || stop "the server doesn't start on it: sudo journalctl -u yapp-server -n 50"
     trap 'rm -rf "$copy"' EXIT
+    earlier=$(grep -vxF "$aside" "$restoring" | head -n 1 || true)
     rm -f "$restoring"
     systemctl start yapp-backup.timer
     say ""
     say "Restored. Sign in and look around. Then delete what was there before:"
-    say "  sudo -u postgres dropdb yapp_$aside; sudo rm -r $data.$aside${new_key:+ $key.$aside}"
+    say "  sudo -u postgres dropdb --if-exists yapp_$aside; sudo rm -rf $data.$aside${new_key:+ $key.$aside}"
+    [ -z "$earlier" ] || say "A restore before this one stopped half-way. What was there before that one is also here: $(kept_by "$earlier")."
 }
 healthy() {
     for _ in $(seq 1 30); do
@@ -601,12 +605,14 @@ healthy() {
     done
     return 1
 }
+has_database() { [ -n "$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$1'")" ]; }
+kept_by() { echo "the database yapp_$1 and the folder $data.$1"; }
 put_back() { # what restore, or rollback.sh, moved aside; runs without `set -e`
-    local folder
+    local folder left
     set +e
     say "That failed. Putting back what was there." >&2
     systemctl stop yapp-server
-    if [ -n "$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'yapp_$1'")" ]; then
+    if has_database "yapp_$1"; then
         runuser -u postgres -- dropdb --if-exists yapp
         runuser -u postgres -- psql -qc "ALTER DATABASE yapp_$1 RENAME TO yapp"
     fi
@@ -616,7 +622,10 @@ put_back() { # what restore, or rollback.sh, moved aside; runs without `set -e`
     [ ! -f "$key.$1" ] || mv "$key.$1" "$key"
     systemctl start yapp-server yapp-backup.timer
     [ -z "${copy:-}" ] || rm -rf "$copy"
-    rm -f "$restoring"
+    if [ -f "$restoring" ]; then
+        left=$(grep -vxF -- "$1" "$restoring")
+        if [ -n "$left" ]; then echo "$left" > "$restoring"; else rm -f "$restoring"; fi
+    fi
     if healthy; then say "It runs as before." >&2; else say "It doesn't answer: sudo journalctl -u yapp-server -n 50" >&2; fi
 }
 
