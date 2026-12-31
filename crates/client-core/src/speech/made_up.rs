@@ -35,6 +35,10 @@ struct State {
     hangs: bool,
     /// How many hang now.
     hanging: usize,
+    /// The next look at whether it can is held back.
+    holds_next_look: bool,
+    /// One is held back now.
+    look_is_held: bool,
     /// How many samples it heard in all, and how many of them weren't silence.
     heard: (usize, usize),
     /// How many are listening now.
@@ -82,6 +86,25 @@ impl MadeUpSpeech {
     /// How many are hanging now.
     pub fn hanging(&self) -> usize {
         self.lock().hanging
+    }
+
+    /// The next look at whether it can sees how it stands, and comes back with that only after
+    /// [`Self::lets_the_look_go`]. Not never: as with [`Self::hangs`].
+    pub fn holds_the_next_look(&self) {
+        self.lock().holds_next_look = true;
+    }
+
+    /// Whether a look is held back now.
+    pub fn look_is_held(&self) -> bool {
+        self.lock().look_is_held
+    }
+
+    pub fn lets_the_look_go(&self) {
+        self.lock().look_is_held = false;
+    }
+
+    fn stands(&self) -> Readiness {
+        self.lock().readiness.clone().unwrap_or_else(ready)
     }
 
     /// It has a mistake in it, which shows at the end.
@@ -132,7 +155,21 @@ fn ready() -> Readiness {
 
 impl SpeechToText for MadeUpSpeech {
     fn readiness(&self) -> Readiness {
-        self.lock().readiness.clone().unwrap_or_else(ready)
+        let stands = self.stands();
+        {
+            let mut state = self.lock();
+            if !std::mem::take(&mut state.holds_next_look) {
+                return stands;
+            }
+            state.look_is_held = true;
+        }
+        for _ in 0..2_000 {
+            if !self.look_is_held() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        stands
     }
 
     fn allow(&self) -> BoxFuture<'static, Result<(), NoSpeech>> {
@@ -177,7 +214,7 @@ impl SpeechToText for MadeUpSpeech {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         self.lock().hanging -= 1;
-        match self.readiness() {
+        match self.stands() {
             Readiness::Ready { .. } => {}
             Readiness::ToAsk => return Err(NoSpeech::NotAllowed),
             Readiness::ToFetch { .. } | Readiness::Fetching { .. } => {
