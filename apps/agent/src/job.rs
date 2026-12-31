@@ -194,7 +194,9 @@ impl Job {
         self.result = Some(Outcome {
             what,
             is_cut,
-            place: line(with, "where", LINE_CHARS, secrets),
+            place: with["where"]
+                .as_str()
+                .and_then(|place| Theirs::place(place, LINE_CHARS, secrets)),
             decided_for_you: decided.take(DECIDED).collect(),
             not_checked: open,
         });
