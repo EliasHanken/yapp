@@ -187,6 +187,14 @@ impl Call<'_> {
         self.o.cx.simulate_mouse_down(at.center(), left, none);
     }
 
+    fn opens_the_chips_menu(&mut self) {
+        let at = self.o.cx.debug_bounds("aside-hold").expect("the chip");
+        let (right, none) = (MouseButton::Right, Modifiers::none());
+        self.o.cx.simulate_mouse_down(at.center(), right, none);
+        self.o.cx.simulate_mouse_up(at.center(), right, none);
+        assert_eq!(tree(self.o.cx).with_role("Menu").len(), 1);
+    }
+
     /// And comes up somewhere else.
     fn lets_go_of_the_chip(&mut self) {
         let (left, none) = (MouseButton::Left, Modifiers::default());
@@ -1291,17 +1299,61 @@ fn the_chips_menu_closes_as_settings_open_and_close(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
     c.picks("Bo", "Talk aside to Bo");
-    let right_click = |c: &mut Call<'_>| {
-        let at = c.o.cx.debug_bounds("aside-hold").expect("the chip");
-        let (right, none) = (MouseButton::Right, Modifiers::none());
-        c.o.cx.simulate_mouse_down(at.center(), right, none);
-        c.o.cx.simulate_mouse_up(at.center(), right, none);
-        assert_eq!(tree(c.o.cx).with_role("Menu").len(), 1);
-    };
     for which in ["open", "close"] {
-        right_click(&mut c);
+        c.opens_the_chips_menu();
         c.o.shell(|s, window, cx| s.toggle_settings(window, cx));
         c.o.cx.run_until_parked();
         assert!(tree(c.o.cx).with_role("Menu").is_empty(), "{which}");
     }
+}
+
+#[gpui::test]
+fn the_chips_menu_makes_way_for_the_search(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+    c.picks("Bo", "Talk aside to Bo");
+    c.opens_the_chips_menu();
+    c.o.press("cmd-k");
+    assert!(c.o.shell(|s, _, _| s.has_modal()));
+    assert!(tree(c.o.cx).with_role("Menu").is_empty());
+}
+
+/// Neither has a place in the short form, where Escape would close them unseen.
+#[gpui::test]
+fn what_hangs_on_the_box_closes_as_the_settings_get_small(cx: &mut TestAppContext) {
+    let small = size(px(crate::NARROWEST_WINDOW), px(400.0));
+    for keyboard in [false, true] {
+        let mut c = in_a_call(cx);
+        in_settings(&mut c);
+        if keyboard {
+            let all = tree(c.o.cx).nodes.into_iter().filter_map(|n| n.label);
+            let mut bars = all.filter(|label| label.ends_with(", call details"));
+            let bars = bars.next().expect("the bars");
+            c.o.tab_to(&bars);
+            c.o.press("enter");
+        } else {
+            let bars = c.o.cx.debug_bounds("voice-signal").expect("the bars");
+            c.o.cx.simulate_click(bars.center(), Modifiers::none());
+        }
+        assert!(c.o.shell(|s, _, _| s.call_details.is_open()));
+        c.o.cx.simulate_resize(small);
+        c.o.cx.run_until_parked();
+        assert!(!c.o.shell(|s, _, _| s.call_details.is_open()));
+        assert!(c.o.shell(|s, window, cx| {
+            let round = s.round_of_the_large(cx).expect("the settings");
+            round[0].contains_focused(window, cx)
+        }));
+        c.o.press("escape");
+        assert!(c.o.shell(|s, _, _| s.settings_popup().is_none()));
+    }
+
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    in_settings(&mut c);
+    c.opens_the_chips_menu();
+    c.o.cx.simulate_resize(small);
+    c.o.cx.run_until_parked();
+    assert!(tree(c.o.cx).with_role("Menu").is_empty());
+    c.o.press("escape");
+    assert!(c.o.shell(|s, _, _| s.settings_popup().is_none()));
 }

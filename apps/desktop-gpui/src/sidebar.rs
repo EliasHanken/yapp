@@ -240,7 +240,6 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        self.status_menu.dismiss();
         if self.profile_card.opened_by(Opener::ProfileBar) {
             self.card_gives_way(window, cx);
         }

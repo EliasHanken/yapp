@@ -55,9 +55,10 @@ const PRESS_A_KEY: &str = "Press a key: an F-key, Space or A to Z (Escape cancel
 impl Shell {
     /// Before each draw: a closed menu gives the keys back.
     pub(crate) fn settle_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The settings opened over it, or closed with it in them.
-        let elsewhere = |place: &CallBox| !self.uses_box(*place);
-        if self.aside.menu.target().is_some_and(elsewhere) {
+        // The settings opened over it or closed with it in them, or the box there is in short
+        // now, or no longer.
+        let now = self.box_in_use(window);
+        if self.aside.menu.target().is_some_and(|place| *place != now) {
             self.aside.menu.dismiss();
         }
         self.aside.menu.settle(window, cx);

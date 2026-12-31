@@ -329,3 +329,13 @@ fn it_comes_with_the_sidebar_over_a_small_window(cx: &mut TestAppContext) {
             .any(|n| n.label.as_deref() == Some("Invisible"))
     );
 }
+
+#[gpui::test]
+fn the_statuses_make_way_for_the_search(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    click(&mut o, "your-status");
+    assert!(menu_is_open(&mut o));
+    o.press("cmd-k");
+    assert!(o.shell(|s, _, _| s.has_modal()));
+    assert!(!menu_is_open(&mut o));
+}
