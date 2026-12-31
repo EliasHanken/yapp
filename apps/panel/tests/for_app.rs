@@ -118,3 +118,74 @@ fn a_folder_that_runs_already_is_busy() {
     let said = told(folder.path(), &go(&MARKS, None));
     assert_eq!(said, [Tell::Over(Over::Busy)]);
 }
+
+/// A server that links any folder, and then has something the matter. Says when it's asked for more.
+fn a_server(asked: std::sync::mpsc::Sender<()>) -> String {
+    let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", at.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in at.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut part = [0; 4096];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                match stream.read(&mut part) {
+                    Ok(n @ 1..) => request.extend_from_slice(&part[..n]),
+                    _ => break,
+                }
+            }
+            let links = request.starts_with(b"POST /v1/app-links");
+            let (status, body) = match links {
+                true => ("200 OK", LINKED),
+                false => ("503 Service Unavailable", ""),
+            };
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+            );
+            if !links && asked.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    address
+}
+
+const LINKED: &str = r#"{"token": "yapp_b_fine", "name": "Plants",
+    "installation_id": "0193f7a0-0000-7000-8000-000000000001",
+    "maker": "0193f7a0-0000-7000-8000-000000000002"}"#;
+
+/// Windows gives a program's first thread 1 MB, an eighth of what macOS and Linux do.
+#[test]
+fn it_keeps_going_with_as_little_room_as_windows_gives() {
+    let folder = tempfile::tempdir().unwrap();
+    let answers = ["sh", "-c", r#"echo '{"say": "hi"}'"#];
+    let toml = format!("run = {answers:?}\n");
+    std::fs::write(folder.path().join("bot.toml"), toml).unwrap();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let go = Go {
+        server: a_server(asks),
+        ..go(&answers, Some("K7QM-4M2B"))
+    };
+
+    let usual = helper(RUN, folder.path());
+    let mut small = Command::new("sh");
+    small.args(["-c", "ulimit -s 1024 && exec \"$0\" \"$@\""]);
+    small.arg(usual.get_program()).args(usual.get_args());
+    for (name, value) in usual.get_envs() {
+        match value {
+            Some(value) => small.env(name, value),
+            None => small.env_remove(name),
+        };
+    }
+    small.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = small.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", serde_json::to_string(&go).unwrap()).unwrap();
+    // Linked, and on its way to the bot's work.
+    let came = asked.recv_timeout(std::time::Duration::from_secs(60));
+    drop(input);
+    let ended = child.wait().unwrap();
+    assert!(came.is_ok() && ended.success(), "{came:?}, {ended}");
+}
