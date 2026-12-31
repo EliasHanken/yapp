@@ -206,7 +206,10 @@ fn its_not_asked_about_while_another_page_is_on_screen(cx: &mut TestAppContext) 
         o.cx.executor().advance_clock(ASK_EVERY);
         run_jobs(&o.rt, o.cx);
     }
-    assert_eq!(o.server.asked("GET", "/bot").len(), asked);
+    // One could be on its way when the page went off the screen.
+    let since = o.server.asked("GET", "/bot").len();
+    assert!(since <= asked + 1, "{since} after {asked}");
+    let asked = since;
     o.page.update(o.cx, |page, cx| page.resume(cx));
     let server = o.server.clone();
     let more = run_jobs_until(&o.rt, o.cx, |_| server.asked("GET", "/bot").len() > asked);
