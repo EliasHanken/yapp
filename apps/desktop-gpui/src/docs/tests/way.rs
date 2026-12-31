@@ -12,7 +12,7 @@ const LONG: &str = "What everyone should have read before the first evening";
 
 impl Fx<'_> {
     /// What stands before the last name, as a screen reader is told it.
-    fn way(&mut self) -> Vec<String> {
+    pub(super) fn way(&mut self) -> Vec<String> {
         let tree = a11y_tree::tree(self.o.cx);
         let before = tree.children_of(tree.labelled("Where this is"));
         before.into_iter().filter_map(|n| n.label.clone()).collect()

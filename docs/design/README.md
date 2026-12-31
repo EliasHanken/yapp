@@ -105,7 +105,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
   last is the heading. It's there once, at the top. With less room the middle names go behind "…",
   which has them in a menu, then a long last name is cut. The button and what's at the right end
-  never give way. By Tab: back, the names, the rest.
+  never give way. By Tab: back, the names, the rest. A page in Docs opened from For you says "For
+  you / Raids / Bosses" in that one row, and back leads to For you.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings and the page that runs a community lie over the app in the middle of the window,
