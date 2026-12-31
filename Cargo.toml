@@ -43,6 +43,7 @@ members = [
     "crates/video-file",
     "crates/web-game",
     "crates/yapp-bot",
+    "crates/yapp-bot-voice",
     "examples/build-line",
     "examples/demo-bot",
     "examples/front-desk",
