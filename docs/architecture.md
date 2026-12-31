@@ -97,6 +97,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `examples/harbor` | Apache-2.0 OR MIT | A bot with a panel to copy from: a rented server, what runs on it, and new versions | yapp-bot, examples/machine |
 | `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
 | `examples/tour` | Apache-2.0 OR MIT | A bot with a panel to copy from: a list of things to try, ticked when done | yapp-bot |
+| `examples/music` | Apache-2.0 OR MIT | A bot to change in a copy of the repository: plays songs and radio in a voice room | yapp-bot, yapp-bot-voice |
 | `examples/mission-control` | Apache-2.0 OR MIT | A bot with a panel to copy from: a crew launches a pretend rocket | yapp-bot |
 | `examples/workshop` | Apache-2.0 OR MIT | A bot with a panel to copy from: a pretend printer, lamps, a door and a heater | yapp-bot |
 | `examples/build-line` | Apache-2.0 OR MIT | A bot with a panel to copy from: pretend builds, what's red and who fixes it | yapp-bot |

@@ -13576,6 +13576,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-music"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-bot-voice",
+]
+
+[[package]]
 name = "yapp-official-bots"
 version = "0.0.1"
 dependencies = [
