@@ -16,6 +16,8 @@ use crate::room_row::tests::seat;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open_served, person, seq, workspace};
 
+mod by_keys;
+
 /// Who the server says is in each workspace; one it doesn't know fails.
 #[derive(Clone, Default)]
 struct Server(Arc<Mutex<Told>>);
@@ -27,9 +29,15 @@ struct Told {
     asked: Vec<String>,
     under_way: usize,
     most: usize,
+    /// It doesn't answer.
+    hangs: bool,
 }
 
 impl Server {
+    fn hangs(&self, hangs: bool) {
+        self.0.lock().unwrap().hangs = hangs;
+    }
+
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap().asked)
     }
@@ -72,6 +80,9 @@ fn here(cx: &mut TestAppContext, places: Vec<WorkspaceDto>) -> Here<'_> {
                 return (500, b"{}".to_vec());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
+            while at.0.lock().unwrap().hangs {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             at.0.lock().unwrap().under_way -= 1;
             at.answer(&request.path)
         }
@@ -202,7 +213,8 @@ impl Here<'_> {
     /// The lines of the open card.
     fn lines(&mut self) -> Vec<String> {
         self.o.shell(|s, _, cx| {
-            let card = s.pointed.card.as_ref().and_then(WeakEntity::upgrade);
+            let keyed = s.pointed.keyed.as_ref().map(|keyed| keyed.card.clone());
+            let card = keyed.or_else(|| s.pointed.card.as_ref()?.upgrade());
             let card = card.expect("a card").read(cx);
             let rooms = card.rooms.iter();
             (card.online.iter().map(Online::says))
@@ -537,6 +549,27 @@ fn whoever_was_removed_goes_from_the_open_card_too(cx: &mut TestAppContext) {
     h.tell(ClientEvent::ChannelsChanged);
     h.answered();
     assert_eq!(h.server.asked().len(), 2);
+}
+
+/// The server is slow to say who's left: they aren't shown until it does.
+#[gpui::test]
+fn whoever_was_removed_goes_though_the_answer_hangs(cx: &mut TestAppContext) {
+    let people = ["Ida", "Lise"].map(person);
+    let mut h = two(cx, &people);
+    h.online(&people);
+    h.point_at(1);
+    let open = h.card().expect("open");
+    h.server.hangs(true);
+    h.there(1, &people[..1]);
+    h.tell(ClientEvent::ChannelsChanged);
+    assert_eq!(h.lines(), ["2 online"], "no flicker if it's quick");
+    h.after(1_100);
+    assert_eq!(h.lines(), [""; 0]);
+    assert!(h.bounds("pointed-coming".into()).is_some());
+    assert_eq!(h.card(), Some(open), "it keeps its size");
+    h.server.hangs(false);
+    h.answered();
+    assert_eq!(h.lines(), ["1 online"]);
 }
 
 #[gpui::test]

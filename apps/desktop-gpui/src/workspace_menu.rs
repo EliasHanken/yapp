@@ -18,6 +18,7 @@ use yapp_domain::{
 use crate::avatar::{Paint, colour_name};
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::report_sheet::ReportSubject;
 use crate::role_look::COLOURS;
 use crate::running::{RunPage, pages};
@@ -42,6 +43,8 @@ pub(crate) enum Action {
     NewSection,
     /// The page that runs it, for those who help with that.
     Run,
+    /// What the pointer on its icon shows. Only the icon has it.
+    WhatsThere,
     Members,
     Welcome,
     /// Its icon, its colour and its name.
@@ -124,6 +127,7 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
         (!making.is_empty()).then_some(making),
         Some(
             [
+                (f.from == Hangs::Rail, WhatsThere),
                 (true, Members),
                 (f.welcome, Welcome),
                 (f.looks && may(Power::ChangeLook), ChangeLook),
@@ -200,6 +204,7 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         Action::NewSection => (Icon::Add, "New section"),
         Action::Quiet => (Icon::Hide, "Put quiet channels away"),
         Action::Run => (Icon::Settings, run.as_str()),
+        Action::WhatsThere => (Icon::Show, "What's going on"),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
         Action::ChangeLook => (Icon::Appearance, "Change the look…"),
@@ -214,6 +219,7 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         (Action::Run, 1) => item.detail("1 report waiting"),
         (Action::Run, n) if n > 1 => item.detail(format!("{n} reports waiting")),
         (Action::Leave, _) => item.danger(),
+        (Action::WhatsThere, _) => item.shortcut(keys::WHATS_THERE.shown()),
         (Action::OnlyForYou, _) => item.submenu(only_for_you(f)),
         (Action::Quiet, _) => item
             .checked(f.quiet)
@@ -402,6 +408,7 @@ impl Shell {
             Action::NewSection => self.new_section(None, window, cx),
             Action::Quiet => self.toggle_quiet(cx),
             Action::Run => self.run_from_first(ix, window, cx),
+            Action::WhatsThere => self.toggle_whats_there(self.workspaces[ix].id, window, cx),
             Action::Members => {
                 self.open_run(ix, RunPage::People, window, cx);
             }

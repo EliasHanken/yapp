@@ -342,9 +342,12 @@ mockup's colour keeps its other jobs:
   the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
   is left out, never shown as none; only who is there is asked for, and its line has its place
   until that comes. While the hint beside Home shows, it goes under that. It says more of the
-  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. By
-  keyboard the icon's name has the number and that a friend is in a voice room, or else how many
-  are. Home has a plain tooltip.
+  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. For
+  a screen reader the icon's name has the number and that a friend is in a voice room, or else
+  how many are. Home has a plain tooltip.
+- By keyboard ⌘I on the icon opens that card, as does "What's going on" in the icon's menu
+  (`rail/pointed/by_keys.rs`). A screen reader says it once, when all of it is there. ⌘I again
+  or Escape closes it, and so does going on with Tab.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most
