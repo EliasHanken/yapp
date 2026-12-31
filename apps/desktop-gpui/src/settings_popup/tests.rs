@@ -1,10 +1,7 @@
-//! Your settings in the place of the sidebar and the page: every way back leads to where you
-//! were, everything that leads elsewhere puts them away, and the rail and your call stay.
+//! Your settings over the app: every way out leads to where you were, what leads elsewhere puts
+//! them away, and your call goes on in them.
 
-use gpui::{
-    Bounds, Focusable as _, Modifiers, MouseButton, NavigationDirection, Pixels, TestAppContext,
-    px, size,
-};
+use gpui::{Bounds, Focusable as _, Modifiers, Pixels, TestAppContext, point, px, size};
 use yapp_client_core::call::YourCamera;
 use yapp_domain::Role;
 
@@ -30,7 +27,11 @@ fn home(cx: &mut TestAppContext) -> Opened<'_> {
 }
 
 fn wide(o: &mut Opened<'_>, width: f32) {
-    o.cx.simulate_resize(size(px(width), px(700.0)));
+    in_a_window(o, width, 700.0);
+}
+
+fn in_a_window(o: &mut Opened<'_>, width: f32, height: f32) {
+    o.cx.simulate_resize(size(px(width), px(height)));
     o.cx.run_until_parked();
 }
 
@@ -50,7 +51,7 @@ fn click(o: &mut Opened<'_>, what: &'static str) {
 }
 
 fn are_open(o: &mut Opened<'_>) -> bool {
-    let open = o.shell(|s, _, _| s.settings_page().is_some());
+    let open = o.shell(|s, _, _| s.settings_popup().is_some());
     assert_eq!(open, drawn(o, "settings"), "drawn as they're kept");
     open
 }
@@ -72,35 +73,50 @@ fn said_with_keys(tree: &A11yTree) -> Option<String> {
 /// One of the ways out of the settings.
 type Way = fn(&mut Opened<'_>);
 
-fn mouse_back(o: &mut Opened<'_>, over: &'static str) {
-    let there = at(o, over).center();
-    let back = MouseButton::Navigate(NavigationDirection::Back);
-    o.cx.simulate_mouse_down(there, back, Modifiers::none());
-    o.cx.simulate_mouse_up(there, back, Modifiers::none());
-    o.cx.run_until_parked();
+#[gpui::test]
+fn they_lie_over_the_app_in_the_middle_and_leave_it_as_it_is(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    let behind = ["ws-1", "channels", "channel-title"];
+    // How large the window is, and what's free beside them, and over and under them.
+    for (window, beside, over) in [
+        ((1600.0, 1000.0), 320.0, 150.0),
+        ((1200.0, 800.0), 120.0, 50.0),
+        ((1000.0, 700.0), 20.0, 16.0),
+        ((760.0, 600.0), 16.0, 16.0),
+        ((crate::NARROWEST_WINDOW, 360.0), 16.0, 16.0),
+    ] {
+        in_a_window(&mut o, window.0, window.1);
+        let was = behind.map(|what| o.cx.debug_bounds(what));
+        o.press(SETTINGS);
+        assert!(are_open(&mut o));
+        let there = at(&mut o, "settings");
+        let around = [
+            there.left(),
+            px(window.0) - there.right(),
+            there.top(),
+            px(window.1) - there.bottom(),
+        ];
+        assert_eq!(around, [beside, beside, over, over].map(px), "{window:?}");
+        assert_eq!(
+            behind.map(|what| o.cx.debug_bounds(what)),
+            was,
+            "{window:?}"
+        );
+        o.press("escape");
+    }
 }
 
 #[gpui::test]
-fn they_have_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
+fn a_screen_reader_hears_whats_open_as_a_dialog(cx: &mut TestAppContext) {
     let mut o = home(cx);
-    let sidebar = at(&mut o, "channels");
     o.press(SETTINGS);
-    assert!(are_open(&mut o));
-    for gone in ["channels", "channel-title", "modal-scrim"] {
-        assert!(!drawn(&mut o, gone), "{gone}");
-    }
-    let settings = at(&mut o, "settings");
-    assert_eq!(settings.left(), sidebar.left());
-    assert_eq!(settings.right(), px(1200.0));
-    assert_eq!((settings.top(), settings.bottom()), (px(0.0), px(700.0)));
-    assert!(at(&mut o, "ws-1").size.width > px(0.0), "the rail stays");
     let tree = a11y_tree::tree(o.cx);
+    assert_eq!(said_with_keys(&tree).as_deref(), Some("Settings, Profile"));
     assert_eq!(
-        said_with_keys(&tree).as_deref(),
-        Some("Settings, Profile"),
-        "what's said as they open"
+        tree.one("Dialog").label.as_deref(),
+        Some("Settings, Profile")
     );
-    assert_eq!(tree.labelled("Back to #general").role, "Button");
+    assert!(tree.has("Heading", "Profile"));
     let says = SettingsTab::Profile.description();
     assert!(
         tree.has("Note", says),
@@ -111,14 +127,16 @@ fn they_have_the_place_of_the_sidebar_and_the_page(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_way_back_leads_to_where_you_were_with_what_youd_written(cx: &mut TestAppContext) {
     let mut o = home(cx);
-    let ways: [(&str, Way); 6] = [
+    let ways: [(&str, Way); 5] = [
         ("Escape", |o| o.press("escape")),
-        ("the keys back", |o| o.press("cmd-[")),
         ("their own keys", |o| o.press(SETTINGS)),
-        ("the button", |o| click(o, "settings-leave")),
-        ("the mouse", |o| mouse_back(o, "settings")),
+        ("the button", |o| click(o, "settings-close")),
+        ("beside them", |o| {
+            o.cx.simulate_click(point(px(8.0), px(300.0)), Modifiers::none());
+            o.cx.run_until_parked();
+        }),
         ("the button by the keys", |o| {
-            o.tab_to("Back to #plans");
+            o.tab_to("Close (Esc)");
             o.press("enter");
         }),
     ];
@@ -162,27 +180,33 @@ fn a_thread_and_a_page_are_there_again(cx: &mut TestAppContext) {
         s.open_friends(window, cx);
     });
     o.press(SETTINGS);
-    a11y_tree::tree(o.cx).labelled("Back to Friends");
-    mouse_back(&mut o, "settings");
+    o.press("escape");
     assert!(!are_open(&mut o));
-    assert!(o.shell(|s, _, _| s.friends_open()), "only one back");
+    assert!(o.shell(|s, _, _| s.friends_open()), "only one at a time");
 }
 
 #[gpui::test]
-fn the_rail_and_its_keys_lead_out_of_them(cx: &mut TestAppContext) {
+fn a_workspaces_keys_lead_out_of_them(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    for (keys, there) in [
+        ("cmd-2", "#desk"),
+        ("cmd-2", "#desk"),
+        ("cmd-1", "#general"),
+    ] {
+        o.press(SETTINGS);
+        o.press(keys);
+        assert!(!are_open(&mut o), "{keys}");
+        assert_eq!(open_channel(&mut o), there);
+        assert!(writing(&mut o), "{keys}");
+    }
+}
+
+/// Nothing of the app under them has a use then, and a press on it only closes them.
+#[gpui::test]
+fn a_press_on_the_app_under_them_only_closes_them(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press(SETTINGS);
     click(&mut o, "ws-1");
-    assert!(!are_open(&mut o));
-    assert_eq!(open_channel(&mut o), "#desk");
-    assert!(writing(&mut o));
-    // Also to the one that's open.
-    o.press(SETTINGS);
-    click(&mut o, "ws-1");
-    assert!(!are_open(&mut o));
-    assert!(writing(&mut o));
-    o.press(SETTINGS);
-    o.press("cmd-1");
     assert!(!are_open(&mut o));
     assert_eq!(open_channel(&mut o), "#general");
 }
@@ -205,11 +229,11 @@ fn search_goes_over_them_and_back_or_leads_out(cx: &mut TestAppContext) {
     assert!(writing(&mut o));
     // A setting picked there is shown in the ones that are open.
     o.press(SETTINGS);
-    let before = o.shell(|s, _, _| s.settings_page().map(|p| p.entity_id()));
+    let before = o.shell(|s, _, _| s.settings_popup().map(|p| p.entity_id()));
     o.press("cmd-k");
     o.cx.simulate_input("undo send");
     o.press("enter");
-    let after = o.shell(|s, _, _| s.settings_page().map(|p| p.entity_id()));
+    let after = o.shell(|s, _, _| s.settings_popup().map(|p| p.entity_id()));
     assert_eq!(before, after);
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
 }
@@ -221,17 +245,16 @@ fn they_go_from_under_a_dialog_as_you_sign_out(cx: &mut TestAppContext) {
     o.press(SETTINGS);
     o.press("cmd-k");
     o.shell(|s, _, cx| {
-        assert!(s.settings_page().is_some(), "under it");
+        assert!(s.settings_popup().is_some(), "under it");
         s.end_session(None, cx);
-        assert!(s.settings_page().is_none(), "before the server answers");
+        assert!(s.settings_popup().is_none(), "before the server answers");
     });
 }
 
 #[gpui::test]
 fn a_secret_you_havent_copied_is_asked_about_wherever_you_go(cx: &mut TestAppContext) {
     let mut o = home(cx);
-    let ways: [(&str, Way); 4] = [
-        ("the rail", |o| click(o, "ws-1")),
+    let ways: [(&str, Way); 3] = [
         ("a workspace's keys", |o| o.press("cmd-2")),
         ("the next channel", |o| {
             o.shell(|s, window, cx| s.go_and_write(window, cx, |s, cx| s.switch_workspace(1, cx)))
@@ -246,7 +269,7 @@ fn a_secret_you_havent_copied_is_asked_about_wherever_you_go(cx: &mut TestAppCon
         o.shell(|s, _, cx| s.switch_workspace(0, cx));
         o.press(SETTINGS);
         o.shell(|s, _, cx| {
-            let settings = s.settings_page().expect("open");
+            let settings = s.settings_popup().expect("open");
             settings.update(cx, show_a_secret);
         });
         go(&mut o);
@@ -263,7 +286,7 @@ fn a_secret_you_havent_copied_is_asked_about_wherever_you_go(cx: &mut TestAppCon
     // What nobody pressed for doesn't take it away.
     o.press(SETTINGS);
     o.shell(|s, _, cx| {
-        let settings = s.settings_page().expect("open");
+        let settings = s.settings_popup().expect("open");
         settings.update(cx, show_a_secret);
         s.switch_workspace(0, cx);
     });
@@ -279,94 +302,127 @@ fn nothing_under_them_is_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn tab_goes_round_the_rail_too(cx: &mut TestAppContext) {
-    let mut o = home(cx);
+fn tab_goes_round_in_them_and_your_call_is_on_the_way(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
     o.press(SETTINGS);
-    o.tab_to("Sign out");
-    o.tab_to("Workspace Work");
-    o.tab_to("Back to #general");
+    let settings = o.shell(|s, _, cx| s.settings_popup().expect("open").focus_handle(cx));
+    let mut heard = Vec::new();
+    for _ in 0..80 {
+        o.cx.simulate_keystrokes("tab");
+        let inside = (o.cx).update(|window, cx| settings.contains_focused(window, cx));
+        assert!(inside, "after {heard:?}");
+        heard.extend(said_with_keys(&a11y_tree::tree(o.cx)));
+    }
+    for stop in ["Mute", "Leave voice", "Sign out", "Close (Esc)"] {
+        assert!(heard.iter().any(|h| h == stop), "{stop}: {heard:?}");
+    }
 }
 
 #[gpui::test]
-fn the_list_is_there_with_the_sidebar_hidden_and_it_stays_hidden(cx: &mut TestAppContext) {
+fn a_hidden_sidebar_stays_hidden(cx: &mut TestAppContext) {
     let mut o = home(cx);
     o.press("cmd-shift-b");
     assert!(!drawn(&mut o, "channels"));
     o.press(SETTINGS);
-    assert!(at(&mut o, "settings-leave").size.width > px(100.0));
     o.press("cmd-shift-b");
-    assert!(are_open(&mut o), "the keys hide nothing here");
+    assert!(are_open(&mut o));
+    assert!(!drawn(&mut o, "channels"), "the keys do nothing under them");
     o.press("escape");
     assert!(!drawn(&mut o, "channels"));
 }
 
-#[gpui::test]
-fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_the_rail(cx: &mut TestAppContext) {
-    let mut o = in_call(cx, YourCamera::Off);
-    o.press(SETTINGS);
-    let bar = at(&mut o, "voice-bar-buttons");
-    assert!(
-        bar.right() < px(56.0 + 236.0) && bar.top() > px(600.0),
-        "{bar:?}"
-    );
-    assert!(!drawn(&mut o, "rail-call"), "not twice");
-    let (list, call) = (at(&mut o, "settings-tabs"), at(&mut o, "call-under-list"));
-    let gap = crate::theme::Theme::space(2);
-    assert_eq!(call.top() - list.bottom(), gap, "between them");
+/// What the call's box in the settings has to press, by name.
+fn in_the_box(o: &mut Opened<'_>) -> Vec<String> {
     let tree = a11y_tree::tree(o.cx);
-    let mute = tree
-        .nodes
-        .iter()
-        .any(|n| n.role == "Button" && n.label.as_deref() == Some("Mute"));
-    assert!(mute, "its buttons");
-    wide(&mut o, crate::NARROWEST_WINDOW);
-    assert!(drawn(&mut o, "rail-call"));
-    assert!(!drawn(&mut o, "voice-bar-buttons"), "not twice");
-    let list = at(&mut o, "settings-leave");
-    assert!(list.size.width > px(100.0), "{list:?}");
-    click(&mut o, "rail-call-room");
-    assert!(!are_open(&mut o), "back at the call");
-}
-
-fn low(o: &mut Opened<'_>) {
-    o.cx.simulate_resize(size(px(1200.0), px(360.0)));
-    o.cx.run_until_parked();
+    let settings = tree.one("Dialog");
+    let boxes = tree.with_role("Region").into_iter();
+    let within = |n: &a11y_tree::A11yNode| {
+        let mut open = vec![settings];
+        while let Some(node) = open.pop() {
+            if node.key == n.key {
+                return true;
+            }
+            open.extend(tree.children_of(node));
+        }
+        false
+    };
+    let mut found = Vec::new();
+    let mut open: Vec<_> = boxes.filter(|n| within(n)).collect();
+    while let Some(node) = open.pop() {
+        if node.role == "Button" {
+            found.extend(node.label.clone());
+        }
+        open.extend(tree.children_of(node));
+    }
+    found
 }
 
 #[gpui::test]
-fn in_a_low_window_your_call_is_in_the_rail_and_the_pages_have_the_room(cx: &mut TestAppContext) {
+fn your_call_is_at_the_foot_of_the_list_and_in_a_small_window_in_short(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    // The sidebar's own box is under them, as it was.
+    wide(&mut o, 1200.0);
+    let behind = at(&mut o, "your-call");
+    // A small window, a low one, and one with room for all of it.
+    for (width, height, short) in [
+        (1200.0, 700.0, false),
+        (crate::NARROWEST_WINDOW, 700.0, true),
+        (1200.0, 360.0, true),
+    ] {
+        in_a_window(&mut o, width, height);
+        o.press(SETTINGS);
+        let (list, call) = (at(&mut o, "settings-tabs"), at(&mut o, "call-under-list"));
+        let settings = at(&mut o, "settings");
+        assert_eq!(call.top() - list.bottom(), crate::theme::Theme::space(2));
+        assert!(call.bottom() < settings.bottom() && call.right() <= list.right());
+        assert!(list.size.height > px(110.0), "{width} x {height}: {list:?}");
+        let buttons = in_the_box(&mut o);
+        for button in ["Mute", "Deafen", "Leave voice"] {
+            let there = buttons.iter().filter(|b| *b == button).count();
+            assert_eq!(there, 1, "{button} at {width} x {height}: {buttons:?}");
+        }
+        let details = buttons.iter().any(|b| b.contains("call details"));
+        assert!(!(short && details), "{buttons:?}");
+        o.press("escape");
+    }
+    wide(&mut o, 1200.0);
+    assert_eq!(at(&mut o, "your-call"), behind);
+}
+
+/// The button had the keys, and goes with the call.
+#[gpui::test]
+fn leaving_the_call_there_leaves_you_in_them_with_the_keys(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);
     o.press(SETTINGS);
-    low(&mut o);
-    assert!(drawn(&mut o, "rail-call"));
-    assert!(!drawn(&mut o, "voice-bar-buttons"), "not twice");
-    let pages = at(&mut o, "settings-tabs");
-    assert!(pages.size.height > px(180.0), "{pages:?}");
-    assert!(at(&mut o, "rail-call").bottom() < px(360.0), "all of it");
-    wide(&mut o, 1200.0);
-    assert!(drawn(&mut o, "voice-bar-buttons"), "room for it again");
-    assert!(!drawn(&mut o, "rail-call"), "not twice");
-}
-
-/// The sidebar is beside the page there, so it needn't come over it.
-#[gpui::test]
-fn from_a_low_window_the_rail_leads_to_the_call_in_the_sidebar(cx: &mut TestAppContext) {
-    let mut o = in_call(cx, YourCamera::Off);
-    low(&mut o);
+    o.tab_to("Leave voice");
+    o.press("enter");
     o.shell(|s, _, cx| {
-        s.client.pretend_mute_not_told();
+        s.client.pretend_left_call();
         cx.notify();
     });
-    o.press(SETTINGS);
+    o.cx.run_until_parked();
+    assert!(!drawn(&mut o, "call-under-list"));
+    assert!(are_open(&mut o));
+    let settings = o.shell(|s, _, cx| s.settings_popup().expect("open").focus_handle(cx));
+    assert!((o.cx).update(|window, cx| settings.contains_focused(window, cx)));
     o.press("escape");
-    let keys = said_with_keys(&a11y_tree::tree(o.cx));
-    o.press(SETTINGS);
-    click(&mut o, "rail-call-room");
     assert!(!are_open(&mut o));
-    let tree = a11y_tree::tree(o.cx);
-    assert!(tree.has("Button", "Try again"), "the call's box");
-    assert!(!drawn(&mut o, "sidebar-over"));
-    assert_eq!(said_with_keys(&tree), keys, "the keys");
+}
+
+/// Settings opened over a picture go first, and the picture is there again.
+#[gpui::test]
+fn escape_closes_them_before_the_picture_under_them(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    o.shell(|s, window, cx| {
+        let picture = crate::gallery::testing::image("cat.png");
+        s.open_image_viewer(picture, window, cx);
+        s.toggle_settings(window, cx);
+    });
+    o.cx.run_until_parked();
+    assert!(are_open(&mut o));
+    o.press("escape");
+    assert!(!are_open(&mut o));
+    assert!(o.shell(|s, _, cx| s.is_open(Layer::ImageViewer, cx)));
 }
 
 #[gpui::test]

@@ -20,7 +20,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::paged::{self, Fills, Frame, Paged, SaveChanges, Shown, TabGroup};
+use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
@@ -304,8 +304,8 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
-    /// The rest of the window, whose page they have the place of.
-    around: Fills,
+    /// Your call, which goes on at the foot of their list.
+    call: Option<AnyView>,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -519,7 +519,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             frame,
-            around: Fills::default(),
+            call: None,
             profile,
             developer,
             ai_tools: Some(ai_tools),
@@ -1249,8 +1249,8 @@ impl Paged for SettingsPanel {
         find::offered(&self.client, tab, name, cx)
     }
 
-    fn fills(&self) -> Option<&Fills> {
-        Some(&self.around)
+    fn call(&self) -> Option<AnyView> {
+        self.call.clone()
     }
 
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1314,15 +1314,10 @@ impl Paged for SettingsPanel {
 }
 
 impl SettingsPanel {
-    /// What's around them: the place they lead back to, and your call.
-    pub(crate) fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
-        if self.around.back_to != to || self.around.call.is_none() {
-            self.around = Fills {
-                back_to: to,
-                call: Some(call),
-            };
-            cx.notify();
-        }
+    /// Have `call` at the foot of the list.
+    pub(crate) fn with_call(mut self, call: AnyView) -> Self {
+        self.call = Some(call);
+        self
     }
 
     /// Whether the next key pressed is chosen for something.
@@ -2349,7 +2344,8 @@ mod tests {
         cx.simulate_resize(room);
         cx.run_until_parked();
         let drawn = cx.debug_bounds("settings").expect("drawn").size;
-        assert_eq!(drawn, room, "they fill it");
+        let around = px(32.0);
+        assert_eq!(drawn, size(room.width - around, room.height - around));
     }
 
     #[test]

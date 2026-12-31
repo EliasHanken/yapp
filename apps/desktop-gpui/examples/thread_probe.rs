@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: thread_probe <fixture-v2.sqlite3>")?;
     let cache = Cache::open(std::path::Path::new(&path))?;
     let general = cache
-        .workspaces(UserId::new(), "probe")?
+        .workspaces(UserId::new(), "probe", |_| false)?
         .into_iter()
         .flat_map(|w| w.channels)
         .find(|c| c.name == "general")

@@ -40,27 +40,23 @@ pub fn row_badge(unread: u32, mentions: u32, muted: bool) -> Option<RowBadge> {
     }
 }
 
-/// Whether a workspace's tile counts the mentions of you in it on a server with For you,
-/// whose row has the number already: without, the tile has its plain dot.
-const MENTIONS_ON_TILES: bool = false;
-
 /// What a workspace's tile in the rail shows about its channels.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Attention {
     None,
     /// Something unread in a channel you haven't muted.
     Unread,
-    /// Unread messages mentioning you, in any of its channels (muted too).
-    Mentions(String),
+    /// How many of the unread messages are for you, in any of its channels (muted too). The
+    /// same ones count on Home, which has them of every workspace.
+    ForYou(String),
 }
 
-/// `counted`: mentions show as their number, else as the dot anything unread gets.
-pub fn workspace_attention(channels: &[ChannelSummary], counted: bool) -> Attention {
-    let mentions: u32 = channels.iter().map(|c| c.mentions).sum();
-    if let Some(m) = mention_badge(mentions).filter(|_| counted) {
-        return Attention::Mentions(m);
+pub fn workspace_attention(channels: &[ChannelSummary]) -> Attention {
+    let for_you = channels.iter().map(|c| c.mentions).sum();
+    if let Some(number) = badge(for_you) {
+        return Attention::ForYou(number);
     }
-    match mentions > 0 || channels.iter().any(|c| c.unread > 0 && !c.muted) {
+    match channels.iter().any(|c| c.unread > 0 && !c.muted) {
         true => Attention::Unread,
         false => Attention::None,
     }
@@ -125,6 +121,15 @@ impl MarkedUnread {
             MarkedUnread::Nothing => "Nothing to mark unread: you wrote after it",
         }
     }
+}
+
+/// Where to count again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CountAgain {
+    /// Every channel with something unread.
+    Unread,
+    /// Where something is for you: in every channel, or only in this one.
+    ForYou(Option<ChannelId>),
 }
 
 impl Shell {
@@ -253,13 +258,17 @@ impl Shell {
             .unwrap_or(0)
     }
 
-    /// Whether workspace tiles count mentions of you.
-    pub(crate) fn counts_on_tiles(&self) -> bool {
-        MENTIONS_ON_TILES || !self.client.server_has_inbox()
+    /// The channels were read from the cache, which counts the mentions of you but not the
+    /// replies to you.
+    pub(crate) fn count_replies(&mut self) {
+        let channels = self.workspaces.iter_mut().flat_map(|w| &mut w.channels);
+        for c in channels {
+            c.mentions = c.mentions.max(self.activity.for_you_in(c.id));
+        }
     }
 
-    /// Re-read one channel's unread count, and how many of those mention you, into the
-    /// sidebar lists.
+    /// Re-read one channel's unread count, and how many of those are for you (they mention
+    /// you, or reply to you), into the sidebar lists.
     pub(crate) fn refresh_unread(&mut self, channel: ChannelId) {
         let counts = (self.client.unread(channel))
             .and_then(|unread| Ok((unread, self.client.unread_mentions(channel)?)));
@@ -270,6 +279,7 @@ impl Shell {
                 return;
             }
         };
+        let mentions = mentions.max(self.activity.for_you_in(channel));
         let in_workspaces = self
             .workspaces
             .iter_mut()
@@ -277,8 +287,29 @@ impl Shell {
         for c in in_workspaces.filter(|c| c.id == channel) {
             (c.unread, c.mentions) = (unread, mentions);
         }
-        for d in self.directs.iter_mut().filter(|d| d.id == channel) {
+        if let Some(d) = self.directs.iter_mut().find(|d| d.id == channel) {
             d.unread = unread;
+            match self.client.waiting(channel) {
+                Ok(waiting) => d.waiting = waiting,
+                Err(e) => log::warn!("reading what waits: {e}"),
+            }
+        }
+    }
+
+    /// What's for you may have changed in those channels: count it again.
+    pub(crate) fn count_again(&mut self, which: CountAgain) {
+        let channels = self.workspaces.iter().flat_map(|w| &w.channels);
+        let channels = channels.map(|c| (c.id, c.unread, c.mentions));
+        let directs = self.directs.iter().map(|d| (d.id, d.unread, d.waiting));
+        let any: Vec<ChannelId> = (channels.chain(directs))
+            .filter(|(id, unread, for_you)| match which {
+                CountAgain::Unread => *unread > 0 || *for_you > 0,
+                CountAgain::ForYou(within) => *for_you > 0 && within.is_none_or(|c| c == *id),
+            })
+            .map(|(id, ..)| id)
+            .collect();
+        for channel in any {
+            self.refresh_unread(channel);
         }
     }
 
@@ -408,29 +439,28 @@ mod tests {
 
     #[test]
     fn a_workspace_shows_mentions_then_unread_and_ignores_muted_chatter() {
-        assert_eq!(workspace_attention(&[], true), Attention::None);
+        assert_eq!(workspace_attention(&[]), Attention::None);
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false)], true),
+            workspace_attention(&[channel(0, 0, false)]),
             Attention::None
         );
         assert_eq!(
-            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)], true),
+            workspace_attention(&[channel(0, 0, false), channel(4, 0, false)]),
             Attention::Unread
         );
         assert_eq!(
-            workspace_attention(&[channel(9, 0, true)], true),
+            workspace_attention(&[channel(9, 0, true)]),
             Attention::None,
             "muted"
         );
         assert_eq!(
-            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)], true),
-            Attention::Mentions("@3".into()),
+            workspace_attention(&[channel(3, 1, false), channel(9, 2, true)]),
+            Attention::ForYou("3".into()),
             "mentions count everywhere"
         );
-        // Where For you has the number, the tile has the dot, for a muted channel too.
         assert_eq!(
-            workspace_attention(&[channel(9, 2, true)], false),
-            Attention::Unread
+            workspace_attention(&[channel(150, 120, false)]),
+            Attention::ForYou("99+".into())
         );
     }
 

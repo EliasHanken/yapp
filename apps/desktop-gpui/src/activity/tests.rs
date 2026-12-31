@@ -126,6 +126,7 @@ fn thread(about: Option<MessageView>, yours: bool, replies: u32) -> InboxRow {
         about: about.map(Arc::new),
         replies,
         yours,
+        in_channel: false,
     };
     row(about, place("design"))
 }

@@ -12,6 +12,7 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::focus::set_disabled;
 use crate::ui::shortcut;
+use crate::ui::switch::switch;
 
 /// Between two rows.
 const GAP: Pixels = px(1.0);
@@ -85,9 +86,10 @@ pub(super) fn item<A>(
     let area = room
         .id(id)
         .debug_selector(move || selector)
-        .role(match item.checked {
-            Some(_) => Role::MenuItemRadio,
-            None => Role::MenuItem,
+        .role(match (item.checked, item.switch) {
+            (Some(_), true) => Role::MenuItemCheckBox,
+            (Some(_), false) => Role::MenuItemRadio,
+            (None, _) => Role::MenuItem,
         })
         .aria_label(label.clone())
         .when_some(item.detail.clone(), |d, detail| d.aria_description(detail))
@@ -163,8 +165,10 @@ pub(super) fn item<A>(
                     .child(hint)
             }),
         )
-        .when(item.checked == Some(true), |d| {
-            d.child(icon(Icon::Check, CHECK.into(), c.accent))
+        .map(|d| match (item.checked, item.switch) {
+            (Some(on), true) => d.child(switch(on, t)),
+            (Some(true), false) => d.child(icon(Icon::Check, CHECK.into(), c.accent)),
+            _ => d,
         })
         .when(submenu, |d| {
             d.child(icon(Icon::Disclose, CHEVRON.into(), c.muted))

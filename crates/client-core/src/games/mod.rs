@@ -386,7 +386,7 @@ async fn keeps(sh: &Shared, program: Option<AppId>, channel: Option<ChannelId>) 
 /// The community `channel` is in. `None` for a conversation.
 fn workspace_of(sh: &Shared, channel: ChannelId) -> Option<WorkspaceId> {
     let me = &sh.user;
-    let workspaces = sh.cache.workspaces(me.id, &me.username).unwrap_or_default();
+    let workspaces = (sh.cache.workspaces(me.id, &me.username, |_| false)).unwrap_or_default();
     let mut all = workspaces.iter();
     let it = all.find(|w| w.channels.iter().any(|c| c.id == channel));
     it.map(|w| w.id)

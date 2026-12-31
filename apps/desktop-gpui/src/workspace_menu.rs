@@ -25,6 +25,8 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::menu::{Edge, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::pill;
+use crate::unread::badge;
 use crate::workspace_banner::has_banner;
 use crate::workspace_icon::picture_of;
 
@@ -113,6 +115,8 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
     .filter_map(|(may, action)| may.then_some(action))
     .collect();
     let groups = [
+        // On top: this is the one place that says it by name.
+        f.runs.then(|| vec![Run]),
         f.unread.then_some(match f.from {
             Hangs::Name => vec![CatchUp, MarkRead],
             Hangs::Rail => vec![MarkRead],
@@ -120,7 +124,6 @@ fn actions(f: &Facts) -> Vec<Vec<Action>> {
         (!making.is_empty()).then_some(making),
         Some(
             [
-                (f.runs, Run),
                 (true, Members),
                 (f.welcome, Welcome),
                 (f.looks && may(Power::ChangeLook), ChangeLook),
@@ -307,12 +310,22 @@ impl Shell {
             from: Hangs::Name,
         };
         let menu = self.render_workspace_menu(ws, Hangs::Name, cx);
+        // Those who may answer them learn of reports here; the menu says how many on Run.
+        let reports = self.client.open_reports(ws.id);
+        let waiting = badge(reports).map(|n| {
+            pill::count(n, pill::Count::ForYou, &t).debug_selector(|| "reports-waiting".into())
+        });
+        let says = match reports {
+            0 => format!("{}, workspace menu", ws.name),
+            1 => format!("{}, workspace menu, 1 report waiting", ws.name),
+            n => format!("{}, workspace menu, {n} reports waiting", ws.name),
+        };
         Some(
             div()
                 .id("workspace-name")
                 .debug_selector(|| "workspace-name".into())
                 .role(Aria::Button)
-                .aria_label(format!("{}, workspace menu", ws.name))
+                .aria_label(says)
                 .aria_expanded(menu.is_some())
                 .map(reachable)
                 .relative()
@@ -346,6 +359,7 @@ impl Shell {
                 }))
                 .child(name())
                 .child(icon(Icon::Unfold, 14.0, c.muted).flex_none())
+                .children(waiting)
                 .children(menu)
                 .into_any_element(),
         )
@@ -532,9 +546,9 @@ mod tests {
         assert_eq!(
             rows(Role::Admin),
             [
+                Run,
                 InvitePeople,
                 NewChannel,
-                Run,
                 Members,
                 Welcome,
                 OnlyForYou,
@@ -545,9 +559,9 @@ mod tests {
         assert_eq!(
             rows(Role::Owner),
             [
+                Run,
                 InvitePeople,
                 NewChannel,
-                Run,
                 Members,
                 Welcome,
                 OnlyForYou,
@@ -718,8 +732,11 @@ mod tests {
         );
         focus_name(&mut o);
         o.press("enter");
-        assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
-        o.cx.simulate_keystrokes("home enter");
+        assert_eq!(
+            rows(&mut o)[..3],
+            ["Run Home…", "Invite people", "New channel"]
+        );
+        o.cx.simulate_keystrokes("home down enter");
         assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
     }
 }

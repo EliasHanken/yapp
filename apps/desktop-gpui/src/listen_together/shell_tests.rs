@@ -493,3 +493,34 @@ fn a_small_tile_keeps_the_sign_and_the_line_fits_the_side_bar(cx: &mut TestAppCo
     c.o.press("enter");
     assert_eq!(c.heard(), Some(ada), "from the tile, the next stop");
 }
+
+/// Their box and the sidebar's, which they lie over, both have the line; the menu is the one's
+/// that's in use.
+#[gpui::test]
+fn in_settings_how_loud_it_is_opens_one_menu(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.o.press("cmd-,");
+    c.o.tab_to("Listen to Ada's Player");
+    c.o.press("enter");
+    assert_eq!(c.heard(), Some(ada));
+    c.o.tab_to("How loud it is for you");
+    c.o.press("enter");
+    assert_eq!(c.tree().with_role("Menu").len(), 1);
+    c.o.press("escape");
+    assert!(c.rows().is_empty());
+    assert!(c.o.shell(|s, _, _| s.settings_popup().is_some()));
+}
+
+#[gpui::test]
+fn in_the_smallest_settings_the_pages_have_the_room(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let (ada, bo) = (c.ada, c.bo);
+    c.share(&[(ada, "Player", &[]), (bo, "Music", &[])], &[]);
+    let smallest = size(px(crate::NARROWEST_WINDOW), px(400.0));
+    c.o.cx.simulate_resize(smallest);
+    c.o.press("cmd-,");
+    let list = c.o.cx.debug_bounds("settings-tabs").expect("the list");
+    assert!(list.size.height > px(110.0), "{list:?}");
+}

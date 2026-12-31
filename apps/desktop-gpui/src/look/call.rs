@@ -7,9 +7,10 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
-    ScreenShare, ShareFrame, ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf,
-    TalkingAside, Unheard, YourCamera, YourTerminal,
+    AsideWay, AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CallStats, DeviceConnection,
+    OnlySound, PersonStats, Picture, ProgramSound, Reception, ScreenShare, ShareFrame, ShareId,
+    ShareSoundState, ShareStarted, ShareTarget, SoundOf, Speaker, TalkingAside, Unheard,
+    YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -32,10 +33,29 @@ const NAMES: [&str; 24] = [
     "Bram", "Edda", "Noor", "Teo", "Uma", "Viggo", "Yara", "Zeno", "Hana", "Odin", "Pia", "Rune",
 ];
 
+/// Microphones and speakers nobody has.
+fn devices() -> AudioDeviceLists {
+    let list = |names: [&str; 2]| {
+        let device = |(i, name): (usize, &str)| AudioDevice {
+            id: AudioDeviceId::new(name),
+            name: name.into(),
+            is_default: i == 0,
+            connection: DeviceConnection::Other,
+        };
+        names.into_iter().enumerate().map(device).collect()
+    };
+    AudioDeviceLists {
+        inputs: list(["Desk microphone", "Headset"]),
+        outputs: list(["Headphones", "Speakers"]),
+    }
+}
+
 /// A camera's picture, in pixels.
 const PICTURE: (u32, u32) = (640, 360);
 /// And your screen's.
 const SCREEN: (u32, u32) = (1440, 900);
+/// How long you've been in it.
+const LASTED: Duration = Duration::from_secs(24 * 60 + 10);
 
 /// Puts you in `call` in the open channel, with the others known by name.
 pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), String> {
@@ -44,6 +64,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let first = others.first().map(|person| person.id);
     let chosen: Vec<UserId> = others.iter().take(2).map(|person| person.id).collect();
     let all: Vec<UserId> = others.iter().map(|person| person.id).collect();
+    let others_speak = all.clone();
     let watching: Vec<UserId> = others.iter().map(|person| person.id).collect();
     // Whom the last one talks aside to: the one before, or you.
     let aside = call.aside.then(|| {
@@ -239,6 +260,20 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             Some(())
         })?;
     }
+    if call.devices {
+        // Again after the app's own call, which finds none in its first seconds.
+        for _ in 0..4 {
+            in_shell(hands, |shell, cx| {
+                let (user, level) = (shell.client.user_id(), 0.55);
+                shell.client.pretend_call_state(CallState::Connected);
+                shell.client.pretend_audio_devices(devices());
+                (shell.client).pretend_speakers(vec![Speaker { user, level }]);
+                cx.notify();
+                Some(())
+            })?;
+            hands.live(Duration::from_secs(1));
+        }
+    }
     if call.weak {
         // A tile says so once it has been so for a while; and the app's own call, which has
         // nobody to connect to, says in the first seconds that this one isn't connected.
@@ -252,7 +287,28 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         }
     }
     in_shell(hands, move |shell, cx| {
+        if let Some(sharer) = first.filter(|_| call.watching) {
+            shell.client.watch_share(sharer);
+            shell.client.pretend_share_frame(sharer, desktop());
+            shell.share_frame_came(sharer.into(), cx);
+        }
+        let third = others_speak.get(2).or(others_speak.first());
+        let speaks = [
+            third.filter(|_| call.speaks).copied(),
+            others_speak.last().filter(|_| call.last_speaks).copied(),
+            (call.you_speak || call.devices).then(|| shell.client.user_id()),
+        ];
+        let speaks = speaks.into_iter().flatten();
+        let speaks = speaks.map(|user| Speaker { user, level: 0.6 });
+        shell.client.pretend_speakers(speaks.collect());
+        shell.speaking_changed(cx);
+        shell.pretend_in_call_since(LASTED, cx);
+        cx.notify();
+        Some(())
+    })?;
+    in_shell(hands, move |shell, cx| {
         shell.client.pretend_server_has_thrown_reactions(true);
+        shell.client.pretend_server_has_camera(true);
         cx.notify();
         Some(())
     })?;
@@ -436,6 +492,24 @@ pub(super) fn over(hands: &mut Hands<Root>) -> Result<(), String> {
         cx.notify();
         Some(())
     })
+}
+
+/// A made-up call is still up: the app's own, which looks for a voice service now and then,
+/// says there's none.
+pub(super) fn keep_up(hands: &mut Hands<Root>) {
+    let up = in_shell(hands, |shell, cx| {
+        let lost = shell.client.call_state() == CallState::Unavailable;
+        // Not after `call-over`: you left that one.
+        let lost = lost && shell.client.voice_here().is_some();
+        lost.then(|| {
+            shell.client.pretend_call_state(CallState::Connected);
+            cx.notify();
+        })
+    });
+    // Without a chat, or with nothing lost, there's nothing to draw again.
+    if up.is_ok() {
+        hands.live(super::SETTLE);
+    }
 }
 
 /// Does `change` to the chat, which must be there and say yes.

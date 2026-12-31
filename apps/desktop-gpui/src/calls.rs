@@ -290,10 +290,11 @@ impl Shell {
         if self.ring_cards.is_empty() {
             return None;
         }
-        // Under a dialog it isn't seen: it turns up when that closes.
-        let covered = [Layer::Panel, Layer::Confirm, Layer::ImageViewer]
-            .into_iter()
-            .any(|layer| self.is_open(layer, cx));
+        // Under a dialog it isn't seen, but for a large one: it turns up when that closes.
+        let covered = (self.has_modal() && !self.cards_lie_over_the_dialog())
+            || [Layer::Confirm, Layer::ImageViewer]
+                .into_iter()
+                .any(|layer| self.is_open(layer, cx));
         let t = self.theme;
         let c = t.colors;
         let watched = |steady: &Steady, button| {
@@ -401,7 +402,12 @@ impl Shell {
             true => UNDER_HEADER,
             false => 12.0,
         };
-        let cards = div().flex().flex_col().gap(Theme::space(2)).children(cards);
+        let cards = div()
+            .track_focus(&self.cards.rings)
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .children(cards);
         Some(
             self.floats_under_bars(t.layout.header_height + under_header, cards)
                 .right(Theme::space(4))

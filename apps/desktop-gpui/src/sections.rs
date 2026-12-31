@@ -28,7 +28,7 @@ pub(crate) enum Part {
     Sidebar,
     Messages,
     Side,
-    /// Your call in the settings.
+    /// Your call in the settings, over the one in the sidebar.
     Call,
 }
 
@@ -50,7 +50,7 @@ pub(crate) struct Sections {
     pub messages: Entity<Section>,
     /// The thread, or the details, beside the messages.
     pub side: Entity<Section>,
-    /// Your call, at the foot of the settings' list (`settings_page.rs`).
+    /// Your call, at the foot of the settings' list (`settings_popup.rs`).
     pub call: Entity<Section>,
 }
 

@@ -75,6 +75,11 @@ impl ClientHandle {
         calls.set_camera(camera);
     }
 
+    /// The server carries cameras, or doesn't.
+    pub fn pretend_server_has_camera(&self, has: bool) {
+        self.shared.server_camera.store(has, Ordering::Relaxed);
+    }
+
     /// The cameras of `users` are the ones received now, as [`Self::pretend_in_call`] has
     /// them at first. For where a driver runs beside the made-up call (the picture tool),
     /// which takes them for unwanted with no call of its own.

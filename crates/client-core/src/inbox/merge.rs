@@ -16,6 +16,7 @@ use yapp_protocol::reminders::ReminderDto;
 use super::rows::{Inbox, InboxAbout, InboxPlace, InboxRow};
 use crate::cache::{DirectView, MessageView, ThreadNews, UnreadNews};
 use crate::channel_events::{blocked, is_over};
+use crate::dm_requests::asks;
 
 /// Requests shown one by one; more are one row.
 const MAX_REQUEST_ROWS: usize = 3;
@@ -350,9 +351,7 @@ impl Sources {
         };
         let mut rows: Vec<InboxRow> = Vec::new();
         for r in &self.message_requests {
-            let others = || r.members.iter().filter(|m| Some(m.id) != self.me);
-            let from = (others().find(|m| m.id == r.latest.author_id)).or_else(|| others().next());
-            let Some(from) = from.filter(|u| !self.blocked.contains(&u.id)) else {
+            let Some(from) = asks(r, self.me).filter(|u| !self.blocked.contains(&u.id)) else {
                 continue;
             };
             let about = InboxAbout::MessageRequest {
@@ -400,6 +399,8 @@ impl Sources {
         struct Sum {
             replies: u32,
             loud: u32,
+            /// Of `loud`, those that are only in the thread.
+            loud_only_there: u32,
             last_at_ms: i64,
         }
         let mut threads: BTreeMap<(MessageId, ChannelId), Sum> = BTreeMap::new();
@@ -412,6 +413,7 @@ impl Sources {
             let sum = threads.entry((t.root, t.channel)).or_default();
             sum.replies += t.replies;
             sum.loud += t.loud;
+            sum.loud_only_there += if t.in_channel { 0 } else { t.loud };
             sum.last_at_ms = sum.last_at_ms.max(t.last_at_ms);
         }
         (threads.into_iter())
@@ -424,6 +426,7 @@ impl Sources {
                         about: about.and_then(|m| self.shown_words(m)),
                         replies: sum.replies,
                         yours,
+                        in_channel: sum.loud > 0 && sum.loud_only_there == 0,
                     },
                     place: self.places.get(&channel).cloned(),
                     at: at_ms(sum.last_at_ms),
@@ -526,6 +529,7 @@ mod tests {
                 others: vec![self.bob.clone()],
                 latest_seq: seq(9),
                 unread,
+                waiting: unread,
                 muted: false,
                 muted_until: None,
             };
