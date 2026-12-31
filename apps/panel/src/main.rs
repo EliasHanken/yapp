@@ -56,9 +56,30 @@ enum Todo {
     AppRun { folder: PathBuf },
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    let done = match Cli::parse().todo {
+/// What all this takes at once is more than the 1 MB that Windows gives a program's first thread:
+/// it ended there as soon as the folder was linked. As much as macOS and Linux give.
+const STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let todo = Cli::parse().todo;
+    let does = std::thread::Builder::new().stack_size(STACK).spawn(|| {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        Ok(runtime.enable_all().build()?.block_on(run_it(todo)))
+    });
+    let done: std::io::Result<ExitCode> = match does.map(|does| does.join()) {
+        Ok(Ok(done)) => done,
+        // It panicked, and has said so.
+        Ok(Err(_)) => return ExitCode::FAILURE,
+        Err(e) => Err(e),
+    };
+    done.unwrap_or_else(|e| {
+        eprintln!("yapp-panel can't start: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+async fn run_it(todo: Todo) -> ExitCode {
+    let done = match todo {
         Todo::Run {
             folder,
             server,
