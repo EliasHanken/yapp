@@ -117,7 +117,7 @@ impl DocsPage {
             )
         });
         let words: Vec<&str> = names.iter().map(|(name, _)| &name[..]).collect();
-        let dots = dots("doc-way-more", words.join(" / "), &t).on_click(cx.listener(
+        let dots = dots("doc-way-more", words.join(" / "), is_open, &t).on_click(cx.listener(
             |this, click, window, cx| {
                 this.way_menu.button_clicked((), click, window, cx);
                 cx.notify();

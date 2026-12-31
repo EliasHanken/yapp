@@ -1,6 +1,8 @@
 //! The path over what's open: where it is, and back as a button beside it.
 
-use gpui::{Modifiers, TestAppContext, px, size};
+use std::time::Duration;
+
+use gpui::{Modifiers, TestAppContext, point, px, size};
 use yapp_domain::{DocId, DocKind};
 
 use super::{Fx, gamers, with_raids};
@@ -120,9 +122,21 @@ fn in_a_small_window_the_middle_is_in_a_menu_and_nothing_else_gives_way(cx: &mut
     let dots = f.o.cx.debug_bounds("doc-way-more").expect("not all fit");
     let behind = f.way().into_iter().find(|n| n.contains(" / ")).unwrap();
     assert!(behind.ends_with("Raids / Bosses"), "{behind}");
+    let tooltip = |f: &mut Fx| {
+        f.o.cx.run_until_parked();
+        f.o.cx.executor().advance_clock(Duration::from_millis(800));
+        f.o.cx.update(|window, _| window.refresh());
+        f.o.cx.run_until_parked();
+        f.o.cx.debug_bounds("tooltip")
+    };
+    (f.o.cx).simulate_mouse_move(dots.center(), None, Modifiers::none());
+    assert!(tooltip(&mut f).is_some(), "it says what's behind it");
     f.o.cx.simulate_click(dots.center(), Modifiers::none());
     f.o.cx.run_until_parked();
     assert!(f.has("MenuItem", "Raids"), "{:#?}", f.named());
+    let on_it = dots.center() + point(px(1.0), px(0.0));
+    f.o.cx.simulate_mouse_move(on_it, None, Modifiers::none());
+    assert!(tooltip(&mut f).is_none(), "the menu says it now");
     f.click("menu: Bosses");
     f.sees("Paragraph", "All of them");
 }

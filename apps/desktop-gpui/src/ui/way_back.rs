@@ -119,7 +119,7 @@ pub(crate) fn path(
         let each: Vec<f32> = names.iter().map(|p| whole(&p.name)).collect();
         let widths: Vec<f32> = each.iter().map(|w| w.min(NAME_MOST) + after).collect();
         let dots = whole("…").max(NAME_HIGH) + after;
-        let last = gap + wide(&here.name, FontWeight::MEDIUM);
+        let last = gap + AROUND / 2.0 + wide(&here.name, FontWeight::MEDIUM);
         let room = f32::from(room.width);
         let hidden = hidden(&widths, last, dots, room);
         let is_cut = taken(&widths, &hidden, dots) + last > room;
@@ -168,7 +168,8 @@ pub(crate) fn path(
             .when(is_cut, |d| d.tooltip(Tooltip::builder(whole, t)))
             .flex_1()
             .min_w_0()
-            .pl(px(gap))
+            // As far from its "/" as the others are.
+            .ml(px(gap + AROUND / 2.0))
             .truncate()
             .font_weight(FontWeight::MEDIUM)
             .child(here.name);
@@ -234,18 +235,22 @@ pub(crate) fn wide_out_of(to: &str, t: &Theme, window: &Window) -> f32 {
             ui_font(),
         ))
     };
-    let gaps = 3.0 * f32::from(Theme::space(1));
+    let gaps = 2.0 * f32::from(Theme::space(1)) + AROUND / 2.0;
     t.layout.icon_button + (wide(to) + AROUND).min(NAME_MOST) + wide("/") + gaps
 }
 
 /// Between the way back and the name of what you're in, in a row with a gap of 4.
 pub(crate) fn inside(t: &Theme) -> Div {
-    slash(t).pr(Theme::space(1))
+    slash(t).pr(px(AROUND / 2.0))
 }
 
 /// Between two names of a path.
 fn slash(t: &Theme) -> Div {
-    div().flex_none().text_color(t.colors.muted).child("/")
+    div()
+        .debug_selector(|| "slash".to_owned())
+        .flex_none()
+        .text_color(t.colors.muted)
+        .child("/")
 }
 
 fn name(
@@ -265,13 +270,14 @@ fn name(
         .child(div().min_w_0().truncate().child(place.name))
 }
 
-/// "…" for the names `behind` it ("Raids / Bosses"). Its press is the owner's.
-pub(crate) fn dots(id: &'static str, behind: String, t: &Theme) -> Stateful<Div> {
+/// "…" for the names `behind` it ("Raids / Bosses"). Its press is the owner's, and so is the menu,
+/// which has the tooltip's place while it `is_open`.
+pub(crate) fn dots(id: &'static str, behind: String, is_open: bool, t: &Theme) -> Stateful<Div> {
     part(id, t)
         .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(SharedString::from(format!("More of the path: {behind}")))
-        .tooltip(Tooltip::builder(behind, *t))
+        .when(!is_open, |d| d.tooltip(Tooltip::builder(behind, *t)))
         .min_w(px(NAME_HIGH))
         .justify_center()
         .child("…")
@@ -365,7 +371,8 @@ mod tests {
             let places = places.collect();
             let behind = move |gone: Range<usize>, _: &mut Window, _: &mut App| {
                 let gone = &names[gone];
-                (!gone.is_empty()).then(|| dots("dots", gone.join(" / "), &t).into_any_element())
+                (!gone.is_empty())
+                    .then(|| dots("dots", gone.join(" / "), false, &t).into_any_element())
             };
             let back = back_button("back", "Docs", Some("escape".into()), &t);
             form::trap_focus(div().id("header"), &self.scope)
@@ -430,6 +437,15 @@ mod tests {
         }
         let went = header.read_with(cx, |h, _| h.went.clone());
         assert_eq!(went, ["Back", "Docs", "Raids"]);
+    }
+
+    #[gpui::test]
+    fn the_last_name_is_as_far_from_its_slash_as_the_one_before(cx: &mut TestAppContext) {
+        let (_, cx) = header(cx, &["Docs"], "Bosses", 900.0);
+        let mut at = |what| cx.debug_bounds(what).expect(what);
+        let (before, slash, here) = (at("way-0"), at("slash"), at("here"));
+        let to_name = slash.left() - (before.right() - px(AROUND / 2.0));
+        assert_eq!(here.left() - slash.right(), to_name);
     }
 
     #[gpui::test]
