@@ -35,7 +35,22 @@ pub const READ_PAGE: &str = "read_page";
 pub const EDIT_PAGE: &str = "edit_page";
 pub const TAKE_TASK: &str = "take_task";
 pub const PAGES: [&str; 3] = [READ_PAGE, EDIT_PAGE, TAKE_TASK];
-pub const OURS: [&str; 6] = [HELLO, REPLY, SAY, READ_PAGE, EDIT_PAGE, TAKE_TASK];
+/// And those to work with the other agent of the same owner: to ask it, to read what it asks or
+/// answers, and to read what was said in the channel.
+pub const ASK: &str = "ask";
+pub const READ_REQUEST: &str = "read_request";
+pub const READ_CHANNEL: &str = "read_channel";
+pub const OURS: [&str; 9] = [
+    HELLO,
+    REPLY,
+    SAY,
+    READ_PAGE,
+    EDIT_PAGE,
+    TAKE_TASK,
+    ASK,
+    READ_REQUEST,
+    READ_CHANNEL,
+];
 /// Claude Code's own tools that an agent has, and no other. Both `--tools` and the guard go
 /// by it.
 pub const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];

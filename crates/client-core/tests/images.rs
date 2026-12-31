@@ -86,6 +86,7 @@ fn message(channel: ChannelId, n: i64, files: Vec<AttachmentDto>) -> MessageDto 
         thread_seq: None,
         thread: None,
         poll: None,
+        play: None,
         silent: false,
         link_cards: None,
         event: None,

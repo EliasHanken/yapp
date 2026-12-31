@@ -210,6 +210,7 @@ async fn an_admin_adds_chess_and_only_that_community_is_offered_it(pool: PgPool)
     let added = here.adds_chess(&alice, ws).await;
     for member in [&alice, &bob] {
         let games = here.games(member).await;
+        assert_eq!(games[0].places, Some(2));
         let [chess] = &games[..] else {
             panic!("{games:?}")
         };

@@ -67,6 +67,7 @@ fn post(forum: ChannelId, n: i64, author: &UserDto, title: &str) -> MessageDto {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         forwarded: None,
         link_cards: None,

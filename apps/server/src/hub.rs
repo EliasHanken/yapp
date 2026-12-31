@@ -61,7 +61,7 @@ pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
 };
-pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_seats::{Asked, GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};

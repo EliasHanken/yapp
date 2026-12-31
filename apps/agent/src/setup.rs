@@ -35,13 +35,13 @@ pub struct Talk<I, O> {
 }
 
 impl<I: BufRead, O: Write> Talk<I, O> {
-    fn say(&mut self, text: &str) -> Result<()> {
+    pub(crate) fn say(&mut self, text: &str) -> Result<()> {
         // Names in it are a server's words.
         writeln!(self.out, "{}", terminal_safe(text))?;
         Ok(())
     }
 
-    fn ask(&mut self, question: &str) -> Result<String> {
+    pub(crate) fn ask(&mut self, question: &str) -> Result<String> {
         write!(self.out, "{question} ")?;
         self.out.flush()?;
         let mut line = String::new();
@@ -109,7 +109,7 @@ pub async fn run(
     };
     programs.are_outside(&folder)?;
     programs.are_outside_all(agents)?;
-    let version = claude::version(&claude).await?;
+    let version = claude::version(&claude, agents).await?;
     version.check()?;
 
     let server = talk.or_ask(said.server, "Which YAPP server?")?;
@@ -143,6 +143,7 @@ pub async fn run(
         channel,
         folder,
         list: List { runs },
+        works_with: None,
     };
     yapp::look(&client, &config).await.map_err(|e| {
         let not_there = e
@@ -247,6 +248,7 @@ impl Agent {
             channel,
             folder,
             list,
+            works_with: _,
         } = &self.config;
         let runs = match list.runs.is_empty() {
             true => "nothing".to_owned(),
@@ -291,6 +293,12 @@ impl Agent {
         }
         if own.config().exists() {
             told += &format!("\nThis replaces what's in {}", own.path().display());
+            if let Some(with) = Config::read(own).ok().and_then(|old| old.works_with) {
+                told += &format!(
+                    ". It won't ask @{} any more: join them again with yapp-agent together",
+                    with.username
+                );
+            }
         }
         told
     }

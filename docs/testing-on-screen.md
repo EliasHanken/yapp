@@ -17,6 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
+scripts/sandbox.sh say bob general "hi"   # bob writes a message (as alice, bob or carol)
 scripts/sandbox.sh panels        # made-up panels and their bot, in six channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
@@ -68,6 +69,55 @@ terminal, a web game or `sandbox.sh panels`, still takes a build.
 The programs run with your rights and aren't signed, so read the change first, as you would
 before building it yourself. GitHub deletes the download after three days; run it again if
 you need it later. **Settings → About** says which commit you're looking at.
+
+### On Windows, without a PC
+
+GitHub's own Windows can open the app for you: a sandbox with its made-up people, the real app
+in a real window, and the steps in a file done with a real mouse and keys. You get pictures to
+look at. It's free, as the repository is public, and starting one takes write access.
+
+```sh
+gh workflow run windows-look.yml --ref <branch>                      # the tour
+gh workflow run windows-look.yml --ref <branch> -F steps=@steps.txt  # steps of your own
+gh run list -w windows-look -b <branch>                              # which run it is
+gh run download <run id> -n windows-look -D look                     # once it's done
+```
+
+In the browser it's **Actions → windows-look → Run workflow**, with the name of a file of steps
+in the branch. An older branch merges `main` first. The tour is
+[`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt). Beside it, `walk.txt` goes through the
+everyday screens in the smallest window, where things get cut first.
+
+It takes seven or eight minutes, and three with other steps for the same code: the programs of the
+last three days are used again. One that fails says which line it was, and `stopped.png` is the
+whole screen then. The logs of the app and the server are beside the pictures.
+
+The steps are written as for [`look`](#without-a-window), and these are the same there: `size`,
+`light` and `dark` (here Windows' own colors), `open`, `click`, `double-click`, `right-click`,
+`move`, `hold`, `let-go`, `scroll`, `key`, `type`, `press`, `wait`, `until`, `names`, `picture`. The
+app is alice's. A place is an `x y`, not a `@selector`, and is the same number in a picture's inside,
+which starts under the title bar. `press` is a click on what a screen reader calls that,
+so it has to be in view. These are only here:
+
+| Step | What it does |
+|---|---|
+| `screen all.png` | A picture of the whole screen, with the taskbar and what's over the window |
+| `minimize`, `maximize`, `close` | A click on that button of the title bar. `maximize` again goes back |
+| `clock`, `clock menu` | A click, or a right-click, on YAPP's icon by the clock. `press` then chooses in the menu |
+| `say bob general hello` | Bob writes that in #general |
+| `app bob` | Opens the app as bob too, and goes on in that one |
+| `setup` | Makes the installer from this branch's programs, and starts it. A terminal opens beside the YAPP it installs, as beside every debug build |
+| `window Setup` | From now on the steps go to the window with that in its title; `window` alone: to YAPP's again |
+| `windows` | Prints the windows that are on the screen |
+
+**It can't show** a real microphone, headset or camera, any sound, a real graphics card (Windows
+draws in software here), how fast or smooth it feels, two displays, or a display at 150 %. It's
+Windows Server 2025, which looks and behaves as Windows 11 does in most of this, but isn't it.
+Windows that YAPP keeps out of captures aren't in the pictures: those of "Send part of your screen",
+and what isn't to be seen in a share. There's no LiveKit, so nobody is in a call with you; the camera and the screen you'd share are drawn
+([running.md](running.md): `YAPP_TEST_CAMERA`, `YAPP_TEST_SCREEN`). The programs are debug builds and
+weren't downloaded, so Windows' warning about an unsigned installer doesn't come. So somebody with a
+PC still looks at a release before people get it.
 
 ## The test lab
 
@@ -318,7 +368,8 @@ It **adds** to a walk and doesn't replace the last look on a real screen. It can
 - writing with an input method, and what VoiceOver really says;
 - how fast it feels: the times aren't those of a screen;
 - how the window behaves as one: covered, hidden, moved to another display, full screen;
-- Windows: only a Mac and a Linux machine with a graphics card can draw this way.
+- Windows: only a Mac and a Linux machine with a graphics card can draw this way
+  ([On Windows, without a PC](#on-windows-without-a-pc) is for that).
 
 It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
 alone and never in a release.

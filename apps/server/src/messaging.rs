@@ -25,6 +25,7 @@ use crate::blocks;
 use crate::channel_events::{self, CheckedEvent};
 use crate::db::is_unique_violation;
 use crate::error::AppError;
+use crate::games::play_cards::{self, CheckedCard, StoredCard};
 use crate::inbox;
 use crate::looks;
 use crate::moderation;
@@ -106,6 +107,7 @@ pub(crate) struct MessageRow {
     components: Option<sqlx::types::Json<Vec<ComponentDto>>>,
     poll: Option<sqlx::types::Json<crate::polls::StoredPoll>>,
     event: Option<sqlx::types::Json<channel_events::StoredEvent>>,
+    play: Option<sqlx::types::Json<StoredCard>>,
     silent: bool,
     /// A forum post's title (NULL once deleted) and activity: set only on a post's root.
     forum_title: Option<String>,
@@ -174,6 +176,7 @@ impl MessageRow {
             // Without `mine`: `polls::attach_mine` puts that on for answers to one person.
             poll: self.poll.map(|p| p.0.into_dto()).transpose()?,
             event,
+            play: self.play.map(|p| p.0.into_dto()).transpose()?.map(Box::new),
             silent: self.silent,
             forwarded: self.forwarded.map(|f| f.0),
             link_cards: None,
@@ -204,7 +207,7 @@ macro_rules! select_messages {
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
          fp.title AS forum_title, fp.last_activity_at AS forum_activity, m.forwarded, ", $crate::polls::poll_column!(), ", ",
-         $crate::channel_events::event_column!(), " \
+         $crate::channel_events::event_column!(), ", ", $crate::games::play_cards::card_column!(), " \
          FROM messages m JOIN users u ON u.id = m.author_id \
          LEFT JOIN messages r ON r.id = m.reply_to \
          LEFT JOIN forum_posts fp ON fp.root_id = m.id ")
@@ -264,6 +267,7 @@ pub struct Content {
     components: Components,
     poll: Option<CheckedPoll>,
     event: Option<CheckedEvent>,
+    play: Option<CheckedCard>,
     silent: bool,
     /// A forum post's title: a root in a forum must have one, nothing else may.
     title: Option<PostTitle>,
@@ -291,6 +295,7 @@ impl Content {
             components: Components::default(),
             poll: None,
             event: None,
+            play: None,
             silent: false,
             title: None,
             forwarded: None,
@@ -414,6 +419,7 @@ impl Content {
             && self.gif.is_none()
             && self.poll.is_none()
             && self.event.is_none()
+            && self.play.is_none()
             && self.title.is_none()
             && self.forwarded.is_none()
     }
@@ -442,6 +448,15 @@ impl Content {
         Content {
             body: event.line(),
             event: Some(event),
+            ..Content::bare()
+        }
+    }
+
+    /// A game to play with whoever wants to, said in one line as the text.
+    pub(crate) fn play(card: CheckedCard) -> Self {
+        Content {
+            body: card.body.as_str().to_owned(),
+            play: Some(card),
             ..Content::bare()
         }
     }
@@ -591,6 +606,7 @@ async fn post_within(
             || row.forum_activity.is_some() != content.title.is_some()
             || row.forwarded.is_some() != content.forwarded.is_some()
             || (content.event.is_some() && row.event.is_none())
+            || (content.play.is_some() && row.play.is_none())
         {
             return Err(PostError::App(AppError::InvalidRequest(
                 "client_message_id reused".to_owned(),
@@ -802,6 +818,9 @@ async fn post_within(
         channel_events::create(&mut *tx, author, channel, id, event)
             .await
             .map_err(PostError::App)?;
+    }
+    if let Some(card) = &content.play {
+        play_cards::create(&mut *tx, id, card).await?;
     }
     if let Some(seq) = seq {
         sqlx::query("UPDATE channels SET last_seq = $1 WHERE id = $2")
@@ -1222,6 +1241,7 @@ pub async fn edit_message(
         crate::word_filter::screen(&mut tx, actor, channel, &texts, false).await?;
     }
     channel_events::refuse_edit(&mut tx, message).await?;
+    play_cards::refuse_edit(&mut tx, message).await?;
     polls::revise(
         &mut tx,
         message,
@@ -1417,6 +1437,10 @@ async fn erase(
         .await?;
     // The poll goes with its message: options and votes too (#161).
     sqlx::query("DELETE FROM polls WHERE message_id = $1")
+        .bind(message.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM play_cards WHERE message_id = $1")
         .bind(message.as_uuid())
         .execute(&mut *tx)
         .await?;

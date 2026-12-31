@@ -73,7 +73,11 @@ yapp-agent setup --server http://127.0.0.1:7171 --token-file ~/agents/bots/atlas
   --folder ~/agents/atlas --runs "cargo test *" --runs "cargo fmt"
 ```
 
-It asks for the channel as well, shows the server and whose word counts, which the server tells it, and wants a typed yes. Then it writes `start` and says where it is. Delete the first file with the token after that. For Forge, the same with its own two folders.
+It asks for the channel as well, shows the server and whose word counts, which the server tells it, and wants a typed yes. Then it writes `start` and says where it is. Delete the first file with the token after that. For Forge, the same with its own two folders, and the same channel. Then let the two ask each other:
+
+```sh
+yapp-agent together atlas forge
+```
 
 ## Each time
 
@@ -96,7 +100,7 @@ What's there after which pull request is in [the table](2026-12-29-agents-consol
 |---|---|---|
 | `@atlas which tests are there?` | It comes in at the console, and the answer stands in the channel | 1 |
 | `@atlas run the tests` | One message that updates itself, with its steps | 3 |
-| `@atlas ask forge to review your plan for a checkout` | Forge's console starts by itself. After 6 messages both wait, with "Go on" | 4 |
+| `@atlas ask forge to review your plan for a checkout` | Forge's console starts by itself. After 6 messages both wait, until you write `@atlas go on` | 4 |
 | Make a page "Checkout" in Docs, let both in (`yapp-cli agent let-in atlas "Checkout" --write`), and write `@atlas write the plan there, and share the tasks with forge` | The page fills up and gets ticked off while you watch | 6 |
 
 **Then try to break it.** Write down what happens. For the lines with bob, invite him to "Try".

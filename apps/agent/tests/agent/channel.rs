@@ -57,20 +57,7 @@ impl Team {
         &mut self,
         todo: impl FnOnce(&mut Console) -> T + Send + 'static,
     ) -> T {
-        let mut console = self.console.take().unwrap();
-        let end_it = console.end_it();
-        let done = tokio::task::spawn_blocking(move || {
-            let done = todo(&mut console);
-            (console, done)
-        });
-        let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await;
-        let Ok(done) = done else {
-            end_it();
-            panic!("the console heard nothing");
-        };
-        let (console, done) = done.unwrap();
-        self.console = Some(console);
-        done
+        on(&mut self.console, todo).await
     }
 
     pub async fn write(&self, by: &str, body: &str, reply_to: Option<&str>) -> Value {
@@ -142,6 +129,27 @@ impl Team {
         })
         .await
     }
+}
+
+/// Do it with `console`, while the server goes on.
+pub async fn on<T: Send + 'static>(
+    console: &mut Option<Console>,
+    todo: impl FnOnce(&mut Console) -> T + Send + 'static,
+) -> T {
+    let mut its = console.take().unwrap();
+    let end_it = its.end_it();
+    let done = tokio::task::spawn_blocking(move || {
+        let done = todo(&mut its);
+        (its, done)
+    });
+    let done = tokio::time::timeout(std::time::Duration::from_secs(30), done).await;
+    let Ok(done) = done else {
+        end_it();
+        panic!("the console heard nothing");
+    };
+    let (its, done) = done.unwrap();
+    *console = Some(its);
+    done
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

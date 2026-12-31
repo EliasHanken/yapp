@@ -12,8 +12,8 @@ pub use app_commands::{AppCommands, app_command_action};
 pub use builtin_commands::{BuiltinCommands, builtin_command_action};
 pub use builtins::{
     ATTACH, Builtin, Builtins, CREATE_EVENT, CREATE_POLL, EDIT_LAST, EVERY_BUILTIN, GIF,
-    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST, SEND_LATER,
-    SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
+    GO_TO_MESSAGES, INSERT_EMOJI, KeyNames, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST,
+    SEND_LATER, SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 pub use emoji::Emoji;
 pub use people::People;
@@ -22,11 +22,18 @@ pub use people::People;
 pub(crate) mod testing {
     //! What the sources' tests share.
 
+    use super::KeyNames;
     use crate::cache::Timeline;
     use crate::composer::{ActionContext, Query, Recents, Registry, Scope, Suggestions, Trigger};
     use yapp_domain::{ChannelId, InstallationId, UserId};
     use yapp_protocol::http::UserDto;
     use yapp_protocol::interactions::CommandDto;
+
+    /// Keys as they're written, where a test isn't about them.
+    pub(crate) const AS_WRITTEN: KeyNames = KeyNames {
+        shown: |key| key.to_owned(),
+        spoken: |key| key.to_owned(),
+    };
 
     /// `/name <what>` from an app whose bot is called `bot`.
     pub(crate) fn command(name: &str, bot: &str) -> CommandDto {

@@ -1,0 +1,68 @@
+# The everyday screens in the smallest window, where things get cut first. For the others, change
+# the two lines under this: `size 1200x760`, `dark`.
+until Message #general
+size 560x400
+light
+say bob general Good morning! There are biscuits in the tin by the window for whoever comes first.
+say bob general @alice could you look at this one?
+wait 1500
+
+# A channel, a message's menu, a thread and all of the actions.
+open #general
+wait 900
+picture channel.png
+key shift-tab
+key m
+wait 400
+picture message-menu.png
+key escape
+key t
+wait 900
+type A reply that is long enough to need more than one line
+picture thread.png
+key ctrl-enter
+wait 1500
+key escape
+key escape
+open #general
+wait 900
+key ctrl-j
+wait 700
+picture actions.png
+key escape
+
+# Search, and the pages.
+key ctrl-k
+type biscuits
+wait 1500
+picture search.png
+key escape
+key escape
+open Friends
+wait 1500
+picture friends.png
+open Show Docs
+wait 1500
+picture docs.png
+open Show Events
+wait 1500
+picture events.png
+
+# What opens over the chat.
+open #general
+wait 900
+open New channel
+wait 1500
+picture new-channel.png
+key escape
+open Edit the channel
+wait 1500
+picture edit-channel.png
+key escape
+open Camera preview
+wait 1500
+picture camera.png
+key escape
+key ctrl-,
+wait 1500
+picture settings.png

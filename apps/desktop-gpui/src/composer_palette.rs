@@ -6,16 +6,16 @@
 //! composer. Esc or a press outside closes it and the caret goes back.
 
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, Entity, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, actions, deferred, div, point, prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::commands::args_of;
 use yapp_client_core::composer::sources::{
     ATTACH, AppCommands, Builtin, Builtins, CREATE_EVENT, CREATE_POLL, EDIT_LAST, GIF,
-    GO_TO_MESSAGES, INSERT_EMOJI, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST, SEND_LATER,
-    SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
+    GO_TO_MESSAGES, INSERT_EMOJI, KeyNames, MENTION, OPEN_LATEST_THREAD, PLAY_GAME, REPLY_LAST,
+    SEND_LATER, SEND_SILENTLY, START_PRIVATE_ROOM, START_ROOM, STICKER, THREAD_LAST,
 };
 use yapp_client_core::composer::{
     Action, Effect, ListKey, Palette, PaletteOutcome, Preview, Registry, Symbol, Visual,
@@ -33,6 +33,7 @@ use crate::popover::{may_click, pressed_at};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
+use crate::ui::above::above;
 use crate::ui::keycap::keycap;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -291,8 +292,12 @@ impl Shell {
     /// The palette's sources: `offered`, in a channel its apps' commands, and the rest of
     /// the app.
     fn actions_registry<'a>(&'a self, offered: &'a [Builtin], here: &'a Here) -> Registry<'a> {
+        let names = KeyNames {
+            shown: shortcut::label,
+            spoken: shortcut::spoken,
+        };
         let mut registry = (Registry::new().limit(MOST))
-            .with(Builtins::new(offered))
+            .with(Builtins::new(offered, names))
             .with(AppWide { here });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));
@@ -531,6 +536,7 @@ impl Shell {
         });
         let card = div()
             .id("actions-palette")
+            .debug_selector(|| "actions-palette".to_owned())
             .key_context(CONTEXT)
             .role(Role::Dialog)
             .aria_label("Actions")
@@ -547,7 +553,6 @@ impl Shell {
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                 this.actions_press_out(press, window, cx)
             }))
-            .w_full()
             .flex()
             .flex_col()
             .rounded(px(t.radius.lg + 2.0))
@@ -563,29 +568,20 @@ impl Shell {
             }])
             .overflow_hidden()
             .text_size(px(t.size.body))
-            .child(self.render_actions_header(open, context, &t))
-            .child(self.render_actions_tabs(open, &t, cx))
+            .child(self.render_actions_header(open, context, &t).flex_none())
+            .child(self.render_actions_tabs(open, &t, cx).flex_none())
             .child(
+                // What gives way in a low window: the list scrolls.
                 div()
                     .flex()
+                    .flex_initial()
+                    .min_h_0()
                     .h(px(300.0))
                     .child(self.render_actions_list(open, &t, cx))
                     .child(render_preview(preview, &t)),
             )
-            .child(render_actions_footer(&t));
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(relative(1.0))
-                    .pb(Theme::space(2))
-                    .child(card),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+            .child(render_actions_footer(&t).flex_none());
+        Some(deferred(above(card)).with_priority(1).into_any_element())
     }
 
     /// Where you write, as the palette's chip and the composer's placeholder say it:
@@ -612,12 +608,7 @@ impl Shell {
         }
     }
 
-    fn render_actions_header(
-        &self,
-        open: &ActionsPalette,
-        context: String,
-        t: &Theme,
-    ) -> impl IntoElement + use<> {
+    fn render_actions_header(&self, open: &ActionsPalette, context: String, t: &Theme) -> Div {
         let c = t.colors;
         div()
             .flex()
@@ -651,7 +642,7 @@ impl Shell {
         open: &ActionsPalette,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let c = t.colors;
         let current = open.model.scope();
         div()
@@ -885,6 +876,7 @@ fn render_preview(preview: Option<Preview>, t: &Theme) -> impl IntoElement + use
         .aria_label("What it does")
         .flex_1()
         .min_w_0()
+        .overflow_hidden()
         .h_full()
         .p(px(14.0))
         .flex()
@@ -928,7 +920,7 @@ fn render_preview(preview: Option<Preview>, t: &Theme) -> impl IntoElement + use
         })
 }
 
-fn render_actions_footer(t: &Theme) -> impl IntoElement + use<> {
+fn render_actions_footer(t: &Theme) -> Div {
     let c = t.colors;
     let hint = |keys: String, what: &'static str| {
         div()
@@ -1087,6 +1079,40 @@ mod tests {
         }
     }
 
+    /// #868: "⌘E edits" is no help on a keyboard without ⌘. A screen reader gets the key in
+    /// words.
+    #[gpui::test]
+    fn going_to_the_messages_names_this_systems_key_for_editing(cx: &mut TestAppContext) {
+        let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+        let ann = shell_fixture::person("Ann");
+        let said = shell_fixture::message(home.channels[0].id, 1, &ann, "Lunch?");
+        let mut o = shell_fixture::open(cx, vec![home], vec![said]);
+        o.bring_to_front();
+        let found = RefCell::new(Vec::new());
+        shortcut::testing::with_both_names(&mut o, |o| {
+            o.cx.simulate_keystrokes("cmd-j");
+            o.cx.simulate_input("go to the messages");
+            let tree = crate::a11y_tree::tree(o.cx);
+            let row = tree.with_role("ListBoxOption")[0].label.clone();
+            let shown = o.shell(|s, _, _| {
+                let open = s.actions.as_ref().expect("open");
+                let registry = s.actions_registry(&open.offered, &open.here);
+                let here = s.action_context(open.target).expect("a message box");
+                open.model.preview(&registry, &here).expect("one is lit")
+            });
+            for text in [row.expect("a name"), shown.body] {
+                let edits = text.split(", ").find(|part| part.ends_with(" edits"));
+                found.borrow_mut().push(edits.map(str::to_owned));
+            }
+            o.shell(|s, window, cx| s.close_actions(window, cx));
+        });
+        let found = found.into_inner();
+        let found: Vec<_> = found.iter().flatten().collect();
+        let mac = ["Command E edits", "⌘E edits"];
+        let others = ["Control E edits", "Ctrl+E edits"];
+        assert_eq!(found, [mac, others].concat());
+    }
+
     type Hide = fn(&mut Shell, &mut Window, &mut Context<Shell>);
 
     /// What takes the message box out of sight.
@@ -1237,6 +1263,44 @@ mod tests {
             o.cx.simulate_input("/pol");
             o.cx.simulate_keystrokes("tab");
         });
+    }
+
+    /// The palette in a window this big: where it is, and the message box under it.
+    fn open_in_a_window(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> [gpui::Bounds<gpui::Pixels>; 2] {
+        let club = shell_fixture::workspace("Club", Role::Member, &["general"]);
+        let mut o = shell_fixture::open(cx, vec![club], Vec::new());
+        o.cx.simulate_resize(gpui::size(px(width), px(height)));
+        o.shell(|s, window, cx| s.toggle_actions(window, cx));
+        o.cx.run_until_parked();
+        ["actions-palette", "composer-box"].map(|part| o.cx.debug_bounds(part).expect("drawn"))
+    }
+
+    /// Seen on Windows 2026-12-30: in the smallest window the field to search in was over the
+    /// window's top.
+    #[gpui::test]
+    fn in_a_low_window_all_of_the_palette_is_in_sight(cx: &mut TestAppContext) {
+        let [palette, composer] = open_in_a_window(cx, 560.0, 400.0);
+        assert!(palette.top() > px(0.0), "{palette:?}");
+        assert!(
+            palette.bottom() <= composer.top(),
+            "{palette:?} {composer:?}"
+        );
+        assert!(
+            palette.size.height > px(200.0),
+            "with room to choose: {palette:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn with_room_enough_the_palette_is_as_high_as_it_wants(cx: &mut TestAppContext) {
+        let [palette, composer] = open_in_a_window(cx, 1200.0, 800.0);
+        assert!(palette.size.height > px(400.0), "{palette:?}");
+        assert_eq!(palette.bottom() + Theme::space(2), composer.top());
+        assert_eq!(palette.size.width, composer.size.width);
     }
 
     /// The list's children are each group's label, then its actions: arrowing to an

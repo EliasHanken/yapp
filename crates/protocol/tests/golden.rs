@@ -62,6 +62,7 @@ fn message() -> MessageDto {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }
@@ -522,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_REACT),
+        Some(&yapp_protocol::version::GAMES_CARD),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -556,6 +557,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
     assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
+    assert_eq!(yapp_protocol::version::GAMES_CARD, "games.card.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
@@ -4147,10 +4149,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_PROGRAM,
-        LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_CARD,
+        GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, GAMES_CARD]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
@@ -4190,6 +4192,7 @@ fn golden_games() {
             version: label("478b6ec"),
             licence: label("MIT"),
             by_keyboard: true,
+            places: None,
             size: 301_422,
             digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
             program: None,

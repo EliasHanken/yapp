@@ -26,6 +26,18 @@ pub struct Config {
     pub folder: PathBuf,
     #[serde(default)]
     pub list: List,
+    /// The one other agent it may ask, and that may ask it. Only `yapp-agent together` writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_with: Option<Partner>,
+}
+
+/// Another agent of the same owner, as the server named it when its owner put the two together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Partner {
+    /// Who it is: an account. The name beside it is only what's written in the channel.
+    pub agent: UserId,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +115,18 @@ mod tests {
         let own = Own::at(data.path().to_owned());
         config.keep(&own).unwrap();
         assert_eq!(std::fs::read_to_string(own.config()).unwrap(), ATLAS);
+        assert_eq!(Config::read(&own).unwrap(), config);
+        assert_eq!(config.works_with, None);
+
+        let forge = Partner {
+            agent: UserId::new(),
+            username: "forge-bot".into(),
+        };
+        let config = Config {
+            works_with: Some(forge),
+            ..config
+        };
+        config.keep(&own).unwrap();
         assert_eq!(Config::read(&own).unwrap(), config);
     }
 

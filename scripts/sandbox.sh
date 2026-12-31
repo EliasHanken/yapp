@@ -11,6 +11,8 @@
 #   scripts/sandbox.sh look <steps> <folder> [user]
 #                                    do what a file of steps says in the app without a
 #                                    window, and leave its pictures in the folder
+#   scripts/sandbox.sh say <user> <channel> <words>
+#                                    write a message as somebody else
 #   scripts/sandbox.sh panels        add made-up panels to look at: #panels,
 #                                    #panels-with-lines, #panels-live, #panels-that-move,
 #                                    #panels-without-a-page and the private
@@ -76,6 +78,12 @@ case "${1:-}" in
   look)
     is_someone "${4:-alice}"
     look "${2:-}" "${3:-}" "${4:-alice}"
+    ;;
+  say)
+    is_someone "${2:-}"
+    [[ -n "${3:-}" && -n "${4:-}" ]] || fail "say <user> <channel> <words>"
+    sign_in "$2"
+    "$cli" --server "$server" --data-dir "$dir/$2" send "Dev Collective/$3" "$4" >/dev/null
     ;;
   panels)
     cargo build -q -p yapp-lab

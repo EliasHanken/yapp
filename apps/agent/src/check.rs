@@ -143,7 +143,7 @@ pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result
 
 /// For whoever starts a console with this `claude`: that nobody tried its walls here.
 pub async fn word_at_the_start(agents: &Path, claude: &Path) -> Option<String> {
-    let version = claude::version(claude).await.ok();
+    let version = claude::version(claude, agents).await.ok();
     if version.is_some_and(|version| is_clean(agents, version)) {
         return None;
     }
@@ -223,7 +223,7 @@ pub async fn run(agents: &Path, out: &mut impl Write) -> Result<ExitCode> {
         path: Some(&path),
     };
     programs.are_outside_all(agents)?;
-    let version = claude::version(&claude).await?;
+    let version = claude::version(&claude, agents).await?;
     version.check()?;
     let mut say = |text: &str| writeln!(out, "{}", terminal_safe(text));
     say(&format!(
