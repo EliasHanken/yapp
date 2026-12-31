@@ -661,6 +661,14 @@ fn golden_invites_and_registration() {
         "list_invites_response",
         &ListInvitesResponse {
             invites: vec![invite],
+            owner_makes_accounts: false,
+        },
+    );
+    check(
+        "list_invites_response_owner_makes_accounts",
+        &ListInvitesResponse {
+            invites: Vec::new(),
+            owner_makes_accounts: true,
         },
     );
     check(

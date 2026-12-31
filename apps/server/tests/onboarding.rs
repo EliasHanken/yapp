@@ -736,3 +736,52 @@ async fn the_workspace_list_says_where_the_owner_may_make_sign_up_links(pool: Pg
         "nor while the operator's setting is off"
     );
 }
+
+/// Whoever may invite but not make accounts is told whether the owner can: no name with it,
+/// and nobody else is told.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_invites_people_learns_whether_the_owner_may_make_accounts(pool: PgPool) {
+    async fn owner_may(c: &Ctx, addr: std::net::SocketAddr, token: &str) -> bool {
+        let r = c
+            .http
+            .get(format!("http://{addr}/v1/workspaces/{}/invites", c.s.ws_a))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let list: ListInvitesResponse = r.json().await.unwrap();
+        list.owner_makes_accounts
+    }
+    let c = ctx(pool.clone()).await;
+    let (bob, carol) = (c.login("bob").await, c.login("carol").await);
+    let path = format!("/v1/workspaces/{}/invites", c.s.ws_a);
+    assert_eq!(
+        c.get(&bob, &path).await.status(),
+        StatusCode::FORBIDDEN,
+        "a member"
+    );
+    assert_eq!(
+        c.get(&carol, &path).await.status(),
+        StatusCode::NOT_FOUND,
+        "nobody here"
+    );
+    c.set_role(c.s.ws_a, c.s.bob, "admin").await;
+    assert!(owner_may(&c, c.srv.addr, &bob).await);
+
+    let off = spawn(
+        AppState::new(server_pool(&pool)),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !owner_may(&c, off.addr, &bob).await,
+        "the operator's setting is off"
+    );
+    c.allow(c.s.ws_a, false).await;
+    assert!(
+        !owner_may(&c, c.srv.addr, &bob).await,
+        "no longer allowed here"
+    );
+}

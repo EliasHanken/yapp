@@ -350,6 +350,10 @@ pub struct JoinWorkspaceResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListInvitesResponse {
     pub invites: Vec<InviteDto>,
+    /// Of a workspace's: its owner may make sign-up links there, so whoever may not knows to
+    /// ask them. Older servers don't say, and older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_makes_accounts: bool,
 }
 
 /// `POST /v1/accounts`: create an account with an invite. Answered with a

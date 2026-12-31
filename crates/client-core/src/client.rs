@@ -20,8 +20,8 @@ use yapp_domain::{
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, CreateInviteRequest, CreateWorkspaceInviteRequest, ErrorCode,
-    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, LoginResponse, MemberDto,
-    MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
+    GifChange, InviteDto, InvitePreviewRequest, InvitePreviewResponse, ListInvitesResponse,
+    LoginResponse, MemberDto, MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 use yapp_protocol::roles::WentRoleDto;
 use yapp_protocol::version::app_features;
@@ -2291,8 +2291,9 @@ impl ClientHandle {
         })
     }
 
-    /// Usable invites into `workspace` (owner and admins).
-    pub async fn workspace_invites(&self, workspace: WorkspaceId) -> Result<Vec<InviteDto>> {
+    /// Usable invites into `workspace` (owner and admins), and whether its owner may make
+    /// sign-up links there.
+    pub async fn workspace_invites(&self, workspace: WorkspaceId) -> Result<ListInvitesResponse> {
         Ok(self.shared.api.workspace_invites(workspace).await?)
     }
 

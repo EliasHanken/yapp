@@ -381,7 +381,10 @@ pub async fn list_invites(
         .into_iter()
         .map(|i| invite_for(features, i))
         .collect();
-    Ok(Json(ListInvitesResponse { invites }))
+    Ok(Json(ListInvitesResponse {
+        invites,
+        owner_makes_accounts: false,
+    }))
 }
 
 pub async fn revoke_invite(
@@ -459,12 +462,18 @@ pub async fn list_workspace_invites(
         Power::ManageInvites,
     )
     .await?;
+    // Whether, and not who: that's among the members.
+    let owner_makes_accounts =
+        state.config.workspace_sign_up && invites::sign_up_allowed(&state.pool, workspace).await?;
     let invites = invites::list_for_workspace(&state.pool, workspace).await?;
     let invites = invites
         .into_iter()
         .map(|i| invite_for(features, i))
         .collect();
-    Ok(Json(ListInvitesResponse { invites }))
+    Ok(Json(ListInvitesResponse {
+        invites,
+        owner_makes_accounts,
+    }))
 }
 
 pub async fn revoke_workspace_invite(
