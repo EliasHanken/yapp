@@ -233,6 +233,7 @@ impl Opening {
     /// camera takes.
     async fn publish(self, room: &Room, sent: &Sent) -> Result<Published, CallError> {
         let (turn, events, tells) = (self.turn, self.events.clone(), self.events);
+        let (finds, finds_on) = (events.clone(), turn.wanted.clone());
         // Only for the camera still wanted: a closed one may say so late.
         let (ends, looks_on) = (turn.wanted.clone(), turn.wanted.clone());
         let ended = move |why: CaptureEnd| {
@@ -245,7 +246,11 @@ impl Opening {
                 tells.send(CallEvent::CameraEffect(fallback));
             }
         });
-        let effects = Effects::new(self.looks, self.finders, tell);
+        let effects = Effects::new(self.looks, self.finders, tell).telling_finding(move |how| {
+            if finds_on.still() {
+                finds.send(CallEvent::CameraFinding(how));
+            }
+        });
         let sending = Sending::of(self.setup.quality);
         let size = sending.size();
         let (stage, track) = Stage::new(size, self.preview, effects);

@@ -104,7 +104,7 @@ pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, sign
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
-    CameraEffectFallback, CameraLook, EffectSettings,
+    CameraEffectFallback, CameraFinder, CameraFinding, CameraLook, EffectSettings,
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
@@ -610,6 +610,8 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// How that effect goes: when finding you changes hands, and every few seconds.
+    CameraFinding(CameraFinding),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
     /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
@@ -858,6 +860,8 @@ struct CallsInner {
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.
     effect_fallback: Option<CameraEffectFallback>,
+    /// How the effect goes, as its engine said last.
+    camera_finding: Option<CameraFinding>,
 }
 
 impl CallsInner {
