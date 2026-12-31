@@ -12,6 +12,11 @@ use gpui::Context;
 /// How often activating the window may re-read the setting.
 const RECHECK: Duration = Duration::from_secs(60);
 
+/// `CREATE_NO_WINDOW`, for starting a process on Windows: YAPP has no console there, so a console
+/// program would open one of its own, on the screen for a moment.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Read the system setting (off the main thread) and apply it, unless it was read less
 /// than [`RECHECK`] ago.
 pub fn refresh<T: 'static>(last: &mut Option<Instant>, cx: &mut Context<T>) {
@@ -33,8 +38,11 @@ pub fn refresh<T: 'static>(last: &mut Option<Instant>, cx: &mut Context<T>) {
 /// Does the system ask apps for less motion? `false` where it can't be told.
 fn system_prefers_reduced_motion() -> bool {
     let output = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
+        let mut command = Command::new(program);
+        command.args(args);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        command
             .output()
             .ok()
             .filter(|o| o.status.success())

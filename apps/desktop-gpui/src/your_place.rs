@@ -11,9 +11,12 @@ mod hint;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    MouseButton, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
@@ -61,6 +64,8 @@ pub(crate) struct YourPlace {
     /// It has the sidebar.
     open: bool,
     hint: hint::Hint,
+    /// Where it ends in the window, as last drawn.
+    hint_ends: Rc<Cell<Pixels>>,
     /// Where it's noted that the hint was shown.
     told: hint::Told,
     /// Every conversation, who talked last first, as of when it was read.
@@ -92,6 +97,7 @@ impl YourPlace {
                 true => hint::Hint::Over,
                 false => hint::Hint::of(&told),
             },
+            hint_ends: Rc::default(),
             told,
             lately: Vec::new(),
             lately_is_old: true,

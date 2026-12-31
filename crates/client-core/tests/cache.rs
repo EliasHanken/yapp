@@ -351,6 +351,24 @@ async fn unread_history_is_counted_once_as_it_loads_back() {
     assert!(f.cache.holds_unread(f.x, f.me.id).unwrap(), "back to 4");
 }
 
+/// The server has said that there's more than has come: what's unread isn't all counted.
+#[tokio::test]
+async fn a_channel_is_still_catching_up_until_its_newest_messages_are_here() {
+    let f = fixture().await;
+    let a = user("a");
+    let page = |r: std::ops::RangeInclusive<i64>| r.map(|n| msg(f.x, n, &a, "m")).collect();
+    let behind = || f.cache.still_catching_up().unwrap();
+    assert!(behind().is_empty());
+    f.cache.apply_messages(page(1..=2)).await.unwrap();
+    f.cache.apply_messages(page(5..=5)).await.unwrap();
+    assert_eq!(behind(), [f.x].into(), "3 and 4 are on their way");
+    f.cache.apply_messages(page(3..=4)).await.unwrap();
+    assert!(behind().is_empty());
+    f.cache.apply_messages(page(7..=7)).await.unwrap();
+    f.cache.set_read(f.x, seq(7)).await.unwrap();
+    assert!(behind().is_empty(), "read on another device");
+}
+
 /// What waits in a conversation: not what's silent, or by someone blocked.
 #[tokio::test]
 async fn what_waits_leaves_out_silent_ones_and_who_you_blocked() {

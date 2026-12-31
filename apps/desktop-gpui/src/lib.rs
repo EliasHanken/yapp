@@ -119,6 +119,7 @@ mod gif_images;
 mod gif_library;
 mod gif_play;
 mod gif_shelf;
+mod going_here;
 #[cfg(test)]
 mod hidden_notes_tests;
 mod icons;
