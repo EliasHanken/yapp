@@ -1,6 +1,6 @@
 # Bots that play in a voice room
 
-**Status: approved by the founder 2026-12-30. The protocol is there (slice A), and nothing can play yet.** For
+**Status: approved by the founder 2026-12-30. The protocol and the server are built (slices A and B).** For
 [#740](https://github.com/EliasHanken/yapp/issues/740) and [#741](https://github.com/EliasHanken/yapp/issues/741).
 
 A bot can play one stereo sound into a voice room that an admin allowed it in. With this right it can't hear the room.
@@ -35,7 +35,9 @@ As it joins, somebody has to be in the room. Only voice rooms in a workspace: ne
 bot that has no place, has more than one track, has a track that isn't sound from that source, or may subscribe.
 
 **A bot's pass for the call never lets it subscribe.** There is no switch for it, so none can be set by mistake. What tells
-the media server about people's rights always lets them hear, so it's never used for a bot.
+the media server about people's rights always lets them hear, so it's never used for a bot. LiveKit gives data that's sent
+to everyone in a call to a bot too, whatever its pass says. So our apps never send that: a shared terminal's packets are
+addressed to those who watch it.
 
 **What the bot learns** from our API: whether somebody is in the room, whether anybody listens to it (yes or no), and whether
 somebody who just used it, or who listens to it, is in the room, so that it can take a command only from those. Of others it
@@ -48,9 +50,11 @@ they talk. So the app says so before anyone approves the scope.
 | It comes back | It joins again by itself. Who listened presses Listen again, or their app does it for them |
 | The last person leaves | The place ends after a minute, and the bot is told `empty` |
 | Our server restarts | The bot is taken out and joins again: a gap of some seconds |
-| A moderator sends it out | It can't come back to this room for 10 minutes, or until the server restarts |
+| A moderator sends it out, also up to a minute after it left | It can't come back to this room for 10 minutes, or until the server restarts |
 | It does more than play its one sound | The same |
 | The admin takes the yes back, or turns the app off | Out at once |
+| Whoever holds its token, or made the app, is banned | Out at once. **Make a new token too:** the old one still does whatever else the app may |
+| They leave, or are removed without a ban | It plays on. The admin's list says that whoever holds the token isn't here any more |
 
 **Who can stop it.** You, for yourself: Stop listening. Whoever may take people out of a call sends it out, which is in the
 audit log. An admin takes the yes back.
@@ -84,12 +88,17 @@ with the source `screen_share_audio`, named `only-sound`. The apps look for no o
 A private room isn't named to anybody who can't see it: not to the bot, not on the admin's page and not in the audit log.
 An admin who can't see a room can't allow it there either.
 
+## For later
+
+- A yes stays when the app loses the scope, and counts again once it has it back.
+- An admin who can't see a private room can't take back the yes there. Turning the app off works.
+
 ## Slices
 
 | | What |
 |---|---|
 | A | Types, scope, feature name, frames, golden files. **Built** |
-| B | Places, the pass, the 15-second look, routes, the admin's yes, sending out, audit |
+| B | Places, the pass, the 15-second look, routes, the admin's yes, sending out, audit. **Built** |
 | C | In the app: the line with its Bot badge, and Listen that's remembered for a bot and a room ([#742](https://github.com/EliasHanken/yapp/issues/742)) |
 | D | In the app: the admin's list of voice rooms |
 | E | A bot kit for sound ([#743](https://github.com/EliasHanken/yapp/issues/743)) |
