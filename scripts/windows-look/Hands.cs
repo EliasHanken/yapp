@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -83,6 +84,11 @@ public static class Hands
     [DllImport("dwmapi", EntryPoint = "DwmGetWindowAttribute")]
     static extern int DwmGetWindowNumber(IntPtr window, uint which, out int number, int size);
 
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObjectW(IntPtr rights, string name);
+    [DllImport("kernel32", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32", SetLastError = true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool isIn);
+    [DllImport("kernel32")] static extern IntPtr GetCurrentProcess();
+
     static readonly Dictionary<string, ushort> Named = new Dictionary<string, ushort>
     {
         ["enter"] = 0x0D, ["escape"] = 0x1B, ["tab"] = 0x09, ["space"] = 0x20, ["backspace"] = 0x08,
@@ -114,6 +120,74 @@ public static class Hands
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    static readonly object Looks = new object();
+    static HashSet<IntPtr> known;
+    static List<string> came;
+    static int looked;
+    static long longest;
+
+    /// From now on notes every window that comes, however short it's there.
+    public static void Watch()
+    {
+        lock (Looks)
+        {
+            var first = known == null;
+            known = new HashSet<IntPtr>();
+            foreach (var one in Windows()) known.Add(one.Handle);
+            came = new List<string>();
+            looked = 0;
+            longest = 0;
+            if (first) new Thread(KeepLooking) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
+        }
+    }
+
+    static void KeepLooking()
+    {
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            Thread.Sleep(10);
+            lock (Looks)
+            {
+                foreach (var one in Windows())
+                {
+                    if (!known.Add(one.Handle)) continue;
+                    var program = "gone already";
+                    try { program = Process.GetProcessById(one.Process).ProcessName; } catch (Exception) { }
+                    came.Add(DateTime.Now.ToString("HH:mm:ss.fff") + " " + one.Class + " of " + one.Process + " (" + program + "), '" + one.Title + "'");
+                }
+                looked++;
+                longest = Math.Max(longest, clock.ElapsedMilliseconds);
+                clock.Restart();
+            }
+        }
+    }
+
+    /// The windows that came since [Watch].
+    public static string[] Came() { lock (Looks) return came.ToArray(); }
+
+    /// How well it was watched since then.
+    public static string Watched() { lock (Looks) return "looked " + looked + " times, at most " + longest + " ms apart"; }
+
+    static IntPtr job;
+
+    /// Puts this process in a job object, as some editors and terminals do with what they start.
+    /// All that's started from now on is in it.
+    public static void IntoJob()
+    {
+        job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero || !AssignProcessToJobObject(job, GetCurrentProcess())) throw new Win32Exception();
+    }
+
+    /// Whether the process is in a job object at all, and in ours.
+    public static string Jobs(Process process)
+    {
+        bool any, ours = false;
+        if (!IsProcessInJob(process.Handle, IntPtr.Zero, out any)) throw new Win32Exception();
+        if (job != IntPtr.Zero && !IsProcessInJob(process.Handle, job, out ours)) throw new Win32Exception();
+        return ours ? "in the look's job object" : any ? "in a job object of the machine's" : "in no job object";
     }
 
     /// Without it Windows would tell us sizes as they'd be at 100 %.

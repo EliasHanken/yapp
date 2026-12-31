@@ -247,6 +247,14 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   --lib enabled_tests` with this `Cargo.toml` as `--manifest-path`, `LK_CUSTOM_WEBRTC` as an
   absolute path, and our `webrtc-sys` and `libwebrtc` as `--config patch.crates-io.….path`
   (it changes `Cargo.lock`: put that back). Not offered yet.
+- **And** in `src/rtc_engine/mod.rs` (`add_track`, `create_sender`) and
+  `src/room/participant/local_participant.rs`: a track is sent over the connection it was
+  announced over, or announced again. Upstream announces and sends it in two steps, and a
+  full reconnect in between had it sent where the server never heard of it. LiveKit then
+  gives it the place of the next sound that's announced, such as a share's: it says that it
+  receives your microphone, and nobody hears you. `crates/media-livekit/src/call/`:
+  `announced_just_before_…` in `microphone_tests.rs`, `after_two_reconnects_and_a_share_…`
+  in `aside_tests.rs`. Not offered yet.
 - **And** in `src/rtc_engine/mod.rs`, `src/rtc_engine/rtc_session.rs` and `src/room/mod.rs`:
   what goes to the log never holds an access token. Upstream writes the text of a server's
   refusal, which can quote it, and the whole of an event or a signal that takes long, of which

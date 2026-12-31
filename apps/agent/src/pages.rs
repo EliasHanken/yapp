@@ -35,7 +35,7 @@ use crate::place::{self, Told};
 use crate::said;
 use crate::settings::{ADD_PICTURE, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK};
 use crate::words::Me;
-use crate::yapp::Heard;
+use crate::yapp::{Heard, took_too_long};
 
 mod gate;
 
@@ -392,6 +392,7 @@ pub(crate) async fn answer<T, F: Future<Output = yapp_bot::Result<T>>>(
 fn came<T>(said: yapp_bot::Result<T>, lost: bool) -> Option<Result<T, Left>> {
     match said {
         Ok(answer) => Some(Ok(answer)),
+        Err(why) if took_too_long(&why) => None,
         Err(
             why @ (Error::Api { status: ..500, .. }
             | Error::WordsChanged { .. }
@@ -1035,9 +1036,15 @@ mod tests {
         let left = answer(goes_on, || send(None, gone())).await;
         assert!(matches!(left, Err(Left::CalledOff)));
         assert_eq!(sent.get(), 1);
-        // Otherwise it's tried a few times, also when the answer can't be read, and what's
-        // refused never again.
-        for why in [gone, || Error::Decode("<html>".into())] {
+        // Otherwise it's tried a few times, also when the answer can't be read or the server gave up
+        // on it, and what's refused never again.
+        let slow = || Error::Api {
+            status: 408,
+            code: ErrorCode::Unknown,
+            message: "HTTP 408".into(),
+            retry_after: None,
+        };
+        for why in [gone, || Error::Decode("<html>".into()), slow] {
             sent.set(0);
             let left = answer(|| true, || send(None, why())).await;
             assert!(matches!(left, Err(Left::Lost)));

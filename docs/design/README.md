@@ -100,6 +100,12 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   share is over the faces: a small picture of what you watch, and a line with Watch for each of
   the rest, or one line for more than two. The picture folds to such a line, and begins as one in
   a short window. The box in the settings has neither the time nor the faces.
+- Inside a page, the way back and where you are are two things (`ui/way_back.rs`). Back is a
+  framed icon button with only the arrow, named after where it leads ("Back to Docs") with its key.
+  Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
+  last is the heading. It's there once, at the top. With less room the middle names go behind "…",
+  which has them in a menu, then a long last name is cut. The button and what's at the right end
+  never give way. By Tab: back, the names, the rest.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings and the page that runs a community lie over the app in the middle of the window,
@@ -324,6 +330,14 @@ mockup's colour keeps its other jobs:
   place, a reaction's number rolls, someone joining a call steps in, a side panel slides
   from its edge. Each is under a fifth of a second, plays once, and never for what was
   there already or with reduced motion on. A new one takes its timing from there.
+- Pointing at a workspace in the rail says what goes on there: who's online, who's in voice and
+  what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
+  the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
+  is left out, never shown as none; only who is there is asked for, and its line has its place
+  until that comes. While the hint beside Home shows, it goes under that. It says more of the
+  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. By
+  keyboard the icon's name has the number and that a friend is in a voice room, or else how many
+  are. Home has a plain tooltip.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most

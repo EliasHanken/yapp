@@ -31,7 +31,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    ParentElement as _, Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlaceKind, InboxRow, InboxUndo};
@@ -45,7 +45,7 @@ use crate::keys;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::way_back::back_to;
+use crate::ui::way_back::{back_button, out_of};
 
 const DOCS_OFFLINE: &str = "Docs open once you're connected. Try again then.";
 
@@ -78,6 +78,11 @@ impl Activity {
             others: number,
             leaves_some: false,
         });
+    }
+
+    /// Whether the list is here, with every message that mentions you or replies to you.
+    pub(crate) fn has_list(&self) -> bool {
+        self.counts.is_some()
     }
 
     /// How many new messages in `channel` mention you or reply to you, as far as the list says.
@@ -641,9 +646,9 @@ impl Shell {
         waits.then(|| {
             // The key goes to the list of requests first, if you opened one there.
             let key = (!self.opened_from_the_requests(cx)).then(|| keys::BACK.here(cx));
-            back_to("back-to-activity", FOR_YOU, key, &self.theme)
-                .on_click(cx.listener(|this, _, window, cx| this.back_to_activity(window, cx)))
-                .into_any_element()
+            let back = back_button("back-to-activity", FOR_YOU, key, &self.theme);
+            let go = cx.listener(|this, _, window, cx| this.back_to_activity(window, cx));
+            out_of(back, FOR_YOU, go, &self.theme).into_any_element()
         })
     }
 

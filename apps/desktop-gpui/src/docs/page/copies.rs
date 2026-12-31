@@ -14,16 +14,16 @@ use yapp_domain::DocId;
 use super::super::editor::read_with;
 use super::super::nameable::Nameable;
 use super::super::reader::{COLUMN, Heard, OnHeard, Reader};
+use super::way::Way;
 use super::{DocsAsk, DocsPage, Part};
 use crate::icons::{Icon, icon};
-use crate::keys;
 use crate::theme::Theme;
 use crate::thread_summary::ago;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::Here;
 
 /// However many copies there are, the page or the list keeps its place under them.
 const AT_MOST_HIGH: f32 = 180.0;
@@ -213,18 +213,18 @@ impl DocsPage {
         let (t, c) = (self.theme, self.theme.colors);
         let (copy, id) = (seeing.copy.clone(), seeing.copy.id);
         let name = SharedString::from(format!("Your copy of {}", copy.title));
-        let to = if self.inside.is_some() { "Doc" } else { "Docs" };
+        let mut here = Here::new("docs-title", name.clone());
+        let (to, names) = match &self.inside {
+            Some(inside) => {
+                here.name = "Your copy".into();
+                (&inside.about.title[..], self.way_into(&inside.about))
+            }
+            None => ("Docs", vec![("Docs".into(), Way::Back)]),
+        };
+        let way = self.render_way(to, names, here, cx);
         let header = self
             .header()
-            .child(
-                back_to("docs-back", to, Some(keys::BACK.here(cx)), &t)
-                    .track_focus(&self.back)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_back(window, cx);
-                    })),
-            )
-            .child(way_back::inside(&t))
-            .child(self.heading(name.clone()))
+            .children(way)
             .child(
                 IconButton::new("doc-copy-text", Icon::Copy, "Copy as Markdown")
                     .build(&t)

@@ -51,7 +51,7 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
 use crate::ui::tabs::Tabs;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::{self, back_button, out_of};
 
 /// A picture beside a message or a request, in points.
 pub(super) const PICTURE: f32 = AvatarSize::Message.px();
@@ -521,11 +521,10 @@ impl RequestsPage {
                 let key = self
                     .opened_from_the_list()
                     .then(|| crate::keys::BACK.here(cx));
-                d.child(
-                    back_to("requests-back", "Requests", key, &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                )
-                .child(way_back::inside(&t))
+                let back = back_button("requests-back", "Requests", key, &t);
+                let go = cx.listener(|this, _, _, cx| this.back(cx));
+                d.child(out_of(back, "Requests", go, &t))
+                    .child(way_back::inside(&t))
             })
             .child(
                 div()

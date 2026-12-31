@@ -20,7 +20,7 @@ use crate::keys;
 use crate::root::host_of;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::way_back::{self, back_to};
+use crate::ui::way_back::{self, back_button, out_of};
 
 /// What the step is called.
 pub(super) const TITLE: &str = "Two-step sign-in";
@@ -92,13 +92,14 @@ impl SignIn {
     pub(super) fn render_code_title(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let key = keys::BACK_SIGNING_IN.here(cx);
-        let back = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
+        let back = back_button("sign-in-back", "Sign in", Some(key), &t);
+        let go = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
         let path = div()
             .flex()
             .items_center()
             .gap(Theme::space(1))
             .text_size(px(t.size.title))
-            .child(back_to("sign-in-back", "Sign in", Some(key), &t).on_click(back))
+            .child(out_of(back, "Sign in", go, &t))
             .child(way_back::inside(&t))
             .child(
                 div()
@@ -178,7 +179,10 @@ mod tests {
         let lost = "Lost your phone? Use a recovery code";
         assert_eq!(buttons, ["Back to Sign in", "Verify", lost], "one way back");
         let round = crate::reach_tests::round(cx);
-        assert_eq!(round, ["Verify", lost, "Back to Sign in", "Code"]);
+        assert_eq!(
+            round,
+            ["Verify", lost, "Back to Sign in", "Sign in", "Code"]
+        );
         ask(cx);
         let back = cx.debug_bounds("sign-in-back").expect("drawn");
         cx.simulate_click(back.center(), gpui::Modifiers::none());

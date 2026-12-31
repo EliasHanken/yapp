@@ -294,12 +294,23 @@ fn it_goes_by_what_the_server_says() {
     assert_eq!(job.line(), format!("0 of 2 steps done. {GONE}"));
     assert_eq!(job.at_work(), None, "that page is gone");
 
-    let mut job = begins(DocId::new());
-    for n in 0..u32::from(TRIES) {
-        assert!(job.next(now + AGAIN * n, &mut pace).is_some());
-        job.wrote(Err(Not::Lost), now + AGAIN * n);
+    // Nobody answers for long. It may be there all the same.
+    for (is_there, why) in [(false, MAYBE_A_PAGE), (true, MAYBE_NOT_ALL)] {
+        let mut job = begins(DocId::new());
+        if is_there {
+            job.next(now, &mut pace).unwrap();
+            job.wrote(Ok(Some(DocId::new())), now);
+            job.ends("**Ended.**");
+        }
+        for n in 0..u32::from(TRIES) {
+            assert!(job.next(now + AGAIN * n, &mut pace).is_some());
+            job.wrote(Err(Not::Lost), now + AGAIN * n);
+        }
+        assert!(!job.has_page());
+        assert_eq!(job.where_it_is().as_deref(), Some(why));
+        // Whoever comes next says in it that nobody works on it.
+        assert_eq!(job.at_work().is_some(), is_there);
     }
-    assert!(!job.has_page());
 
     // Its page can't be made for long, or not for those who'd see it: the job goes on without.
     for (not, why) in [
