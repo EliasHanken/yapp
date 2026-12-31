@@ -35,7 +35,8 @@ use crate::unread::{badge, row_badge};
 #[cfg(test)]
 mod tests;
 
-/// How long who is in a workspace is good for: nobody tells us when someone joins or leaves.
+/// How long who is in a workspace is good for. We're told when that changes
+/// ([`Shell::who_is_there_changed`]), but may miss it.
 const KEPT: Duration = Duration::from_secs(30);
 /// The card, across.
 const WIDTH: f32 = 272.0;
