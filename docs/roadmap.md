@@ -1,6 +1,6 @@
 # Roadmap
 
-What YAPP is getting, in order. Updated 2026-12-30.
+What YAPP is getting, in order. Updated 2026-12-31.
 
 This file is the truth for **what comes and why**. Who is on what is in the
 [issues](https://github.com/EliasHanken/yapp/issues), how each feature should work in
@@ -38,13 +38,18 @@ and server 0.0.13 on 2026-12-29, both as pre-releases. What was tried on which s
 settings as pages ([#944](https://github.com/EliasHanken/yapp/issues/944)), Switch while you share, YAPP by the clock on Windows ([#515](https://github.com/EliasHanken/yapp/issues/515)), a new camera window ([#978](https://github.com/EliasHanken/yapp/issues/978)), the sound of a single program from Windows ([#715](https://github.com/EliasHanken/yapp/issues/715)), a bin in Docs ([#927](https://github.com/EliasHanken/yapp/issues/927)), and ringing one person again.
 Some of it needs server 0.0.14, so that goes out first. Games on Windows pause after the update until the new walls around them have passed their tests ([ADR-0021](adr/0021-web-games.md)).
 
-Then, in this order (founder 2026-12-30):
+Then, in this order (founder 2026-12-31):
 
-1. **Games that are easy to play:** chess between a Mac and a Windows PC, tried by two people ([#1028](https://github.com/EliasHanken/yapp/issues/1028); in 0.0.14 its board shows on Windows), and a Play button in the chat, to find a game and invite somebody to it. A proposal with
-   pictures comes first
-2. **Agents that work together** ([#943](https://github.com/EliasHanken/yapp/issues/943)): one that works by itself while you watch and can stop it, then a lead with helpers
-3. **The call stays in view** while you use the rest of YAPP ([#1026](https://github.com/EliasHanken/yapp/issues/1026)), **what a friend is playing** ([#596](https://github.com/EliasHanken/yapp/issues/596)), and the rest of the new look for Docs and one list style for the whole app ([#942](https://github.com/EliasHanken/yapp/issues/942))
-4. **Chess against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)), then the rest of [friends in the same game world](https://github.com/EliasHanken/yapp/issues/764): your own games, Unity and Godot, and **a block world with friends** ([#760](https://github.com/EliasHanken/yapp/issues/760))
+1. **Agents that work together, and a Play button.** An agent that works by itself while you watch and can stop it, then a lead
+   with helpers ([#943](https://github.com/EliasHanken/yapp/issues/943)). A Play button in the chat, to find a game and invite somebody to it ([#1033](https://github.com/EliasHanken/yapp/issues/1033)), and chess between
+   a Mac and a Windows PC, tried by two people ([#1028](https://github.com/EliasHanken/yapp/issues/1028); in 0.0.14 its board shows on Windows)
+2. **The music bot** ([#770](https://github.com/EliasHanken/yapp/issues/770)): bots that play sound in voice rooms. It comes before 3D because people can build on it with bots
+   and agents
+3. **[3D games](#3d-games), a release of its own:** full screen, Unity and Godot, and a block world with friends
+
+Also decided, and without a place in that order yet: **the call stays in view** while you use the rest of YAPP ([#1026](https://github.com/EliasHanken/yapp/issues/1026)), **what a
+friend is playing** ([#596](https://github.com/EliasHanken/yapp/issues/596)), the rest of the new look for Docs and one list style for the whole app ([#942](https://github.com/EliasHanken/yapp/issues/942)), and **chess
+against the computer** ([#841](https://github.com/EliasHanken/yapp/issues/841)).
 
 Small releases come on any day, with whatever is ready.
 
@@ -87,11 +92,27 @@ What's left of these comes with the games below.
 | [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
 | [#839](https://github.com/EliasHanken/yapp/issues/839), [#840](https://github.com/EliasHanken/yapp/issues/840) | **More that feels instant**: a soft preview until a picture is there, and what you do shows at once | In the issues |
 | [#847](https://github.com/EliasHanken/yapp/issues/847) | **A way back in without recovery codes**: whoever runs the server can make one for you, and you're told | In the issue |
-| [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
+| [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: keep a game's program on your own computer, and [Linux](https://github.com/EliasHanken/yapp/issues/792). What 3D needs is [below](#3d-games) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
 | [#767](https://github.com/EliasHanken/yapp/issues/767), [#723](https://github.com/EliasHanken/yapp/issues/723) to [#727](https://github.com/EliasHanken/yapp/issues/727) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once. Then hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
+
+### 3D games
+
+A release of its own, right after agents, the Play button and the music bot (founder 2026-12-31).
+[Its milestone](https://github.com/EliasHanken/yapp/milestone/16) is "3D games". The plan is
+[Networked games](plans/2026-12-25-networked-games.md).
+
+| | What people get |
+|---|---|
+| [#700](https://github.com/EliasHanken/yapp/issues/700) | **A game just as Unity or Godot makes it** can be added, or YAPP says which setting to change |
+| [#704](https://github.com/EliasHanken/yapp/issues/704) | **Full screen**, the mouse for looking around, and talking while you play |
+| [#702](https://github.com/EliasHanken/yapp/issues/702), [#699](https://github.com/EliasHanken/yapp/issues/699) | **Make a game with your own AI**, and one question before a game knows who you are |
+| [#705](https://github.com/EliasHanken/yapp/issues/705), [#706](https://github.com/EliasHanken/yapp/issues/706) | **A small package for Unity, and one for Godot**, to talk to the others at the table |
+| [#760](https://github.com/EliasHanken/yapp/issues/760) | **A block world with friends**: you build together from a channel, and it's still there the next day |
+
+The block world also needs [#703](https://github.com/EliasHanken/yapp/issues/703), and making a game with your AI needs [#701](https://github.com/EliasHanken/yapp/issues/701), unless the game has no program.
 
 ### Later: ready for strangers
 
@@ -126,7 +147,6 @@ founder's go.
 
 | | What |
 |---|---|
-| **A block world with friends** | Built with what the networked games bring ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
 | **The game box (Play)** | Games in a sandbox ([plan](plans/2026-12-18-play.md), [#514](https://github.com/EliasHanken/yapp/issues/514)). It ends after its first slice once Pong works as a web page ([why](plans/2026-12-25-networked-games.md#11-one-road-not-two-the-play-box)) |
 | **Can wait** | Your events in Google and Apple Calendar ([#465](https://github.com/EliasHanken/yapp/issues/465)), better shares for [games](plans/2026-12-22-game-share.md) ([#473](https://github.com/EliasHanken/yapp/issues/473)), guests in a [meeting](#meetings-and-two-calls-at-once-2026-12-23) ([#478](https://github.com/EliasHanken/yapp/issues/478)), two calls at once ([#490](https://github.com/EliasHanken/yapp/issues/490)) |
 | **After those** | The full calendar with meetings ([#761](https://github.com/EliasHanken/yapp/issues/761)), ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
@@ -401,6 +421,7 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | Bots before games (founder 2026-12-26; changed the same day, next row) | 0.0.10 has "needs your yes" ([#767](https://github.com/EliasHanken/yapp/issues/767)), bots that speak ([#770](https://github.com/EliasHanken/yapp/issues/770)) and bots that suggest moderation ([#732](https://github.com/EliasHanken/yapp/issues/732)). The games and Arcade follow in 0.0.11 | Arcade needs bots that keep scores and suggest moderation | A release about bots says little to someone who only wants to play | 0.0.9 is out |
 | A new order up to 0.0.11 (founder 2026-12-26) | 0.0.9 ships with what had been started, and a small calls release follows it. 0.0.10 is bots, chess ([#790](https://github.com/EliasHanken/yapp/issues/790)) and games inside YAPP, with only the first "needs your yes" card ([#723](https://github.com/EliasHanken/yapp/issues/723)). 0.0.11 is the music bot and more games, with the rest of that card and moderation that a bot suggests ([#732](https://github.com/EliasHanken/yapp/issues/732)). Then 0.0.12 and 0.1 as before | 0.0.9 comes out sooner. Chess tries bots, pages and games together, and it's something to play | 0.0.10 has two themes and most of the hard parts of games. Whoever waits for music or for bots that suggest moderation waits a release longer | 0.0.9 is out |
 | 0.0.10 is smaller (founder 2026-12-27) | It has chess between two people, games inside YAPP on a Mac, and the work on speed. The computer players, Pong, games on Windows, the shelf and "needs your yes" move to 0.0.11, and nothing new starts until 0.0.10 is out | What was started gets finished, and chess comes sooner | Playing against a computer comes a version later, and 0.0.11 is full | 0.0.10 is out |
+| Agents and Play, the music bot, then 3D (founder 2026-12-31) | After 0.0.14 come agents and the Play button, then the music bot, then 3D as a release of its own with full screen, Unity, Godot and the block world ([#760](https://github.com/EliasHanken/yapp/issues/760)) | The music bot matters by itself, and people can build on it with bots and agents. 3D is large enough to be what a release is about | Whoever waits for 3D waits for two releases. Two things it needs, [#701](https://github.com/EliasHanken/yapp/issues/701) and [#703](https://github.com/EliasHanken/yapp/issues/703), are still in the milestone 0.0.11 | The music bot is out |
 
 ## Ideas, in more detail
 
