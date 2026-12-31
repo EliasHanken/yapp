@@ -18,6 +18,7 @@ use yapp_domain::{DocEditId, DocId, DocPictureId, MessageId, Seq};
 
 use crate::board::{Board, Show};
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
+use crate::deletes::Deletes;
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{self, Asked, AtWork, Job, Made, Not, Write};
 use crate::marks::{marked, seen};
@@ -48,6 +49,8 @@ const STOPS_LATE: Duration = Duration::from_secs(10);
 const LOST: Duration = Duration::from_secs(20);
 /// How often the channel hears that the console waits for a yes, at most.
 const ASKS_EVERY: Duration = Duration::from_mins(1);
+/// How many questions before something is deleted are said for one order, however soon they come.
+const DELETES: u8 = 10;
 /// An app shows somebody as typing for a few seconds. This keeps it there, as often as an app does.
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How often strangers are told whose agent it is.
@@ -216,6 +219,8 @@ struct Open {
     shut: Option<&'static str>,
     /// When the channel last heard that the console waits for a yes.
     asked: Option<Instant>,
+    /// How often it heard that for something that's deleted.
+    deletes: u8,
 }
 
 impl Open {
@@ -234,6 +239,7 @@ impl Open {
             says: 0,
             shut: None,
             asked: None,
+            deletes: 0,
         }
     }
 }
@@ -279,12 +285,15 @@ pub enum Tells<'a> {
     TurnBegan,
     /// Which file the step with this id is about.
     About(&'a str, &'a str),
+    /// The step with this id runs this command, which deletes this, and the console asks before.
+    Deletes(&'a str, &'a str, &'a Deletes),
     /// The step with this id ended, well or not.
     Ended(&'a str, bool),
     /// Auto didn't let the step with this id run.
     Stopped(&'a str),
-    /// The console is about to ask for a yes to a step with this tool.
-    Asks(&'a str),
+    /// The console is about to ask for a yes to a step with this tool, and this command if we're
+    /// told that.
+    Asks(&'a str, &'a str),
     /// All steps that the AI took at once are over.
     AllEnded,
     TurnEnded(End),
@@ -1102,6 +1111,9 @@ impl Channel {
                 }
             }
             Tells::About(id, path) => self.steps.is_about(id, path, &self.secrets),
+            Tells::Deletes(id, command, what) => {
+                self.steps.deletes(id, command, what, &self.secrets);
+            }
             Tells::Ended(id, _) | Tells::Stopped(id) => {
                 match what {
                     Tells::Ended(_, well) => self.steps.ended(id, well),
@@ -1114,16 +1126,27 @@ impl Channel {
                     self.has_stopped();
                 }
             }
-            Tells::Asks(tool) if stops => {
+            Tells::Asks(tool, _) if stops => {
                 ends = true;
                 self.steps.denied(tool);
                 if !self.steps.is_open() {
                     self.has_stopped();
                 }
             }
-            Tells::Asks(tool) => {
+            Tells::Asks(tool, command) => {
                 self.works(now);
-                let asks = self.steps.asks(tool);
+                let (mut asks, deletes) = self.steps.asks(tool, command).unzip();
+                if deletes == Some(true)
+                    && let Some(open) = &mut self.open
+                    && open.deletes < DELETES
+                {
+                    // Each one is said, however soon after another.
+                    open.asked = None;
+                    open.deletes += 1;
+                    if let Some(asks) = asks.as_mut().filter(|_| open.deletes == DELETES) {
+                        *asks += " (and maybe more: from here on I don't say each)";
+                    }
+                }
                 let mut then = self.asks(asks, now);
                 then = self.and_shown(then, now);
                 return (false, then);
