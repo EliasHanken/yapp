@@ -235,7 +235,8 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 | Windows tests (server), (media app) | The same parts, two of them in one job as there's no LiveKit |
 
 `scripts/affected-tests.sh` says which tests are in which part, and leaves out those a pull
-request can't break. Two more jobs, `Linux (fmt, clippy, deny, test)` and
+request can't break. The call engine's run on main after every merge in any case
+(`calls-on-main.yml`). Two more jobs, `Linux (fmt, clippy, deny, test)` and
 `Windows (clippy, test)`, are the ones a merge waits for: they pass only if every job of
 their system did. macOS is checked on our own machines. `scripts/xplat/` measures
 the app on a real computer and lists the checks a person has to do by hand
