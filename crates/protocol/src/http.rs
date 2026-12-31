@@ -958,6 +958,10 @@ pub struct MessageDto {
     /// copy of the message, as a poll is, and gone once deleted. Older apps ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Box<crate::channel_events::EventDto>>,
+    /// The game its author asks people to (`games.card.v1`); its text says it in one line. On
+    /// every copy of the message, and gone once deleted. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<Box<crate::play_cards::PlayCardDto>>,
     /// The cards of its links (`link_cards.v1`), in the links' order; empty: it has none.
     /// Left out means "this doesn't say", as for `reactions`: live frames for new and
     /// edited messages leave it out, and `link_card.changed` follows.
@@ -1607,6 +1611,10 @@ pub enum AuditAction {
     /// Somebody else's comment on a doc was deleted (`docs.comments.v1`), by itself or with the one
     /// it answered; the target wrote it, and `detail` is the doc's title. Never what it said.
     DocCommentDeleted,
+    /// An app's bot was allowed to play sound in a voice room (`bots.voice.v1`), or is no longer;
+    /// `target` is the bot, `detail` the room. Only those who can read the room see it.
+    AppVoiceAllowed,
+    AppVoiceStopped,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1705,6 +1713,8 @@ pub enum RateLimitKind {
     SlowMode,
     /// Sending crash reports (beta slice 8): per account, and for the whole server.
     CrashReports,
+    /// Saying how a call was (`call_answers.v1`).
+    CallAnswers,
 
     /// Asking for an export of your data (beta slice 7): one a day.
     Export,
@@ -1736,6 +1746,8 @@ pub enum RateLimitKind {
     /// Ringing someone again whom the call rang a moment ago, or who declined it
     /// (`calls.again.v1`): it's how they are left in peace, whoever asks.
     Rings,
+    /// Throwing reactions in a call (`voice.react.v1`).
+    CallReactions,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
@@ -1795,6 +1807,10 @@ pub struct VoiceStateDto {
     /// `sharing`; left out when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_share: Option<crate::share::ShareDto>,
+    /// The bot they speak to right now, so the call doesn't hear them (`voice.ask.v1`, see
+    /// [`crate::ask`]); left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<UserId>,
 }
 
 impl VoiceStateDto {

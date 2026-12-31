@@ -50,9 +50,15 @@
 		output file /var/log/caddy/{args[0]}.log {
 			mode 0640
 			roll_size 50MiB
-			roll_keep 10
-			# 14 days, like journald (T54).
-			roll_keep_for 336h
+			# No line older than 14 days, like journald (T54). Only whole files are deleted,
+			# when a new one starts, so one starts every midnight, also on a server with few
+			# visitors (roll_at has a clock of its own; Caddy 2.11 and later), and a file goes
+			# 12 or 13 days after its last line. Many visitors can fill more than one a day:
+			# past roll_keep the oldest go sooner. Caddy takes a change here only at a restart:
+			# https://caddyserver.com/docs/caddyfile/directives/log#file
+			roll_at 00:00
+			roll_keep_for 288h
+			roll_keep 30
 		}
 		# What an address loses before it is logged, each time leaving "…". The rest stays, so
 		# that it still shows which route is asked for, how often and with what answer:
@@ -84,6 +90,8 @@
 	log_skip /v1/hooks/*
 	# A passkey page's address is a secret while it lasts: never log it (T97).
 	log_skip /passkeys/*
+	# Beside the address and the time, a line would say who answered "How was the call?" (T171).
+	log_skip /v1/call-answers
 	# The server takes files up to 25 MiB (Config::max_attachment_bytes); a little more
 	# here, so the server itself answers "too large" with its own message.
 	request_body {

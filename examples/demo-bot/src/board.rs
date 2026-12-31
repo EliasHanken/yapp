@@ -104,7 +104,9 @@ impl Boards {
         }
     }
 
-    /// `user` checks in to `channel`'s standup for `day` (opening it if it isn't).
+    /// `user` checks in to `channel`'s standup. The one that's open counts until someone
+    /// opens the next, also after midnight: its message and widget are what they pressed.
+    /// With none open, one is opened for `day`.
     pub fn check_in(
         &mut self,
         channel: ChannelId,
@@ -112,11 +114,10 @@ impl Boards {
         user: UserId,
         name: &str,
     ) -> (CheckedIn, &Board) {
-        self.open(channel, day);
         let board = self
             .boards
-            .get_mut(&channel)
-            .unwrap_or_else(|| unreachable!("just opened"));
+            .entry(channel)
+            .or_insert_with(|| Board::new(day));
         if board.checked_in.iter().any(|(id, _)| *id == user) {
             return (CheckedIn::Already, board);
         }
@@ -247,6 +248,27 @@ mod tests {
         let (_, board) = boards.check_in(a, day(16), UserId::new(), "Bob");
         let names: Vec<&str> = board.checked_in.iter().map(|(_, n)| n.as_str()).collect();
         assert_eq!(names, ["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn a_standup_counts_past_midnight_until_the_next_is_opened() {
+        let mut boards = Boards::default();
+        let ch = ChannelId::new();
+        let alice = UserId::new();
+        let message = MessageId::new();
+        boards.open(ch, day(16));
+        boards.announced(ch, message);
+        let (checked, board) = boards.check_in(ch, day(17), alice, "Alice");
+        assert_eq!(checked, CheckedIn::New);
+        assert_eq!((board.day, board.message), (day(16), Some(message)));
+        assert_eq!(
+            boards.check_in(ch, day(17), alice, "Alice").0,
+            CheckedIn::Already
+        );
+
+        assert_eq!(boards.open(ch, day(17)).0, Opened::New);
+        let (checked, board) = boards.check_in(ch, day(17), alice, "Alice");
+        assert_eq!((checked, board.day), (CheckedIn::New, day(17)));
     }
 
     #[test]

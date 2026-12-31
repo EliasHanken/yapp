@@ -3,6 +3,8 @@
 //! as far as they may read them now, and deleting the account takes no words from a page.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/agents.rs"]
+mod agent_support;
 #[path = "support/peace.rs"]
 mod peace;
 #[path = "support/mod.rs"]
@@ -14,6 +16,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::time::Duration;
 
+use agent_support::{Agents, Linked, ok};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -21,6 +24,7 @@ use support::{Ctx, PW, comes_true};
 use yapp_domain::{DocCommentId, DocEdit, DocEditId, DocId, DocPictureId, UserId, WorkspaceId};
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::plain;
+use yapp_protocol::agents::AgentDocDto;
 use yapp_protocol::docs::{DocDto, DocPictureDto, DocVersionsResponse, picture_address};
 use yapp_protocol::docs_comments::{DocCommentsResponse, DocMentionsResponse, DocThreadDto};
 use yapp_server::account::export::ExportConfig;
@@ -76,6 +80,45 @@ impl Zip {
     }
 }
 
+fn exports_in(dir: &tempfile::TempDir) -> ExportConfig {
+    ExportConfig {
+        dir: dir.path().to_owned(),
+        every: Duration::from_millis(50),
+        ..ExportConfig::default()
+    }
+}
+
+/// What the export of `token`'s person holds, asked for now.
+async fn exported(c: &Ctx, token: &str) -> Zip {
+    let path = "/v1/account/export";
+    let ask = |ask: reqwest::RequestBuilder| {
+        let ask = ask.bearer_auth(token).header("yapp-features", "account.v1");
+        async { ask.send().await.unwrap() }
+    };
+    let password = json!({ "password": PW });
+    let asked = ask(c.http.post(c.url(path)).json(&password)).await;
+    assert_eq!(asked.status(), StatusCode::ACCEPTED);
+    let state = async || {
+        let r = ask(c.http.get(c.url(path))).await;
+        let state = r.json::<Value>().await.unwrap()["export"]["state"].clone();
+        assert_ne!(state, "failed");
+        state == "ready"
+    };
+    assert!(comes_true(state).await, "not ready in time");
+    let r = ask(c.http.get(c.url(&format!("{path}/download")))).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let bytes = r.bytes().await.unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut entries = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        entries.insert(entry.name().unwrap().into_owned(), bytes);
+    }
+    Zip(entries)
+}
+
 impl Fx {
     async fn new(pool: PgPool) -> Fx {
         let exports = tempfile::tempdir().unwrap();
@@ -83,11 +126,7 @@ impl Fx {
             docs: true,
             account_every: Duration::from_millis(50),
             doc_upkeep_every: Duration::from_millis(50),
-            exports: ExportConfig {
-                dir: exports.path().to_owned(),
-                every: Duration::from_millis(50),
-                ..ExportConfig::default()
-            },
+            exports: exports_in(&exports),
             ..Config::default()
         };
         let c = Ctx::with_config(pool, config).await;
@@ -194,35 +233,8 @@ impl Fx {
         count.fetch_one(&self.c.pool).await.unwrap()
     }
 
-    /// What `token`'s export holds, asked for now.
     async fn exported(&self, token: &str) -> Zip {
-        let path = "/v1/account/export";
-        let ask = |ask: reqwest::RequestBuilder| {
-            let ask = ask.bearer_auth(token).header("yapp-features", "account.v1");
-            async { ask.send().await.unwrap() }
-        };
-        let password = json!({ "password": PW });
-        let asked = ask(self.c.http.post(self.c.url(path)).json(&password)).await;
-        assert_eq!(asked.status(), StatusCode::ACCEPTED);
-        let state = async || {
-            let r = ask(self.c.http.get(self.c.url(path))).await;
-            let state = r.json::<Value>().await.unwrap()["export"]["state"].clone();
-            assert_ne!(state, "failed");
-            state == "ready"
-        };
-        assert!(comes_true(state).await, "not ready in time");
-        let r = ask(self.c.http.get(self.c.url(&format!("{path}/download")))).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        let bytes = r.bytes().await.unwrap();
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-        let mut entries = BTreeMap::new();
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).unwrap();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            entries.insert(entry.name().unwrap().into_owned(), bytes);
-        }
-        Zip(entries)
+        exported(&self.c, token).await
     }
 
     /// Delete Bob's account, his messages too, and wait until it's done.
@@ -592,4 +604,75 @@ async fn what_somebody_wrote_in_docs_stays_as_from_a_deleted_account(pool: PgPoo
     ] {
         assert_eq!(f.count(sql, bob).await, 0, "{what}");
     }
+}
+
+/// `agent` makes a page in `parent` that shows a picture it added: that one's id.
+async fn made_with_picture(a: &Agents, agent: &Linked, parent: DocId, title: &str) -> DocPictureId {
+    let body = json!({ "request_id": DocEditId::new(), "parent": parent,
+        "title": title, "text": format!("Words of {title}") });
+    let r = a.c.post_json(&agent.token, "/v1/bot/docs", &body).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let page = r.json::<AgentDocDto>().await.unwrap().id;
+    let url = a.c.url(&format!("/v1/bot/docs/{page}/pictures"));
+    let sent = a.c.http.post(url).bearer_auth(&agent.token);
+    let r = sent.body(plain(Kind::Png).to_vec()).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let picture = r.json::<DocPictureDto>().await.unwrap().id;
+    let shown = format!("![A map]({})", picture_address(picture));
+    let body = json!({ "request_id": DocEditId::new(),
+        "changes": [{ "append": { "text": shown } }] });
+    let edits = format!("/v1/bot/docs/{page}/edits");
+    let _: Value = ok(a.c.post_json(&agent.token, &edits, &body).await).await;
+    picture
+}
+
+/// Its pages are its owner's, as in the app, where they still see them. Nobody else gets them.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_holds_what_your_agents_made(pool: PgPool) {
+    let exports = tempfile::tempdir().unwrap();
+    let config = Config {
+        exports: exports_in(&exports),
+        ..agent_support::config()
+    };
+    let a = Agents::with(pool, config).await;
+    a.role(a.c.s.bob, "member").await;
+    a.bob_is_staff(&["manage_apps"]).await;
+    let plan = a.c.page(&a.alice, a.ws(), "Plan", None).await;
+    let vault = a.c.page(&a.alice, a.ws(), "Vault", None).await;
+    let atlas = a.linked(&a.bob, "Atlas").await;
+    let quill = a.linked(&a.bob, "Quill").await;
+    let hers = a.linked(&a.alice, "Forge").await;
+    for (token, agent) in [(&a.bob, &atlas), (&a.bob, &quill), (&a.alice, &hers)] {
+        a.let_in_to_write(token, agent, plan).await;
+    }
+    a.let_in_to_write(&a.bob, &atlas, vault).await;
+    let shown = made_with_picture(&a, &atlas, plan, "Weekend").await;
+    let of_removed = made_with_picture(&a, &quill, plan, "Older").await;
+    made_with_picture(&a, &hers, plan, "Hers").await;
+    made_with_picture(&a, &atlas, vault, "Hidden").await;
+    a.close(vault, &[]).await;
+    let quill = format!("/v1/installations/{}", quill.dto.installation_id);
+    let removed = a.c.delete(&a.bob, &quill).await;
+    assert!(removed.status().is_success());
+
+    let zip = exported(&a.c, &a.bob).await;
+    let pages = zip.pages();
+    assert_eq!(pages.keys().collect::<Vec<_>>(), ["Older", "Weekend"]);
+    let text = zip.text("docs/Workspace A/Weekend.md");
+    assert!(text.contains("Words of Weekend"));
+    assert_eq!(pages["Weekend"]["you_wrote_in"], json!([]));
+    assert!(!zip.has("Words of Hers") && !zip.has("Words of Hidden"));
+    // The one that Quill added is named by its page only: nothing says any more whose Quill was.
+    let files = zip.under("files/");
+    assert_eq!(files, [format!("files/{shown}-picture.png")]);
+    assert!(
+        pages["Older"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&picture_address(of_removed))
+    );
+
+    let zip = exported(&a.c, &a.alice).await;
+    assert!(zip.has("Words of Hers"));
+    assert!(!zip.has("Words of Weekend") && !zip.has("Words of Older"));
 }

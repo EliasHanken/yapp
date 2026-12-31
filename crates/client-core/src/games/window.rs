@@ -431,7 +431,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::cell::{Cell, RefCell};
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Mutex;
 
     use yapp_web_game::link::StoreId;
@@ -442,27 +441,13 @@ mod tests {
 
     use super::super::talk::{Ears, Echo, Tables as _};
     use super::*;
+    use crate::pretend_program::program;
 
     /// No table: what a page says is counted at the door and goes nowhere.
     struct Nobody;
 
     impl Table for Nobody {
         fn said(&mut self, _said: Said) {}
-    }
-
-    /// A window's program that does what `script` says.
-    fn program(script: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("window");
-        // Another program writes it, or it may be busy as it's to run: see `play_box`'s tests.
-        let text = dir.path().join("text");
-        std::fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
-        let copied = std::process::Command::new("/bin/cp")
-            .args([&text, &path])
-            .status();
-        assert!(copied.unwrap().success());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        (dir, path)
     }
 
     /// A log that is kept, to look for what must not be in it.

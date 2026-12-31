@@ -105,6 +105,10 @@ pub struct OnlySoundDto {
     pub since: OffsetDateTime,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listeners: Vec<UserId>,
+    /// A bot plays it ([`crate::bot_voice`]): it has no seat in the call, and `from` says what
+    /// it plays. An older app shows it as a person's.
+    #[serde(default, skip_serializing_if = "crate::http::is_false")]
+    pub bot: bool,
 }
 
 /// `PUT /v1/voice/only-sound`.
@@ -155,7 +159,7 @@ pub struct StopRequest {
 
 /// What someone listens to is theirs, so a program's name isn't written out for a log: only
 /// whether there is one.
-struct LeftOut<'a>(&'a Option<String>);
+pub(crate) struct LeftOut<'a>(pub(crate) &'a Option<String>);
 
 impl fmt::Debug for LeftOut<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -173,6 +177,7 @@ impl fmt::Debug for OnlySoundDto {
             .field("from", &LeftOut(&self.from))
             .field("since", &self.since)
             .field("listeners", &self.listeners)
+            .field("bot", &self.bot)
             .finish()
     }
 }

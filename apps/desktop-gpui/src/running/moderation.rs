@@ -624,6 +624,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
         AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
+        AuditAction::AppVoiceAllowed => {
+            format!("{actor} let {target} play sound in {}", entry.detail)
+        }
+        AuditAction::AppVoiceStopped => {
+            format!(
+                "{actor} stopped letting {target} play sound in {}",
+                entry.detail
+            )
+        }
         AuditAction::AppPaused => format!("{target} was paused by its developer"),
         AuditAction::AppResumed => format!("{target} was resumed by its developer"),
         AuditAction::ReportResolved => match entry.detail.as_str() {
@@ -881,6 +890,14 @@ mod tests {
             (
                 entry(AppKilled, Some("Poll"), "com.example.poll"),
                 "Alice switched Poll off on this server",
+            ),
+            (
+                entry(AppVoiceAllowed, Some("Poll"), "lounge"),
+                "Alice let Poll play sound in lounge",
+            ),
+            (
+                entry(AppVoiceStopped, Some("Poll"), "lounge"),
+                "Alice stopped letting Poll play sound in lounge",
             ),
         ];
         for (e, want) in apps {

@@ -191,7 +191,7 @@ impl Watchers {
     }
 
     /// Whether someone may watch who isn't named.
-    fn may_be_more(&self) -> bool {
+    pub(crate) fn may_be_more(&self) -> bool {
         self.coming_back || !self.cant_say.is_empty()
     }
 

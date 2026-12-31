@@ -228,6 +228,11 @@ pub enum ServerFrame {
         by: UserId,
         sound_id: yapp_domain::SoundId,
     },
+    /// Someone in your call, maybe you, threw a reaction at a spot on someone's tile there
+    /// (`voice.react.v1`, see [`crate::thrown`]): show it there for a moment. Only to the
+    /// device in the call, never again later, and never between two people with a block.
+    #[serde(rename = "voice.reaction")]
+    VoiceReaction(crate::thrown::ReactionThrownDto),
     /// Sent after the voice snapshot (`games.together.v1`, see [`crate::game_seats`]), and
     /// again when you gain a channel: everyone who sits at a game in a channel you read. It
     /// replaces everything you held.
@@ -259,6 +264,10 @@ pub enum ServerFrame {
     /// [`EventChange`]. Only to apps that show events.
     #[serde(rename = "event.changed")]
     EventChanged(Box<EventChange>),
+    /// The game on a message leads to another table, or began (`games.card.v1`). An app from
+    /// before them ignores it, as any unknown frame.
+    #[serde(rename = "play_card.changed")]
+    PlayCardChanged(Box<crate::play_cards::PlayCardChange>),
     /// What events are to you changed (`events.v1`): you answered on another device, a
     /// reminder came or was put away. Read the list again (`GET /v1/events`). Sent only to
     /// your own devices that show events.
@@ -674,6 +683,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.disconnected",
     "voice.rights",
     "voice.sound",
+    "voice.reaction",
     "game.snapshot",
     "game.joined",
     "game.left",
@@ -684,6 +694,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "reaction.changed",
     "poll.changed",
     "event.changed",
+    "play_card.changed",
     "events.changed",
     "link_card.changed",
     "scheduled.changed",

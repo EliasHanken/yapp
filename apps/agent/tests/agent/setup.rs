@@ -12,11 +12,22 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::own::Own;
+use yapp_bot::{BotToken, Client};
 use yapp_server::app::{AppState, Config as Settings, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
 
-const PW: &str = "pw-agent-setup-123";
+pub const PW: &str = "pw-agent-setup-123";
+
+/// The ids of the pages called `title`.
+pub async fn called(pool: &PgPool, title: &str) -> Vec<String> {
+    let ids = sqlx::query_scalar(
+        "SELECT d.id::text FROM workspace_docs d \
+         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
+         WHERE v.title = $1",
+    );
+    ids.bind(title).fetch_all(pool).await.unwrap()
+}
 
 /// A server with an agent of Alice's, and Alice's own computer.
 pub struct Env {
@@ -53,7 +64,7 @@ impl Env {
         let login = json!({ "username": "alice", "password": PW });
         let at = format!("http://{}", server.addr);
         let session = ask(&at, "", "/v1/sessions", &login).await;
-        let home = Home::new();
+        let home = Home::short();
         let mut env = Env {
             server,
             alice: seeded.alice.to_string(),
@@ -65,15 +76,30 @@ impl Env {
             home,
             bot: String::new(),
         };
-        // As `yapp-cli agent new` does.
-        let made = json!({ "name": "Atlas", "password": PW,
-            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
-        let agents = format!("/v1/workspaces/{}/agents", env.ws);
-        let made = env.ask(&agents, &made).await;
-        env.bot = made["agent"]["bot"]["id"].as_str().unwrap().to_owned();
-        let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
-        env.keep(&env.ask("/v1/app-links", &trade).await["token"]);
+        env.agent("Atlas").await;
         env
+    }
+
+    pub fn at(&self) -> String {
+        format!("http://{}", self.server.addr)
+    }
+
+    /// A new code for the agent that's there.
+    pub async fn code(&self) -> String {
+        let anew = format!("/v1/agents/{}/link", self.bot);
+        let link = self.ask(&anew, &json!({ "password": PW })).await;
+        link["code"].as_str().unwrap().to_owned()
+    }
+
+    /// Alice makes an agent, as `yapp-cli agent new` does. From here on it's the one to set up.
+    pub async fn agent(&mut self, name: &str) {
+        let made = json!({ "name": name, "password": PW,
+            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
+        let agents = format!("/v1/workspaces/{}/agents", self.ws);
+        let made = self.ask(&agents, &made).await;
+        self.bot = made["agent"]["bot"]["id"].as_str().unwrap().to_owned();
+        let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
+        self.keep(&self.ask("/v1/app-links", &trade).await["token"]);
     }
 
     pub async fn ask(&self, path: &str, body: &Value) -> Value {
@@ -102,10 +128,42 @@ impl Env {
         send("PUT", &at, &self.session, Some(&place)).await;
     }
 
+    /// The agent's own way to the server.
+    pub fn client(&self) -> Client {
+        let token = BotToken::from_file(&self.token).unwrap();
+        Client::new(&format!("http://{}", self.server.addr), token).unwrap()
+    }
+
     /// The page as Alice sees it.
     pub async fn reads(&self, page: &str) -> Value {
         let at = format!("http://{}/v1/docs/{page}", self.server.addr);
         send("GET", &at, &self.session, None).await
+    }
+
+    /// The page called `title`, once it says `part`: its id, and all of it.
+    pub async fn once_it_says(&self, pool: &PgPool, title: &str, part: &str) -> (String, Value) {
+        let mut last = None;
+        for _ in 0..200 {
+            let ids = called(pool, title).await;
+            assert!(ids.len() < 2, "one page for a job");
+            if let Some(id) = ids.into_iter().next() {
+                let page = self.reads(&id).await;
+                if page["text"].as_str().unwrap().contains(part) {
+                    return (id, page);
+                }
+                last = Some(page);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never said {part}: {last:?}");
+    }
+
+    /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.
+    pub async fn is_seen_by(&self, page: &str, everyone: bool, people: &[String]) {
+        let at = format!("http://{}/v1/docs/{page}/access", self.server.addr);
+        let now = send("GET", &at, &self.session, None).await;
+        let new = json!({ "from": now["version"], "everyone": everyone, "people": people });
+        send("PUT", &at, &self.session, Some(&new)).await;
     }
 
     /// Alice writes `text` in place of all that `page` says.
@@ -165,7 +223,7 @@ impl Env {
 }
 
 /// What `run` says, with `answers` on the keyboard.
-async fn typed(mut run: Command, answers: String) -> Output {
+pub async fn typed(mut run: Command, answers: String) -> Output {
     run.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

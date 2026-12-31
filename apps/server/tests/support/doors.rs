@@ -5,6 +5,7 @@
 
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::channel_events::EventDto;
 use yapp_protocol::http::{AttachmentDto, MessageDto};
@@ -55,9 +56,14 @@ impl Doors {
         let evening = an_evening();
         let event = c.holds_event(alice, here, evening.clone()).await;
         let bobs = c.holds_event(bob, here, evening.clone()).await;
+        let key = ClientMessageId::new;
+        let game = a_game(c).await;
+        let ask = json!({ "client_message_id": key(), "game_id": game });
+        let path = format!("/v1/channels/{here}/play-cards");
+        let play = c.ask(alice, Method::POST, &path, &ask).await;
+        let play: MessageDto = play.json().await.unwrap();
         let nearby = c.says(bob, elsewhere, json!({ "body": "nearby" })).await;
         let later = format!("{}T12:00:00Z", day_ahead());
-        let key = ClientMessageId::new;
 
         let (at, m) = (format!("/v1/channels/{here}"), said.id);
         let day = day_ahead();
@@ -117,6 +123,16 @@ impl Doors {
             (
                 Method::GET,
                 format!("{at}/messages/{}/poll/voters", poll.id),
+                json!({}),
+            ),
+            (
+                Method::POST,
+                format!("{at}/play-cards"),
+                json!({ "client_message_id": key(), "game_id": game }),
+            ),
+            (
+                Method::POST,
+                format!("{at}/messages/{}/play", play.id),
                 json!({}),
             ),
             (
@@ -225,6 +241,19 @@ impl Doors {
         }
         other
     }
+}
+
+/// A game on the server's list.
+async fn a_game(c: &Ctx) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO games (id, name, maker, version, licence, kind, by_keyboard, package, size, \
+             digest) \
+         VALUES (gen_random_uuid(), 'Zebras', 'Ada', '1', 'MIT', 'web', true, gen_random_uuid(), \
+             1, repeat('0f', 32)) RETURNING id",
+    )
+    .fetch_one(&c.pool)
+    .await
+    .unwrap()
 }
 
 async fn found(c: &Ctx, token: &str, path: &str, key: &str) -> usize {

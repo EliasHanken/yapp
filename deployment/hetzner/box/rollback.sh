@@ -30,7 +30,7 @@ if [ "${1:-}" = --restore ]; then
     # The copy box/deploy.sh made under the release we go back to.
     backup="$predeploy/$(basename "$previous")"
     [ -d "$backup" ] && [ ! -L "$backup" ] \
-        || { echo "no pre-deploy backup for $(basename "$previous") in $predeploy" >&2; exit 1; }
+        || { echo "no pre-deploy backup for $(basename "$previous") in $predeploy (kept 14 days): see README, \"Rollback\"" >&2; exit 1; }
     predeploy_has_no_links "$backup"
     # Only a backup made under the release we go back to fits its schema.
     made_under=$(cat "$backup/RELEASE" 2>/dev/null || echo unknown)

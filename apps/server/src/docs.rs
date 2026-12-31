@@ -14,6 +14,7 @@
 //! - A save names the version it was written on: `Conflict` unless that's the newest, so
 //!   nobody's words are lost to someone who hadn't seen them.
 //! - Only a server whose operator says so has them (`--docs`): without it none of this runs.
+//! - Search is in what the docs somebody sees say now ([`search`]).
 //! - A doc you don't see, as one of a workspace you aren't in, is `NotFound`, as one that
 //!   doesn't exist.
 
@@ -25,6 +26,7 @@ pub(crate) mod export;
 pub mod live;
 pub(crate) mod mentions;
 pub(crate) mod pictures;
+pub(crate) mod search;
 mod tree;
 mod versions;
 
@@ -37,7 +39,7 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOCS, MAX_DOCS_IN_ALL, UserId,
+    DocEditId, DocId, DocKind, DocText, DocTitle, MAX_DOC_CHARS, MAX_DOCS, MAX_DOCS_IN_ALL, UserId,
     WorkspaceId,
 };
 use yapp_protocol::docs::{
@@ -53,6 +55,7 @@ use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id};
+use crate::hub::DocListsNow;
 use crate::moderation::{BanLock, lock_bans, record_doc};
 use crate::profiles::user_dto;
 
@@ -348,6 +351,81 @@ fn ensure_few(view: &View, more: usize) -> Result<(), AppError> {
     }
 }
 
+/// `view`'s person may put one more doc into `place`, and there's room for it.
+fn ensure_room(view: &View, place: Option<DocId>) -> Result<(), AppError> {
+    view.may_put(place, 1)?;
+    ensure_few(view, 1)?;
+    // Without a number: with it, it would say how many there are that they don't see.
+    if view.count_of_all() >= MAX_DOCS_IN_ALL {
+        return Err(AppError::InvalidRequest(
+            "there's no room for more docs here".into(),
+        ));
+    }
+    ensure_share(view, place, 1)
+}
+
+/// A doc to make, once it's known that it may be.
+struct NewDoc<'a> {
+    workspace: WorkspaceId,
+    kind: DocKind,
+    parent: Option<DocId>,
+    title: &'a DocTitle,
+    text: &'a DocText,
+    /// Whose it is: it counts among what they made, and they may delete it.
+    made_by: UserId,
+    /// Who wrote it, for History and the log.
+    written_by: UserId,
+    /// An agent's request for it.
+    request: Option<DocEditId>,
+}
+
+/// What's to be told of a new doc, once it's committed.
+struct News {
+    mentioned: Vec<UserId>,
+    lists: DocListsNow,
+}
+
+impl News {
+    fn tell(self, state: &AppState) {
+        mentions::announce(state, &self.mentioned);
+        state.hub.doc_added(&self.lists);
+    }
+}
+
+impl NewDoc<'_> {
+    /// Store it. The caller holds the workspace's turn, and commits.
+    async fn put(
+        &self,
+        state: &AppState,
+        tx: &mut PgConnection,
+    ) -> Result<(DocId, News), AppError> {
+        let (doc, workspace, by) = (DocId::new(), self.workspace, self.written_by);
+        let (title, text) = (self.title, self.text.as_str());
+        sqlx::query(
+            "INSERT INTO workspace_docs \
+             (id, workspace_id, kind, parent_id, made_by, made_by_request) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(doc.as_uuid())
+        .bind(workspace.as_uuid())
+        .bind(self.kind.as_str())
+        .bind(self.parent.map(|p| p.as_uuid()))
+        .bind(self.made_by.as_uuid())
+        .bind(self.request.map(|r| r.as_uuid()))
+        .execute(&mut *tx)
+        .await?;
+        versions::add(&mut *tx, doc, 0, (title, text), Some(by)).await?;
+        // From then on [`live`] does it, whenever it keeps the text.
+        search::keep(&mut *tx, doc, text).await?;
+        let action = AuditAction::DocAdded;
+        record_doc(&mut *tx, workspace, by, action, title.as_str(), doc).await?;
+        let wrote = mentions::Wrote::One(by);
+        let mentioned = mentions::in_page(&mut *tx, (workspace, doc), (0, text), wrote).await?;
+        let lists = live::lists_now(state, tx, workspace, vec![doc]).await?;
+        Ok((doc, News { mentioned, lists }))
+    }
+}
+
 /// Make a doc in `workspace`, or in one of its docs, as `actor`.
 pub async fn add(
     state: &AppState,
@@ -365,39 +443,22 @@ pub async fn add(
     // it's made in stays where it is.
     lock_bans(&mut tx, workspace, BanLock::Change).await?;
     let view = View::of(&mut tx, actor, workspace).await?;
-    view.may_put(req.parent, 1)?;
-    ensure_few(&view, 1)?;
-    // Without a number: with it, it would say how many there are that they don't see.
-    if view.count_of_all() >= MAX_DOCS_IN_ALL {
-        return Err(AppError::InvalidRequest(
-            "there's no room for more docs here".into(),
-        ));
-    }
-    ensure_share(&view, req.parent, 1)?;
-    let doc = DocId::new();
-    sqlx::query(
-        "INSERT INTO workspace_docs (id, workspace_id, kind, parent_id, made_by) \
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(doc.as_uuid())
-    .bind(workspace.as_uuid())
-    .bind(req.kind.as_str())
-    .bind(req.parent.map(|p| p.as_uuid()))
-    .bind(actor.as_uuid())
-    .execute(&mut *tx)
-    .await?;
-    versions::add(&mut tx, doc, 0, (&title, text.as_str()), Some(actor)).await?;
-    let action = AuditAction::DocAdded;
-    record_doc(&mut tx, workspace, actor, action, title.as_str(), doc).await?;
+    ensure_room(&view, req.parent)?;
+    let new = NewDoc {
+        workspace,
+        kind: req.kind,
+        parent: req.parent,
+        title: &title,
+        text: &text,
+        made_by: actor,
+        written_by: actor,
+        request: None,
+    };
+    let (doc, news) = new.put(state, &mut tx).await?;
     let view = View::at(&mut tx, actor, doc).await?;
     let made = read_as(&mut tx, &view, doc, None).await?;
-    let place = (workspace, doc);
-    let wrote = mentions::Wrote::One(actor);
-    let told = mentions::in_page(&mut tx, place, (0, text.as_str()), wrote).await?;
-    let lists = live::lists_now(state, &mut tx, workspace, vec![doc]).await?;
     tx.commit().await?;
-    mentions::announce(state, &told);
-    state.hub.doc_added(&lists);
+    news.tell(state);
     Ok(made)
 }
 
@@ -570,6 +631,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/docs/{id}/place", put(put_place))
         .route("/v1/docs/{id}/restore", post(bin::post_restore))
         .route("/v1/workspaces/{id}/docs/bin", get(bin::get))
+        .route("/v1/workspaces/{id}/docs/search", get(search::get))
         .route("/v1/docs/{id}/access", get(access::get).put(access::put))
         .route("/v1/docs/{id}/pictures/{picture}", get(pictures::get))
         .route("/v1/docs/{id}/versions", get(get_versions))

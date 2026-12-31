@@ -37,12 +37,13 @@ pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
         aside: None,
         terminal: None,
         second_share: None,
+        asking: None,
     }
 }
 
 /// You in the lounge's call with `others` and nothing shared. The people come first, then
 /// you.
-pub(super) fn in_a_call_of(
+pub(crate) fn in_a_call_of(
     cx: &mut TestAppContext,
     people: usize,
 ) -> (Opened<'_>, Vec<UserId>, ChannelId) {
@@ -92,6 +93,7 @@ fn in_the_lounge(
                 since,
             }),
             second_share: None,
+            asking: None,
         };
         let mut people: Vec<UserId> = (0..others).map(|_| UserId::new()).collect();
         people.push(s.client.user_id());
@@ -109,7 +111,7 @@ pub(super) fn resize(o: &mut Opened<'_>, [wide, high]: [f32; 2]) {
     o.cx.run_until_parked();
 }
 
-pub(super) fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
+pub(crate) fn bounds(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
     // Its name is wanted for as long as the program runs.
     let what: &'static str = what.to_owned().leak();
     o.cx.debug_bounds(what)
@@ -362,6 +364,7 @@ fn who_isnt_in_your_call_says_why_where_the_words_dont_fit_too(cx: &mut TestAppC
             others: vec![mira],
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];

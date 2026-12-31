@@ -11,14 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use reqwest::{Method, Response};
+use reqwest::{Method, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::agents::{
-    AgentDocDto, AgentDocResponse, AgentDocsResponse, ChangeDocRequest, ChangedDocResponse,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
+    ChangedDocResponse, MakePageRequest,
 };
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
@@ -26,6 +27,7 @@ use yapp_protocol::bot::{
     BotPostRequest, BotReadersRequest, BotReadersResponse,
 };
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
+use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
 use yapp_protocol::live_lines::SendLinesRequest;
@@ -48,6 +50,8 @@ pub const TOKEN_FILE_ENV: &str = "YAPP_BOT_TOKEN_FILE";
 
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// The same for one with a file in it.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most an answer may be. The members of a large workspace come in one, and so do a hundred
 /// long messages.
 const ANSWER_BYTES: usize = 8 * 1024 * 1024;
@@ -315,6 +319,37 @@ impl Client {
         done.map(|_: ChangedDocResponse| ())
     }
 
+    /// For an agent (`docs:write`): make a page inside one it may change. Sent again with the same
+    /// `request_id`, it's the page that was made. A server knows this if it names
+    /// [`AGENTS_PAGES`](yapp_protocol::version::AGENTS_PAGES) among its features.
+    pub async fn make_page(&self, page: &MakePageRequest) -> Result<AgentDocDto> {
+        let url = self.url(&["docs"]);
+        decode(self.send(Method::POST, url, Some(page)).await?).await
+    }
+
+    /// For an agent (`docs:write`): add the PNG, JPEG, GIF or WebP file `picture` to a page it may
+    /// change, as with [`Self::make_page`]. It shows once the page's text names it, by its
+    /// [`picture_address`](yapp_protocol::docs::picture_address), and goes after a day if none does.
+    pub async fn add_picture(&self, doc: DocId, picture: Vec<u8>) -> Result<DocPictureDto> {
+        let url = self.url(&["docs", &doc.to_string(), "pictures"]);
+        let request = self.request(Method::POST, url).timeout(UPLOAD_TIMEOUT);
+        let sent = request.body(picture).send().await.map_err(network)?;
+        decode(check(sent).await?).await
+    }
+
+    /// For an agent (`docs:read`): how many people see one of those pages. A server knows this and
+    /// [`Self::channel_readers`] if it names
+    /// [`AGENTS_READERS`](yapp_protocol::version::AGENTS_READERS) among its features.
+    pub async fn doc_readers(&self, doc: DocId) -> Result<AgentReadersDto> {
+        self.get(&["docs", &doc.to_string(), "readers"]).await
+    }
+
+    /// For an agent (`messages:read`): how many people read `channel`.
+    pub async fn channel_readers(&self, channel: ChannelId) -> Result<AgentReadersDto> {
+        let channel = channel.to_string();
+        self.get(&["channels", &channel, "readers"]).await
+    }
+
     /// Set what widget `widget_id` (from the manifest) shows in `channel` (`widgets`).
     pub async fn set_widget(
         &self,
@@ -570,7 +605,7 @@ impl Client {
     }
 
     /// `/v1/bot/` and `segments`, each percent-encoded.
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base.clone();
         url.set_query(None);
         url.path_segments_mut()
@@ -599,7 +634,7 @@ impl Client {
         self.url(&segments)
     }
 
-    async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
         decode(
             self.send(Method::GET, self.url(segments), None::<&()>)
                 .await?,
@@ -607,17 +642,18 @@ impl Client {
         .await
     }
 
-    async fn send(
+    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+        let request = self.inner.http.request(method, url);
+        request.bearer_auth(self.inner.token.expose())
+    }
+
+    pub(crate) async fn send(
         &self,
         method: Method,
         url: Url,
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
-        let mut req = self
-            .inner
-            .http
-            .request(method, url)
-            .bearer_auth(self.inner.token.expose());
+        let mut req = self.request(method, url);
         if let Some(body) = body {
             req = req.json(body);
         }
@@ -671,7 +707,7 @@ async fn check(resp: Response) -> Result<Response> {
     })
 }
 
-async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
+pub(crate) async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
     serde_json::from_slice(&body(resp).await?).map_err(|e| Error::Decode(e.to_string()))
 }
 

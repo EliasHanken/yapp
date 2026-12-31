@@ -10,10 +10,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, DivInspectorState, Empty, Entity, HeadlessAppContext, InspectorElementId,
-    IntoElement as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, PlatformTextSystem, Point, Render, ScrollDelta, ScrollEvent, Size, TestAppContext,
-    TestDispatcher, VisualTestContext, Window, WindowHandle, point, px,
+    AnyWindowHandle, App, Bounds, DivInspectorState, Empty, Entity, HeadlessAppContext,
+    InspectorElementId, IntoElement as _, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, PlatformTextSystem, Point, Render, ScrollDelta,
+    ScrollEvent, Size, TestAppContext, TestDispatcher, VisualTestContext, Window, WindowHandle,
+    point, px,
 };
 use image::RgbaImage;
 
@@ -380,7 +381,11 @@ impl<V: Render> Hands<V> {
     }
 
     pub(super) fn picture(&mut self) -> Result<RgbaImage, String> {
-        let picture = self.cx.capture_screenshot(self.window.into());
+        self.picture_of(self.window.into())
+    }
+
+    pub(super) fn picture_of(&mut self, window: AnyWindowHandle) -> Result<RgbaImage, String> {
+        let picture = self.cx.capture_screenshot(window);
         picture.map_err(|e| format!("no picture: {e:#}"))
     }
 }

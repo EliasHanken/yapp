@@ -25,7 +25,14 @@
 //! - `POST /v1/bot/docs/{id}/edits` ([`ChangeDocRequest`], [`ChangedDocResponse`]), with `docs:write`
 //!   too: change what the page says, where it was let in to write and its owner may. All of the
 //!   changes are made or none, on the page as it is then. `409 words_changed` if words it names
-//!   don't stand there exactly once, `409 task_taken` if somebody has a task.
+//!   don't stand there exactly once, `409 task_taken` if somebody has a task;
+//! - `POST /v1/bot/docs` ([`MakePageRequest`], [`AgentDocDto`]), with `docs:write` too: a new page
+//!   inside one that it may change, seen by whoever sees that one;
+//! - `POST /v1/bot/docs/{id}/pictures`, the file as the body, answered with
+//!   [`DocPictureDto`](crate::docs::DocPictureDto): a picture for a page it may change. It shows
+//!   once the page's text names it by its [`picture_address`](crate::docs::picture_address).
+//!
+//! The last two are [`AGENTS_PAGES`](crate::version::AGENTS_PAGES).
 //!
 //! Its computer is linked by a code, traded as for an app that was made ([`crate::making`]).
 
@@ -176,6 +183,9 @@ pub struct LetAgentInRequest {
     pub may: AgentMay,
 }
 
+/// The most a picture may weigh that an agent adds to a page.
+pub const MAX_AGENT_PICTURE_BYTES: u64 = 5 * 1024 * 1024;
+
 /// A page, as an agent that sees it is told of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDocDto {
@@ -203,6 +213,24 @@ pub struct AgentDocResponse {
     pub text: String,
 }
 
+/// `GET /v1/bot/docs/{id}/readers` and `GET /v1/bot/channels/{id}/readers`: who reads that now. Only
+/// how many and whether it's the same ones, never who.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReadersDto {
+    /// People, without bots.
+    pub people: u32,
+    /// It's open to everybody in the workspace, and to whoever comes later. A channel that somebody is
+    /// kept out of isn't.
+    pub everyone: bool,
+    /// The same for this agent as long as the same people read this very page or channel. It says
+    /// nothing about them, nor that two pages or channels have the same.
+    pub digest: String,
+    /// Of a page: those it's in that the agent sees too, from the inside out. Whoever sees a page sees
+    /// all of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<DocId>,
+}
+
 /// `POST /v1/bot/docs/{id}/edits`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,4 +247,19 @@ pub struct ChangeDocRequest {
 pub struct ChangedDocResponse {
     /// Of the page's edit with them in it, or its newest if there was nothing to change.
     pub number: u64,
+}
+
+/// `POST /v1/bot/docs`: make a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MakePageRequest {
+    /// A new one for each page. Sent again with the same one, as after a lost answer, no other
+    /// page is made, and it's answered with the one there is.
+    pub request_id: DocEditId,
+    /// The page that it's made in, which the agent may change.
+    pub parent: DocId,
+    pub title: String,
+    /// What it says, in Markdown.
+    #[serde(default)]
+    pub text: String,
 }

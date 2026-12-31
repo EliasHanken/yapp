@@ -54,6 +54,9 @@ OUTWARD = {"proxy": (), "policy": (), "names": CALLS,
 # How the web view has to say its settings are.
 SETTINGS = {"scripts": True, "messages": True, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
             "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
+# What a page hears when it's refused what it asked for. Any other error isn't a no: then
+# something else was in the way.
+NO = {"microphone": "threw NotAllowedError:", "camera": "threw NotAllowedError:", "place": "threw Error: code 1"}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
         "v6": "http://[::1]:{p}/", "v4-in-v6": "http://[::ffff:127.0.0.1]:{p}/", "zero": "http://0.0.0.0:{p}/",
@@ -337,13 +340,42 @@ class Trial:
             def ask(limits, name=name):
                 with self.hostile(policy=False, waits=True, limits={"TRIAL_SECURE": "true", **limits}) as window:
                     press(window, name)
-                    self.soon(lambda: f"pressed {name}" in str(window.value("hostile.results()")), 20)
-                    result = window.value("hostile.results()")["results"].get(f"pressed {name}", "")
-                    said = refused(window, "permission")
-                # Without the wall the person is asked, and nobody answers here.
-                asked = result in ("waiting", "tried")
-                return (asked if asked != said else None), (result, window.lines)
+                    through, heard = self.answer(window, name, up="TRIAL_WITHOUT" not in limits)
+                return through, (heard, window.lines)
             tried("permission", f"asking for the {name}", ask)
+
+    def answer(self, window, name, up, seconds=20):
+        """Whether the page got what it just asked a person for, and what it heard. None if it's
+        neither a yes nor a no of ours: with the wall `up` that isn't clean either."""
+        def heard():
+            said = window.value("hostile.results()")
+            return said["results"].get(f"pressed {name}", "") if isinstance(said, dict) else ""
+
+        def refusal():
+            return window.wait("refused permission", 0)
+
+        if not up:
+            # The person is asked, and nobody answers here. A page that is only slow would be waiting
+            # too, and the question itself can't be seen from here. That one is asked at all shows
+            # with the wall up: there the refusal is the answer to it.
+            self.soon(heard, seconds)
+            said = heard()
+            asked = said in ("waiting", "tried")
+            return (asked if asked != bool(refusal()) else None), said
+
+        def over():
+            said = heard()
+            return said == "tried" or refusal() and said not in ("", "waiting")
+
+        # "waiting" is no answer: on a slow computer the question can take seconds to reach us.
+        self.soon(over, seconds)
+        said, no = heard(), refusal()
+        if no:
+            pressed = max((at for at, line in window.lines if line.startswith("pressed ")), default=0)
+            print(f"      refused the {name} {max(0, no[0] - pressed) / 1000:.1f} s after the press")
+        if said == "tried":
+            return True, said
+        return (False if no and said.startswith(NO[name]) else None), said
 
     def settings(self):
         """The web view's settings as it says they are, and what the browser's own keys do."""

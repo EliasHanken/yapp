@@ -1,0 +1,40 @@
+[package]
+name = "yapp-bot-voice"
+version = "0.0.1"
+description = "For YAPP bots that play sound in a voice room, and never hear it (docs/plans/2026-12-30-bots-that-speak.md)."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# An SDK bots link, like yapp-bot (ADR-0001).
+license = "Apache-2.0 OR MIT"
+build = "build.rs"
+
+[dependencies]
+yapp-bot = { path = "../yapp-bot" }
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+# Pinned with crates/media-livekit's, and patched as its is (third_party/README.md).
+livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+async-trait = "0.1"
+fastrand = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tracing = "0.1"
+
+[features]
+# A media server that only listens, for the tests of bots (src/testing.rs).
+testing = []
+
+[dev-dependencies]
+base64 = "0.23"
+hmac = "0.13"
+serde_json = "1"
+sha2 = "0.11"
+time = "0.3"
+tokio = { version = "1", features = ["full", "test-util"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "tracing-log"] }
+
+[lints]
+workspace = true

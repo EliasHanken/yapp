@@ -11,7 +11,7 @@ use yapp_bot::BotToken;
 
 use crate::claude::Version;
 use crate::config::{self, Config};
-use crate::folder::{self, Around};
+use crate::folder::{self, Around, Gits};
 use crate::own::{Kind, Own};
 use crate::settings::{self, AUTO, Below, MODE, SERVER, TOOLS};
 
@@ -207,13 +207,7 @@ pub fn prepare(
         None => settings,
     };
     let servers = settings::servers(ours, own.path())?;
-    let gits = match below {
-        Below::Anywhere => None,
-        Below::Each(_) => Some(folder::bans_below(&folder, None, true)?),
-    };
-    // Written anew it would be forgotten, and no console would tell of it.
-    let last = std::fs::read_to_string(own.gits()).unwrap_or_default();
-    let new = folder::new_since_last(&last, gits.as_ref(), &folder);
+    let (gits, new) = whats_there(own, &below, &folder)?;
     let gits = serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
     // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.
     for left in [own.stopped(), own.read_up_to(), own.auto(), own.asks()] {
@@ -234,6 +228,23 @@ pub fn prepare(
     // Last: from here on what's new counts as known, so nothing may fail before it's said.
     own.put(&own.gits(), &gits, Kind::Kept)?;
     Ok(new)
+}
+
+/// What starts or steers other tools in `folder` now, where no wall keeps a command from making
+/// more of it, and in words what's new since the last start. **Whoever keeps it in
+/// [`Own::gits`] has said that first:** from then on it counts as known.
+pub fn whats_there(
+    own: &Own,
+    below: &Below,
+    folder: &Path,
+) -> Result<(Option<Gits>, Option<String>)> {
+    let gits = match below {
+        Below::Anywhere => None,
+        Below::Each(_) => Some(folder::bans_below(folder, None, true)?),
+    };
+    let last = std::fs::read_to_string(own.gits()).unwrap_or_default();
+    let new = folder::new_since_last(&last, gits.as_ref(), folder);
+    Ok((gits, new))
 }
 
 /// This program, where Claude Code finds it again.

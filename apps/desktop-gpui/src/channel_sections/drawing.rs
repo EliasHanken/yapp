@@ -42,7 +42,7 @@ fn said(block: &Block) -> (String, String) {
         aria = format!("{aria}, {n} unread");
     }
     if let Some(n) = unread::badge(block.mentions) {
-        aria = format!("{aria}, {n} mentioning you");
+        aria = format!("{aria}, {n} for you");
     }
     (shown, aria)
 }
@@ -168,7 +168,7 @@ impl Shell {
         let (shown, aria) = said(block);
         // Mentions of you show instead of the plain count, as on a channel's row.
         let badge = match unread::row_badge(block.unread, block.mentions, false) {
-            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::Mentions, &t)),
+            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::ForYou, &t)),
             Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, pill::Count::Unread, &t)),
             None => None,
         };
@@ -382,7 +382,7 @@ mod tests {
         let mut block = Block::new(Group::Section(SectionId::new()), "Work", true);
         assert_eq!(said(&block), ("Work".into(), "Section Work".into()));
         (block.unread, block.mentions) = (120, 1);
-        assert_eq!(said(&block).1, "Section Work, 99+ unread, 1 mentioning you");
+        assert_eq!(said(&block).1, "Section Work, 99+ unread, 1 for you");
         let mut quiet = Block::new(Group::Quiet, "Quiet", true);
         quiet.hidden = vec![ChannelId::new()];
         assert_eq!(said(&quiet).0, "Quiet, 1 channel");

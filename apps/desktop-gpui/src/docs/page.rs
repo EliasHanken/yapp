@@ -516,6 +516,8 @@ impl DocsPage {
             self.load_place(cx);
         }
         self.keep_cursor();
+        // What couldn't be searched without a connection is now, if it's back.
+        self.look_in_texts(cx);
         self.retry_bin(cx);
         self.follow_server(cx);
         cx.notify();
@@ -837,6 +839,13 @@ impl DocsPage {
     pub(crate) fn has_its_list(&self) -> bool {
         let place = self.place.as_ref();
         place.is_some_and(|p| p.asked == Asked::Answered)
+    }
+
+    /// How far down the open page is scrolled.
+    #[cfg(test)]
+    pub(crate) fn scrolled(&self, cx: &gpui::App) -> gpui::Pixels {
+        let live = self.inside.as_ref().and_then(Inside::live);
+        -live.expect("an open page").read(cx).scroll().offset().y
     }
 
     /// Whether others see you in a page.

@@ -17,6 +17,8 @@
 //! - **Live lines.** Which of its panels' sheets somebody looks at is told as it changes and
 //!   at the start ([`super::panels::looked_at`]): only how it is now, so nothing is queued,
 //!   acked or kept.
+//! - **Voice rooms.** It hears how it is in each one it may play in, at the start too, and why it's
+//!   out of one ([`super::speaking`]): the same way.
 //! - **Out.** The token is checked again at each poll: once it stops working (disabled,
 //!   removed, rotated, the app switched off) the connection closes with `REVOKED`. An agent's is
 //!   checked as soon as its owner may do less, too ([`BotGateways::agents_look_again`]).
@@ -42,6 +44,7 @@ use crate::apps::app_log::Problem;
 use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::panels;
 use crate::apps::queue::{self, Queued, Taken, Via};
+use crate::apps::speaking;
 use crate::error::AppError;
 use crate::gateway::{close_with, send_bounded};
 
@@ -210,6 +213,7 @@ async fn run(
     if (tell_watching(socket, state, principal, &mut watched).await).is_err() {
         return close::SERVER_RESTART;
     }
+    let mut voice = speaking::Line::new(state);
     let config = &state.config.delivery;
     let mut unacked: HashMap<Uuid, Unacked> = HashMap::new();
     let mut queued = state.bot_events.subscribe();
@@ -233,6 +237,13 @@ async fn run(
             () = held.watching.notified() => {
                 if (tell_watching(socket, state, principal, &mut watched).await).is_err() {
                     return close::SERVER_RESTART;
+                }
+            }
+            news = voice.news(principal.installation) => {
+                for frame in voice.frames(state, principal, news).await {
+                    if send(socket, state, &frame).await.is_err() {
+                        return close::SERVER_RESTART;
+                    }
                 }
             }
             () = held.look.notified() => {

@@ -38,6 +38,7 @@ pub(crate) mod masks;
 mod matte;
 pub(crate) mod model;
 mod scale;
+mod tally;
 #[cfg(test)]
 mod tests;
 
@@ -45,7 +46,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::VideoBuffer;
-use yapp_client_core::call::{BackgroundPicture, CameraEffectFallback, CameraLook};
+use yapp_client_core::call::{BackgroundPicture, CameraEffectFallback, CameraFinding, CameraLook};
 
 use super::FPS;
 use crate::capture::preview::next_due_every;
@@ -55,6 +56,7 @@ pub(crate) use frame::I420;
 use ladder::{FRESH, Ladder, STEPS};
 use masks::{MakeSegmenter, Mask, MaskThread, Of};
 use model::Selfie;
+use tally::{Sent, Tally};
 
 /// The look for a camera's frames, shared by the call (which sets it) and each camera's
 /// stage (which follows it from its next frame). Strong blur until set. Cheap to clone.
@@ -77,6 +79,9 @@ impl Looks {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
+
+/// Says how the effect goes, now and then.
+type TellFinding = Box<dyn Fn(CameraFinding) + Send>;
 
 /// Says why the effect isn't running as chosen (`None`: it is again), when that changes.
 pub(crate) type Tell = Arc<dyn Fn(Option<CameraEffectFallback>) + Send + Sync>;
@@ -130,7 +135,11 @@ pub(crate) enum Applied<'a> {
 
 enum Look {
     None,
-    Blur { radius: usize },
+    /// The strength chosen, and the box radius that makes.
+    Blur {
+        strength: u8,
+        radius: usize,
+    },
     Image(Arc<BackgroundPicture>),
 }
 
@@ -179,6 +188,8 @@ pub(crate) struct Effects {
     out: I420,
     told: Option<CameraEffectFallback>,
     tell: Tell,
+    tally: Tally,
+    tell_finding: TellFinding,
 }
 
 impl Effects {
@@ -207,7 +218,15 @@ impl Effects {
             out: I420::new(0, 0),
             told: None,
             tell,
+            tally: Tally::default(),
+            tell_finding: Box::new(|_| {}),
         }
+    }
+
+    /// Has `tell` hear how the effect goes, too.
+    pub(crate) fn telling_finding(mut self, tell: impl Fn(CameraFinding) + Send + 'static) -> Self {
+        self.tell_finding = Box::new(tell);
+        self
     }
 
     /// No effect, for tests of what isn't about effects.
@@ -226,6 +245,7 @@ impl Effects {
             self.trial = None;
             self.mask = None;
             self.finder = Finder::new(self.finders.system.is_some());
+            self.tally.over();
             self.say(None);
             return Applied::AsCaptured;
         }
@@ -263,7 +283,7 @@ impl Effects {
         self.say(self.ladder.fallback());
 
         let background = match &self.look {
-            Look::Blur { radius } => Background::Blur { radius: *radius },
+            Look::Blur { radius, .. } => Background::Blur { radius: *radius },
             Look::Image(_) => match &self.image {
                 Some(image) => Background::Image(image),
                 None => Background::Blur { radius: STRONG },
@@ -289,6 +309,19 @@ impl Effects {
         // Waiting is no work: a smaller picture wouldn't shorten it.
         let worked = (self.took)(began).saturating_sub(self.waited);
         self.ladder.spent(worked);
+        let sent = Sent {
+            by: self.finder.by(),
+            own: seen.own && fresh,
+            waited: self.waited,
+            strength: match &self.look {
+                Look::Blur { strength, .. } => Some(*strength),
+                Look::Image(_) | Look::None => None,
+            },
+            size: (self.out.width, self.out.height),
+        };
+        if let Some(finding) = self.tally.sent(now, sent) {
+            (self.tell_finding)(finding);
+        }
         Applied::Made(&self.out)
     }
 
@@ -305,7 +338,7 @@ impl Effects {
         };
         let masks = self
             .masks
-            .get_or_insert_with(|| MaskThread::start(self.finders.ours.clone()));
+            .get_or_insert_with(|| MaskThread::start(self.finders.ours.clone(), self.took));
         let idle = masks.idle();
         // Taken before the next one is asked for, so none is lost or mixed up.
         if let Some(mask) = masks.take()
@@ -331,7 +364,7 @@ impl Effects {
         };
         let masks = self.masks.get_or_insert_with(|| {
             self.finder.began(now);
-            MaskThread::start(make.clone())
+            MaskThread::start(make.clone(), self.took)
         });
         let idle = masks.idle();
         let mut newest = masks.take();
@@ -399,7 +432,7 @@ impl Effects {
         if self.trial.as_ref().is_none_or(MaskThread::idle) && self.finder.trial_due(now) {
             let framing = self.framing;
             self.trial
-                .get_or_insert_with(|| MaskThread::start(make.clone()))
+                .get_or_insert_with(|| MaskThread::start(make.clone(), self.took))
                 .offer(Of { at: now, framing }, &self.frame);
         }
     }
@@ -430,6 +463,7 @@ impl Effects {
         self.look = match look {
             CameraLook::None => Look::None,
             CameraLook::Blur(strength) => Look::Blur {
+                strength: strength.get(),
                 radius: radius(strength),
             },
             CameraLook::Image(picture) => Look::Image(picture),

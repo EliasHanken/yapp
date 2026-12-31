@@ -16,6 +16,7 @@ use yapp_protocol::live_lines::LINES_SENT_BYTES;
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
 use crate::apps::official;
+use crate::apps::speaking::http as speaking;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::client_addr::ClientKey;
 use crate::error::AppError;
@@ -131,6 +132,8 @@ pub struct Config {
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
+    /// How long a bot that plays in a voice room stays when nobody is there.
+    pub bot_alone_for: Duration,
     /// How often what everyone in a call, or at a game, may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
@@ -178,10 +181,13 @@ pub struct Config {
     /// (`soundboard.v1`): never two at once in a room, whatever this says.
     pub sounds_per_user: (usize, Duration),
     pub sounds_per_room: (usize, Duration),
+    /// Reactions one person may throw in a call (`voice.react.v1`).
+    pub call_reactions_per_user: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
-    /// (`voice.aside.v1`): everyone who sees the call is told of each.
+    /// (`voice.aside.v1`) or to a bot (`voice.ask.v1`): everyone who sees the call is told of
+    /// each.
     pub asides_per_user: (usize, Duration),
     /// Edits and cursors one person may send, and pages they may open, over a window
     /// (`docs.live.v1`). An app sends one or two each 150 ms.
@@ -217,6 +223,9 @@ pub struct Config {
     /// a few accounts can't spend it all.
     pub crash_reports_per_user_per_day: usize,
     pub crash_reports_per_day: usize,
+    /// Answers about calls an account may send (`call_answers`). Our app asks once a week, on
+    /// each device; more would let one account outvote the rest on a small server.
+    pub call_answers_per_user: (usize, Duration),
     /// How long a call rings someone who doesn't answer or decline.
     pub ring_timeout: Duration,
     /// How long someone in a conversation's call is left in peace before it may ring them
@@ -339,6 +348,7 @@ impl Default for Config {
             // A thousand people coming back at once, with every kind of message it has.
             media_events_per_address: (10_000, Duration::from_secs(60)),
             voice_reclaim: crate::voice::restart::MOMENT,
+            bot_alone_for: crate::apps::speaking::ALONE_FOR,
             voice_recheck: crate::voice::rights::READ_AGAIN_EVERY,
             gifs: None,
             link_cards: None,
@@ -362,6 +372,7 @@ impl Default for Config {
             voice_moves_per_person: (3, Duration::from_secs(60)),
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
+            call_reactions_per_user: (yapp_protocol::thrown::MOST, yapp_protocol::thrown::EVERY),
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
@@ -383,6 +394,7 @@ impl Default for Config {
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
+            call_answers_per_user: (2, Duration::from_secs(24 * 60 * 60)),
             ring_timeout: crate::calls::RING_TIMEOUT,
             ring_rests: Default::default(),
             trusted_proxies: Default::default(),
@@ -457,6 +469,7 @@ pub struct AppState {
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
+    pub call_reaction_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
     pub doc_edit_limiter: Arc<LoginLimiter>,
@@ -472,6 +485,7 @@ pub struct AppState {
     pub crash_report_daily: Arc<LoginLimiter>,
     pub crash_report_ceiling: Arc<LoginLimiter>,
     pub crash_reports_seen: Arc<crate::crash_reports::Seen>,
+    pub call_answer_limiter: Arc<LoginLimiter>,
     /// The bot API's per-installation limits.
     pub bot_limiter: Arc<crate::apps::limits::BotLimiter>,
     /// Rung after a change queues events for bots, so webhooks go out at once.
@@ -479,10 +493,14 @@ pub struct AppState {
     /// Bumped after a change queues events for bots, so the bot gateway's connections
     /// look at once.
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Rung when bots may play in other voice rooms than before ([`crate::apps::speaking`]).
+    pub speaking_changed: Arc<tokio::sync::watch::Sender<()>>,
     /// What bots said only to one person, for an app that was offline when it came.
     pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// Under what agents hear who reads something ([`crate::apps::agents`]).
+    pub(crate) readers_key: Arc<tokio::sync::OnceCell<[u8; 32]>>,
     /// Who looks at which panel.
     pub panel_lookers: Arc<crate::apps::panels::Lookers>,
     /// The channels whose people are being told of its panels.
@@ -652,6 +670,10 @@ impl AppState {
                 config.sounds_per_user.0,
                 config.sounds_per_user.1,
             )),
+            call_reaction_limiter: Arc::new(LoginLimiter::new(
+                config.call_reactions_per_user.0,
+                config.call_reactions_per_user.1,
+            )),
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
@@ -694,6 +716,10 @@ impl AppState {
                 Duration::from_secs(24 * 60 * 60),
             )),
             crash_reports_seen: Arc::default(),
+            call_answer_limiter: Arc::new(LoginLimiter::new(
+                config.call_answers_per_user.0,
+                config.call_answers_per_user.1,
+            )),
             bot_limiter: Arc::default(),
             webhook_limiter: Arc::new(LoginLimiter::new(
                 config.webhook_posts.0,
@@ -729,6 +755,8 @@ impl AppState {
             )),
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
+            speaking_changed: Arc::default(),
+            readers_key: Arc::default(),
             kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
@@ -779,11 +807,13 @@ impl AppState {
 
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), a game's
-    /// program too ([`crate::games::programs::recheck`]), and before a panel's live lines
+    /// program too ([`crate::games::programs::recheck`]), a bot that plays in a voice room
+    /// ([`crate::apps::speaking::recheck`]), and before a panel's live lines
     /// ([`crate::apps::panels::recheck_lines`]). Their agents are looked at too.
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
+        crate::apps::speaking::recheck(self, users).await;
         crate::games::seats::recheck(self, users).await;
         crate::games::programs::recheck(self, |program| users.contains(&program.bot)).await;
         crate::apps::panels::recheck_lines(self, users).await;
@@ -917,10 +947,12 @@ impl AppState {
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
+            RateLimitKind::CallReactions => &self.call_reaction_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::Games => &self.game_seat_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
+            RateLimitKind::CallAnswers => &self.call_answer_limiter,
             _ => &self.send_limiter,
         };
         (
@@ -955,6 +987,12 @@ pub fn router(state: AppState) -> Router {
     };
     let agents = match state.config.agents() {
         true => crate::apps::agents::http::routes(),
+        false => Router::new(),
+    };
+    let bot_uploads = match state.config.agents() {
+        true => crate::apps::agents::http::bot_uploads().route_layer(
+            axum::middleware::from_fn_with_state(state.clone(), apps::log_refusals),
+        ),
         false => Router::new(),
     };
     let api = Router::new()
@@ -1131,6 +1169,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route("/v1/voice/reaction", post(crate::voice::thrown::throw))
         .route("/v1/games", get(crate::games::http::list))
         .route(
             "/v1/games/seat",
@@ -1264,6 +1303,10 @@ pub fn router(state: AppState) -> Router {
             post(crate::crash_reports::file_crash_report),
         )
         .route(
+            "/v1/call-answers",
+            post(crate::call_answers::take_call_answer),
+        )
+        .route(
             "/v1/reports/{id}/resolve",
             post(crate::reports::resolve_report),
         )
@@ -1318,12 +1361,20 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/installations/{id}/test-event", post(apps::test_event))
+        .route("/v1/installations/{id}/voice-rooms", get(speaking::rooms))
+        .route(
+            "/v1/installations/{id}/voice-rooms/{channel}",
+            put(speaking::allow).delete(speaking::stop_allowing),
+        )
         .route(
             "/v1/installations/{id}/link",
             get(making::link).post(making::new_code),
         )
         .route("/v1/installations/{id}/writes", post(making::let_write))
         .route("/v1/channels/{id}/panels/make", post(making::make))
+        .route("/v1/channels/{id}/bots/make", post(making::make_bot))
+        .route("/v1/installations/{id}/bot", get(making::bot))
+        .route("/v1/installations/{id}/open", post(making::open))
         .route("/v1/app-links", post(making::trade))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route(
@@ -1399,6 +1450,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/messages/{message_id}/reactions/{emoji}",
             axum::routing::put(http::add_reaction).delete(http::remove_reaction),
+        )
+        .route(
+            "/v1/channels/{id}/play-cards",
+            post(crate::games::play_cards::send),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/play",
+            post(crate::games::play_cards::play),
         )
         .route(
             "/v1/channels/{id}/messages/{message_id}/poll",
@@ -1616,6 +1675,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(crate::voice::asides::http::talking),
         )
         .route(
+            "/v1/voice/ask",
+            axum::routing::put(crate::voice::ask::begin).delete(crate::voice::ask::end),
+        )
+        .route(
             "/v1/account/aside-settings",
             get(crate::voice::asides::http::settings).put(crate::voice::asides::http::set_settings),
         )
@@ -1704,6 +1767,7 @@ pub fn router(state: AppState) -> Router {
             post(http::upload_attachment),
         )
         .merge(doc_uploads)
+        .merge(bot_uploads)
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .route(
@@ -1809,6 +1873,12 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
         )
+        .route("/v1/bot/voice", get(speaking::of_bot))
+        .route(
+            "/v1/bot/voice/{channel}",
+            put(speaking::come_in).delete(speaking::leave),
+        )
+        .route("/v1/bot/voice/{channel}/here", post(speaking::here))
         .route("/v1/bot/panels", get(apps::bot_panels))
         .route(
             "/v1/bot/channels/{id}/panels/{panel_id}",
@@ -1985,6 +2055,7 @@ async fn spawn_inner(
     crate::recovery::by_operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
+    crate::call_answers::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());
     crate::friends::spawn_sweeper(state.clone());
     crate::games::players::spawn_sweeper(state.clone());
@@ -2003,14 +2074,17 @@ async fn spawn_inner(
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
+    crate::apps::speaking::spawn_clock(state.clone());
     crate::apps::panels::spawn_lines_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::old_sign_ins::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());
+    crate::docs::search::spawn_filling(state.clone());
     let stop = async move { token.cancelled().await };
     let join = match &tls {
         // What a game or the chat says is small and can't wait for the last one's answer.

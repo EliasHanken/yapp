@@ -13,14 +13,14 @@ use gpui::{
     WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
-    Picture, ShareFrame, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
+    Picture, ShareFrame, ShareId, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
 };
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::VoiceStateDto;
-use yapp_protocol::share::{ShareDto, ShareKind};
+use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
 use super::ports::{self, Display, Floating, Ports};
 use super::tile::{Tile, TileEvent};
@@ -31,7 +31,7 @@ use crate::form::testing::offline_client_with;
 use crate::palette::Command;
 use crate::person_menu::PersonAction;
 use crate::shell::Shell;
-use crate::stage::{TileAction, TileId};
+use crate::stage::{StaysIn, TileAction, TileId};
 
 thread_local! {
     /// Where the made-up system was asked to put tiles, in order.
@@ -113,6 +113,7 @@ fn seat(user: UserId, room: ChannelId) -> VoiceStateDto {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 
@@ -196,6 +197,14 @@ impl Call<'_> {
             passed.extend(on);
         }
         panic!("Tab never reached {label}, only {passed:?}");
+    }
+
+    /// Enter, down and up again, on the button that has the keys.
+    fn press_enter(&mut self) {
+        self.cx.simulate_keystrokes("enter");
+        let keystroke = Keystroke::parse("enter").expect("a key");
+        self.cx.simulate_event(KeyUpEvent { keystroke });
+        self.cx.run_until_parked();
     }
 
     /// The keys go to the tile `id`, as the arrows take them there.
@@ -284,18 +293,54 @@ impl Call<'_> {
 
     /// `user` shares their screen, and you watch it.
     fn watch_share_of(&mut self, user: UserId) {
+        self.shares(user, false);
+        self.shell(|s, _| s.client.watch_share(user));
+        self.news();
+    }
+
+    /// `user` shares their screen, and a `second` one.
+    fn shares(&mut self, user: UserId, second: bool) {
         let room = self.room;
+        let share = ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+        };
         self.shell(|s, _| {
             s.client.pretend_voice_joined(VoiceStateDto {
-                sharing: Some(ShareDto {
-                    kind: Some(ShareKind::Screen),
-                    since: time::OffsetDateTime::UNIX_EPOCH,
-                }),
+                sharing: Some(share),
+                second_share: second.then_some(share),
                 ..seat(user, room)
             });
-            s.client.watch_share(user);
         });
         self.news();
+    }
+
+    /// The button named `label`, if one is there, and whether it's dimmed.
+    fn button(&mut self, label: &str) -> Option<bool> {
+        self.cx.run_until_parked();
+        let drawn = tree(self.cx);
+        let buttons = drawn.with_role("Button").into_iter();
+        let mut named = buttons.filter(|b| b.label.as_deref() == Some(label));
+        named.next().map(|b| b.disabled)
+    }
+
+    /// What the menu of the share `id` has, from the top: its notes, which can't be chosen,
+    /// and its rows, and whether each can.
+    fn share_menu(&mut self, id: ShareId) -> Vec<(String, bool)> {
+        self.keys_to_tile(TileId::Share(id));
+        self.cx.dispatch_action(crate::ui::menu::ShowMenu);
+        self.cx.run_until_parked();
+        let drawn = tree(self.cx);
+        let within = drawn.children_of(drawn.one("Menu")).into_iter();
+        let said = within.filter(|n| n.role == "Label" || n.role.starts_with("MenuItem"));
+        let items = said.filter_map(|n| {
+            let can = n.role != "Label" && !n.disabled;
+            Some((n.label.clone()?, can))
+        });
+        let items = items.collect();
+        self.cx.simulate_keystrokes("escape");
+        self.cx.run_until_parked();
+        items
     }
 }
 
@@ -352,7 +397,7 @@ fn at_most_four_are_out_and_never_you(cx: &mut TestAppContext) {
     assert_eq!(call.tile_windows().len(), 4);
     assert_eq!(
         call.toast(),
-        "Four tiles are popped out. Put one back first."
+        "Four are popped out already. Put one back first."
     );
     // Each beside the one before, up the edge.
     let expected: Vec<_> = (0..4).map(|nth| bottom_right(320.0, nth)).collect();
@@ -426,6 +471,199 @@ fn a_share_goes_back_when_you_stop_watching_or_it_ends(cx: &mut TestAppContext) 
     assert!(call.tile_windows().is_empty());
 }
 
+/// The founder's call: two by one person and one by another, none watched yet.
+#[gpui::test]
+fn shares_you_dont_watch_yet_pop_out_by_one_press_several_at_once(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 3);
+    let (a, b, c) = (call.others[0], call.others[1], call.others[2]);
+    call.shares(a, true);
+    call.shares(b, false);
+    let second = ShareId {
+        user: a,
+        slot: ShareSlot::Second,
+    };
+    let all = [ShareId::from(a), second, ShareId::from(b)];
+    for share in all {
+        // By the keys alone, from its tile to its button.
+        call.keys_to_tile(TileId::Share(share));
+        call.tab_to("Watch and pop out");
+        call.press_enter();
+        assert!(call.shell(|s, _| s.client.watched_shares().contains(&share)));
+    }
+    assert_eq!(call.out(), all.map(Target::Share));
+    call.pop_out(Target::Person(c));
+    assert_eq!(call.tile_windows().len(), 4, "shares and a camera, mixed");
+    let widths = call.shell(|s, _| s.pop_outs.out.iter().map(|o| o.width).collect::<Vec<_>>());
+    assert_eq!(widths, [640.0, 640.0, 640.0, 320.0]);
+
+    // The fifth: its choice stays, says why, and nothing opens.
+    let fifth = b;
+    let menu = call.shell(|s, _| s.pop_out_actions(fifth).to_vec());
+    assert_eq!(menu, [PersonAction::PopOut]);
+    call.pop_out(Target::Person(fifth));
+    assert_eq!(
+        call.toast(),
+        "Four are popped out already. Put one back first."
+    );
+    assert_eq!(call.tile_windows().len(), 4);
+}
+
+#[gpui::test]
+fn a_share_that_cant_pop_out_says_why_and_isnt_opened(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 5);
+    let others = call.others.clone();
+    let sharer = others[4];
+    for user in &others[..4] {
+        call.pop_out(Target::Person(*user));
+    }
+    call.shares(sharer, false);
+    let share = ShareId::from(sharer);
+    let full = "Four are popped out already. Put one back first.";
+    let why = [full, "Watch and pop out"].map(|words| (words.to_owned(), false));
+    let menu = call.share_menu(share);
+    assert!(menu.windows(2).any(|two| two == why), "{menu:?}");
+    assert_eq!(call.button("Watch and pop out"), Some(true), "dimmed");
+    call.keys_to_tile(TileId::Share(share));
+    call.tab_to("Watch and pop out");
+    call.press_enter();
+    assert_eq!(
+        call.toast(),
+        "Four are popped out already. Put one back first."
+    );
+    assert!(call.shell(|s, _| s.client.watched_shares().is_empty()));
+
+    call.shell(|s, cx| s.put_tiles_back(cx));
+    assert_eq!(call.button("Watch and pop out"), Some(false));
+}
+
+/// The tile says already that others see you watch: the hint is what the button does.
+#[gpui::test]
+fn the_hint_on_a_share_not_watched_yet_is_the_buttons(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let user = call.others[0];
+    call.shell(|s, _| s.client.pretend_server_says_who_watches(true));
+    call.shares(user, false);
+    let rests_on = |call: &mut Call<'_>, what: &'static str| {
+        let at = call.cx.debug_bounds(what).expect("drawn").center();
+        for x in [1.0, 0.0] {
+            let to = at + point(px(x), px(0.0));
+            call.cx.simulate_mouse_move(to, None, Modifiers::none());
+            call.cx.run_until_parked();
+        }
+        call.cx.executor().advance_clock(Duration::from_millis(600));
+        call.cx.run_until_parked();
+    };
+    rests_on(&mut call, "share-tile");
+    assert!(call.cx.debug_bounds("your-name-shows").is_some());
+    let twice = "tooltip: Everyone in the call sees that you watch.";
+    assert!(call.cx.debug_bounds(twice).is_none());
+    let button = TileId::Share(user.into()).part("Pop out").to_string();
+    rests_on(&mut call, button.leak());
+    let does = "tooltip: Watch it in a window of its own";
+    assert!(call.cx.debug_bounds(does).is_some());
+}
+
+/// Large, it had only a row in its menu.
+#[gpui::test]
+fn a_large_share_has_the_button_too(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let user = call.others[0];
+    call.watch_share_of(user);
+    call.shell(|s, cx| s.enlarge_share(Some(user.into()), cx));
+    let button = call.cx.debug_bounds("share-pop-out").expect("its button");
+    call.cx.simulate_click(button.center(), Modifiers::none());
+    call.cx.run_until_parked();
+    assert_eq!(call.out(), [Target::Share(user.into())]);
+}
+
+#[gpui::test]
+fn a_share_gets_as_large_as_its_display_and_is_remembered_apart(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 2);
+    let (a, b) = (call.others[0], call.others[1]);
+    let share = Target::Share(a.into());
+    call.watch_share_of(a);
+    call.pop_out(share);
+    assert_eq!(call.placed().last(), Some(&bottom_right(640.0, 0)));
+    let widest = 1408.0;
+    call.does(
+        share,
+        TileEvent::Sized {
+            width: widest,
+            done: true,
+        },
+    );
+    assert_eq!(call.placed().last(), Some(&bottom_right(widest, 0)));
+    let kept = call.shell(|s, _| s.pop_out_prefs());
+    assert_eq!((kept.share_width, kept.width), (1408, 320));
+    call.shell(|s, cx| s.put_tile_back(share, cx));
+    call.pop_out(Target::Person(b));
+    assert_eq!(call.placed().last(), Some(&bottom_right(320.0, 0)));
+    call.shell(|s, cx| s.put_tiles_back(cx));
+    call.pop_out(share);
+    assert_eq!(call.placed().last(), Some(&bottom_right(widest, 0)));
+}
+
+/// You share a whole screen that YAPP's windows can't be left out of.
+fn your_share_shows_windows(call: &mut Call<'_>) {
+    let shows = ShareStarted {
+        may_show_new_windows: true,
+        ..ShareStarted::default()
+    };
+    call.shell(|s, _| s.client.pretend_sharing(ShareTarget::Screen(1), shows));
+    call.news();
+}
+
+/// While your own share would show it, the choice is there and says so.
+#[gpui::test]
+fn a_share_says_that_yours_would_show_it(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let user = call.others[0];
+    call.watch_share_of(user);
+    your_share_shows_windows(&mut call);
+    let stays = call.shell(|s, _| s.stays_in(Target::Share(user.into())));
+    let words = "Not while you share your screen: everyone watching would see it.";
+    assert_eq!(stays, Some(StaysIn::for_now(words)));
+    call.pop_out(Target::Share(user.into()));
+    assert_eq!(call.toast(), words);
+    assert!(call.out().is_empty());
+}
+
+/// Popping out is for those in your call: nobody else's menu has it, whatever keeps those in
+/// it from being popped out.
+#[gpui::test]
+fn only_someone_in_your_call_has_it_in_their_menu(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 2);
+    let (a, blocked) = (call.others[0], call.others[1]);
+    let outside = UserId::new();
+    call.shell(|s, _| s.client.pretend_blocked(blocked));
+    your_share_shows_windows(&mut call);
+    let menus = |call: &mut Call<'_>| {
+        [a, outside, blocked].map(|user| call.shell(|s, _| s.pop_out_actions(user).to_vec()))
+    };
+    let sharing = menus(&mut call);
+    call.shell(|s, _| s.client.pretend_voice_unknown());
+    call.news();
+    let sharing_and_away = menus(&mut call);
+    let none = [vec![], vec![], vec![]];
+    let only_a = [vec![PersonAction::PopOut], vec![], vec![]];
+    assert_eq!((sharing, sharing_and_away), (only_a, none));
+}
+
+/// While the server is away, who is in your call isn't known.
+#[gpui::test]
+fn nobody_has_it_in_their_menu_while_the_server_is_away(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 2);
+    let (a, blocked) = (call.others[0], call.others[1]);
+    call.shell(|s, _| s.client.pretend_blocked(blocked));
+    call.shell(|s, _| s.client.pretend_voice_unknown());
+    call.news();
+    let menus = [a, UserId::new(), blocked];
+    let menus = menus.map(|user| call.shell(|s, _| s.pop_out_actions(user).to_vec()));
+    assert_eq!(menus, [vec![], vec![], vec![]]);
+}
+
 #[gpui::test]
 fn someone_you_block_is_not_shown_out_there(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 2);
@@ -470,8 +708,8 @@ fn no_tile_is_out_while_your_share_could_show_it(cx: &mut TestAppContext) {
     assert!(call.toast().contains("Not while you share your screen"));
     assert_eq!(
         call.shell(|s, _| s.pop_out_actions(b).to_vec()),
-        [],
-        "not offered"
+        [PersonAction::PopOut],
+        "still there, and a press says why"
     );
 }
 
@@ -678,6 +916,7 @@ fn a_dropped_tile_goes_to_the_nearest_corner_and_the_next_one_opens_there(cx: &m
         corner: Corner::TopLeft,
         width: 320,
         display: Some("Beside".into()),
+        ..PopOutPrefs::default()
     };
     assert_eq!(call.shell(|s, _| s.pop_out_prefs()), expected);
     // Written behind, for the next run of the app.
@@ -887,10 +1126,7 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
         call.cx.run_until_parked();
 
         to_the_button(&mut call);
-        call.cx.simulate_keystrokes("enter");
-        let keystroke = Keystroke::parse("enter").expect("a key");
-        call.cx.simulate_event(KeyUpEvent { keystroke });
-        call.cx.run_until_parked();
+        call.press_enter();
         assert!(call.out().is_empty(), "back, {window:?}");
         assert!(!call.says_popped_out());
     }
@@ -1016,6 +1252,7 @@ fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
     let mut call = in_call_on(cx, 2, None);
     let a = call.others[0];
     assert_eq!(call.shell(|s, _| s.pop_out_actions(a).to_vec()), []);
@@ -1023,6 +1260,14 @@ fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
     call.pop_out(Target::Person(a));
     assert!(call.out().is_empty());
     assert_eq!(call.cx.windows().len(), 1);
+    // A share's menu says where it works.
+    call.shares(a, false);
+    let menu = call.share_menu(a.into());
+    let only = "Popping out works only on a Mac for now.";
+    let why = [only, "Watch and pop out"].map(|words| (words.to_owned(), false));
+    assert!(menu.ends_with(&why), "once, and last: {menu:?}");
+    assert_eq!(menu.iter().filter(|(words, _)| words == only).count(), 1);
+    assert_eq!(call.button("Watch and pop out"), None);
 }
 
 #[gpui::test]

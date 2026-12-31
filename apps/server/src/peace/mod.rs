@@ -64,7 +64,8 @@ pub struct Gate {
     /// Where they stand there; `None` outside a workspace (a conversation) or for
     /// outsiders.
     pub standing: Option<Standing>,
-    /// An app's bot: apps aren't timed out, slowed or locked down (uninstall them).
+    /// An app's bot: apps aren't timed out, slowed or locked down (uninstall them),
+    /// except in voice rooms ([`Gate::locked_down`]).
     pub bot: bool,
     pub timed_out_until: Option<OffsetDateTime>,
     pub lockdown_since: Option<OffsetDateTime>,
@@ -145,16 +146,24 @@ impl Gate {
         if let Some(until) = self.timed_out_until {
             return Err(AppError::TimedOut(until));
         }
-        if let (Some(since), Some(joined)) = (self.lockdown_since, self.joined_at)
-            && joined > since - LOCKDOWN_READ_ONLY_HOUR
-            && !self.has(Power::Lockdown)
-        {
+        if self.locked_down() {
             return Err(AppError::Forbidden);
         }
         if self.rules_pending() {
             return Err(AppError::RulesNotAccepted);
         }
         Ok(())
+    }
+
+    /// They joined in the hour before a lockdown, or since, and can't lift it. True of a bot too:
+    /// [`Self::may_act`] lets it write all the same, but it isn't heard in a voice room
+    /// ([`crate::apps::speaking`]).
+    pub fn locked_down(&self) -> bool {
+        let since = self
+            .lockdown_since
+            .map(|since| since - LOCKDOWN_READ_ONLY_HOUR);
+        let joined = self.joined_at.zip(since);
+        joined.is_some_and(|(joined, since)| joined > since) && !self.has(Power::Lockdown)
     }
 
     /// They have `power` in the channel's workspace.
@@ -345,6 +354,11 @@ mod tests {
             locked(130, Role::Moderator).may_act().is_ok(),
             "a new moderator keeps working"
         );
+        let bot = Gate {
+            bot: true,
+            ..locked(61, Role::Member)
+        };
+        assert!(bot.may_act().is_ok() && bot.locked_down(), "it isn't heard");
     }
 
     #[test]

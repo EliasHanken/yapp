@@ -17,6 +17,22 @@ use crate::shell_fixture::Opened;
 
 const LINE: &str = "Sharing Films and a terminal in lounge";
 
+/// Another page than your call's, where the line is.
+pub(crate) fn elsewhere(app: &mut Opened<'_>) {
+    app.shell(|s, window, cx| s.open_requests(window, cx));
+    app.cx.run_until_parked();
+    assert!(app.cx.debug_bounds("sharing-bar").is_some(), "the line");
+}
+
+/// Back to the call's own page.
+pub(crate) fn back(app: &mut Opened<'_>) {
+    app.shell(|s, _, cx| {
+        s.close_pages(cx);
+        cx.notify();
+    });
+    app.cx.run_until_parked();
+}
+
 struct Sharing<'a> {
     app: Opened<'a>,
     share: PretendShareSound,
@@ -39,6 +55,7 @@ fn sharing(cx: &mut TestAppContext) -> Sharing<'_> {
         (s.client.pretend_share_sound(), s.client.pretend_answers())
     });
     app.cx.run_until_parked();
+    elsewhere(&mut app);
     Sharing {
         app,
         share,
@@ -61,6 +78,13 @@ impl Sharing<'_> {
         self.app.cx.run_until_parked();
     }
 
+    /// Stop, and all of it in the menu that asks.
+    fn stop_all(&mut self) {
+        self.click("sharing-stop", MouseButton::Left);
+        self.app.cx.simulate_keystrokes("end enter");
+        self.app.cx.run_until_parked();
+    }
+
     /// Whether your share, and your terminal, were told to stop since the last look.
     fn stopped(&mut self) -> [bool; 2] {
         let terminal = self.terminal.next_answer() == Some(false);
@@ -75,24 +99,39 @@ impl Sharing<'_> {
 }
 
 #[gpui::test]
-fn one_line_says_all_you_share_and_one_press_stops_it(cx: &mut TestAppContext) {
+fn one_slim_line_says_all_you_share_and_its_stop_asks_which(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     for wide in [1440.0, 1100.0, 720.0, 560.0] {
         o.app.cx.simulate_resize(size(px(wide), px(500.0)));
         assert!(o.tree().has("Region", LINE), "{wide} wide");
         let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
         assert!(
-            bar.size.height <= px(42.0),
+            bar.size.height <= px(44.0),
             "one line, {wide} wide: {bar:?}"
         );
-        for button in ["sharing-sound", "sharing-info", "sharing-stop"] {
+        for button in ["sharing-sound", "sharing-more", "sharing-stop"] {
             let button = o.app.cx.debug_bounds(button).expect(button);
             assert!(button.left() >= bar.left() && button.right() <= bar.right());
         }
     }
-    assert_eq!(o.stopped(), [false, false]);
-    o.click("sharing-stop", MouseButton::Left);
-    assert_eq!(o.stopped(), [true, true]);
+    let rows = [
+        "Stop sharing Films",
+        "Stop sharing your terminal",
+        "Stop both",
+    ];
+    for (keys, stopped) in [
+        ("escape", [false, false]),
+        ("home enter", [true, false]),
+        ("home down enter", [false, true]),
+        ("end enter", [true, true]),
+    ] {
+        o.click("sharing-stop", MouseButton::Left);
+        assert_eq!(o.rows(), rows);
+        assert_eq!(o.stopped(), [false, false], "it only asks");
+        o.app.cx.simulate_keystrokes(keys);
+        o.app.cx.run_until_parked();
+        assert_eq!(o.stopped(), stopped, "{keys}");
+    }
 }
 
 #[gpui::test]
@@ -100,7 +139,7 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     let stop = |o: &mut Sharing<'_>, place: &str| {
         assert!(o.tree().has("Region", LINE), "{place}");
-        o.click("sharing-stop", MouseButton::Left);
+        o.stop_all();
         assert_eq!(o.stopped(), [true, true], "{place}");
     };
     let client = o.app.shell(|s, _, _| s.client.clone());
@@ -143,6 +182,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
     let mut o = sharing(cx);
     let alone = |o: &mut Sharing<'_>| {
         o.app.shell(|s, _, cx| {
+            s.close_pages(cx);
             let me = s.client.user_id();
             s.enlarge_share(Some(me.into()), cx);
             s.toggle_only_picture(cx);
@@ -151,7 +191,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
     };
     let stops = |o: &mut Sharing<'_>, place: &str| {
         assert!(o.tree().has("Region", LINE), "{place}");
-        o.click("sharing-stop", MouseButton::Left);
+        o.stop_all();
         assert_eq!(o.stopped(), [true, true], "{place}");
     };
     alone(&mut o);
@@ -182,7 +222,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
         .into_iter()
         .filter_map(|n| n.label.clone());
     assert!(labels.any(|l| l.starts_with("Sharing Films and a terminal in ")));
-    o.click("sharing-stop", MouseButton::Left);
+    o.stop_all();
     assert_eq!(o.stopped(), [true, true], "no longer here");
 }
 
@@ -191,7 +231,7 @@ fn what_takes_the_place_of_a_picture_alone_has_the_line(cx: &mut TestAppContext)
 fn one_press_is_for_both_also_while_one_starts_or_stops(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     for (now, words, stopped) in [
-        (YourTerminal::Starting, "Stop both", [true, true]),
+        (YourTerminal::Starting, "Stop sharing…", [true, true]),
         (YourTerminal::Stopping, "Stop sharing", [true, false]),
     ] {
         o.app.shell(|s, _, cx| {
@@ -199,7 +239,7 @@ fn one_press_is_for_both_also_while_one_starts_or_stops(cx: &mut TestAppContext)
             s.on_event(Some(ClientEvent::ShareChanged), cx);
         });
         assert!(o.tree().has("Button", words), "{now:?}");
-        o.click("sharing-stop", MouseButton::Left);
+        o.stop_all();
         assert_eq!(o.stopped(), stopped, "{now:?}");
     }
 }
@@ -207,7 +247,7 @@ fn one_press_is_for_both_also_while_one_starts_or_stops(cx: &mut TestAppContext)
 #[gpui::test]
 fn the_menu_stays_for_the_one_thats_left(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
-    o.click("sharing-info", MouseButton::Left);
+    o.click("sharing-more", MouseButton::Left);
     o.app.shell(|s, _, cx| {
         s.client.pretend_your_terminal(YourTerminal::Off);
         s.on_event(Some(ClientEvent::ShareChanged), cx);
@@ -225,7 +265,7 @@ fn info_and_a_right_click_open_what_there_is_to_know_with_a_stop_for_each(cx: &m
         "Stop sharing Films",
         "Stop sharing your terminal",
     ];
-    o.click("sharing-info", MouseButton::Left);
+    o.click("sharing-more", MouseButton::Left);
     assert_eq!(o.rows(), all);
     let tree = o.tree();
     let says = |words: &str| {
@@ -242,7 +282,7 @@ fn info_and_a_right_click_open_what_there_is_to_know_with_a_stop_for_each(cx: &m
     o.app.cx.simulate_keystrokes("end enter");
     assert_eq!(o.stopped(), [false, true], "only the terminal");
 
-    o.app.tab_to("About what you share");
+    o.app.tab_to("More about what you share");
     o.app.press("enter");
     o.app.cx.simulate_keystrokes("home down enter");
     assert_eq!(o.stopped(), [true, false], "only the window");
@@ -263,7 +303,7 @@ fn where_a_lock_could_go_unnoticed_the_menu_says_so(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     for told in [true, false] {
         o.app.cx.update(|_, cx| cx.set_global(TellsOfLocks(told)));
-        o.click("sharing-info", MouseButton::Left);
+        o.click("sharing-more", MouseButton::Left);
         let tree = o.tree();
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
         assert_eq!(labels.any(|l| l == crate::terminals::UNNOTICED), !told);
@@ -278,7 +318,7 @@ pub(crate) const HIDDEN: &str =
     "Others can't see YAPP's own windows. Notifications and game windows still show.";
 
 #[gpui::test]
-fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext) {
+fn the_line_warns_that_others_see_yapp_and_the_menu_says_they_dont(cx: &mut TestAppContext) {
     let mut o = sharing(cx);
     let has = |o: &mut Sharing<'_>, role: &str, words: &str| o.tree().has(role, words);
     assert!(!has(&mut o, "Status", HIDDEN), "a window");
@@ -296,16 +336,20 @@ fn the_line_and_its_menu_say_whether_others_can_see_yapp(cx: &mut TestAppContext
         });
         for wide in [1440.0, 720.0, 560.0] {
             o.app.cx.simulate_resize(size(px(wide), px(500.0)));
-            assert!(has(&mut o, "Status", whole), "{wide} wide");
+            assert_eq!(has(&mut o, "Status", whole), !leaves_app_out, "{wide} wide");
             let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
-            assert!(bar.size.height <= px(42.0), "one line, {wide} wide");
+            assert!(bar.size.height <= px(44.0), "one line, {wide} wide");
+            if leaves_app_out {
+                assert!(o.app.cx.debug_bounds("sharing-yapp").is_none(), "no news");
+                continue;
+            }
             let said = o.app.cx.debug_bounds("sharing-yapp").expect("said");
             assert!(said.right() <= bar.right(), "{wide} wide: {said:?}");
             wides.push(said.size.width);
         }
-        assert!(wides[0] > px(50.0), "{wides:?}");
+        assert!(wides.iter().all(|w| *w > px(50.0)), "{wides:?}");
         assert!(wides.iter().all(|w| *w == wides[0]), "cut: {wides:?}");
-        o.click("sharing-info", MouseButton::Left);
+        o.click("sharing-more", MouseButton::Left);
         let tree = o.tree();
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
         assert!(labels.any(|label| label.contains(whole)), "{whole}");
@@ -328,6 +372,6 @@ fn yapp_in_only_your_second_share_is_said_in_the_line(cx: &mut TestAppContext) {
             (s.client).pretend_share_in(ShareSlot::Second, second, started(seen_in_second));
             s.on_event(Some(ClientEvent::ShareChanged), cx);
         });
-        assert!(o.tree().has("Status", words), "{words}");
+        assert_eq!(o.tree().has("Status", words), seen_in_second, "{words}");
     }
 }

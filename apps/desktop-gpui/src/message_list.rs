@@ -340,6 +340,7 @@ mod tests {
             gif: None,
             poll: None,
             event: None,
+            play: None,
             call: None,
             thread_root: None,
             thread_seq: None,

@@ -109,6 +109,11 @@ impl Board {
         }
     }
 
+    /// Whether people see it, or will in a moment.
+    pub fn was_shown(&self) -> bool {
+        self.sent.is_some()
+    }
+
     /// Nothing more comes of it.
     pub fn is_over(&self) -> bool {
         let same = |(text, _): &(String, Instant)| *text == self.text;

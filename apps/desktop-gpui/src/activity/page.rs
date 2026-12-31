@@ -7,26 +7,30 @@
 //! The page decides nothing about messages: opening, finishing and putting back are the
 //! shell's ([`super`]), which tells it what came of them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, actions, div, list, prelude::FluentBuilder as _, px,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, div, list,
+    prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_client_core::{ClientHandle, ConnectionState, Inbox, InboxAbout, InboxKey, InboxRow};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::UserDto;
 
 use super::FOR_YOU;
-use super::board::{Board, Change, Group, Line, Listed};
-use super::words::{Face, GONE, since};
+use super::answering::{Answer, asker};
+use super::board::{Board, Change, Group, Line};
+use super::words::{Face, GONE, Words, since};
 use crate::avatar::{self, ProfileImages};
 use crate::channel_events::joining::{WayIn, way_in};
 use crate::channel_events::next_look::NextLook;
+use crate::friends::FriendAction;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_list::{now_ms, time_label};
@@ -36,6 +40,8 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::icon_button::IconButton;
+use crate::ui::menu::{ShowMenu, UnderButton};
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::steady_button;
@@ -45,6 +51,9 @@ use crate::ui::tooltip::Tooltip;
 const ROW_HEIGHT: f32 = 52.0;
 /// The same in a list with the place on a line of its own.
 const TALL_ROW_HEIGHT: f32 = 70.0;
+/// A friend request there: who asks, what became of it, and the two answers under that. It keeps
+/// its height once it's answered.
+const TALL_REQUEST_HEIGHT: f32 = 96.0;
 /// A list narrower than this hasn't got room for the place beside who it was.
 const PLACE_BESIDE_FROM: f32 = 560.0;
 const HEADING_HEIGHT: f32 = 36.0;
@@ -54,12 +63,14 @@ const DOT: f32 = 6.0;
 const OVERDRAW: f32 = 200.0;
 pub(crate) const LIST_CONTEXT: &str = "Activity";
 const KEYS: &str = "Up and Down move through the list. Enter opens, E is done, J joins an \
-                    event's voice channel once people gather.";
+                    event's voice channel once people gather. Tab gets to Accept and Decline on a \
+                    friend request.";
 
 const CLEAR_OFFLINE: &str =
     "Clearing a reminder needs a connection. Try again once you're connected.";
 const NOT_YET: &str = "It comes later today. Open it to change that.";
 const ANSWER_THERE: &str = "Accept or decline it on the Requests page.";
+const ANSWER_HERE: &str = "Accept or decline it. Tab gets to the two.";
 
 actions!(
     yapp_activity,
@@ -77,6 +88,10 @@ pub(crate) enum ActivityEvent {
     CatchUp,
     /// Join this voice channel, of an event people gather for.
     Join(ChannelId),
+    /// Accept or decline this person's friend request. The shell answers with what came of it.
+    Answer(UserDto, FriendAction),
+    /// This person's menu, at this point in the window.
+    PersonMenu(UserDto, Point<Pixels>),
     /// Say this, in a toast.
     Say(&'static str),
 }
@@ -84,15 +99,17 @@ pub(crate) enum ActivityEvent {
 impl EventEmitter<ActivityEvent> for ActivityPage {}
 
 pub(crate) struct ActivityPage {
-    theme: Theme,
+    pub(super) theme: Theme,
     rt: crate::job::Jobs,
-    client: ClientHandle,
+    pub(super) client: ClientHandle,
     tz: TimeZone,
     /// Client-core has put the list together.
     pub(super) ready: bool,
     pub(super) board: Board,
+    /// How it goes with the friend requests you answered here, by who asked.
+    pub(super) answers: HashMap<UserId, Answer>,
     /// The row the keys act on.
-    cursor: Option<InboxKey>,
+    pub(super) cursor: Option<InboxKey>,
     /// The row whose conversation is open beside the list.
     beside: Option<InboxKey>,
     list: ListState,
@@ -101,7 +118,9 @@ pub(crate) struct ActivityPage {
     /// The page's, for Tab to go round in.
     scope: FocusHandle,
     /// The list's: it has the keys while you go through the rows.
-    rows: FocusHandle,
+    pub(super) rows: FocusHandle,
+    /// Where the row with the keys is, for its menu.
+    row_with_keys: UnderButton,
     /// The pointer is on the list.
     pointed_at: bool,
     images: ProfileImages,
@@ -123,12 +142,14 @@ impl ActivityPage {
             tz: TimeZone::system(),
             ready: false,
             board: Board::default(),
+            answers: HashMap::new(),
             cursor: None,
             beside: None,
             narrow: false,
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
+            row_with_keys: UnderButton::default(),
             pointed_at: false,
             images: ProfileImages::default(),
             next_look: NextLook::default(),
@@ -154,7 +175,9 @@ impl ActivityPage {
     pub(super) fn show(&mut self, inbox: Arc<Inbox>, watched: bool, cx: &mut Context<Self>) {
         self.ready = true;
         let still = watched || self.pointed_at;
+        self.note_friends();
         self.relist(|board| board.take(inbox, still));
+        self.forget_answers();
         cx.notify();
     }
 
@@ -177,17 +200,18 @@ impl ActivityPage {
         }
     }
 
-    fn row_height(&self) -> f32 {
-        match self.narrow {
-            true => TALL_ROW_HEIGHT,
-            false => ROW_HEIGHT,
+    fn row_height(&self, key: InboxKey) -> f32 {
+        match (self.narrow, key) {
+            (true, InboxKey::FriendRequest(_)) => TALL_REQUEST_HEIGHT,
+            (true, _) => TALL_ROW_HEIGHT,
+            (false, _) => ROW_HEIGHT,
         }
     }
 
     fn height(&self, line: Line) -> f32 {
         match line {
             Line::Heading(_) => HEADING_HEIGHT,
-            Line::Row(_) => self.row_height(),
+            Line::Row(key) => self.row_height(key),
         }
     }
 
@@ -318,6 +342,10 @@ impl ActivityPage {
     fn open(&mut self, key: InboxKey, cx: &mut Context<Self>) {
         self.cursor = Some(key);
         match self.board.shown(key) {
+            // There's no request to open any more.
+            Some(listed) if asker(&listed.row).is_some() && self.board.row(key).is_none() => {
+                cx.emit(ActivityEvent::Say(GONE))
+            }
             Some(listed) => {
                 cx.emit(ActivityEvent::Open(listed.row.clone()));
                 self.board.open(key);
@@ -335,6 +363,15 @@ impl ActivityPage {
                 way_in(&event, now, &self.client)
             }
             _ => None,
+        }
+    }
+
+    /// The menu of whoever asks to be friends on the row the keys are on.
+    fn show_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let listed = self.chosen(window).and_then(|key| self.board.shown(key));
+        if let Some(from) = listed.and_then(|listed| asker(&listed.row)) {
+            let at = self.row_with_keys.at();
+            cx.emit(ActivityEvent::PersonMenu(from.clone(), at));
         }
     }
 
@@ -358,7 +395,11 @@ impl ActivityPage {
             return cx.emit(ActivityEvent::Say(NOT_YET));
         }
         if !finishable(&row.about) {
-            return cx.emit(ActivityEvent::Say(ANSWER_THERE));
+            let here = asker(row).is_some() && self.takes_answers();
+            return cx.emit(ActivityEvent::Say(match here {
+                true => ANSWER_HERE,
+                false => ANSWER_THERE,
+            }));
         }
         if offline && row.done_needs_connection() {
             return cx.emit(ActivityEvent::Say(CLEAR_OFFLINE));
@@ -519,7 +560,7 @@ impl ActivityPage {
                     .bg(c.selected)
             })
             .w_full()
-            .h(px(self.row_height()))
+            .h(px(self.row_height(key)))
             .px(Theme::space(2))
             .rounded(px(t.radius.md))
             .border_1()
@@ -551,7 +592,14 @@ impl ActivityPage {
             false => ago_spoken(at, now, &self.tz),
         });
         let new = listed.new_to_you();
-        let said = listed.words.spoken(new, spoken.as_deref());
+        let from = asker(&listed.row).cloned();
+        let answers =
+            (from.as_ref()).filter(|_| self.takes_answers() && self.board.row(key).is_some());
+        let mut words = listed.words.clone();
+        if let Some(from) = answers {
+            words.text = self.under_the_asker(from);
+        }
+        let said = words.spoken(new, spoken.as_deref());
         let row = row
             .aria_label(SharedString::from(match beside {
                 true => format!("Open: {said}"),
@@ -562,12 +610,39 @@ impl ActivityPage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.rows, cx);
                 this.open(key, cx)
-            }));
+            }))
+            .when_some(from.clone(), |d, from| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, press: &MouseDownEvent, window, cx| {
+                        // The keys stay where they were: the menu gives them back there.
+                        if window.focused(cx).is_some() {
+                            window.prevent_default();
+                        }
+                        cx.emit(ActivityEvent::PersonMenu(from.clone(), press.position))
+                    }),
+                )
+            })
+            .when(chosen && from.is_some(), |d| {
+                d.relative().child(self.row_with_keys.watch())
+            });
         let when = at.map(|at| match later {
             true => time_label(at, &self.tz),
             false => since(at, now, &self.tz),
         });
-        let words = render_words(ix, listed, when, self.narrow, &t);
+        let failed = answers.is_some_and(|from| self.answer_failed(from));
+        let mut answers = answers.map(|from| self.render_answers(ix, key, from, cx));
+        let shown = Shown {
+            words: &words,
+            new,
+            when,
+            narrow: self.narrow,
+            failed,
+            two_lines: from.is_some() && answers.is_none(),
+            // Beside the words there's no room for a name.
+            under: answers.take_if(|_| self.narrow),
+        };
+        let words = render_words(ix, shown, &t);
         let done =
             (self.board.row(key)).filter(|listed| !listed.later() && finishable(&listed.row.about));
         let done = done.map(|listed| {
@@ -617,6 +692,7 @@ impl ActivityPage {
             .child(self.render_face(&face, cx))
             .child(words)
             .children(join)
+            .children(answers)
             .children(done)
             .into_any_element()
     }
@@ -679,16 +755,30 @@ impl ActivityPage {
     }
 }
 
-/// Who, what and where, with the time at the end; under it, the first words.
-fn render_words(
-    ix: usize,
-    listed: &Listed,
+/// What a row shows beside its face.
+struct Shown<'a> {
+    words: &'a Words,
+    new: bool,
     when: Option<String>,
     narrow: bool,
-    t: &Theme,
-) -> impl IntoElement + use<> {
+    /// Its words say why your answer didn't go through.
+    failed: bool,
+    /// In a narrow list its words may take two lines.
+    two_lines: bool,
+    /// What's under the words.
+    under: Option<AnyElement>,
+}
+
+/// Who, what and where, with the time at the end; under it, the first words.
+fn render_words(ix: usize, shown: Shown<'_>, t: &Theme) -> impl IntoElement + use<> {
     let c = t.colors;
-    let words = &listed.words;
+    let Shown {
+        words,
+        new,
+        when,
+        narrow,
+        ..
+    } = shown;
     let place = |place: SharedString| {
         div()
             .min_w_0()
@@ -720,19 +810,19 @@ fn render_words(
                 .gap(Theme::space(2))
                 .child(
                     div()
-                        .map(|d| match narrow {
+                        .map(|d| match narrow || words.place.is_none() {
                             true => d.flex_1().min_w_0(),
                             false => d.flex_none().max_w(gpui::relative(0.6)),
                         })
                         .truncate()
-                        .text_color(if listed.new_to_you() { c.text } else { c.soft })
-                        .font_weight(match listed.new_to_you() {
+                        .text_color(if new { c.text } else { c.soft })
+                        .font_weight(match new {
                             true => FontWeight::SEMIBOLD,
                             false => FontWeight::MEDIUM,
                         })
                         .child(words.title.clone()),
                 )
-                .when(!narrow, |d| {
+                .when(!narrow && words.place.is_some(), |d| {
                     d.child(div().flex_1().min_w_0().children(beside))
                 })
                 .children(when.map(|when| {
@@ -745,12 +835,26 @@ fn render_words(
         )
         .children(under)
         .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(words.text.clone()),
+            match shown.failed {
+                true => problem(words.text.clone(), t)
+                    .tooltip(Tooltip::builder(words.text.clone(), *t))
+                    .debug_selector(move || format!("activity-why-{ix}")),
+                false => div()
+                    .id(("activity-words", ix))
+                    .text_color(c.muted)
+                    .child(words.text.clone()),
+            }
+            .min_w_0()
+            .text_size(px(t.size.small))
+            .map(|d| match narrow && shown.two_lines {
+                true => d.line_clamp(2),
+                false => d.truncate(),
+            }),
+        )
+        .children(
+            shown
+                .under
+                .map(|under| div().mt(px(2.0)).flex().child(under)),
         )
 }
 
@@ -799,13 +903,22 @@ impl Render for ActivityPage {
                     .key_context(LIST_CONTEXT)
                     .track_focus(&self.rows)
                     .on_hover(cx.listener(|this, over: &bool, _, _| this.pointed_at = *over))
-                    .on_action(cx.listener(|this, _: &NextRow, _, cx| this.step(1, cx)))
-                    .on_action(cx.listener(|this, _: &PreviousRow, _, cx| this.step(-1, cx)))
+                    .on_action(cx.listener(|this, _: &NextRow, window, cx| {
+                        window.focus(&this.rows, cx);
+                        this.step(1, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousRow, window, cx| {
+                        window.focus(&this.rows, cx);
+                        this.step(-1, cx)
+                    }))
                     .on_action(
                         cx.listener(|this, _: &TopRow, _, cx| this.go_to(this.board.first(), cx)),
                     )
                     .on_action(
                         cx.listener(|this, _: &BottomRow, _, cx| this.go_to(this.board.last(), cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &ShowMenu, window, cx| this.show_menu(window, cx)),
                     )
                     .on_action(cx.listener(|this, _: &OpenRow, window, cx| {
                         match this.chosen(window) {

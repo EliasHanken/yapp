@@ -25,6 +25,7 @@ fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 
@@ -84,10 +85,12 @@ fn frame() -> ShareFrame {
 fn the_call_comes_with_you_and_a_press_goes_back(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     let lounge = call.lounge;
+    assert!(call.picture());
+    call.o.cx.run_until_parked();
     let at = call.o.cx.debug_bounds("live-call").expect("a card");
     let tree = a11y_tree::tree(call.o.cx);
     assert!(tree.has("Button", "Back to the call in lounge, 2 in it"));
-    // On the faces and the picture too.
+    // On the picture too.
     let edge = at.origin + gpui::point(px(3.0), at.size.height / 2.0);
     call.o.cx.simulate_click(edge, Modifiers::default());
     assert_eq!(
@@ -146,21 +149,20 @@ fn a_call_in_trouble_still_says_which_room(cx: &mut TestAppContext) {
     assert!(!call.shows("voice-bar-room"), "the first line is its name");
 }
 
-/// Its people are listed at the room, so the box doesn't have them again.
+/// Wherever you look: at the call, at its community's other rooms and at another's.
 #[gpui::test]
-fn in_the_calls_own_community_the_box_has_no_faces(cx: &mut TestAppContext) {
+fn who_is_in_it_shows_everywhere_and_the_picture_away_from_it(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
-    assert!(call.shows("live-call"));
+    assert!(call.picture());
+    call.o.cx.run_until_parked();
+    assert!(call.shows("call-faces") && call.shows("live-call-picture"));
     call.o.shell(|s, _, cx| s.switch_workspace(0, cx));
     let general = call.o.shell(|s, _, _| s.workspaces[0].channels[0].id);
     call.o.shell(|s, _, cx| s.select_channel(general, cx));
-    assert!(!call.shows("live-call"));
-    let tree = a11y_tree::tree(call.o.cx);
-    assert!(tree.has("Button", "Back to the call in lounge, 2 in it"));
-    // But the screen you watch.
-    assert!(call.picture());
-    call.o.cx.run_until_parked();
-    assert!(call.shows("live-call-picture"));
+    assert!(call.shows("call-faces") && call.shows("live-call-picture"));
+    let lounge = call.lounge;
+    call.o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    assert!(call.shows("call-faces") && !call.shows("live-call-picture"));
 }
 
 #[gpui::test]
@@ -198,42 +200,146 @@ fn the_screen_you_watched_is_a_small_picture_that_costs_little(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_short_window_folds_the_card_to_its_faces(cx: &mut TestAppContext) {
+fn a_short_window_begins_with_the_picture_folded(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     call.picture();
     call.o.cx.simulate_resize(size(px(760.0), px(520.0)));
     call.o.cx.run_until_parked();
-    assert!(call.shows("live-call") && !call.shows("live-call-picture"));
+    assert!(call.shows("call-faces") && !call.shows("live-call-picture"));
     call.o.shell(|s, _, _| s.call_card_pictured = None);
     assert!(!call.picture(), "nor are pictures taken for it");
 }
 
 #[gpui::test]
-fn faces_light_on_the_card_without_drawing_the_sidebar(cx: &mut TestAppContext) {
+fn a_folded_picture_stays_folded_for_that_share(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
-    let ada = call.ada;
-    let drawn =
-        |call: &mut InCall<'_>| (call.o).shell(|s, _, cx| s.sections.sidebar.read(cx).drawn);
-    let before = drawn(&mut call);
+    let show = |call: &mut InCall<'_>| {
+        call.o.shell(|s, _, _| s.call_card_pictured = None);
+        call.picture();
+        call.o.cx.run_until_parked();
+    };
+    let press = |call: &mut InCall<'_>, name| {
+        call.o.tab_to(name);
+        call.o.press("enter");
+        call.o.cx.run_until_parked();
+    };
+    let (fold, unfold) = ("Fold the picture away", "Show the picture");
+    show(&mut call);
+    press(&mut call, fold);
+    assert!(call.shows("share-line") && !call.shows("live-call-picture"));
+    call.o.shell(|s, _, _| s.call_card_pictured = None);
+    assert!(!call.picture(), "no pictures are taken for it");
+    press(&mut call, unfold);
+    show(&mut call);
+    assert!(call.shows("live-call-picture"));
+    press(&mut call, fold);
+    // Another one by the same person shows again.
+    let (lounge, ada) = (call.lounge, call.ada);
     call.o.shell(|s, _, cx| {
-        let speaker = yapp_client_core::call::Speaker {
-            user: ada,
-            level: 0.6,
-        };
-        s.client.pretend_speakers(vec![speaker]);
-        s.on_event(Some(yapp_client_core::ClientEvent::SpeakingChanged), cx);
+        let mut again = seat(lounge, ada, true);
+        let since = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+        again.sharing = again.sharing.map(|share| ShareDto { since, ..share });
+        s.client.pretend_voice_joined(again);
+        cx.notify();
     });
     call.o.cx.run_until_parked();
-    assert!(call.shows("lit-on-card"));
-    assert_eq!(drawn(&mut call), before);
+    show(&mut call);
+    assert!(call.shows("live-call-picture"));
 }
 
-#[test]
-fn many_people_are_some_faces_and_a_number() {
-    assert_eq!(faces(3, Card::Open), (3, 0));
-    assert_eq!(faces(6, Card::Open), (6, 0));
-    assert_eq!(faces(7, Card::Open), (5, 2));
-    assert_eq!(faces(7, Card::Folded), (3, 4));
+/// The button goes from the picture to the line and back, and the keys go with it.
+#[gpui::test]
+fn the_keys_stay_on_what_folds_the_picture(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.picture();
+    call.o.cx.run_until_parked();
+    call.o.tab_to("Fold the picture away");
+    for (shown, now) in [
+        (false, "Show the picture"),
+        (true, "Fold the picture away"),
+        (false, "Show the picture"),
+    ] {
+        call.o.press("enter");
+        call.o.cx.run_until_parked();
+        if shown {
+            call.o.shell(|s, _, _| s.call_card_pictured = None);
+            call.picture();
+            call.o.cx.run_until_parked();
+        }
+        assert_eq!(call.shows("live-call-picture"), shown);
+        let tree = a11y_tree::tree(call.o.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        assert_eq!(on.and_then(|n| n.label.as_deref()), Some(now));
+    }
+}
+
+#[gpui::test]
+fn what_you_dont_watch_is_a_line_with_watch(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let (lounge, ada) = (call.lounge, call.ada);
+    call.o.shell(|s, _, cx| s.close_share(ada.into(), cx));
+    call.o.cx.run_until_parked();
+    let line = call.o.cx.debug_bounds("share-line").expect("a line");
+    assert!(line.size.height < px(30.0));
+    call.o.tab_to("Watch Someone's screen");
+    call.o.press("enter");
+    let (at, watched) =
+        (call.o).shell(|s, _, _| (s.channel, s.client.watched_shares().contains(&ada.into())));
+    assert_eq!(at, Some(lounge), "it's large there");
+    assert!(watched);
+    assert!(!call.shows("share-line"), "the call has it");
+}
+
+#[gpui::test]
+fn the_second_of_someone_you_watch_says_which_it_is(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let (lounge, ada) = (call.lounge, call.ada);
+    call.o.shell(|s, _, cx| {
+        let mut both = seat(lounge, ada, true);
+        both.second_share = both.sharing;
+        s.client.pretend_voice_joined(both);
+        cx.notify();
+    });
+    call.o.cx.run_until_parked();
+    let tree = a11y_tree::tree(call.o.cx);
+    let says = "Someone's second screen";
+    assert!(tree.has("Button", &format!("{says}. Back to the call")));
+    assert!(tree.has("Button", &format!("Watch {says}")));
+}
+
+/// So it's said whose each Watch is. More than two are one line, and the call has them all.
+#[gpui::test]
+fn each_who_shares_has_a_line_until_theyre_many(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let (lounge, ada, ben) = (call.lounge, call.ada, UserId::new());
+    let watches = |call: &mut InCall<'_>| {
+        let tree = a11y_tree::tree(call.o.cx);
+        let buttons = tree.with_role("Button").into_iter();
+        buttons
+            .filter(|b| b.label.as_deref() == Some("Watch Someone's screen"))
+            .count()
+    };
+    let joins = |call: &mut InCall<'_>, user| {
+        call.o.shell(|s, _, cx| {
+            s.client.pretend_voice_joined(seat(lounge, user, true));
+            cx.notify();
+        });
+        call.o.cx.run_until_parked();
+    };
+    assert_eq!(watches(&mut call), 0, "you watch the only one");
+    joins(&mut call, ben);
+    assert!(call.picture());
+    call.o.cx.run_until_parked();
+    assert!(call.shows("live-call-picture"));
+    assert_eq!(watches(&mut call), 1, "the other, beside the picture");
+    call.o.shell(|s, _, cx| s.close_share(ada.into(), cx));
+    call.o.cx.run_until_parked();
+    assert_eq!(watches(&mut call), 2);
+    joins(&mut call, UserId::new());
+    assert_eq!(watches(&mut call), 0);
+    call.o.tab_to("Choose what to watch");
+    call.o.press("enter");
+    assert_eq!(call.o.shell(|s, _, _| s.channel), Some(lounge));
 }
 
 #[test]

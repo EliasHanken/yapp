@@ -4,6 +4,8 @@
 //! see the rest (manifest, delivery, upgrades) in [`super::installs`]; none of it is
 //! read here, apart from the manifest's name, description and commands. With them come
 //! the bots of YAPP's own apps, those switched off or removed too, for their messages.
+//! A bot someone is trying is here for them alone, and one whose maker may not have it here any
+//! more has no commands ([`super::making::bots`]).
 
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
@@ -11,7 +13,8 @@ use uuid::Uuid;
 use yapp_domain::{AppId, UserId, WorkspaceId};
 use yapp_protocol::apps::{AppCommandDto, WorkspaceAppDto, WorkspaceAppsResponse};
 
-use crate::apps::live::installation_live;
+use crate::apps::live::{installation_live, known_to};
+use crate::apps::making::bots;
 use crate::apps::registry;
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -34,11 +37,17 @@ struct Row {
     adder_bot: Option<bool>,
     official: bool,
     made_by_you: bool,
+    /// Who the server made it for, if it isn't an agent.
+    maker: Option<Uuid>,
+    /// Its commands can be used here.
+    answers: bool,
 }
 
 const WORKING_APPS: &str = concat!(
     "SELECT a.id AS app_id, v.manifest, v.scopes, i.created_at AS added_at, a.official, \
            coalesce(a.made AND a.developer_id = $2, false) AS made_by_you, \
+           CASE WHEN a.made AND NOT a.agent THEN a.developer_id END AS maker, \
+           'commands' = ANY(v.scopes) AS answers, \
            b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
            b.avatar_id AS bot_avatar, \
            p.id AS adder_id, p.username AS adder_username, \
@@ -51,6 +60,8 @@ const WORKING_APPS: &str = concat!(
     LEFT JOIN users p ON p.id = i.installed_by \
     WHERE i.workspace_id = $1 AND ",
     installation_live!(),
+    " AND ",
+    known_to!("i.bot_id", "$2"),
     " ORDER BY lower(b.display_name), i.id"
 );
 
@@ -71,11 +82,18 @@ pub async fn for_members(
     {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<Row> = sqlx::query_as(WORKING_APPS)
+    let mut rows: Vec<Row> = sqlx::query_as(WORKING_APPS)
         .bind(workspace.as_uuid())
         .bind(viewer.as_uuid())
         .fetch_all(&mut *conn)
         .await?;
+    for row in &mut rows {
+        if let Some(maker) = row.maker.filter(|_| row.answers)
+            && !bots::may_have(&mut conn, UserId::from_uuid(maker), workspace).await?
+        {
+            row.answers = false;
+        }
+    }
     // Ids are made in order, so these are the newest.
     let official: Vec<Uuid> = sqlx::query_scalar(
         "SELECT bot_id FROM official_bots WHERE workspace_id = $1 ORDER BY bot_id DESC LIMIT $2",
@@ -94,7 +112,7 @@ impl Row {
     fn into_dto(self) -> Result<WorkspaceAppDto, AppError> {
         let manifest = registry::shown(&self.manifest)?;
         // Commands work only when they were approved.
-        let commands = match self.scopes.iter().any(|s| s == "commands") {
+        let commands = match self.answers {
             true => manifest
                 .commands()
                 .iter()

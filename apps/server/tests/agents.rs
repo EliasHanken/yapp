@@ -130,6 +130,7 @@ async fn who_may_not_have_an_agent_makes_none(pool: PgPool) {
         json!(["games"]),
         json!(["messages:read", "widgets"]),
         json!(["members:read"]),
+        json!(["voice:speak"]),
         json!(["docs:burn"]),
     ] {
         let r = a
@@ -852,10 +853,16 @@ fn bot_routes() -> Vec<(Method, String)> {
     let merged = app.split(".merge(").skip(1);
     let merged: Vec<&str> = merged.filter_map(|m| m.split(')').next()).collect();
     assert_eq!(merged, ["agents"], "read the routes of a new one here too");
+    let uploads = body(&agents, "fn bot_uploads(");
     let agents = body(&agents, "fn bot_routes(");
-    assert!(!agents.contains(".merge("), "nor may one be hidden in that");
+    for of_agents in [agents, uploads] {
+        assert!(
+            !of_agents.contains(".merge("),
+            "nor may one be hidden in that"
+        );
+    }
     let mut found = Vec::new();
-    for route in [app, agents]
+    for route in [app, agents, uploads]
         .iter()
         .flat_map(|s| s.split(".route(").skip(1))
     {
@@ -889,7 +896,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 25, "{routes:#?}");
+    assert_eq!(routes.len(), 33, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -914,8 +921,12 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             "POST channels/{id}/messages",
             "PATCH channels/{id}/messages/{id}",
             "GET docs",
+            "POST docs",
             "GET docs/{id}",
+            "GET docs/{id}/readers",
+            "GET channels/{id}/readers",
             "POST docs/{id}/edits",
+            "POST docs/{id}/pictures",
         ]
     );
     let games = a.c.url("/v1/bot/games").replace("http", "ws");
@@ -1123,12 +1134,18 @@ async fn other_bots_have_no_docs(pool: PgPool) {
         let r = a.c.get(&bot.token, &path).await;
         refused(r, StatusCode::NOT_FOUND, "not_found").await;
     }
-    let (path, body) = (
-        format!("/v1/bot/docs/{page}/edits"),
-        json!({ "request_id": Uuid::now_v7(), "changes": [{ "append": { "text": "x" } }] }),
-    );
-    let r = a.c.post_json(&bot.token, &path, &body).await;
-    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    let id = Uuid::now_v7();
+    let change = json!({ "request_id": id, "changes": [{ "append": { "text": "x" } }] });
+    let new = json!({ "request_id": id, "parent": page, "title": "x" });
+    let writes = [
+        (format!("/v1/bot/docs/{page}/edits"), change),
+        ("/v1/bot/docs".to_owned(), new),
+        (format!("/v1/bot/docs/{page}/pictures"), Value::Null),
+    ];
+    for (path, body) in &writes {
+        let r = a.c.post_json(&bot.token, path, body).await;
+        refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    }
     for scope in ["docs:read", "docs:write"] {
         let toml = app_support::manifest_for("com.example.docs", "1.0.0", &[scope], "");
         let r = a.c.register(&a.alice, &toml).await;
@@ -1140,4 +1157,12 @@ async fn other_bots_have_no_docs(pool: PgPool) {
     let traded: TradeCodeResponse = ok(a.trade(&made.link.code).await).await;
     let r = a.c.get(&traded.token, "/v1/bot/docs").await;
     refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
+    // Nor does one that only reads write anything.
+    let body = json!({ "name": "Reader", "scopes": ["docs:read"] });
+    let made: MadeAgentResponse = ok(a.make(&a.bob, body).await).await;
+    let traded: TradeCodeResponse = ok(a.trade(&made.link.code).await).await;
+    for (path, body) in &writes {
+        let r = a.c.post_json(&traded.token, path, body).await;
+        refused(r, StatusCode::FORBIDDEN, "missing_scope").await;
+    }
 }

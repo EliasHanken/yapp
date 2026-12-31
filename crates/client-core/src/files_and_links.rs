@@ -2,7 +2,6 @@
 //! for the details panel.
 
 use std::collections::HashSet;
-use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use time::OffsetDateTime;
@@ -60,49 +59,18 @@ fn finds(messages: Vec<MessageDto>, blocked: impl Fn(UserId) -> bool) -> Vec<Fin
     found
 }
 
-/// The places on the web that `body` names, as `[words](address)` or as an address by
-/// itself, each once: not what stands in code.
+/// The places on the web that `body` links to, each once.
 pub fn links(body: &str) -> Vec<format::Destination> {
     let mut to: Vec<format::Destination> = Vec::new();
     for segment in format::segments(body) {
-        let found = match &segment.style.link {
-            Some(link) => vec![&**link],
-            None if segment.style.code || segment.style.marker => continue,
-            None => addresses(body, segment.range),
-        };
-        for address in found {
-            let web = WEB.iter().any(|scheme| address.starts_with(scheme));
-            if let Some(there) = format::destination(address).filter(|_| web)
-                && !to.contains(&there)
-            {
-                to.push(there);
-            }
+        let web = (segment.style.link).filter(|address| !address.starts_with("mailto:"));
+        if let Some(there) = web.and_then(|address| format::destination(&address))
+            && !to.contains(&there)
+        {
+            to.push(there);
         }
     }
     to
-}
-
-const WEB: [&str; 2] = ["https://", "http://"];
-
-/// The addresses that start in `part` of `body`, not in the middle of a word, each up to
-/// the next space and without the sentence's own marks after it.
-fn addresses(body: &str, part: Range<usize>) -> Vec<&str> {
-    let starts = body[part.clone()].match_indices("http");
-    let starts = starts.map(|(at, _)| part.start + at).filter(|at| {
-        let in_a_word = body[..*at].ends_with(|c: char| c.is_alphanumeric());
-        !in_a_word && WEB.iter().any(|scheme| body[*at..].starts_with(scheme))
-    });
-    starts
-        .map(|at| {
-            let rest = &body[at..];
-            let address = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-            let end = |c: char| ".,;:!?'\"*_>".contains(c);
-            match address.contains('(') {
-                true => address.trim_end_matches(end),
-                false => address.trim_end_matches(|c| end(c) || c == ')'),
-            }
-        })
-        .collect()
 }
 
 impl ClientHandle {
@@ -155,6 +123,7 @@ mod tests {
             one("https://a.example/wiki/Tide_(sea), yes"),
             ["https://a.example/wiki/Tide_(sea)"]
         );
+        assert_eq!(one("www.a.example"), ["https://www.a.example/"]);
         assert!(hosts("`https://code.example` mail@post.example xhttps://a.example").is_empty());
     }
 }

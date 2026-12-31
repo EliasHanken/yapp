@@ -26,10 +26,12 @@ mod friends;
 mod game_seats;
 mod game_tables;
 mod moves;
+mod places;
 mod rooms;
 mod some;
 mod sounds;
 mod terminals;
+mod thrown;
 mod turns;
 mod typing;
 mod voice;
@@ -60,11 +62,13 @@ pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
 };
-pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_seats::{Asked, GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
+pub use places::{COME_WITHIN, EndedPlace, NoPlace, Placed, SENT_OUT_FOR, Speaker};
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
+pub use thrown::ThrowRefused;
 pub use voice::{
     Arrival, CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges,
     SeatMove, SeatRights, VoiceUpdated,
@@ -178,6 +182,8 @@ struct Conn {
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
     soundboard: bool,
+    /// Negotiated `voice.react.v1`: told the reactions thrown in its call.
+    thrown: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
     /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
@@ -296,6 +302,7 @@ pub struct Registration {
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
+    pub wants_thrown: bool,
     pub wants_terminals: bool,
     pub wants_company: bool,
     pub wants_asides: bool,
@@ -560,6 +567,8 @@ pub struct Hub {
     access_moves: std::sync::Mutex<Option<mpsc::UnboundedSender<AccessMoved>>>,
     /// Told what's to be told of docs after a while, when someone listens.
     docs_due: std::sync::Mutex<Option<mpsc::UnboundedSender<DocsDue>>>,
+    /// What bots hear of voice rooms.
+    for_bots: places::ForBots,
 }
 
 impl Hub {
@@ -576,6 +585,7 @@ impl Hub {
             call_ends: Default::default(),
             access_moves: Default::default(),
             docs_due: Default::default(),
+            for_bots: Default::default(),
         }
     }
 
@@ -620,6 +630,7 @@ impl Hub {
             wants_inbox,
             wants_voice_host,
             wants_soundboard,
+            wants_thrown,
             wants_terminals,
             wants_company,
             wants_asides,
@@ -653,6 +664,7 @@ impl Hub {
             inbox: wants_inbox,
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
+            thrown: wants_thrown,
             terminals: wants_terminals,
             company: wants_company,
             asides: wants_asides,

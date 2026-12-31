@@ -256,7 +256,13 @@ impl ClientHandle {
     ///
     /// Only letting go ends it, not another call nor a lost connection. So say that too when
     /// the key can't be seen any more, as when the window loses the keyboard.
+    ///
+    /// While you hold the key for asking a bot aloud ([`Self::begin_ask`]) it can't begin: the one
+    /// key at a time.
     pub fn hold_aside(&self, held: bool) {
+        if held && self.shared.calls.asks.takes_your_voice() {
+            return;
+        }
         if self.shared.calls.aside_key.is_held(held) {
             if held {
                 self.shared.calls.at_once.shut();

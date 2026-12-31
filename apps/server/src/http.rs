@@ -986,6 +986,8 @@ pub async fn ban_member(
         let changed =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
         state.access_changed(&[changed]).await;
+        // Bots whose token they hold.
+        crate::apps::speaking::changed(&state).await;
         state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
@@ -1000,6 +1002,7 @@ pub async fn unban_member(
     let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let target = parse_id::<UserId>(&user)?;
     moderation::unban(&state.pool, session.user.id, workspace, target).await?;
+    crate::apps::speaking::changed(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

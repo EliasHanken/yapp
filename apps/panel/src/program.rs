@@ -136,7 +136,7 @@ impl Program {
             let python = python.ok_or_else(|| Failure::DidntStart(NO_PYTHON.to_owned()))?;
             run.splice(..1, python);
         }
-        // A program beside `panel.toml`, wherever the helper was started.
+        // A program beside the file that names it, wherever the helper was started.
         if let Some(name) = run.first_mut() {
             let path = Path::new(name.as_str());
             let in_folder = path.is_relative() && path.components().count() > 1;
@@ -167,14 +167,14 @@ impl Program {
     /// itself goes on.
     pub async fn once(&self, asked: &Asked, limit: Duration) -> Result<Ran, Failure> {
         let started = Instant::now();
-        // Someone who pressed waits, so waiting counts.
-        let (_alone, limit) = match asked.press {
+        // Someone who pressed or wrote waits, so waiting counts.
+        let (_alone, limit) = match asked.used {
             Some(_) => {
                 let alone = timeout(limit, self.alone()).await;
-                let alone = alone.map_err(|_| Failure::NoTurn(limit))?;
+                let alone = alone.map_err(|_| Failure::NoTurn(limit))??;
                 (alone, limit.saturating_sub(started.elapsed()))
             }
-            None => (self.alone().await, limit),
+            None => (self.alone().await?, limit),
         };
         let busy = self.stop.busy.lock().await;
         let mut command = self.command();
@@ -248,15 +248,25 @@ impl Program {
 
     /// Until no other helper is at it: the maker's AI checks the page while the panel runs, and
     /// both would be at the same notes. Only a folder that was linked has runs to wait for.
-    async fn alone(&self) -> Option<File> {
-        let turn = secrets::dir(&self.folder).join("turn");
-        let mut how = File::options();
-        let turn = how.create(true).truncate(false).write(true).open(turn);
-        let turn = turn.ok()?;
+    async fn alone(&self) -> Result<Option<File>, Failure> {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+        let turn = match secrets::open_lock(&self.folder, "turn") {
+            Ok(turn) => turn,
+            Err(e) if matches!(e.kind(), NotFound | PermissionDenied | ReadOnlyFilesystem) => {
+                return Ok(None);
+            }
+            Err(e) => {
+                let turn = secrets::dir(&self.folder).join("turn");
+                return Err(Failure::DidntStart(format!(
+                    "{} can't be used: {e}.",
+                    turn.display()
+                )));
+            }
+        };
         while let Err(TryLockError::WouldBlock) = turn.try_lock() {
             sleep(LOOK_AGAIN).await;
         }
-        Some(turn)
+        Ok(Some(turn))
     }
 
     fn command(&self) -> Command {
@@ -375,7 +385,7 @@ impl End {
 mod tests {
     use yapp_domain::{ChannelId, UserId};
 
-    use super::super::contract::{By, Press, Why};
+    use super::super::contract::{By, Press, Used, Why};
     use super::*;
 
     const LONG: Duration = Duration::from_secs(10);
@@ -385,7 +395,7 @@ mod tests {
             why: Why::Time,
             channel: ChannelId::new(),
             maker: UserId::new(),
-            press: None,
+            used: None,
             check: true,
         }
     }
@@ -485,7 +495,7 @@ mod tests {
         let line = ["sh", "-c", "echo '{}'"].map(str::to_owned).to_vec();
         let program = Program::find(line, folder.path()).await.unwrap();
         let mut press = asked();
-        press.press = Some(Press {
+        press.used = Some(Used::Press(Press {
             button: "in".into(),
             row: None,
             by: By {
@@ -493,7 +503,7 @@ mod tests {
                 name: "Mira".into(),
             },
             pressed_at: time::OffsetDateTime::now_utc(),
-        });
+        }));
         let check = program.alone().await;
         let limit = Duration::from_millis(300);
         let waited = timeout(LONG, program.once(&press, limit)).await.unwrap();

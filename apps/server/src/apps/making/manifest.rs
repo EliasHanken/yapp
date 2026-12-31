@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yapp_app_manifest::developer::{id_prefix, reserved_word_in};
 use yapp_app_manifest::{Manifest, Problem, Scope, Version};
+use yapp_domain::plain_letters;
 
 use crate::apps::developers::{Developer, NameProblem};
 use crate::apps::official::OfficialBots;
@@ -62,6 +63,29 @@ pub(in crate::apps) fn write(
         "widgets": [{ "id": PANEL, "slot": "channel.panel", "title": tab }],
     });
     read(&manifest)
+}
+
+/// The manifest of a new bot `id` called `name` that answers `command`, for everyone too if it
+/// `writes`. It can't read what's written in the chat.
+pub(in crate::apps) fn write_bot(
+    id: &str,
+    name: &str,
+    command: &str,
+    writes: bool,
+) -> Result<Manifest, AppError> {
+    let mut scopes = vec![Scope::Commands.as_str()];
+    if writes {
+        scopes.push(Scope::MessagesWrite.as_str());
+    }
+    read(&json!({
+        "manifest": 1,
+        "id": id,
+        "name": name,
+        "version": "1.0.0",
+        "host_api": "^1",
+        "scopes": scopes,
+        "commands": [{ "name": command, "description": format!("Write to {name}"), "usage": "[message]" }],
+    }))
 }
 
 /// The manifest of a new agent `id` called `name`, which may do what `scopes` say where it's let
@@ -143,21 +167,7 @@ pub(in crate::apps) fn ids(
 /// `name` as the last part of an id: `Who's in?` is `who-s-in`. Other alphabets have no
 /// letters for one, so it may be `otherwise`.
 fn slug(name: &str, otherwise: &str) -> String {
-    let mut slug = String::new();
-    for c in name.chars().flat_map(char::to_lowercase) {
-        match c {
-            'a'..='z' | '0'..='9' => slug.push(c),
-            'à'..='ã' | 'å' => slug.push('a'),
-            'æ' | 'ä' => slug.push_str("ae"),
-            'è'..='ë' => slug.push('e'),
-            'ì'..='ï' => slug.push('i'),
-            'ò'..='ö' | 'ø' => slug.push('o'),
-            'ù'..='ü' => slug.push('u'),
-            'ß' => slug.push_str("ss"),
-            _ if slug.ends_with('-') || slug.is_empty() => {}
-            _ => slug.push('-'),
-        }
-    }
+    let mut slug = plain_letters(name);
     if !slug.starts_with(|c: char| c.is_ascii_lowercase()) {
         if !slug.is_empty() {
             slug.insert(0, '-');
@@ -251,6 +261,21 @@ mod tests {
         let asked = write("ada.thursday", "Thursday", "Thursday", true).unwrap();
         assert_eq!(writes.scopes(), asked.scopes());
         assert!(with_scope(&writes, Scope::MessagesWrite).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_bot_gets_what_is_written_to_it_and_no_more() {
+        let quiet = write_bot("ada.plants", "Plants", "plants", false).unwrap();
+        assert_eq!(Vec::from_iter(quiet.scopes()), [&Scope::Commands]);
+        assert!(quiet.events().is_empty() && quiet.widgets().is_empty());
+        let commands: Vec<_> = quiet.commands().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(commands, ["plants"]);
+        let writes = write_bot("ada.plants", "Plants", "plants", true).unwrap();
+        assert_eq!(writes.scopes().len(), 2);
+        assert!(writes.scopes().contains(&Scope::MessagesWrite));
+        // The longest name there is fits.
+        let long = "a".repeat(32);
+        write_bot("ada.plants", &long, &long, false).unwrap();
     }
 
     #[test]

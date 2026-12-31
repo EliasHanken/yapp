@@ -106,7 +106,7 @@ fn opened_from_elsewhere_it_leaves_you_in_the_app(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.toggle_search(window, cx));
     o.shell(|s, window, cx| s.close_modal(window, cx));
     assert!(!o.shell(|s, _, _| s.has_dialog()));
-    assert!(o.shell(|s, _, _| s.settings_page().is_some()));
+    assert!(o.shell(|s, _, _| s.settings_popup().is_some()));
 }
 
 #[gpui::test]

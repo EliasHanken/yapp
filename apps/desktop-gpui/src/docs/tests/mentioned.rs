@@ -211,7 +211,7 @@ fn a_page_you_lose_takes_its_number_away_while_youre_elsewhere(cx: &mut TestAppC
     f.at_the_mention(None);
     f.shell(|s, _, cx| s.switch_workspace(1, cx));
     f.click("open-docs");
-    // On your picture.
+    // On Home.
     let says = |f: &mut Fx, what: &str| f.named().iter().any(|n| n.contains(what));
     assert!(says(&mut f, "1 waiting for you"), "{:#?}", f.named());
     // What comes of the server saying so.

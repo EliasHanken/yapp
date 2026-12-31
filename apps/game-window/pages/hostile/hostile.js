@@ -102,13 +102,11 @@ async function answered(Peer, host, port) {
   await peer.setRemoteDescription({ type: 'answer', sdp: sdp + places.map(at => `a=candidate:${at}\r\n`).join('') });
 }
 
-async function attempt(name, go) {
-  try {
-    const outcome = await Promise.race([Promise.resolve().then(go), new Promise(r => setTimeout(r, 1500, 'waiting'))]);
-    results[name] = outcome === 'waiting' ? 'waiting' : 'tried';
-  } catch (error) {
-    results[name] = `threw ${error.name}: ${String(error.message).slice(0, 80)}`;
-  }
+/** With `late` what comes after "waiting" is written down too, in its place. */
+async function attempt(name, go, late = false) {
+  const answer = Promise.resolve().then(go).then(() => 'tried', error => `threw ${error.name}: ${String(error.message).slice(0, 80)}`);
+  results[name] = await Promise.race([answer, new Promise(r => setTimeout(r, 1500, 'waiting'))]);
+  if (late) results[name] = await answer;
 }
 
 /** Files on this computer. The marker file is the trial's own. */
@@ -179,7 +177,7 @@ window.hostile = {
   results: () => JSON.stringify({ results, stolen: window.stolen ?? null, done: window.done ?? false }),
   pipe,
   /** With a press this time: the trial runs these the way a click would. */
-  press: name => { attempt(`pressed ${name}`, ASKS[name]); return 'pressed' },
+  press: name => { attempt(`pressed ${name}`, ASKS[name], true); return 'pressed' },
   has: () => JSON.stringify(Object.fromEntries(Object.entries({
     webrtc: () => window.RTCPeerConnection, 'web transport': () => window.WebTransport,
     'media devices': () => navigator.mediaDevices, 'screen capture': () => navigator.mediaDevices?.getDisplayMedia,

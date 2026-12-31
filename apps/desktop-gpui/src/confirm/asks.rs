@@ -623,6 +623,20 @@ pub fn disconnect_from_voice(name: &str, room: &str) -> Ask {
     }
 }
 
+/// Before sending a bot that plays out of a voice room. The server keeps it out for ten minutes.
+/// `username` is there if another has the same name.
+pub fn send_bot_out(name: &str, username: Option<&str>, room: &str) -> Ask {
+    Ask {
+        title: format!("Send {name} out of {room}?"),
+        detail: format!(
+            "{} stops playing for everyone, and can't come back to this room for 10 minutes. \
+             After that it may play here again.",
+            username.unwrap_or("It")
+        ),
+        action: "Send out",
+    }
+}
+
 /// Before a lockdown (beta slice 5b): everything it does, said up front.
 pub fn lock_down(workspace: &str) -> Ask {
     Ask {

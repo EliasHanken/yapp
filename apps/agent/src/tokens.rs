@@ -1,6 +1,8 @@
 //! Whether an answer has something in it that looks like a token or a password. It helps
 //! against an accident, and not against an AI that writes one backwards.
 
+use crate::marks::seen;
+
 /// How known ones begin.
 const BEGINNINGS: [&str; 18] = [
     "yapp_",
@@ -28,8 +30,9 @@ const FOLLOWS: usize = 12;
 /// write. A commit's hash has no capitals.
 const LONG: usize = 32;
 
-/// Whether `text` has one in it, or one of `known`, which are ours.
+/// Whether `text` has one in it, or one of `known`, which are ours. What draws nothing hides none.
 pub fn looks_like_one(text: &str, known: &[&str]) -> bool {
+    let text = &*as_copied(text);
     let known = known
         .iter()
         .any(|one| !one.is_empty() && text.contains(one));
@@ -45,14 +48,42 @@ pub fn looks_like_one(text: &str, known: &[&str]) -> bool {
         || text.split(part("/")).any(is_one_with_slashes)
 }
 
+/// `text` without anything that draws nothing: a secret with some of it inside is still one to
+/// whoever reads it.
+pub fn as_copied(text: &str) -> String {
+    let mut text = seen(text);
+    text.retain(|c| !is_ignorable(c));
+    text
+}
+
+/// Unicode's `Default_Ignorable_Code_Point`.
+fn is_ignorable(c: char) -> bool {
+    matches!(u32::from(c),
+        0xad | 0x34f | 0x61c | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f
+        | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f
+        | 0xfeff | 0xffa0 | 0xfff0..=0xfff8 | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a
+        | 0xe0000..=0xe0fff)
+}
+
 fn is_one(word: &str) -> bool {
+    begins_known(word) || is_long_and_mixed(word)
+}
+
+fn begins_known(word: &str) -> bool {
     let known = |start: &str| {
         let rest = word.strip_prefix(start);
         rest.is_some_and(|rest| {
             rest.len() >= FOLLOWS && rest.contains(|c: char| c.is_ascii_digit())
         })
     };
-    BEGINNINGS.iter().any(|start| known(start)) || is_long_and_mixed(word)
+    BEGINNINGS.iter().any(|start| known(start))
+}
+
+/// Whether the first word of `text` is one of those whose beginning is known. For words that were
+/// put together from parts: all else in them would look like a key.
+pub fn begins_like_one(text: &str) -> bool {
+    let ends = |c: char| !(c.is_ascii_alphanumeric() || "_-+".contains(c));
+    text.split(ends).next().is_some_and(begins_known)
 }
 
 fn is_long_and_mixed(word: &str) -> bool {
@@ -107,6 +138,13 @@ mod tests {
     /// Put together here, so that no scanner takes this file for a leak.
     fn made_up(start: &str) -> String {
         format!("{start}T3st0nlyN0tReal42q8Zr")
+    }
+
+    /// Also what an emoji is written with: a password may have one in it.
+    #[test]
+    fn what_draws_nothing_hides_none() {
+        assert_eq!(as_copied("p\u{ad}w❤\u{fe0f}👨\u{200d}👩\n"), "pw❤👨👩\n");
+        assert!(looks_like_one("It's th3-❤\u{fe0f}-pw", &["th3-❤-pw"]));
     }
 
     #[test]

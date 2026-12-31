@@ -36,7 +36,7 @@ fn require(named: bool) -> Result<(), AppError> {
 
 /// A request's turn ([`crate::hub::Hub::game_turn`]). A handler takes it first: signing in
 /// is read from the database too, and requests could pass each other there.
-pub struct Turn(u64);
+pub struct Turn(pub(super) u64);
 
 impl FromRequestParts<AppState> for Turn {
     type Rejection = Infallible;
@@ -62,17 +62,18 @@ pub async fn list(
     Ok(Json(GameListResponse { games }))
 }
 
-/// `GET /v1/games/{id}/packages/{digest}`.
+/// `GET /v1/games/{id}/packages/{digest}`, packed with gzip for an app that takes it.
 pub async fn package(
     State(state): State<AppState>,
     _session: AuthedSession,
     features: ClientFeatures,
     Path((id, digest)): Path<(String, String)>,
+    asked: HeaderMap,
 ) -> Result<(HeaderMap, Body), AppError> {
     require(features.games)?;
     let id = parse_id::<GameId>(&id)?;
     let digest = GameDigest::parse(&digest).map_err(|_| AppError::NotFound)?;
-    super::package(&state, id, &digest).await
+    super::package(&state, id, &digest, super::copies::takes_gzip(&asked)).await
 }
 
 /// `PUT /v1/games/seat`: sit down at a game in a channel.

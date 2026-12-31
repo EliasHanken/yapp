@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::Timeline;
@@ -239,7 +239,7 @@ impl Shell {
     /// name being typed shows what there is now.
     fn fit_draft_to_commands(&mut self, cx: &mut Context<Self>) {
         let target = ComposeTarget::Channel;
-        if self.composer.command().is_some() && self.chip_command(target).is_none() {
+        if self.composer.command().is_some() && self.chip_command(target, cx).is_none() {
             let text = self.composer.draft_text(cx);
             let input = self.composer.input.clone();
             input.update(cx, |input, cx| input.set_text(text.clone(), cx));
@@ -253,7 +253,7 @@ impl Shell {
         }
         // Enter closed the list while the name wasn't known; Esc closed it for good.
         let text = self.composer.input.read(cx).text();
-        let found = unknown_command(text, self.commands_in(target)).is_none();
+        let found = unknown_command(text, self.commands_in(target, cx)).is_none();
         let choosing = self
             .composer
             .suggestions()
@@ -270,13 +270,14 @@ impl Shell {
 
     /// The commands you may use in `target`'s composer: the app's own everywhere, and
     /// the channel's apps' in the channel itself (a command isn't a reply in a thread).
-    pub(crate) fn commands_in(&self, target: ComposeTarget) -> Commands<'_> {
+    pub(crate) fn commands_in(&self, target: ComposeTarget, cx: &App) -> Commands<'_> {
         let (builtins, apps) = match target {
             ComposeTarget::Channel => {
                 let events = self.may_make_event_in(target);
-                (builtin_commands(false, events), self.commands_here())
+                let games = self.may_ask_to_play_in(target, cx);
+                (builtin_commands(false, events, games), self.commands_here())
             }
-            ComposeTarget::Thread => (builtin_commands(true, false), None),
+            ComposeTarget::Thread => (builtin_commands(true, false, false), None),
         };
         Commands::new(builtins, apps.unwrap_or_default())
     }
@@ -284,11 +285,11 @@ impl Shell {
     /// The commands the list over `target`'s composer offers, for #163's rules: those
     /// suggested for the `/name` being typed, or the commands to choose between, with
     /// the one highlighted.
-    fn offered(&self, target: ComposeTarget) -> Offered<'_> {
+    fn offered(&self, target: ComposeTarget, cx: &App) -> Offered<'_> {
         let Some(list) = self.composer(target).and_then(|c| c.suggestions()) else {
             return Offered::Nothing;
         };
-        let commands = self.commands_in(target);
+        let commands = self.commands_in(target, cx);
         let command_at = |at: usize| match &list.get(at)?.effect {
             Effect::UseCommand(picked) => picked.find_in(commands),
             _ => None,
@@ -312,7 +313,7 @@ impl Shell {
     /// `command` was picked for `target`'s composer (Tab, a click, the palette): it's
     /// the one the draft uses, even if another has the same name. An app's becomes the
     /// draft's chip, what was typed after the name its argument. The app's own runs:
-    /// `/poll` opens its form, `/event` its dialog, `/gif` the GIF picker.
+    /// `/poll` opens its form, `/event` and `/play` their dialogs, `/gif` the GIF picker.
     pub(crate) fn use_command(
         &mut self,
         target: ComposeTarget,
@@ -362,6 +363,12 @@ impl Shell {
                 composer.input.update(cx, |c, cx| c.clear(window, cx));
             }
             self.new_event_called(target, args, window, cx);
+        } else if builtin == yapp_client_core::commands::PLAY {
+            if let Some(composer) = self.composer_mut(target) {
+                composer.drop_command(cx);
+                composer.input.update(cx, |c, cx| c.clear(window, cx));
+            }
+            self.ask_to_play(args, window, cx);
         } else {
             self.open_command_form(target, builtin, args, cx);
         }
@@ -397,7 +404,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let next: Result<Chosen, Vec<Chosen>> =
-            match complete(self.offered(target), self.commands_in(target)) {
+            match complete(self.offered(target, cx), self.commands_in(target, cx)) {
                 Some(Completion::Take(command)) => Ok(Chosen::of(command)),
                 Some(Completion::Choose(found)) => Err(found.into_iter().map(Chosen::of).collect()),
                 None => return,
@@ -423,8 +430,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let picked = self.composer(target)?.command().cloned();
-        let commands = self.commands_in(target);
-        let enter = on_enter(text, commands, picked.as_ref(), self.offered(target));
+        let commands = self.commands_in(target, cx);
+        let enter = on_enter(text, commands, picked.as_ref(), self.offered(target, cx));
         match Owned::of(enter, text) {
             Owned::Message(text) => return Some(text),
             Owned::Use(command, args) | Owned::Complete(command, args) => {

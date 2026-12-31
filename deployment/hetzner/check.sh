@@ -4,7 +4,7 @@
 #
 # Always: shell syntax, the cloud-init YAML and its placeholders, the firewall rules
 # (only the ports ADR-0017 allows, never SSH), the units (backups apart from the
-# server), the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
+# server), how long logs stay, the Caddyfile (no credentials or LiveKit passes in logs), that nothing on the
 # server prunes backups, and the tests in tests/. When installed, also: shellcheck, `caddy validate`, and
 # `systemd-analyze verify` (Linux).
 set -euo pipefail
@@ -114,6 +114,23 @@ assert "EnvironmentFile" not in word and "LoadCredential" not in word, "the word
 hidden = re.search(r"^InaccessiblePaths=(.*)$", word, re.M).group(1)
 assert all(f"-{path}" in hidden.split() for path in ("/var/lib/yapp", "/etc/yapp/yapp.env", "/etc/yapp/backup")), hidden
 assert re.search(r"^ReadWritePaths=(-/srv/[a-z-]+/games ?)+$", word, re.M), "it writes its own folder and no other"
+# Logs hold IP addresses: 14 days, and only closed files are ever deleted (T54).
+journald = open("systemd/journald-yapp.conf").read()
+assert "\nMaxRetentionSec=14day\n" in journald and "\nMaxFileSec=1day\n" in journald, \
+    "journald closes a file every day and deletes it after 14"
+assert "journald.conf" not in text, "one place says how long journald keeps: systemd/journald-yapp.conf"
+cleaning = open("box/setup-cleaning.sh").read()
+for what in ("journald-yapp.conf", "rsyslog.service", "log_destination = 'syslog'", "enable --now yapp-clean-old.timer"):
+    assert what in cleaning, f"setup-cleaning.sh lacks {what}"
+assert re.search(r'if \[ "\$\{MACHINE_LOGS_14_DAYS:-\}" = yes \]; then "\$here/box/setup-cleaning.sh" --machine-logs\n'
+                 r'else "\$here/box/setup-cleaning.sh"; fi', open("box/setup.sh").read()), \
+    "a new server cleans from the start, its logs only with a yes"
+clean = open("systemd/yapp-clean-old.service").read()
+assert "ExecStart=/opt/yapp/current/deployment/hetzner/box/clean-old.sh\n" in clean \
+    and "ProtectSystem=strict" in clean and "PrivateNetwork=true" in clean \
+    and "\nReadWritePaths=-/var/lib/yapp-predeploy\n" in clean, "it deletes copies, and logs only when asked for"
+assert "\nRuntimeDirectory=yapp-clean-old\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes\n" in clean, \
+    "only root can hold the cleaning's lock"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
@@ -165,6 +182,8 @@ assert deploy.index('rm -rf -- "${predeploy:?}/$under"') > made and deploy.index
 for line in deploy[:made].splitlines():
     if "rm -rf" in line and not line.lstrip().startswith("trap "):
         assert "-name '.new.*'" in line, f"before the backup, only unfinished .new.* copies are deleted: {line.strip()}"
+assert '"$predeploy/$under.migration"' in deploy and '! -name "$keep_previous.migration"' in deploy, \
+    "which migration a copy ended with is kept beside it"
 assert '[ "$current" = "$dest" ]' in deploy and '! -name "$keep_previous"' in deploy, \
     "a re-deploy keeps the backup; the previous release's copy is kept"
 assert 'backup="$predeploy/$(basename "$previous")"' in rollback, "rollback takes the copy made under the release it goes back to"
@@ -263,9 +282,17 @@ for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
     assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
         f"{site} logs only through the filtered snippet"
 
+# A file is deleted only when the next one starts, so days are kept only if one starts every
+# day; a line is up to a day older than its file, and the look for old ones a day apart (T54).
+keep = {k: int(v) for k, v in re.findall(r"^\s*roll_(keep|keep_for) (\d+)h?$", snippet, re.M)}
+assert re.search(r"^\s*roll_at 00:00$", snippet, re.M), "a log file ends every day, also on a quiet server"
+assert keep["keep_for"] / 24 + 2 <= 14, "no line is kept longer than 14 days"
+assert keep["keep"] >= 14, "the number of files doesn't cut the days short"
+
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
 assert "log_skip /passkeys/*" in caddy, "a passkey page's address is a secret (T97)"
+assert "log_skip /v1/call-answers" in caddy, "who answers about a call, and when, is nobody's (T171)"
 assert re.search(r"handle /v1/media/events \{\s+respond 404\s+\}", caddy), \
     "what LiveKit tells the server isn't taken from the internet (T170)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy

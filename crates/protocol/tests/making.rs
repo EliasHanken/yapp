@@ -69,6 +69,31 @@ fn golden_making() {
             link: link.clone(),
         },
     );
+    let asked = |command: Option<&str>, writes| MakeBotRequest {
+        name: "Plants".into(),
+        command: command.map(Into::into),
+        writes,
+    };
+    check("make_bot_request", &asked(None, false));
+    check("make_bot_request_all", &asked(Some("water"), true));
+    let made = MadeBotResponse {
+        installation_id: installation(),
+        command: "plants".into(),
+        link: link.clone(),
+    };
+    check("made_bot_response", &made);
+    let bot = MadeBotDto {
+        command: "plants".into(),
+        trying: true,
+        heard_at: Some(datetime!(2026-12-31 20:44:00 UTC)),
+    };
+    check("made_bot", &bot);
+    let open = MadeBotDto {
+        trying: false,
+        heard_at: None,
+        ..bot
+    };
+    check("made_bot_open", &open);
     check("link_code", &link);
     check(
         "app_link",

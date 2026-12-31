@@ -247,6 +247,10 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   --lib enabled_tests` with this `Cargo.toml` as `--manifest-path`, `LK_CUSTOM_WEBRTC` as an
   absolute path, and our `webrtc-sys` and `libwebrtc` as `--config patch.crates-io.….path`
   (it changes `Cargo.lock`: put that back). Not offered yet.
+- **And** in `src/rtc_engine/mod.rs`, `src/rtc_engine/rtc_session.rs` and `src/room/mod.rs`:
+  what goes to the log never holds an access token. Upstream writes the text of a server's
+  refusal, which can quote it, and the whole of an event or a signal that takes long, of which
+  one brings a new token. Ours writes the status and the event's or signal's name. `crates/yapp-bot-voice/tests/redaction.rs`. Not offered yet.
 - `Cargo.toml`: upstream's own warnings allowed.
 - **Updating**: with the two above, step by step. Drop the copy once a release has the fixes.
 

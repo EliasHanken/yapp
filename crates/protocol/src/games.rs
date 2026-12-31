@@ -3,7 +3,9 @@
 //!
 //! - `GET /v1/games` ([`GameListResponse`]), by name.
 //! - `GET /v1/games/{id}/packages/{digest}`: the game's one file. `not_found` once the server
-//!   has another version: read the list again.
+//!   has another version: read the list again. If the request's `Accept-Encoding` names `gzip`,
+//!   it may come packed, with `Content-Encoding: gzip`. `size` and the digest are those of what
+//!   comes out.
 //!
 //! An app plays a package only if its SHA-256 is the digest on the list, and only in a window
 //! of its own that has no internet and no session (ADR-0021).
@@ -36,6 +38,9 @@ pub struct GameDto {
     /// Whoever approved it played it with the keyboard alone.
     #[serde(default)]
     pub by_keyboard: bool,
+    /// How many can play at one table, if its maker says. More may sit there and look on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u8>,
     /// Of the package, in bytes.
     pub size: u64,
     pub digest: GameDigest,

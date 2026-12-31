@@ -296,6 +296,13 @@ enum AdminCommand {
         #[arg(long)]
         delete: Option<String>,
     },
+    /// How people said their calls were ("How was the call?"): how many good and how many
+    /// with bad sound, for each app version and system. Who said it isn't kept.
+    CallAnswers {
+        /// Only answers from the last this long: `7d`. By whole days.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Bar someone from making apps, or with --revoke lift the bar: every app of theirs
     /// is killed (switched off on every workspace, recorded in each) and they can't
     /// register more, so a kill can't be dodged by registering under a new id. Lifting
@@ -404,6 +411,10 @@ enum GamesCommand {
         /// It comes back, and with it the server's own updates of it.
         #[arg(long, value_name = "GAME")]
         shipped: Option<String>,
+        /// Go on without the files that a web game can't use. Else they stop the adding, as a
+        /// game often can't start without them.
+        #[arg(long, conflicts_with = "shipped")]
+        leave_out: bool,
     },
     /// List the approved games.
     List,
@@ -835,6 +846,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Admin {
+            command: AdminCommand::CallAnswers { since },
+        } => {
+            use yapp_server::call_answers;
+            let pool = db::connect(&url, 2).await?;
+            db::MIGRATOR.run(&pool).await?;
+            let age = since
+                .as_deref()
+                .map(yapp_server::crash_reports::parse_age)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let now = time::OffsetDateTime::now_utc();
+            let tallies = call_answers::tallies(&pool, age, now).await?;
+            print!("{}", call_answers::describe(&tallies));
+            Ok(())
+        }
+        Command::Admin {
             command:
                 AdminCommand::Looks {
                     take_away,
@@ -930,10 +957,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             match what {
-                GamesCommand::Add { folder, shipped } => {
+                GamesCommand::Add {
+                    folder,
+                    shipped,
+                    leave_out,
+                } => {
+                    let no_use = match leave_out {
+                        true => operator::NoUse::LeaveOut,
+                        false => operator::NoUse::Refuse,
+                    };
                     let from_folder = folder.is_some();
                     let added = match (folder, shipped) {
-                        (Some(folder), _) => Some(operator::add(&pool, &store, &folder).await?),
+                        (Some(folder), _) => {
+                            Some(operator::add(&pool, &store, &folder, no_use).await?)
+                        }
                         (None, name) => {
                             let name = name.unwrap_or_default();
                             shipped::switch_on(&pool, &store, &pages, &name).await?
