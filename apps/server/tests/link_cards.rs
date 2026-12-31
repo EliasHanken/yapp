@@ -795,7 +795,9 @@ async fn an_item_github_keeps_from_us_doesnt_stop_the_others(pool: PgPool) {
     assert_eq!(only(&changed(&mut ws).await.cards).number, 412);
     // GitHub's other limit names no time, only its reason.
     let mut slow_down = Reply::status(StatusCode::FORBIDDEN);
-    slow_down.2 = json!({"message": "You have exceeded a secondary rate limit"}).to_string();
+    slow_down.2 = json!({"message": "You have exceeded a secondary rate limit"})
+        .to_string()
+        .into();
     c.github.reply("/repos/acme/app/pulls/2", slow_down);
     c.github.pull(3, "Waits", "open");
     c.say(&alice, c.s.a_general, "https://github.com/acme/app/pull/2")

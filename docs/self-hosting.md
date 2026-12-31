@@ -171,8 +171,8 @@ address: past that, new links stay plain links until the next hour, and cards ke
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
 
-A link to a video on YouTube gets a card with its title and channel. The server asks
-`https://www.youtube.com` for them, without an account: at most 120 requests an hour, of
+A link to a video on YouTube gets a card with its picture, title and channel. The
+server asks `https://www.youtube.com` and `https://i.ytimg.com` for them, without an account: at most 120 requests an hour, of
 which one person's links and visits may cause 15 and a workspace's 30. YouTube sees your
 server's address and which videos are linked, never who linked them, who reads it or where.
 What it said is deleted after 30 days; your database backups keep it as long as you keep

@@ -4985,6 +4985,7 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
         name: None,
         author: None,
         lines: None,
+        picture: None,
         as_of: datetime!(2026-12-22 14:05:00 UTC),
     }
 }
@@ -5070,6 +5071,7 @@ fn golden_link_cards() {
         title: "Fold a paper boat that really floats".into(),
         state: LinkCardState::Plain,
         author: Some("Slow Harbour Crafts".into()),
+        picture: Some(yapp_domain::LinkPictureId::from_uuid(uid(5))),
         ..link_card()
     };
     check("link_card_youtube", &video);

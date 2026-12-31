@@ -523,6 +523,7 @@ fn blank(item: &Item, page: &str, now: OffsetDateTime) -> LinkCardDto {
         name: None,
         author: None,
         lines: None,
+        picture: None,
         as_of: now,
     }
 }

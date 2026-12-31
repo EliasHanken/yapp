@@ -10,7 +10,7 @@
 //! part of its message: it's read by whoever may read the message, each time, and bots,
 //! AI tools, search and notifications don't get it.
 //!
-//! A link to a video on YouTube gets one too, with its title and channel ([`youtube`]):
+//! A link to a video on YouTube gets one too, with its picture, title and channel ([`youtube`]):
 //! asked for by this server as well, with limits of its own.
 //!
 //! In a channel with a repository ([`repository`]), `#123` is a link too. The app makes it;
@@ -46,7 +46,7 @@ use yapp_protocol::link_cards::LinkCardsChange;
 pub use github::API_URL;
 pub use http::{hide, refresh, set_enabled};
 pub use repository::{choose as choose_repository, number};
-pub use youtube::{SITE_URL as YOUTUBE_URL, YouTubeConfig};
+pub use youtube::{YouTubeConfig, picture};
 
 use self::budget::Budget;
 use self::github::{GitHub, Said};

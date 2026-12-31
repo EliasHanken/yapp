@@ -91,9 +91,9 @@ pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
     DeliveryId, DocCommentId, DocEditId, DocId, DocMentionId, DocPictureId, FriendRequestId,
     GameId, GamePlayerId, GameTableId, HeldMessageId, IdParseError, InstallationId, InteractionId,
-    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, ProgramTableId,
-    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
-    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
+    InviteId, LinkPictureId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId,
+    ProgramTableId, RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId,
+    SoundId, StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{

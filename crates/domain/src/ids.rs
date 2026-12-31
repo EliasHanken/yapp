@@ -131,6 +131,10 @@ id_type!(
     DocPictureId
 );
 id_type!(
+    /// A picture on the card of a link: another look at the same page gives it another.
+    LinkPictureId
+);
+id_type!(
     /// One edit of a doc, made up by whoever makes it: sent twice, it's done once.
     DocEditId
 );

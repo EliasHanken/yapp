@@ -1966,6 +1966,7 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         name: None,
         author: None,
         lines: None,
+        picture: None,
         as_of,
     };
     let (at, later) = (

@@ -206,6 +206,7 @@ mod tests {
             name: None,
             author: None,
             lines: None,
+            picture: None,
         };
         o.shell(|s, _, _| {
             s.client.pretend_number(general, 12, Some(card));

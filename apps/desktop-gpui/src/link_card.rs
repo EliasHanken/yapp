@@ -333,6 +333,7 @@ mod tests {
             name: None,
             author: None,
             lines: None,
+            picture: None,
             as_of: datetime!(2026-12-22 14:05 UTC),
         }
     }
