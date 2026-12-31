@@ -50,7 +50,7 @@ fn with(change: impl FnOnce(&mut AskCardDto)) -> AskCardDto {
 type Put = fn(&mut AskCardDto, String);
 
 /// Every field that holds words, by its name in an error, with the most characters it takes.
-fn worded() -> [(&'static str, usize, Put); 8] {
+fn worded() -> [(&'static str, usize, Put); 9] {
     [
         ("bot_name", 64, |c, w| c.bot_name = w),
         ("title", 100, |c, w| c.title = w),
@@ -60,6 +60,7 @@ fn worded() -> [(&'static str, usize, Put); 8] {
         ("undo.how", 200, |c, w| c.undo.how = Some(w)),
         ("why", 300, |c, w| c.why = Some(w)),
         ("after.name", 32, |c, w| c.after = command(4, &w)),
+        ("action_title", 60, |c, w| c.action_title = w),
     ]
 }
 
@@ -114,6 +115,8 @@ fn the_bytes_say_all_of_the_card_and_can_be_read_in_one_way_only() {
             bot: UserId::from_uuid(id(4)),
             bot_name: said(5).unwrap(),
             does: AskDoer::Bot,
+            action: said(21).unwrap(),
+            action_title: said(22).unwrap(),
             title: said(7).unwrap(),
             to: said(8),
             exactly: text(&said(10).unwrap()),
@@ -161,6 +164,11 @@ fn changing_any_one_field_changes_the_fingerprint() {
         ),
         ("the bot", with(|c| c.bot = UserId::from_uuid(other))),
         ("its name", with(|c| c.bot_name = "Shopkeeper2".into())),
+        ("the action", with(|c| c.action = "orders".into())),
+        (
+            "what the action is called",
+            with(|c| c.action_title = "Send orders".into()),
+        ),
         ("the title", with(|c| c.title = "Send this order".into())),
         ("where to", with(|c| c.to = Some("The pottery".into()))),
         ("not where to", with(|c| c.to = None)),
@@ -209,7 +217,7 @@ fn changing_any_one_field_changes_the_fingerprint() {
 /// The same letters in the same order, with the border between two fields somewhere else.
 #[test]
 fn moving_a_letter_between_two_fields_changes_the_fingerprint() {
-    let words = |[name, title, to, exact, yes, how, why]: [&str; 7]| {
+    let words = |[name, title, to, exact, yes, how, why, action, action_title]: [&str; 9]| {
         with(|c| {
             c.bot_name = name.into();
             c.title = title.into();
@@ -218,11 +226,13 @@ fn moving_a_letter_between_two_fields_changes_the_fingerprint() {
             c.yes = Some(yes.into());
             c.undo.how = Some(how.into());
             c.why = Some(why.into());
+            c.action = action.into();
+            c.action_title = action_title.into();
         })
     };
-    let start = ["ab", "ab", "ab", "ab", "ab", "ab", "ab"];
+    let start = ["ab"; 9];
     let mut cards = vec![words(start)];
-    for at in 0..6 {
+    for at in 0..8 {
         let mut moved = start;
         (moved[at], moved[at + 1]) = ("a", "bab");
         cards.push(words(moved));
@@ -252,7 +262,7 @@ fn moving_a_letter_between_two_fields_changes_the_fingerprint() {
 #[test]
 fn what_isnt_there_is_left_out_and_never_empty() {
     for (name, _, put) in worded() {
-        for blank in ["", " ", "\u{A0}\u{3000}"] {
+        for blank in ["", " ", "\u{A0}\u{3000}", "\u{2800}", "\u{2800} \u{2800}"] {
             let fingerprint = with(|c| put(c, blank.into())).fingerprint();
             assert_eq!(fingerprint, Err(AskCardError::Empty(name)));
         }
@@ -278,6 +288,7 @@ fn hidden_and_turning_characters_are_refused_in_every_field() {
         "\u{AD}",
         "\u{200B}",
         "\u{2060}",
+        "\u{2065}",
         "\u{FEFF}", // no width
         "\u{200C}",
         "\u{200D}", // joiners out of place
@@ -357,6 +368,26 @@ fn texts_that_look_alike_are_two_cards() {
         let one = with(|c| c.exactly = text(one)).fingerprint().unwrap();
         let other = with(|c| c.exactly = text(other)).fingerprint().unwrap();
         assert_ne!(one, other);
+    }
+}
+
+/// Only the ids that a manifest takes: nothing in one looks like something else.
+#[test]
+fn an_action_is_an_id_of_the_manifest() {
+    let asks = |id: &str| with(|c| c.action = id.into()).fingerprint();
+    for id in ["o", "send_order-2", &"a".repeat(32)] {
+        assert!(asks(id).is_ok(), "{id}");
+    }
+    for no in [
+        "",
+        " ",
+        "Order",
+        "send order",
+        "\u{43E}rder",
+        "order\n",
+        &"a".repeat(33),
+    ] {
+        assert_eq!(asks(no), Err(AskCardError::Action), "{no:?}");
     }
 }
 

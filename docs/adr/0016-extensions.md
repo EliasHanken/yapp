@@ -820,7 +820,9 @@ that it did.
 - **Actions are in the manifest**: `[[actions]]` with an `id` and a `title`, shown when the app is installed. An ask
   names one of the approved version's. A version that adds an action or changes one's title waits for an admin, as one
   that asks for a new scope does **(new: the plan has this in slice 4)**. Otherwise the list an admin approved could
-  change unseen.
+  change unseen. **The action is on the card**, by its id and by its title as the admin approved it
+  **(new, 2027-01-01)**: the bot picks what it does by the action, so whoever says yes has to see which one it is. The
+  server puts both there, never the bot, and the app says the title in YAPP's own words.
 - **Where the bot may post**, in a channel of its workspace, and not in a forum. If nobody who may answer reads that
   channel, the ask is refused and says so.
 - **At most** 3 open and 20 a day for each app and channel, and 10 open for each app in a workspace. They're counted
@@ -830,7 +832,7 @@ that it did.
 
 ### What is frozen
 
-- **Everything the bot wrote, and its name.** No route changes it: not the bot's edit of its own message, and not new
+- **Everything the bot wrote, its name and the action.** No route changes it: not the bot's edit of its own message, and not new
   buttons or a card on it. A bot that wants other words takes the ask back and asks anew.
 - **Refused, never mended.** Each line holds nothing hidden (`has_hidden_characters`) and nothing that draws nothing
   (`only_whats_drawn` leaves it as it is). Line breaks are only in the exact text. So the bot's own copy, ours and the
@@ -857,8 +859,18 @@ number (1 byte) · length of the value in bytes (4 bytes, big-endian) · value
 | 15 | Until when | Seconds since 1970, 8 bytes, big-endian |
 | 16, 17 | Who may answer: `admins`; how many yeses it takes: `1` | Text; 4 bytes, big-endian |
 | 18, 19, 20 | Who used the app before it; `command` or `press`; the command's name | 16 bytes; text; text |
+| 21, 22 | The action's id; its title as the admin approved it | Text |
 
-Text is its UTF-8 bytes as they are. A field that isn't there is left out, and none is there and empty. Whatever else
+Text is its UTF-8 bytes as they are. A field that isn't there is left out, and none is there and empty. What a program
+made from this table has to refuse too, as a card with it has no fingerprint:
+
+- **Too long**, in Unicode characters: more than 64 in the bot's name, 100 in the title and in where it goes, 4000 in
+  the exact text, 24 on the button, 200 in how it can be undone, 300 in why, 32 in the command's name, and 60 in the
+  action's title. An action's id is 1 to 32 of `a` to `z`, `0` to `9`, `-` and `_`, as in the manifest.
+- **Empty**, and that includes a text of nothing but blanks: white space, and the empty Braille sign (U+2800).
+- **"Can be undone" without saying how**, and a number of yeses other than 1.
+
+Whatever else
 a card comes to show that decides what a yes means gets a field and a new format number. An app that doesn't know the
 number shows no buttons.
 
