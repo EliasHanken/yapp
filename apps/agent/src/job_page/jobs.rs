@@ -69,6 +69,11 @@ impl Jobs {
         self.ended.last()
     }
 
+    /// One of those that are over, as long as it isn't written to its end.
+    pub fn ended(&self, job: DocEditId) -> Option<&Job> {
+        self.ended.iter().find(|one| one.id == job)
+    }
+
     /// The one it was on was stopped before.
     pub fn puts_away(&mut self) {
         self.ended.extend(self.now.take());

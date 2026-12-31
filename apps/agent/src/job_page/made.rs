@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use yapp_bot::types::{DocEditId, DocId};
@@ -98,8 +99,8 @@ impl Made {
             Err(why) if why.kind() == ErrorKind::NotFound => Some(Made::default()),
             Err(_) => None,
         };
-        let is_in_the_way = kept.is_none() && fs::rename(own.made(), own.made_unread()).is_err();
-        let before = match own.made_unread().is_file() {
+        let is_in_the_way = kept.is_none() && !sets_aside(own);
+        let before = match own.made_unread().iter().any(|list| list.is_file()) {
             _ if is_in_the_way => Before::InTheWay,
             true => Before::SetAside,
             false => Before::Known,
@@ -120,19 +121,34 @@ impl Made {
 
     /// For whoever starts the agent, if some are missing.
     pub fn word_at_the_start(own: &Own) -> Option<String> {
-        let list = match Made::before(own).before {
+        let list = own.made().display().to_string();
+        let (lists, put_back) = match Made::before(own).before {
             Before::Known => return None,
-            Before::SetAside => own.made_unread(),
-            Before::InTheWay => own.made(),
+            Before::SetAside => {
+                let lists = own.made_unread().into_iter().filter(|list| list.is_file());
+                let lists: Vec<_> = lists.map(|list| list.display().to_string()).collect();
+                let put_back = format!(
+                    " If it can be read again, and there's no newer {list}, end this one and give it \
+                     that name back."
+                );
+                (lists.join(", "), put_back)
+            }
+            Before::InTheWay => (list, String::new()),
         };
         Some(format!(
             "The list of pages that jobs made can't be read, so any page may be one of them. The \
              AI writes only in the page you chose for jobs and inside it, if you chose one. The \
-             list is here: {}. Once no page of an earlier job stands elsewhere, delete that file \
-             and start again.",
-            list.display()
+             list is here: {lists}.{put_back} Or, once no page of an earlier job stands elsewhere, \
+             delete it. Then start again."
         ))
     }
+}
+
+/// Take the list out of the way, over none that was set aside before. Whether that went well.
+fn sets_aside(own: &Own) -> bool {
+    let is_free = |list: &PathBuf| fs::symlink_metadata(list).is_err();
+    let free = own.made_unread().into_iter().find(is_free);
+    free.is_some_and(|free| fs::rename(own.made(), free).is_ok())
 }
 
 #[cfg(test)]
@@ -199,18 +215,33 @@ mod tests {
         let page = DocId::new();
         made.adds(page, DocEditId::new());
         made.keep(&own);
-        assert_eq!(fs::read_to_string(own.made_unread()).unwrap(), "[{\"id\":");
+        let [first, second, ..] = own.made_unread();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "[{\"id\":");
         let next = Made::before(&own);
         assert!(next.is_lost() && next.has_one_of(&[page]));
         let word = Made::word_at_the_start(&own).unwrap();
         assert!(word.contains("job-pages.unread.json"), "{word}");
-        fs::remove_file(own.made_unread()).unwrap();
-        assert!(!Made::before(&own).is_lost());
+        // Another one goes beside it, and both are named.
+        fs::write(own.made(), "??").unwrap();
+        assert!(Made::before(&own).is_lost());
+        assert_eq!(fs::read_to_string(&first).unwrap(), "[{\"id\":");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "??");
+        let word = Made::word_at_the_start(&own).unwrap();
+        for part in ["job-pages.unread.json, ", "unread-2.json", "that name back"] {
+            assert!(word.contains(part), "{part}: {word}");
+        }
+        // It was only for a moment: put back, all is known again.
+        made.keep(&own);
+        fs::rename(own.made(), &second).unwrap();
+        fs::remove_file(&first).unwrap();
+        fs::rename(&second, own.made()).unwrap();
+        let back = Made::before(&own);
+        assert!(!back.is_lost() && back.has_one_of(&[page]));
 
         // Its person looked after it while a program runs: that one goes on keeping the list.
         fs::write(own.made(), "?").unwrap();
         let mut made = Made::before(&own);
-        fs::remove_file(own.made_unread()).unwrap();
+        fs::remove_file(&first).unwrap();
         let later = DocId::new();
         made.adds(later, DocEditId::new());
         made.keep(&own);
@@ -219,8 +250,9 @@ mod tests {
 
         // It can't even be set aside: then it stays as it is.
         fs::write(own.made(), "?").unwrap();
-        fs::create_dir(own.made_unread()).unwrap();
-        fs::write(own.made_unread().join("x"), "").unwrap();
+        for taken in own.made_unread() {
+            fs::create_dir(taken).unwrap();
+        }
         let mut made = Made::before(&own);
         assert!(made.is_lost());
         made.adds(page, DocEditId::new());

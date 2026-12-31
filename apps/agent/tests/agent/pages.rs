@@ -336,6 +336,7 @@ async fn it_makes_a_page_once(pool: PgPool) {
         parent,
         title: checked("A weekend"),
         text: checked("Five people"),
+        told: None,
     };
     // It says why not, and that nothing is there.
     let why = done(&env, What::Make(page.clone())).await.unwrap_err();

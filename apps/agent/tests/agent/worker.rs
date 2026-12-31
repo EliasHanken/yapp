@@ -121,6 +121,11 @@ impl Work {
         }
     }
 
+    /// Its terminal is gone.
+    pub fn nobody_is_here(&mut self) {
+        drop(self.worker.as_mut().unwrap().stdin.take());
+    }
+
     pub fn types(&mut self, line: &str) {
         let input = self.worker.as_mut().unwrap().stdin.as_mut().unwrap();
         writeln!(input, "{line}").unwrap();
@@ -338,7 +343,7 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     work.types("what?");
     work.says_here("make three").await;
     // Nobody can answer any more.
-    drop(work.worker.as_mut().unwrap().stdin.take());
+    work.nobody_is_here();
     let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
     work.until(&pool, &order, over).await;
     let picked: Vec<_> = work.ai.notes("answer");

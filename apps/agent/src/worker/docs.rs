@@ -2,24 +2,25 @@
 //! pages it makes, and the page of each job.
 //!
 //! **The job's page says what the AI told with `begin`, `now` and `finish`.** They're the only ones
-//! that say how it stands, there and in the channel. [`SHOW`] only adds to it. An agent whose walls
-//! weren't tried makes no page and changes none ([`May::LookOnly`]).
+//! that say how it stands, there and in the channel. [`SHOW`] only adds to it. An agent that
+//! only reads makes no page and changes none ([`May::LookOnly`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use yapp_domain::{DocEditId, DocId};
+use yapp_domain::{DocEditId, DocId, MessageId};
 
 use super::{ASKS_FOR, Open, TWICE, Waits, Worker, tell};
 use crate::bridge::May;
 use crate::checked::Checked;
-use crate::job::{self, How, shown};
+use crate::job::shown::{self, Inside};
+use crate::job::{self, How};
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{Asked, AtWork, Job, Made, Not, REST, Show};
 use crate::own::Own;
-use crate::pages::{Ask, Got, Off, What};
+use crate::pages::{Ask, Got, NewPage, Off, What};
 use crate::setup;
 use crate::tools::Call;
 use crate::yapp::Heard;
@@ -34,6 +35,8 @@ const ADDED: &str = "It goes into the job's page.";
 const KEPT: &str = "It goes into a page of its own inside the job's, once you finish.";
 const NOTHING_TO_ADD: &str = "Say with add what goes into the page, or with how how it was made.";
 const NO: &str = "Your person said no, or nobody was there. Do without that page.";
+const ONE_AT_A_TIME: &str = "Your person is being asked about something else now, so this wasn't asked. Go \
+    on with what needs no yes, and call this again once that one is answered.";
 /// The first line of a page whose job ended without a result.
 const ENDED: &str = "**Ended without a result.** The channel says why.";
 /// How long the AI waits to hear whether its result is in the page.
@@ -49,6 +52,25 @@ struct Page {
     off: Off,
     /// If it's a picture for the page of the job: which, and what it shows.
     picture: Option<(DocId, Checked)>,
+    /// If it was only looked at where this one goes: its person is asked about it next.
+    then: Option<NewPage>,
+}
+
+/// A page that its person is asked about, and where it goes.
+pub(super) struct Wanted {
+    call: Call,
+    page: NewPage,
+    inside: Inside,
+}
+
+/// A job that ended before its result was in the page.
+struct Late {
+    job: DocEditId,
+    /// The order, by which its message goes.
+    order: MessageId,
+    /// How it ended, and all that its message says by now.
+    how: String,
+    says: String,
 }
 
 #[derive(Default)]
@@ -59,6 +81,7 @@ pub(super) struct Docs {
     writes: HashMap<u64, (DocEditId, Off)>,
     /// The AI gave the result, and waits to hear whether that's in the page.
     result: Option<(Call, Instant)>,
+    late: Vec<Late>,
     /// How the job was made, for the page beside it.
     how: Option<String>,
     /// The pages that say they're worked on, as they're kept on the computer.
@@ -68,13 +91,14 @@ pub(super) struct Docs {
 }
 
 impl Docs {
-    pub(super) fn has_come(&mut self, heard: Heard) {
+    /// What its person has to be asked about now, if that came of it.
+    pub(super) fn has_come(&mut self, heard: Heard) -> Option<Wanted> {
         let now = Instant::now();
         match heard {
             Heard::Page(id, came, again) => {
                 self.jobs.sent_again(&again, now);
                 if let Some(page) = self.pages.remove(&id) {
-                    self.answers(page, came);
+                    return self.answers(page, came);
                 }
             }
             Heard::Wrote(id, came, again) => {
@@ -85,16 +109,31 @@ impl Docs {
             }
             _ => {}
         }
+        None
     }
 
-    fn answers(&mut self, page: Page, came: Result<Got, String>) {
+    fn answers(&mut self, page: Page, came: Result<Got, String>) -> Option<Wanted> {
+        if let (Ok(got), Some(new)) = (&came, page.then)
+            && let Some(inside) = got.inside.clone()
+        {
+            return Some(Wanted {
+                call: page.call,
+                page: NewPage {
+                    told: got.told.clone(),
+                    ..new
+                },
+                inside,
+            });
+        }
         if let (Ok(got), Some((at, shows))) = (&came, &page.picture)
             && let Some(picture) = got.picture
         {
             self.jobs.adds_picture(*at, picture, shows);
-            return page.call.say(Ok(ADDED.to_owned()));
+            page.call.say(Ok(ADDED.to_owned()));
+            return None;
         }
         page.call.say(came.map(|got| got.text));
+        None
     }
 
     /// The AI waits for nothing any more, and nothing it asked for is done.
@@ -112,11 +151,46 @@ impl Docs {
         self.jobs.all_mut().for_each(|job| job.stops(&why));
     }
 
-    /// The job is over, and the channel may have its `result`. Where people find it, if they do.
-    pub(super) fn ends(&mut self, result: bool) -> Option<String> {
+    /// The job of this `order` is over, and the channel may have its `result`. The last that its
+    /// message says: `how` it ended, and where people find it, if they do.
+    pub(super) fn ends(&mut self, order: MessageId, how: String, result: bool) -> String {
         self.how = None;
         let why = if result { REST } else { ENDED };
-        self.jobs.ends(why).and_then(Job::where_it_is)
+        let Some(job) = self.jobs.ends(why) else {
+            return how;
+        };
+        let text = with_the_page(&how, job);
+        if result && job.has_page() && !job.has_its_result() {
+            let (job, says) = (job.id, text.clone());
+            self.late.push(Late {
+                job,
+                order,
+                how,
+                says,
+            });
+        }
+        text
+    }
+
+    /// The messages of jobs that ended before their result was in the page, and what they say now that
+    /// it's known what became of that.
+    pub(super) fn came_late(&mut self) -> Vec<(MessageId, String)> {
+        let mut known = Vec::new();
+        self.late.retain_mut(|late| {
+            let says = match self.jobs.ended(late.job) {
+                Some(job) if job.has_page() && !job.has_its_result() => return true,
+                Some(job) => with_the_page(&late.how, job),
+                None => std::mem::take(&mut late.says),
+            };
+            known.push((late.order, says));
+            false
+        });
+        known
+    }
+
+    /// Whether the message of this `order` may still change.
+    pub(super) fn waits_for_its_page(&self, order: MessageId) -> bool {
+        self.late.iter().any(|late| late.order == order)
     }
 
     /// The AI gave the result of its job, and the page has that or gets it.
@@ -147,6 +221,14 @@ impl Docs {
     /// Whether something is on its way into the page of a job.
     pub(super) fn writes_still(&self) -> bool {
         !self.writes.is_empty()
+    }
+}
+
+/// `how` a job ended, and where people find it in Docs.
+fn with_the_page(how: &str, job: &Job) -> String {
+    match job.where_it_is() {
+        Some(it_is) => format!("{how} {it_is}"),
+        None => how.to_owned(),
     }
 }
 
@@ -280,45 +362,63 @@ impl Worker {
             return call.say(Err(why));
         }
         match what {
-            What::Make(_) => self.asks_for_a_page(call, what),
-            what => self.sends(call, what, its_own),
+            What::Make(page) if self.may_ask(shown::NO_ANSWER_TO_A_PAGE) => {
+                let looks = What::Whose(page.parent);
+                self.sends(call, looks, None, Some(page));
+            }
+            What::Make(_) => call.say(Err(self.why_not_asked())),
+            what => self.sends(call, what, its_own, None),
         }
     }
 
     /// Words that the AI read somewhere may be behind a page of its own, so its person is asked.
-    fn asks_for_a_page(&mut self, call: Call, what: What) {
-        let owner = self.owner();
-        let (Some(now), What::Make(page)) = (&mut self.now, &what) else {
-            return;
-        };
-        if now.question.is_some() || !self.somebody {
-            return call.say(Err(NO.to_owned()));
+    pub(super) fn asks_for_a_page(&mut self, wanted: Wanted) {
+        let Wanted { call, page, inside } = wanted;
+        // Meanwhile another one may have come first, or nobody waits for it any more.
+        if !self.may_ask(shown::NO_ANSWER_TO_A_PAGE) {
+            return call.say(Err(self.why_not_asked()));
         }
+        let owner = self.owner();
+        let Some(now) = &mut self.now else { return };
         setup::forget_what_was_typed();
         while self.typed.try_recv().is_ok() {}
         tell(&shown::asks_for_a_page_here(
             &self.setup.name,
             &page.title,
-            &page.parent.to_string(),
+            &inside,
             page.text.chars().count(),
         ));
         now.question = Some(Open {
-            what: Waits::Page(call, what),
+            what: Waits::Page(call, What::Make(page)),
             until: Instant::now() + ASKS_FOR,
         });
         let answers = now.order.id();
         self.says(answers, shown::asks_for_a_page(&owner));
     }
 
+    /// What the AI is told if [`may_ask`](Self::may_ask) said no.
+    fn why_not_asked(&self) -> String {
+        match self.somebody {
+            true => ONE_AT_A_TIME.to_owned(),
+            false => NO.to_owned(),
+        }
+    }
+
     /// Its person said `yes` or not to a page.
     pub(super) fn may_make(&mut self, call: Call, what: What, yes: bool) {
         match yes {
-            true => self.sends(call, what, None),
+            true => self.sends(call, what, None, None),
             false => call.say(Err(NO.to_owned())),
         }
     }
 
-    fn sends(&mut self, call: Call, what: What, picture: Option<(DocId, Checked)>) {
+    fn sends(
+        &mut self,
+        call: Call,
+        what: What,
+        picture: Option<(DocId, Checked)>,
+        then: Option<NewPage>,
+    ) {
         if let Some(request) = what.request()
             && let Err(why) = self.docs.jobs.may_change(request, Instant::now())
         {
@@ -334,7 +434,12 @@ impl Worker {
         };
         match self.asks.try_send(ask) {
             Ok(()) => {
-                let page = Page { call, off, picture };
+                let page = Page {
+                    call,
+                    off,
+                    picture,
+                    then,
+                };
                 self.docs.pages.insert(id, page);
             }
             Err(_) => call.say(Err(TOO_MUCH.to_owned())),

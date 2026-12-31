@@ -195,7 +195,17 @@ async fn a_page_of_its_own_needs_a_yes(pool: PgPool) {
     work.ai
         .plays(&[json!([page("Shopping"), page("More shopping")])]);
     let order = work.write("@forge write me a list").await;
-    work.says_here("| Shopping").await;
+    let says = work.says_here("| Shopping").await;
+    let inside = says
+        .split_once(&format!("It goes inside this one, {jobs}:"))
+        .unwrap()
+        .1;
+    assert!(inside.trim_start().starts_with("| Jobs\n"), "{says}");
+    assert!(
+        says.contains("Who sees that one, and this one with it: "),
+        "{says}"
+    );
+    assert!(says.contains(": everybody in the community, "), "{says}");
     let asked = |answers: &[String]| answers.iter().any(|one| one.contains("I need a yes"));
     let said = work.until(&pool, &order, asked).await;
     assert!(!said.iter().any(|one| one.contains("Shopping")), "{said:?}");
@@ -216,6 +226,144 @@ async fn a_page_of_its_own_needs_a_yes(pool: PgPool) {
     assert_eq!(called(&pool, "Shopping").await.len(), 1);
     assert!(called(&pool, "More shopping").await.is_empty());
     assert!(told(&work)[1].contains("said no"));
+}
+
+fn makes(verb: &str, jobs: &str, title: &str) -> Value {
+    let page = json!({ "page": jobs, "title": title, "text": "Milk" });
+    json!({ verb: { "tool": "make_page", "with": page } })
+}
+
+/// The AI hears why the second one wasn't asked, and may ask it again.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_question_at_a_time(pool: PgPool) {
+    let (mut work, jobs) = with_a_place(&pool).await;
+    work.ai.plays(&[json!([
+        makes("begins", &jobs, "First"),
+        { "wait": 3000 },
+        makes("use", &jobs, "Second"),
+        { "hears": null },
+        makes("use", &jobs, "Second"),
+        { "say": "Both." },
+    ])]);
+    let order = work.write("@forge two pages").await;
+    work.says_here("| First").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    work.types("y");
+    work.says_here("| Second").await;
+    work.types("y");
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Both.");
+    work.until(&pool, &order, over).await;
+    let told = told(&work);
+    assert!(told[0].contains("asked about something else"), "{told:?}");
+    assert!(told[1].starts_with("The page is there"), "{told:?}");
+    assert!(told[2].starts_with("The page is there"), "{told:?}");
+    for title in ["First", "Second"] {
+        assert_eq!(called(&pool, title).await.len(), 1, "{title}");
+    }
+}
+
+/// A yes is one to those who saw then where the page goes, wherever that is.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_yes_counts_for_those_who_saw_it_then(pool: PgPool) {
+    let (mut work, _) = with_a_place(&pool).await;
+    let elsewhere = work.env.page("Elsewhere", "").await;
+    work.env.let_in(&elsewhere, "write").await;
+    work.env.is_seen_by(&elsewhere, false, &[]).await;
+    work.ai.plays(&[json!([
+        makes("use", &elsewhere, "First"),
+        makes("use", &elsewhere, "Second"),
+        makes("use", &elsewhere, "Third"),
+        { "say": "Over." },
+    ])]);
+    let order = work.write("@forge three pages").await;
+    let says = work.says_here("| First").await;
+    assert!(says.contains("is for some only"), "{says}");
+    work.env.is_seen_by(&elsewhere, true, &[]).await;
+    work.types("y");
+    // Asked again it's one to everybody. Then fewer are no others.
+    let says = work.says_here("| Second").await;
+    assert!(says.contains(": everybody in the community, "), "{says}");
+    work.types("y");
+    work.says_here("| Third").await;
+    work.env.is_seen_by(&elsewhere, false, &[]).await;
+    work.types("y");
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Over.");
+    work.until(&pool, &order, over).await;
+    let told = told(&work);
+    assert!(told[0].contains("so they're asked again"), "{told:?}");
+    for (title, made) in [("First", 0), ("Second", 1), ("Third", 1)] {
+        assert_eq!(called(&pool, title).await.len(), made, "{title}");
+    }
+}
+
+/// A yes that comes too late makes nothing, and neither does nobody. The channel doesn't say "Done".
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
+    let (mut work, jobs) = with_a_place(&pool).await;
+    let late = json!([
+        begin(),
+        makes("begins", &jobs, "Late"),
+        { "wait": 4000 },
+        { "gives_up": null },
+        { "wait": 4000 },
+        finish("No page."),
+    ]);
+    let alone = json!([begin(), makes("use", &jobs, "Alone"), finish("No page.")]);
+    let command = json!({ "ask": { "call": { "toolCallId": "one", "kind": "execute",
+        "rawInput": { "command": "make one" } } } });
+    let runs = json!([begin(), command, finish("Not made.")]);
+    work.ai.plays(&[late, alone, runs]);
+    let ends = |no: &'static str| {
+        move |answers: &[String]| {
+            assert!(
+                !answers.iter().any(|one| one.contains("Done")),
+                "{answers:?}"
+            );
+            answers.iter().any(|one| one.starts_with(no))
+        }
+    };
+    let no_page = "Nobody said yes to a page";
+    let order = work.write("@forge a page").await;
+    work.says_here("| Late").await;
+    work.says_here("didn't wait for this any longer").await;
+    work.types("y");
+    work.until(&pool, &order, ends(no_page)).await;
+    work.nobody_is_here();
+    let order = work.write("@forge another page").await;
+    work.until(&pool, &order, ends(no_page)).await;
+    let order = work.write("@forge make it").await;
+    let no = ends("Nobody said yes to a command");
+    work.until(&pool, &order, no).await;
+    for title in ["Late", "Alone"] {
+        assert!(called(&pool, title).await.is_empty(), "{title}");
+    }
+}
+
+/// The page takes the result after the job is over: the channel says so then.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_result_that_comes_late_is_told(pool: PgPool) {
+    let (work, _) = with_a_place(&pool).await;
+    work.ai
+        .plays(&[json!([begin(), { "wait": 6000 }, finish("Four things.")])]);
+    let order = work.write("@forge look").await;
+    let made = work.env.once_it_says(&pool, TITLE, "## Steps").await;
+    // Nothing gets into it meanwhile.
+    let mut held = pool.begin().await.unwrap();
+    let holds =
+        sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1::uuid FOR UPDATE").bind(&*made.0);
+    holds.execute(&mut *held).await.unwrap();
+    let done = |answers: &[String], page: &str| {
+        answers[0].starts_with("Done in") && answers[0].ends_with(page)
+    };
+    let not_yet = "The result isn't in `The shop` in Docs yet.";
+    work.until(&pool, &order, |answers| done(answers, not_yet))
+        .await;
+    held.rollback().await.unwrap();
+    let there = "The result is at the top of `The shop` in Docs.";
+    let said = work
+        .until(&pool, &order, |answers| done(answers, there))
+        .await;
+    assert_eq!(said.len(), 2, "{said:?}");
 }
 
 /// Others see the place than at the yes, or its walls weren't tried: the channel has all of it.
@@ -262,7 +410,15 @@ async fn without_a_right_place_the_channel_has_it(pool: PgPool) {
     for title in [TITLE, "Mine"] {
         assert!(called(&pool, title).await.is_empty(), "{title}");
     }
+    // Its owner hears it where they choose the place, and at each start.
     work.cut_off();
+    let mut run = work.env.home.terminal(OURS);
+    run.args(["pages-in", "forge", &jobs]);
+    let said = words(&typed(run, "yes\n".to_owned()).await);
+    assert!(said.contains("its jobs make no page"), "{said}");
+    work.start().await;
+    let word = "Once it may do more than read, pages of jobs go inside \"Jobs\"";
+    work.says_here(word).await;
 }
 
 /// The first line of a job's page is the program's, and the ends of jobs keep their room.

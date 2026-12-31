@@ -564,7 +564,7 @@ async fn without_the_list_of_job_pages_the_ai_stays_in_the_place(pool: PgPool) {
         use_ours(&mut team, tool, with).await.unwrap();
     }
     close(&mut team).await;
-    std::fs::remove_file(team.own.made_unread()).unwrap();
+    std::fs::remove_file(&team.own.made_unread()[0]).unwrap();
     let start = starts(&team).await;
     assert!(!start.contains("job-pages"), "{start}");
     team.open().await;

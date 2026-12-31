@@ -193,8 +193,8 @@ At the end the result stands at the top, and code and tests in a page of their o
 
 **An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
 channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
-page. For another page of its own it asks at the computer. While it only reads, because its walls weren't tried, it
-makes and changes no page.
+page. For another page of its own it asks at the computer, one question at a time. As long as it only reads, it makes and
+changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
 
 ## Two agents of yours that ask each other
 

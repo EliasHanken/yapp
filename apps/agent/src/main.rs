@@ -263,7 +263,7 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             if let Some(word) = Made::word_at_the_start(&own) {
                 eprintln!("{}", terminal_safe(&word));
             }
-            if let Some(word) = place::word_at_the_start(&own).await {
+            if let Some(word) = place::word_at_the_start(&own, false).await {
                 eprintln!("{}", terminal_safe(&word));
             }
             #[cfg(unix)]

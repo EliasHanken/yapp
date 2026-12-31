@@ -261,6 +261,18 @@ impl Playing {
                 let told = self.uses(&word("tool"), &with);
                 self.note("told", &told);
             }
+            // The same without waiting for what it's told: that's noted at "hears".
+            "begins" => {
+                let call = json!({ "name": word("tool"), "arguments": with["with"] });
+                self.sends(&json!({ "id": 2, "method": "tools/call", "params": call }));
+            }
+            "hears" => {
+                let told = self.hears()["content"][0]["text"].clone();
+                self.note("told", &told);
+            }
+            "gives_up" => self.sends(
+                &json!({ "method": "notifications/cancelled", "params": { "requestId": 2 } }),
+            ),
             // The hook asks about a step with this tool, as Claude Code does it by its settings.
             "step" => {
                 let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
@@ -400,6 +412,11 @@ impl Playing {
 
     /// Ask its MCP server.
     fn calls(&mut self, method: &str, params: &Value) -> Value {
+        self.sends(&json!({ "id": 1, "method": method, "params": params }));
+        self.hears()
+    }
+
+    fn sends(&mut self, message: &Value) {
         let begins = &self.begun["mcpServers"][0];
         let server = self.server.get_or_insert_with(|| {
             let args = begins["args"].as_array().unwrap().iter();
@@ -410,8 +427,13 @@ impl Playing {
                 .spawn()
                 .unwrap()
         });
-        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+        let mut message = message.clone();
+        message["jsonrpc"] = "2.0".into();
+        writeln!(server.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    fn hears(&mut self) -> Value {
+        let server = self.server.as_mut().unwrap();
         let mut answer = String::new();
         // One line for each call, so nothing is left behind in the reader.
         let mut out = BufReader::with_capacity(1, server.stdout.as_mut().unwrap());
