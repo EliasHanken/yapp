@@ -22,12 +22,13 @@ use yapp_protocol::apps::{
 };
 use yapp_protocol::http::AuditAction;
 
+use crate::account;
 use crate::apps::live::{app_live, installation_live};
 use crate::apps::outbox;
 use crate::apps::panels::{self, Placed};
 use crate::apps::registry::{self, manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
-use crate::auth::{random_token, token_hash};
+use crate::auth::{Signed, random_token, token_hash};
 use crate::authz;
 use crate::error::AppError;
 use crate::moderation;
@@ -46,7 +47,9 @@ macro_rules! installations_where {
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
-            "CASE WHEN a.made THEN a.developer_id END AS made_by ",
+            "CASE WHEN a.made THEN a.developer_id END AS made_by, ",
+            "NOT a.official AND NOT EXISTS (SELECT 1 FROM bot_tokens t ",
+            "WHERE t.installation_id = i.id) AS needs_token ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
             "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes FROM app_versions lv ",
@@ -101,11 +104,14 @@ pub(super) async fn latest_version(
 /// token is empty, since only the bots' process gets one ([`super::official`]).
 pub async fn install(
     pool: &PgPool,
-    actor: UserId,
+    who: Signed,
     workspace: WorkspaceId,
     request: &InstallAppRequest,
 ) -> Result<(InstallationDto, String), AppError> {
     let mut tx = pool.begin().await?;
+    // The person before the app, as where a token is replaced or the app removed.
+    account::hold_signed_in(&mut tx, who).await?;
+    let actor = who.user;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
     // Shared with other installs, exclusive with uploads, the kill switch and pausing:
     // the version approved below stays the latest until this commits.
@@ -156,7 +162,7 @@ pub async fn install(
         String::new()
     } else {
         hold_token(&mut tx, id, actor).await?;
-        set_token(&mut tx, id).await?
+        set_token(&mut tx, id, Some(actor)).await?
     };
     tx.commit().await?;
     Ok((installation_dto(pool, id).await?, token))
@@ -265,18 +271,22 @@ async fn create_bot(db: &mut PgConnection, manifest: &Manifest) -> Result<UserId
     )))
 }
 
-/// Give `installation`'s bot a new token, replacing any it had. Returns the token.
+/// Give `installation`'s bot a new token, replacing any it had. `by` made it, and it ends with
+/// what they made ([`super::tokens`]); nobody did if it's an official app's. Returns the token.
 pub(crate) async fn set_token(
     db: &mut PgConnection,
     installation: InstallationId,
+    by: Option<UserId>,
 ) -> Result<String, AppError> {
     let token = random_token(BOT_TOKEN_PREFIX)?;
     sqlx::query(
-        "INSERT INTO bot_tokens (installation_id, token_hash) VALUES ($1, $2) \
-         ON CONFLICT (installation_id) DO UPDATE SET token_hash = $2, created_at = now()",
+        "INSERT INTO bot_tokens (installation_id, token_hash, made_by) VALUES ($1, $2, $3) \
+         ON CONFLICT (installation_id) DO UPDATE \
+         SET token_hash = $2, made_by = $3, created_at = now()",
     )
     .bind(installation.as_uuid())
     .bind(token_hash(&token))
+    .bind(by.map(|by| by.as_uuid()))
     .execute(db)
     .await?;
     Ok(token)
@@ -377,14 +387,39 @@ impl Managed {
     /// server can't read that at all (a newer server's), so admins can always switch it
     /// off and remove it.
     pub(super) fn audit_name(&self) -> String {
-        match shown(&self.manifest) {
-            Ok(manifest) => manifest.name().to_owned(),
-            Err(e) => {
-                tracing::warn!(error = %e, "an app named by its bot in the audit log");
-                self.bot_name.clone()
-            }
+        audit_name(&self.manifest, &self.bot_name)
+    }
+}
+
+fn audit_name(manifest: &str, bot_name: &str) -> String {
+    match shown(manifest) {
+        Ok(manifest) => manifest.name().to_owned(),
+        Err(e) => {
+            tracing::warn!(error = %e, "an app named by its bot in the audit log");
+            bot_name.to_owned()
         }
     }
+}
+
+/// Each of `installations` with its workspace, its bot and its app's name for the audit log.
+pub(super) async fn names_of(
+    db: &mut PgConnection,
+    installations: &[Uuid],
+) -> Result<Vec<(Uuid, Uuid, Uuid, String)>, AppError> {
+    let found: Vec<(Uuid, Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT i.id, i.workspace_id, i.bot_id, v.manifest, u.display_name \
+         FROM app_installations i JOIN app_versions v ON v.id = i.version_id \
+         JOIN users u ON u.id = i.bot_id WHERE i.id = ANY($1) ORDER BY i.id",
+    )
+    .bind(installations)
+    .fetch_all(db)
+    .await?;
+    Ok(found
+        .into_iter()
+        .map(|(id, workspace, bot, manifest, bot_name)| {
+            (id, workspace, bot, audit_name(&manifest, &bot_name))
+        })
+        .collect())
 }
 
 /// Lock `installation` for a change by `actor`, who must manage its workspace.
@@ -543,10 +578,12 @@ pub async fn set_enabled(
 /// workspace too if the token has another holder now: the bot may be in other channels there.
 pub async fn rotate_token(
     pool: &PgPool,
-    actor: UserId,
+    who: Signed,
     installation: InstallationId,
 ) -> Result<(String, Option<WorkspaceId>), AppError> {
     let mut tx = pool.begin().await?;
+    account::hold_signed_in(&mut tx, who).await?;
+    let actor = who.user;
     if managed(&mut tx, actor, installation).await?.agent {
         return Err(AppError::Conflict(
             "nobody holds an agent's token but its computer: its owner links one with a code",
@@ -577,7 +614,7 @@ pub(super) async fn give_token(
 ) -> Result<Given, AppError> {
     let row = may_have_token(tx, actor, installation).await?;
     let workspace = WorkspaceId::from_uuid(row.workspace_id);
-    let token = set_token(tx, installation).await?;
+    let token = set_token(tx, installation, Some(actor)).await?;
     let another = hold_token(tx, installation, actor).await?;
     for gone in [
         "DELETE FROM app_link_codes WHERE installation_id = $1",
@@ -647,10 +684,12 @@ async fn hold_token(
 /// maker's for good. Returns the bot, and the panels it had.
 pub async fn uninstall(
     pool: &PgPool,
-    actor: UserId,
+    who: Signed,
     installation: InstallationId,
 ) -> Result<(WorkspaceId, UserId, Vec<Placed>), AppError> {
     let mut tx = pool.begin().await?;
+    account::hold_signed_in(&mut tx, who).await?;
+    let actor = who.user;
     let app = registry::lock_app_of(&mut tx, installation).await?;
     managed(&mut tx, actor, installation).await?;
     let gone = take_away(&mut tx, actor, installation, &app).await?;
@@ -747,6 +786,7 @@ struct InstallationRow {
     last_delivery_at: Option<OffsetDateTime>,
     last_delivery_error: Option<String>,
     made_by: Option<Uuid>,
+    needs_token: bool,
 }
 
 impl InstallationRow {
@@ -786,6 +826,7 @@ impl InstallationRow {
             needs_newer_server: needs_newer_server(&self.manifest),
             official: self.official,
             made_by: self.made_by.map(UserId::from_uuid),
+            needs_token: self.needs_token,
         })
     }
 }

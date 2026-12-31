@@ -32,11 +32,13 @@ use yapp_protocol::making::{
 use yapp_protocol::panels::{AddPanelRequest, PanelState};
 
 use self::code::Code;
+use crate::account;
 use crate::app::{AppState, Config};
 use crate::apps::developers::{self, Action, Developer};
 use crate::apps::installs::{self, Arrival, Given};
 use crate::apps::panels::{self, Whose};
 use crate::apps::registry::{self, Origin};
+use crate::auth::Signed;
 use crate::authz::{self, readable_predicate};
 use crate::channel_access::reach::Moved;
 use crate::channel_members;
@@ -53,15 +55,16 @@ const ID_ATTEMPTS: usize = 20;
 /// `channel`, and a code that links a computer to it. All of it, or nothing.
 async fn make(
     state: &AppState,
-    actor: UserId,
+    who: Signed,
     channel: ChannelId,
     req: &MakePanelRequest,
 ) -> Result<MadePanelResponse, AppError> {
+    let actor = who.user;
     let config = &state.config;
     // The hub won't let what's gained below undo a loss of access after this.
     let as_of = Instant::now();
     let mut tx = state.pool.begin().await?;
-    let (workspace, maker) = turn(&mut tx, config, actor, channel).await?;
+    let (workspace, maker) = turn(&mut tx, config, who, channel).await?;
     // People read both, so both follow the rules for an app's name.
     let read = |typed: &str| manifest::name(typed, &maker, &config.official_bots);
     let tab = read(&req.name)?;
@@ -96,18 +99,20 @@ async fn make(
     })
 }
 
-/// `actor` may have the server make an app and put it where `channel` is: whoever may do both.
-/// The workspace, and them, locked.
+/// `who` may have the server make an app and put it where `channel` is: whoever may do both, and is
+/// still signed in. The workspace, and them, locked.
 async fn turn(
     tx: &mut PgConnection,
     config: &Config,
-    actor: UserId,
+    who: Signed,
     channel: ChannelId,
 ) -> Result<(WorkspaceId, Developer), AppError> {
+    let actor = who.user;
     // The workspace before the person, as wherever someone is moderated.
     let workspace = panels::turn(tx, actor, channel).await?;
     standing::ensure_may(tx, actor, workspace, Power::ManageApps).await?;
     let maker = Developer::lock(tx, actor).await?;
+    account::still_signed_in(tx, who).await?;
     match maker.may_register(config.app_registration) {
         true => Ok((workspace, maker)),
         false => Err(AppError::Forbidden),
@@ -197,15 +202,20 @@ pub(super) async fn code_for(
 /// linked goes on until the code is used.
 async fn new_code(
     state: &AppState,
-    actor: UserId,
+    who: Signed,
     installation: InstallationId,
 ) -> Result<LinkCodeDto, AppError> {
+    let actor = who.user;
     let mut tx = state.pool.begin().await?;
     if ensure_made_by(&mut tx, actor, installation).await? {
         return Err(AppError::Conflict(
             "a code for an agent asks for your password: make it with the agent",
         ));
     }
+    // As strongly as [`code_of`] locks them: two who hold them less and then want more wait for
+    // each other.
+    Developer::lock(&mut tx, actor).await?;
+    account::still_signed_in(&mut tx, who).await?;
     let code = code_of(&mut tx, &state.config.two_factor_key, actor, installation).await?;
     tx.commit().await?;
     Ok(code)

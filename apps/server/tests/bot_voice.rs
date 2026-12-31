@@ -968,6 +968,33 @@ async fn a_bot_plays_on_when_its_maker_leaves(pool: PgPool) {
     assert!(!l.media.enter_as_speaker(&placed.pass.unwrap().token));
 }
 
+/// Whoever made a bot's token gets their account back: the token ends, and with it the bot's place.
+#[sqlx::test]
+async fn a_bot_is_out_at_once_when_its_token_ends_with_a_recovery(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let (_, admin) = l.c.joined("adam", l.c.s.ws_a, "admin").await;
+    let bot = l.c.bot_app(&admin, "com.example.radio", SPEAK, "").await;
+    let bot: Bot = bot.into();
+    l.allow(&bot, l.room).await;
+    l.plays().await;
+    let placed = l.plays_as(&bot, l.room).await;
+
+    let adam = yapp_domain::Username::parse("adam").unwrap();
+    let made = yapp_server::recovery::by_operator::make(&l.c.pool, &adam).await;
+    let body = json!({
+        "username": "adam", "recovery_code": made.unwrap().shown,
+        "new_password": "another long password",
+    });
+    let ask = l.c.http.post(l.c.url("/v1/account/recover")).json(&body);
+    assert_eq!(ask.send().await.unwrap().status(), StatusCode::OK);
+
+    assert!(!l.c.srv.state().hub.has_place(bot.id, l.room));
+    let who = Occupant::of(bot.id, l.room);
+    assert!(eventually(|| !l.media.is_in(&who)).await);
+    assert!(!l.media.enter_as_speaker(&placed.pass.unwrap().token));
+    assert!(l.has_place(), "alice made the other one's");
+}
+
 #[sqlx::test]
 async fn whoever_may_disconnect_people_sends_a_bot_out(pool: PgPool) {
     let l = Lounge::new(pool).await;
@@ -1308,6 +1335,30 @@ async fn the_list_says_why_a_bot_cant_play(pool: PgPool) {
     l.open_to(open()).await;
     assert!(c.lock_down(&l.alice, ws).await.status().is_success());
     assert_eq!(why(l.room).await, Some(CantPlay::Lockdown));
+}
+
+/// A token that ended is nobody's, also when whoever had it isn't here any more.
+#[sqlx::test]
+async fn nobody_holds_a_token_that_ended(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let (adam, admin) = l.c.joined("adam", l.c.s.ws_a, "admin").await;
+    let bot = l.c.bot_app(&admin, "com.example.radio", SPEAK, "").await;
+    let bot: Bot = bot.into();
+    let gone = async || {
+        let path = format!("/v1/installations/{}/voice-rooms", bot.installation);
+        let list: AppVoiceRoomsResponse = l.c.get(&l.alice, &path).await.json().await.unwrap();
+        list.token_holder_gone.map(|who| who.id)
+    };
+    let path = format!("/v1/workspaces/{}/members/{adam}", l.c.s.ws_a);
+    assert!(l.c.delete(&l.alice, &path).await.status().is_success());
+    assert_eq!(gone().await, Some(adam));
+    // As when they get their account back.
+    sqlx::query("DELETE FROM bot_tokens WHERE installation_id = $1")
+        .bind(bot.installation.as_uuid())
+        .execute(&l.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(gone().await, None);
 }
 
 /// Who is kept out of a room or banned is for those who may see both. Somebody else who manages

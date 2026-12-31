@@ -36,6 +36,7 @@ fn github(channel: ChannelId) -> WebhookDto {
         created_by: Some(user("ada", "Ada", false)),
         created_at: datetime!(2026-12-19 09:00:00 UTC),
         last_used_at: None,
+        needs_address: false,
     }
 }
 

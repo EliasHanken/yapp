@@ -48,6 +48,7 @@ pub(super) fn poll() -> InstallationDto {
         needs_newer_server: false,
         official: false,
         made_by: None,
+        needs_token: false,
     }
 }
 
@@ -357,6 +358,7 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
         view.update(cx, |p, cx| {
             let made = InstallationDto {
                 made_by: maker,
+                needs_token: false,
                 pending_upgrade: None,
                 scopes: scopes.iter().map(|s| s.to_string()).collect(),
                 ..poll()

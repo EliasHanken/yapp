@@ -618,7 +618,13 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since
 People can turn on two-step sign-in (a code from an authenticator app after the
 password) in Settings › Account. Someone who lost both their phone and their recovery
 codes can't sign in. Once you're sure it's really them, since this is a way into their
-account, turn it off for them; the server log records it by account id:
+account, turn it off for them; the server log records it by account id. As with a recovery code,
+this signs out every device of theirs, removes their passkeys and ends what they made that works
+without signing in: AI tokens, bots' tokens, and webhooks' addresses. Their agents lose their
+computers, and need linking again. The other bots and the webhooks are silent until somebody who
+manages them makes a new token or address. It ends their recovery codes too, also one you made for
+them, and they save new ones in Settings › Account. Their password stays, and is what they sign in
+with; if they should set a new one, make them a recovery code (below) instead of this:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin two-factor-off <username>'
@@ -640,7 +646,8 @@ person, not where others can read it.
 They enter it in the app under **Forgot password?** and choose a new password. It works once, for
 24 hours. It ends sooner if you make another, or if they change their password, save new recovery
 codes or get back in with a recovery code of their own. Using it does what every recovery code
-does: they're signed out everywhere, two-step sign-in is turned off and their passkeys are removed.
+does: they're signed out everywhere, two-step sign-in is turned off, their passkeys are removed, and
+what they made that works without signing in ends, as with `two-factor-off`.
 The recovery codes they had end too, and the app asks them to save new ones. The code is shown only
 there, so don't run the command where its output is kept.
 

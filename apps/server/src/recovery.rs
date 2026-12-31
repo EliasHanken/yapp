@@ -1,7 +1,8 @@
 //! Recovery codes (beta slice 4, decision 16): ten per account, shown once, stored only
 //! as SHA-256 hashes, each usable once to set a new password. Using one signs out every
 //! session of the account, turns two-step sign-in off (the phone may be what was lost),
-//! and signs in one new session.
+//! ends what the account made that works without signing in
+//! ([`crate::account::end_ways_in`]), and signs in one new session.
 //!
 //! New codes, at sign-up or later, are one batch that waits [`PENDING`] for the app to
 //! confirm the person saved them; only the latest batch waits. Confirming makes them work
@@ -22,13 +23,13 @@
 
 pub mod by_operator;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, PgTransaction};
 use uuid::Uuid;
-use yapp_domain::{NewPassword, RecoveryBatchId, SessionId, UserId};
+use yapp_domain::{InstallationId, NewPassword, RecoveryBatchId, SessionId, UserId};
 use yapp_protocol::http::UserDto;
 use yapp_protocol::recovery;
 
-use crate::auth::{self, SessionMeta, SessionRow};
+use crate::auth::{self, SessionMeta, SessionRow, Signed};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 
@@ -93,13 +94,40 @@ pub async fn renew(pool: &PgPool, user: UserId, password: &str) -> Result<NewCod
 /// The person saved `batch`: its codes work from now on, and `user`'s earlier unused ones
 /// end. Confirming a batch again is fine; one that waited too long, was replaced or isn't
 /// `user`'s is `RecoveryCodesExpired`.
-pub async fn confirm(pool: &PgPool, user: UserId, batch: RecoveryBatchId) -> Result<(), AppError> {
+pub async fn confirm(pool: &PgPool, who: Signed, batch: RecoveryBatchId) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    // One change to an account's codes at a time.
+    lock(&mut tx, who.user).await?;
+    // With the account held, so the session stays as it is until these work.
+    crate::account::still_signed_in(&mut tx, who).await?;
+    confirm_held(tx, who.user, batch).await
+}
+
+/// [`confirm`], whoever is signed in.
+#[cfg(any(test, feature = "testing"))]
+pub async fn confirm_for(
+    pool: &PgPool,
+    user: UserId,
+    batch: RecoveryBatchId,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, user).await?;
+    confirm_held(tx, user, batch).await
+}
+
+/// One change to an account's codes at a time.
+async fn lock(conn: &mut PgConnection, user: UserId) -> Result<(), AppError> {
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(user.as_uuid())
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
+    Ok(())
+}
+
+async fn confirm_held(
+    mut tx: PgTransaction<'_>,
+    user: UserId,
+    batch: RecoveryBatchId,
+) -> Result<(), AppError> {
     let (waiting, confirmed): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE pending_until > now()), \
                 count(*) FILTER (WHERE pending_until IS NULL) \
@@ -169,6 +197,8 @@ pub struct Recovered {
     pub two_factor_turned_off: bool,
     /// They had passkeys, now removed: whoever took the account may have added one.
     pub passkeys_removed: bool,
+    /// Whose bots have no token now.
+    pub bots_ended: Vec<InstallationId>,
 }
 
 /// Use `code` to set `username`'s password to `new`: the code is marked used, every
@@ -248,10 +278,8 @@ pub async fn recover(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    // The lost-account path: whatever AI tokens were made, maybe by whoever took it, end.
-    let ai_tokens_ended = crate::ai_tokens::revoke_all_of(&mut tx, id).await?;
-    // And the agents they linked a computer to.
-    let agents_unlinked = crate::apps::agents::unlink_all_of(&mut tx, id).await?;
+    // What they made that works without signing in ends too, whoever made the code.
+    let gone = crate::account::end_ways_in(&mut tx, id).await?;
     let two_factor_turned_off = crate::two_factor::turn_off(&mut tx, id).await?;
     let passkeys_removed = crate::passkeys::remove_except(&mut tx, id, &[]).await?;
     let (token, session) = auth::insert_session(&mut *tx, id, meta).await?;
@@ -259,8 +287,10 @@ pub async fn recover(
     tracing::info!(
         user = %id,
         sessions_ended = ended.len(),
-        ai_tokens_ended,
-        agents_unlinked,
+        ai_tokens_ended = gone.ai_tokens,
+        agents_unlinked = gone.agents,
+        bots_ended = gone.bots.len(),
+        webhooks_ended = gone.webhooks,
         two_factor_turned_off,
         passkeys_removed,
         by_operator,
@@ -276,5 +306,6 @@ pub async fn recover(
             .collect(),
         two_factor_turned_off,
         passkeys_removed: passkeys_removed > 0,
+        bots_ended: gone.bots,
     })
 }

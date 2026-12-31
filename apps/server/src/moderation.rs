@@ -43,6 +43,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AppDisabled => "app_disabled",
         AuditAction::AppEnabled => "app_enabled",
         AuditAction::AppTokenRotated => "app_token_rotated",
+        AuditAction::AppTokenEnded => "app_token_ended",
         AuditAction::AppLinked => "app_linked",
         AuditAction::AppUninstalled => "app_uninstalled",
         AuditAction::AppKilled => "app_killed",
@@ -62,6 +63,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::WebhookCreated => "webhook_created",
         AuditAction::WebhookRegenerated => "webhook_regenerated",
         AuditAction::WebhookDeleted => "webhook_deleted",
+        AuditAction::WebhookEnded => "webhook_ended",
         AuditAction::AiToolsEnabled => "ai_tools_enabled",
         AuditAction::AiToolsDisabled => "ai_tools_disabled",
         AuditAction::AiTokenCreated => "ai_token_created",
@@ -593,7 +595,8 @@ pub async fn audit_log(
         crate::authz::kept_out_predicate!("$9"),
         ") IS NOT TRUE) \
            OR (l.channel_id IS NULL AND l.action NOT IN ('message_deleted', \
-             'webhook_created', 'webhook_regenerated', 'webhook_deleted') AND ($11 \
+             'webhook_created', 'webhook_regenerated', 'webhook_deleted', \
+             'webhook_ended') AND ($11 \
              OR l.action NOT IN ('section_created', 'section_renamed', 'section_deleted'))) \
            OR EXISTS (SELECT 1 FROM channels c WHERE c.id = l.channel_id AND ",
         crate::authz::readable_predicate!("$9"),

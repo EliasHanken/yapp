@@ -1450,6 +1450,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's token was ended by whoever made it, and it's silent until it has a new one.
+    AppTokenEnded,
     /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
     AppLinked,
     AppUninstalled,
@@ -1486,6 +1488,9 @@ pub enum AuditAction {
     WebhookCreated,
     WebhookRegenerated,
     WebhookDeleted,
+    /// A webhook's address was ended by whoever has it: it posts nothing until it has a new one.
+    /// The same `target` and `detail`.
+    WebhookEnded,
     /// A workspace's AI tools were turned on or off (ADR-0020). Turning them off revoked
     /// every member's AI token for it.
     AiToolsEnabled,

@@ -13,7 +13,7 @@ use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 
 use crate::apps::app_log::{self, Attempted, Outcome, Problem};
 use crate::apps::delivery::{DeliveryConfig, retry_delay};
-use crate::apps::live::{app_live, installation_live};
+use crate::apps::live::{app_live, installation_live, may_hear};
 use crate::apps::making::bots;
 use crate::apps::secrets::{self, secret_columns};
 use crate::authz::readable_predicate;
@@ -95,15 +95,17 @@ macro_rules! queued_columns {
     };
 }
 
-/// Event `$1`, if its installation may still receive it: enabled, its app neither killed
-/// nor paused, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
-/// bot may still read.
+/// Event `$1`, if its installation may still receive it: enabled, its app neither killed nor
+/// paused, its bot with a token if it goes to an address (as in the others below), the event
+/// subscribed and scoped (`$2`, the scope it needs), and in a channel its bot may still read.
 const SENDABLE: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND e.type = ANY(v.events) \
      AND ($2::text IS NULL OR $2 = ANY(v.scopes)) \
      AND (e.channel_id IS NULL OR EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
@@ -135,6 +137,8 @@ const SENDABLE_INTERACTION: &str = concat!(
      AND x.expires_at > now() \
      AND ",
     installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND x.scope = ANY(v.scopes) \
      AND EXISTS (SELECT 1 FROM channels c WHERE c.id = x.channel_id AND ",
     readable_predicate!("i.bot_id"),
@@ -147,7 +151,9 @@ const SENDABLE_PING: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id WHERE e.id = $1 AND e.dead_at IS NULL AND ",
-    installation_live!()
+    installation_live!(),
+    " AND ",
+    may_hear!()
 );
 
 /// An event about its own panel (`panel.added`, `panel.removed`), if its installation may
@@ -159,6 +165,8 @@ const SENDABLE_PANEL: &str = concat!(
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!(),
+    " AND ",
+    may_hear!(),
     " AND 'widgets' = ANY(v.scopes) \
      AND EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
     readable_predicate!("i.bot_id"),

@@ -38,7 +38,7 @@ use pages::Adding;
 pub use site::Site;
 
 use crate::account::{self, CheckedPassword};
-use crate::auth::{self, SessionMeta, SessionRow};
+use crate::auth::{self, SessionMeta, SessionRow, Signed};
 use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::two_factor::{self, SignInCode};
@@ -205,17 +205,7 @@ pub(crate) async fn add(
     let (user, session) = (by.user, by.session);
     let mut tx = pool.begin().await?;
     by.proven.lock(&mut tx).await?;
-    let live: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL \
-         AND expires_at > now() FOR SHARE",
-    )
-    .bind(session.as_uuid())
-    .bind(user.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    if live.is_none() {
-        return Err(AppError::Unauthorized);
-    }
+    account::still_signed_in(&mut tx, Signed { user, session }).await?;
     has_room(&mut tx, site, user).await?;
     let id = PasskeyId::new();
     let row: Option<Row> = sqlx::query_as(
@@ -305,6 +295,22 @@ pub(crate) async fn remove_except(
     Ok(gone.rows_affected())
 }
 
+/// Remove every passkey of `user`'s and end an adding under way, for the operator's commands. The
+/// caller holds the lock on `user`'s row. How many went.
+pub(crate) async fn remove_all_beside_the_server(
+    conn: &mut PgConnection,
+    user: UserId,
+) -> Result<u64, AppError> {
+    let removed = remove_except(&mut *conn, user, &[]).await?;
+    // The server that runs holds the pages under way, and this is another process: they
+    // were started for this handle ([`Proven::lock`]).
+    sqlx::query("UPDATE users SET passkey_handle = NULL WHERE id = $1")
+        .bind(user.as_uuid())
+        .execute(conn)
+        .await?;
+    Ok(removed)
+}
+
 /// `yapp-server admin passkeys-off`: remove every passkey of `username`'s, for someone
 /// whose device was taken, and end an adding under way. The account and how many; `None`
 /// when there's no such account.
@@ -322,13 +328,7 @@ pub async fn remove_all_by_operator(
     let Some(user) = id.map(UserId::from_uuid) else {
         return Ok(None);
     };
-    let removed = remove_except(&mut tx, user, &[]).await?;
-    // The server that runs holds the pages under way, and this is another process: they
-    // were started for this handle ([`Proven::lock`]).
-    sqlx::query("UPDATE users SET passkey_handle = NULL WHERE id = $1")
-        .bind(user.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    let removed = remove_all_beside_the_server(&mut tx, user).await?;
     tx.commit().await?;
     tracing::info!(%user, removed, "passkeys removed by the operator");
     Ok(Some((user, removed)))

@@ -114,6 +114,7 @@ fn music(scopes: &[&str]) -> InstallationDto {
         last_delivery: None,
         needs_newer_server: false,
         official: false,
+        needs_token: false,
         made_by: None,
     }
 }

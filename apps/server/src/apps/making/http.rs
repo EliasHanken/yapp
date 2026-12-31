@@ -27,9 +27,9 @@ pub async fn make(
 ) -> Result<Json<MadePanelResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    state.limit_change(actor)?;
-    to_the_end(async move { super::make(&state, actor, channel, &req).await })
+    let who = session.signed();
+    state.limit_change(who.user)?;
+    to_the_end(async move { super::make(&state, who, channel, &req).await })
         .await
         .map(Json)
 }
@@ -42,9 +42,9 @@ pub async fn make_bot(
 ) -> Result<Json<MadeBotResponse>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
-    state.limit_change(actor)?;
-    to_the_end(async move { bots::make(&state, actor, channel, &req).await })
+    let who = session.signed();
+    state.limit_change(who.user)?;
+    to_the_end(async move { bots::make(&state, who, channel, &req).await })
         .await
         .map(Json)
 }
@@ -89,7 +89,7 @@ pub async fn new_code(
     Path(installation): Path<String>,
 ) -> Result<Json<LinkCodeDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
-    super::new_code(&state, session.user.id, installation)
+    super::new_code(&state, session.signed(), installation)
         .await
         .map(Json)
 }

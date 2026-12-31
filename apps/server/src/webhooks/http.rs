@@ -61,7 +61,7 @@ pub async fn create(
     let created = super::create(
         &state.pool,
         sealing(&state),
-        session.user.id,
+        session.signed(),
         workspace,
         &req,
     )
@@ -77,7 +77,7 @@ pub async fn regenerate(
 ) -> Result<Json<WebhookCreatedResponse>, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
     to_the_end(async move {
-        let renewed = super::regenerate(&state.pool, sealing(&state), session.user.id, id).await?;
+        let renewed = super::regenerate(&state.pool, sealing(&state), session.signed(), id).await?;
         // Its bot is kept out with whoever holds the address: it may be in its channel now, or
         // not any more.
         state.members_changed(renewed.webhook.workspace_id);
@@ -94,7 +94,7 @@ pub async fn delete(
 ) -> Result<StatusCode, AppError> {
     let id = parse_id::<WebhookId>(&id)?;
     to_the_end(async move {
-        let bot = super::delete(&state.pool, session.user.id, id).await?;
+        let bot = super::delete(&state.pool, session.signed(), id).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         Ok(StatusCode::NO_CONTENT)

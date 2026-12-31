@@ -35,6 +35,7 @@ pub mod secrets;
 pub mod signing;
 pub mod speaking;
 pub mod storage;
+pub(crate) mod tokens;
 pub mod widgets;
 
 pub use installs::is_bot;
