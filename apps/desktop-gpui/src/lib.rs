@@ -259,6 +259,7 @@ mod thread_summary;
 mod thrown;
 mod toasting;
 mod tone;
+mod try_a_bot;
 mod trying_out;
 mod typing;
 mod ui;

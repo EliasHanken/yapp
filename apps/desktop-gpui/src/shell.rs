@@ -2755,6 +2755,7 @@ impl Shell {
             RunEvent::OpenPanel(channel, key) => {
                 self.open_panel_in(*channel, key.clone(), window, cx)
             }
+            RunEvent::TryBot(channel, command) => self.try_bot_in(*channel, command, window, cx),
             RunEvent::EditChannel(channel) => {
                 self.open_channel_editor_for(*channel, false, window, cx)
             }

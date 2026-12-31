@@ -424,6 +424,38 @@ fn making_your_own_is_for_who_may_and_the_way_back_has_the_keys(cx: &mut TestApp
     assert!(back);
 }
 
+/// A bot that answers has a page of its own, with how it is on it.
+#[gpui::test]
+fn a_bot_you_made_is_opened_from_its_card_and_goes_with_its_page(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| {
+        p.client.pretend_server_makes_apps(true);
+        p.client.pretend_server_makes_bots(true);
+        (p.manages_channels, p.registers) = (true, true);
+        let mut made = poll();
+        made.made_by = Some(p.client.user_id());
+        // The server leaves its command out while it's tried.
+        made.manifest.as_object_mut().unwrap().remove("commands");
+        made.scopes = vec!["commands".into()];
+        p.installations = Remote::Loaded(vec![made]);
+    });
+    let tree = a11y_tree::tree(cx);
+    let buttons = tree.buttons_in("Poll (bot), version 1.0.0, On").join(", ");
+    assert!(buttons.contains("Open its page"), "{buttons}");
+
+    let id = view.update(cx, |p, cx| {
+        let made = p.installations.loaded().unwrap()[0].clone();
+        p.start(made.id, "Poll".into(), super::kind_of(&made), cx);
+        made.id
+    });
+    assert!(says(&a11y_tree::tree(cx), "Uninstall Poll"));
+    // A no is said where they are, and once it's gone so is its page.
+    let refused = Err("Can't reach the server.".to_owned());
+    view.update(cx, |p, cx| p.its_page_hears(id, &refused, cx));
+    assert!(says(&a11y_tree::tree(cx), "Can't reach the server."));
+    view.update(cx, |p, cx| p.its_page_hears(id, &Ok("Gone.".into()), cx));
+    assert!(view.read_with(cx, |p, cx| p.inner_page(cx)).is_none());
+}
+
 /// The server may have made it all the same.
 #[gpui::test]
 fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {

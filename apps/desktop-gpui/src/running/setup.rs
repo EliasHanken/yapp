@@ -81,13 +81,20 @@ impl RunPanel {
                 AppsEvent::OpenPanel(channel, key) => {
                     cx.emit(RunEvent::OpenPanel(*channel, key.clone()))
                 }
+                AppsEvent::TryBot(channel, command) => {
+                    cx.emit(RunEvent::TryBot(*channel, command.clone()))
+                }
             })
             .detach();
             page
         });
         if let Some(page) = &self.setup.apps {
             let manages = me.may(Power::ManageChannels);
-            page.update(cx, |page, _| page.set_manages_channels(manages));
+            let behind = (self.target.open_channel.as_ref()).map(|(channel, _)| *channel);
+            page.update(cx, |page, _| {
+                page.set_manages_channels(manages);
+                page.set_channel_behind(behind);
+            });
         }
         keep(
             &mut self.setup.webhooks,
@@ -244,14 +251,14 @@ impl RunPanel {
         self.in_apps(cx, |apps, cx| apps.make(Some(channel), cx));
     }
 
-    /// The Apps page, on how to start the app you made, called `name`.
+    /// The Apps page, on how to start the panel you made, called `name`.
     pub(crate) fn start_an_app(
         &mut self,
         installation: InstallationId,
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.in_apps(cx, |apps, cx| apps.start(installation, name, cx));
+        self.in_apps(cx, |apps, cx| apps.start_panel(installation, name, cx));
     }
 
     /// Nothing changes for someone who doesn't manage apps here.
