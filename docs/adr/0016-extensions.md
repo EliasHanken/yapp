@@ -176,7 +176,7 @@ Six scopes in M3, `games` since 2026-12-27 `docs:read` and `docs:write` since 20
 | `games` | Its game's program connects to the tables of that game in channels the bot may see (`GET /v1/bot/games`, [ADR-0021](0021-web-games.md) points 8 and 9): it gets seats, players' numbers and what they say to it, never a name | |
 | `members:read` | List the workspace's members (id, username, display name, picture, bot or not) | `workspace.member.joined` |
 | `docs:read` | For agents alone, bots that the server makes for whoever asks for one (`agents.v1`): read the docs their owner let them into (`GET /v1/bot/docs`, `GET /v1/bot/docs/{id}`). No app's manifest may name it, and any other bot gets `404` there | |
-| `docs:write` | For agents alone too, and only with `docs:read` (`agents.write.v1`): change what those docs say (`POST /v1/bot/docs/{id}/edits`), where their owner let them in to write and may change the doc themselves. Never a doc's title or place, who sees it, or whether it's there | |
+| `docs:write` | For agents alone too, and only with `docs:read` (`agents.write.v1`): change what those docs say (`POST /v1/bot/docs/{id}/edits`), where their owner let them in to write and may change the doc themselves. Never a doc's title or place, who sees it, or whether it's there. And there it makes pages inside a doc, seen by whoever sees that one (`POST /v1/bot/docs`), and adds pictures (`POST /v1/bot/docs/{id}/pictures`), both `agents.pages.v1` | |
 
 `GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
 bot's answer has it.

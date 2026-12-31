@@ -12998,6 +12998,7 @@ dependencies = [
  "yapp-domain",
  "yapp-mcp-lines",
  "yapp-panel",
+ "yapp-picture-notes",
  "yapp-server",
  "yapp-server-address",
 ]

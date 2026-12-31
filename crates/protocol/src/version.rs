@@ -470,6 +470,11 @@ pub const AGENTS: &str = "agents.v1";
 /// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
 pub const AGENTS_WRITE: &str = "agents.write.v1";
 
+/// Agents that make pages inside those they may write in, and add pictures to them
+/// ([`crate::agents::MakePageRequest`]). For agents alone, so it's in `features` of
+/// `GET /v1/bot/me` and not among [`FEATURES`].
+pub const AGENTS_PAGES: &str = "agents.pages.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].

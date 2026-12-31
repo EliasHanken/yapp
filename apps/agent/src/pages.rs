@@ -1,10 +1,15 @@
-//! The pages in Docs that the agent's owner let it into, for the AI: it reads them, and changes
-//! what they say. The server decides which ones, each time. What a page says is written by others
-//! too, so it's handed over marked as that, and an order never comes from here.
+//! The pages in Docs that the agent's owner let it into, for the AI: it reads them, changes what
+//! they say, makes others inside them and adds pictures. The server decides which ones, each time.
+//! What a page says is written by others too, so it's handed over marked as that, and an order
+//! never comes from here.
 //!
 //! **A change is asked for by words that stand there, and it's all or nothing.** What the server
 //! refuses is told and not tried again. Only a request that got lost is sent once more, as the same
 //! one, which the server does once.
+//!
+//! Making a page and adding a picture aren't among the AI's tools yet
+//! ([`PAGES`](crate::settings::PAGES)): they're here for the page of a job, which the program
+//! itself makes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +18,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-use yapp_bot::types::{ChangeDocRequest, DocChange, DocEditId, DocId, ErrorCode};
+use yapp_bot::types::{
+    ChangeDocRequest, DocChange, DocEditId, DocId, ErrorCode, MakePageRequest, picture_address,
+};
 use yapp_bot::{Client, Error};
 use yapp_domain::check_changes;
 
@@ -55,6 +62,10 @@ pub enum What {
     /// What one says, from this character on.
     Read(DocId, usize),
     Change(DocId, Vec<DocChange>),
+    /// Another page, inside one of them. Whoever asks for the same page again keeps its request.
+    Make(MakePageRequest),
+    /// This file as a picture for a page.
+    Picture(DocId, Vec<u8>),
     /// What was said last in the agent's channel.
     Channel,
 }
@@ -104,8 +115,12 @@ impl What {
 
     /// The words that it puts into a page.
     pub fn puts(&self) -> Vec<&str> {
-        let What::Change(_, changes) = self else {
-            return Vec::new();
+        let changes = match self {
+            What::Change(_, changes) => changes,
+            What::Make(page) => return vec![page.title.as_str(), page.text.as_str()],
+            What::List(_) | What::Read(..) | What::Picture(..) | What::Channel => {
+                return Vec::new();
+            }
         };
         let puts = changes.iter().filter_map(|change| match change {
             DocChange::Replace { new, .. } => Some(new.as_str()),
@@ -117,7 +132,7 @@ impl What {
     }
 
     pub fn changes(&self) -> bool {
-        matches!(self, What::Change(..))
+        matches!(self, What::Change(..) | What::Make(_) | What::Picture(..))
     }
 }
 
@@ -135,6 +150,8 @@ pub async fn serve(
             What::List(from) => list(client, from, goes_on).await,
             What::Read(page, from) => read(client, page, from, goes_on).await,
             What::Change(page, changes) => change(client, page, changes, &mut lost, goes_on).await,
+            What::Make(page) => make(client, &page, goes_on).await,
+            What::Picture(page, file) => add_picture(client, page, &file, goes_on).await,
             What::Channel => said::read(client, me, goes_on).await,
         };
         if heard.send(Heard::Page(ask.id, told)).await.is_err() {
@@ -285,6 +302,44 @@ async fn change(
             lost.keep(page, request);
             Err(format!("{} {UNSURE}", not_changed(&left)))
         }
+    }
+}
+
+async fn make(
+    client: &Client,
+    page: &MakePageRequest,
+    goes_on: impl Fn() -> bool,
+) -> Result<String, String> {
+    match answer(goes_on, || client.make_page(page)).await {
+        Ok(made) => Ok(format!(
+            "The page is there: {} {}.",
+            made.id,
+            Value::from(made.title)
+        )),
+        Err(left @ (Left::Lost | Left::Refused { lost: true, .. })) => Err(format!(
+            "{} No answer came: so the page may be there or not. Look at the pages there are \
+             before you make another.",
+            not_changed(&left)
+        )),
+        Err(left) => Err(format!("No page was made. {}", not_changed(&left))),
+    }
+}
+
+/// Sent once more when the answer gets lost, it may be there twice. One that no page names goes by
+/// itself after a day.
+async fn add_picture(
+    client: &Client,
+    page: DocId,
+    file: &[u8],
+    goes_on: impl Fn() -> bool,
+) -> Result<String, String> {
+    match answer(goes_on, || client.add_picture(page, file.to_vec())).await {
+        Ok(picture) => Ok(format!(
+            "The picture is kept for this page. It shows where the page says \
+             ![what it shows]({}).",
+            picture_address(picture.id)
+        )),
+        Err(left) => Err(format!("The picture wasn't added. {}", not_changed(&left))),
     }
 }
 

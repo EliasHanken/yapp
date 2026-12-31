@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::own::Own;
+use yapp_bot::{BotToken, Client};
 use yapp_server::app::{AppState, Config as Settings, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
@@ -104,6 +105,12 @@ impl Env {
         let at = format!("http://{}/v1/agents/{}/places", self.server.addr, self.bot);
         let place = json!({ "doc_id": page, "may": may });
         send("PUT", &at, &self.session, Some(&place)).await;
+    }
+
+    /// The agent's own way to the server.
+    pub fn client(&self) -> Client {
+        let token = BotToken::from_file(&self.token).unwrap();
+        Client::new(&format!("http://{}", self.server.addr), token).unwrap()
     }
 
     /// The page as Alice sees it.

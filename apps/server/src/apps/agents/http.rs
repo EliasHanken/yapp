@@ -1,22 +1,26 @@
 //! The routes about agents, for people and for agents ([`yapp_protocol::agents`]). Who may do what
 //! is in [`super`]. Only on a server started with `--docs` and `--mcp`.
 
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use yapp_domain::{DocId, MAX_DOC_CHANGES_BYTES, UserId, WorkspaceId};
 use yapp_protocol::agents::{
-    AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, ChangeDocRequest,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, ChangeDocRequest,
     ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
+    MakePageRequest,
 };
-
+use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
 
 use super::NewAgent;
 use crate::app::AppState;
 use crate::apps::bot::AgentOrBot;
 use crate::auth::AuthedSession;
+use crate::docs;
 use crate::error::AppError;
 use crate::finish::to_the_end;
 use crate::http::{json_error, parse_id, password_change_key};
@@ -36,12 +40,22 @@ pub(crate) fn routes() -> Router<AppState> {
 /// For the agent itself, on the bot API.
 pub(crate) fn bot_routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/bot/docs", get(docs))
+        .route(
+            "/v1/bot/docs",
+            get(pages)
+                .post(make_page)
+                .layer(DefaultBodyLimit::max(docs::MAX_BODY_BYTES)),
+        )
         .route("/v1/bot/docs/{id}", get(page))
         .route(
             "/v1/bot/docs/{id}/edits",
             post(change).layer(DefaultBodyLimit::max(MAX_CHANGES_BODY)),
         )
+}
+
+/// The one it sends files to, for the router without the others' limits.
+pub(crate) fn bot_uploads() -> Router<AppState> {
+    Router::new().route("/v1/bot/docs/{id}/pictures", post(add_picture))
 }
 
 async fn list(
@@ -128,7 +142,7 @@ async fn take_out(
         .map(Json)
 }
 
-async fn docs(
+async fn pages(
     State(state): State<AppState>,
     AgentOrBot(bot): AgentOrBot,
 ) -> Result<Json<AgentDocsResponse>, AppError> {
@@ -155,4 +169,25 @@ async fn change(
     to_the_end(async move { super::change(&state, &bot, doc, &req).await })
         .await
         .map(Json)
+}
+
+async fn make_page(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    body: Result<Json<MakePageRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<AgentDocDto>), AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    let made = to_the_end(async move { super::make_page(&state, &bot, &req).await });
+    Ok((StatusCode::CREATED, Json(made.await?)))
+}
+
+async fn add_picture(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(doc): Path<String>,
+    body: Body,
+) -> Result<(StatusCode, Json<DocPictureDto>), AppError> {
+    let doc = parse_id::<DocId>(&doc)?;
+    let picture = super::add_picture(&state, &bot, doc, body).await?;
+    Ok((StatusCode::CREATED, Json(picture)))
 }

@@ -976,6 +976,12 @@ pub fn router(state: AppState) -> Router {
         true => crate::apps::agents::http::routes(),
         false => Router::new(),
     };
+    let bot_uploads = match state.config.agents() {
+        true => crate::apps::agents::http::bot_uploads().route_layer(
+            axum::middleware::from_fn_with_state(state.clone(), apps::log_refusals),
+        ),
+        false => Router::new(),
+    };
     let api = Router::new()
         .route("/v1/sessions", post(http::login).get(http::list_sessions))
         .route("/v1/sessions/current", delete(http::logout))
@@ -1736,6 +1742,7 @@ pub fn router(state: AppState) -> Router {
             post(http::upload_attachment),
         )
         .merge(doc_uploads)
+        .merge(bot_uploads)
         .route("/v1/account/avatar", axum::routing::put(http::set_avatar))
         .route("/v1/account/banner", axum::routing::put(http::set_banner))
         .route(
