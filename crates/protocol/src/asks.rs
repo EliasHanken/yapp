@@ -24,8 +24,9 @@ use yapp_domain::{AskId, ChannelId, UserId};
 mod fingerprint;
 
 pub use fingerprint::{
-    ASK_FORMAT, AskCardError, AskFingerprint, MAX_ASK_HOW_CHARS, MAX_ASK_TEXT_CHARS,
-    MAX_ASK_TITLE_CHARS, MAX_ASK_TO_CHARS, MAX_ASK_WHY_CHARS, MAX_ASK_YES_CHARS, NotAFingerprint,
+    ASK_FORMAT, AskCardError, AskFingerprint, MAX_ASK_ACTION_CHARS, MAX_ASK_ACTION_TITLE_CHARS,
+    MAX_ASK_HOW_CHARS, MAX_ASK_TEXT_CHARS, MAX_ASK_TITLE_CHARS, MAX_ASK_TO_CHARS,
+    MAX_ASK_WHY_CHARS, MAX_ASK_YES_CHARS, NotAFingerprint,
 };
 
 /// Everything a yes is for, as the server froze it. It never changes: a bot that wants other
@@ -45,6 +46,12 @@ pub struct AskCardDto {
     /// What it was called when it asked.
     pub bot_name: String,
     pub does: AskDoer,
+    /// Which of its app's actions it asks for: the id in the manifest, by which the bot picks what
+    /// it does. The server fills in this and the next, never the bot.
+    pub action: String,
+    /// What the action is called, as an admin approved it. Say it in YAPP's own words, apart from
+    /// the bot's: a bot may ask for one action and write about another.
+    pub action_title: String,
     /// What it's about, such as "Send this order?".
     pub title: String,
     /// Where the thing goes, such as "the pottery".
@@ -136,8 +143,9 @@ impl AskAfter {
     }
 }
 
-/// A card as it comes from the server. One with anything in it that this version doesn't know is
-/// [`Newer`](Self::Newer) as a whole: whoever can't read all of a card can't say yes to it.
+/// A card as it comes from the server. One with anything in it that this version doesn't know, or
+/// that has no [fingerprint](AskCardDto::fingerprint), is [`Newer`](Self::Newer) as a whole: no
+/// yes to it could count.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AskCard {
     Known(Box<AskCardDto>),
@@ -159,7 +167,7 @@ impl<'de> Deserialize<'de> for AskCard {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(from)?;
         Ok(match AskCardDto::deserialize(&value) {
-            Ok(card) if card.format == ASK_FORMAT => Self::Known(Box::new(card)),
+            Ok(card) if card.fingerprint().is_ok() => Self::Known(Box::new(card)),
             _ => Self::Newer(value),
         })
     }

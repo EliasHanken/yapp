@@ -15,7 +15,7 @@ const WORDS: &str = "secret";
 fn card() -> Value {
     json!({
         "format": 1, "ask_id": A, "channel_id": B, "bot": A, "bot_name": "Shopkeeper",
-        "does": "bot", "title": "secret order", "to": "secret place",
+        "does": "bot", "action": "order", "action_title": "Send a secret", "title": "secret order", "to": "secret place",
         "exactly": { "type": "text", "text": "secret\nletter" }, "yes": "send secret",
         "undo": { "can": "no", "how": "secret reason" }, "why": "secret need",
         "until": "2026-12-27T11:00:00Z", "answered_by": "admins", "yeses": 1,
@@ -48,7 +48,7 @@ fn a_card_as_it_goes_over_the_wire() {
     // What isn't there is left out.
     let least: AskCard = frozen(json!({
         "format": 1, "ask_id": A, "channel_id": B, "bot": A, "bot_name": "Shopkeeper",
-        "does": "bot", "title": "Restart?", "exactly": { "type": "text", "text": "it" },
+        "does": "bot", "action": "order", "action_title": "Send a secret", "title": "Restart?", "exactly": { "type": "text", "text": "it" },
         "undo": { "can": "unknown" }, "until": "2026-12-27T11:00:00Z",
         "answered_by": "admins", "yeses": 1, "after": { "how": "press", "user": B },
     }));
@@ -71,6 +71,13 @@ fn a_card_with_anything_newer_on_it_cant_be_answered() {
         ("/after/times", json!(2)),
         ("/costs", json!("secret 40 euro")),
         ("/title", Value::Null),
+        // Nothing newer, but no yes to it could count.
+        ("/yeses", json!(2)),
+        ("/title", json!("x".repeat(101))),
+        ("/title", json!("\u{2800}")),
+        ("/action", json!("Send an order")),
+        ("/action", Value::Null),
+        ("/action_title", Value::Null),
     ] {
         let read: AskCard = frozen(with(card(), pointer, newer));
         assert!(read.known().is_none(), "{pointer}");

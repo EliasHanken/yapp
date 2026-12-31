@@ -22,6 +22,9 @@ pub const MAX_ASK_TEXT_CHARS: usize = MAX_BODY_CHARS;
 pub const MAX_ASK_YES_CHARS: usize = 24;
 pub const MAX_ASK_HOW_CHARS: usize = 200;
 pub const MAX_ASK_WHY_CHARS: usize = 300;
+/// Of an action's id and title: what a manifest takes.
+pub const MAX_ASK_ACTION_CHARS: usize = 32;
+pub const MAX_ASK_ACTION_TITLE_CHARS: usize = 60;
 
 /// Why a card has no fingerprint, so that nobody can say yes to it. It names the field, as it's
 /// called on the wire, and never says what's in it.
@@ -36,6 +39,8 @@ pub enum AskCardError {
          is a line break outside of the exact text)"
     )]
     Hidden(&'static str),
+    #[error("action is an id: 1 to 32 of a to z, 0 to 9, - and _")]
+    Action,
     #[error("say how it can be undone")]
     UndoneHow,
     #[error("until has to be in whole seconds, and after 1970")]
@@ -68,6 +73,8 @@ impl AskCardDto {
             bot,
             bot_name,
             does,
+            action,
+            action_title,
             title,
             to,
             exactly: Exactly::Text { text },
@@ -122,6 +129,11 @@ impl AskCardDto {
                 AskAfter::Press { user: _ } => to_hash.add(19, b"press"),
             }
         }
+        if !is_action(action) {
+            return Err(AskCardError::Action);
+        }
+        to_hash.add(21, action.as_bytes());
+        to_hash.line(22, "action_title", action_title, MAX_ASK_ACTION_TITLE_CHARS)?;
         Ok(to_hash.0)
     }
 }
@@ -161,7 +173,7 @@ fn check<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     max: usize,
 ) -> Result<(), AskCardError> {
-    if text.trim().is_empty() {
+    if text.chars().all(is_blank) {
         return Err(AskCardError::Empty(name));
     }
     if text.chars().count() > max {
@@ -171,6 +183,17 @@ fn check<'a>(
         return Err(AskCardError::Hidden(name));
     }
     Ok(())
+}
+
+/// Can `id` be an action's, by the manifest's rule for one?
+fn is_action(id: &str) -> bool {
+    (1..=MAX_ASK_ACTION_CHARS).contains(&id.len())
+        && (id.bytes()).all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+}
+
+/// White space, or the Braille sign without a dot, which is drawn as one.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{2800}'
 }
 
 fn whole_seconds(until: OffsetDateTime) -> Result<u64, AskCardError> {
