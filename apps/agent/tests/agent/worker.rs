@@ -408,13 +408,13 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
         command(each),
         command(&"ls -la\n".repeat(20)),
         { "commands": { "command": "cat hosts", "description": "Your list" } },
-        { "commands": { "command": "mkdir new" } },
+        { "commands": { "command": "mkdir new && ls -l new" } },
         { "say": "Seen." }
     ])]);
     let order = work.write("@forge look").await;
     let says = work.asks_here("| cat hosts").await;
     assert!(says.contains("We can't tell what it does."), "{says}");
-    assert!(says.contains("| Your list"), "{says}");
+    assert!(says.contains("> Your list"), "{says}");
     assert!(!says.contains("ls -la") && !says.contains(each), "{says}");
     work.types("n");
     let says = work
@@ -422,7 +422,7 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
         .await;
     assert!(!says.contains("mkdir"), "{says}");
     work.types("s");
-    work.asks_here("| mkdir new").await;
+    work.asks_here("| mkdir new && ls -l new").await;
     work.types("y");
     let over = |answers: &[String]| answers.iter().any(|one| one == "Seen.");
     work.until(&pool, &order, over).await;
