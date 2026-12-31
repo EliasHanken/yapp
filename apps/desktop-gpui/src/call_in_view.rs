@@ -345,7 +345,11 @@ impl Shell {
             page.update(cx, |page, cx| page.make_room_for_call(beside, cx));
             page.entity_id()
         } else if let Some(page) = self.docs_page().cloned() {
-            page.update(cx, |page, cx| page.make_room_for_call(place, cx));
+            let room = self.room_beside_the_button();
+            page.update(cx, |page, cx| {
+                page.make_room_for_call(place, cx);
+                page.is_as_wide(room, cx);
+            });
             page.entity_id()
         } else if let Some(page) = self.requests.as_ref().map(|open| open.page.clone()) {
             page.update(cx, |page, cx| page.make_room_for_call(beside, cx));

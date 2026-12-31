@@ -357,13 +357,15 @@ fn who_the_open_page_says_may_only_read_is_led_out_as_well(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_list_is_heard_of_in_a_history_and_not_in_the_page(cx: &mut TestAppContext) {
+fn the_list_is_heard_of_in_a_history_and_while_its_beside_the_page(cx: &mut TestAppContext) {
     let mut f = gamers(cx, true);
     f.at_three_together();
     let watched = |f: &mut Fx| f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).watched());
     assert_eq!(watched(&mut f), [f.ws]);
     f.keys("escape");
     f.gone("Heading", "History of House rules");
+    assert_eq!(watched(&mut f), [f.ws], "the pages stand beside it");
+    f.click("docs-tree-button");
     assert_eq!(watched(&mut f), []);
 }
 
