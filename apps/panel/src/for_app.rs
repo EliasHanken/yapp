@@ -161,7 +161,7 @@ async fn keep(
         (None, _) => bail!("This folder isn't linked to it any more. Press Start to link it."),
     };
     let mut interrupts = Interrupts::new()?;
-    let stop = Stop::default();
+    let stop = Stop::of_all();
     let going = keep_going(folder, &panel, &held, way, window, &stop);
     let mut closed = Some(closed);
     let told_to_stop = async || match closed.take() {

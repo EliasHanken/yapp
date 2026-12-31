@@ -225,6 +225,14 @@ impl Folder {
         }
     }
 
+    /// The server doesn't know the token of `link` any more: this folder has none then, and only a
+    /// new code links it.
+    pub fn forget_token(&self, link: &Link) {
+        if let Some(tokens) = &self.tokens {
+            tokens.forget(link, &self.path);
+        }
+    }
+
     /// Trade `code` for the token of an app on `server`, and keep it here.
     pub async fn link_to(&self, server: &Url, code: &str) -> Result<Link> {
         let code = readable(code)?;

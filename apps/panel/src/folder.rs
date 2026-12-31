@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use toml::{Table, Value};
 
 use super::contract::Kind;
+use super::secrets;
 
 pub const FILE: &str = "panel.toml";
 pub const BOT_FILE: &str = "bot.toml";
@@ -36,7 +37,7 @@ impl Panel {
             false => (FILE, Kind::Panel),
         };
         let path = folder.join(file);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match secrets::read_plain(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Not "." for the one it's started in.
@@ -247,5 +248,28 @@ mod tests {
         std::fs::write(folder.path().join("bot.toml.txt"), BOT_EXAMPLE).unwrap();
         let said = Panel::in_folder(folder.path()).unwrap_err().to_string();
         assert!(said.contains("called bot.toml.txt"), "{said}");
+    }
+
+    /// It may be somebody else's folder, and it's read as soon as it's picked.
+    #[test]
+    fn only_a_plain_file_of_a_sane_size_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(BOT_FILE);
+        let why = || format!("{:#}", Panel::in_folder(folder.path()).unwrap_err());
+        std::fs::write(&file, "#".repeat(65_000) + "\nrun = ['x']").unwrap();
+        assert_eq!(Panel::in_folder(folder.path()).unwrap().run, ["x"]);
+        std::fs::write(&file, "#".repeat(65_537)).unwrap();
+        assert!(why().contains("longer than 64 KB"), "{}", why());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(why().contains("plain file"), "{}", why());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&file).unwrap();
+            // Nobody writes to it, so reading it would never end.
+            let pipe = std::process::Command::new("mkfifo").arg(&file).status();
+            assert!(pipe.unwrap().success());
+            assert!(why().contains("plain file"), "{}", why());
+        }
     }
 }

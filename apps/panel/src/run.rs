@@ -324,7 +324,7 @@ pub(crate) async fn keep_going(
         program,
         (panel.kind, panel.every),
         &link,
-        window,
+        window.clone(),
         SWITCHED_ON,
     );
     let ended = done.await;
@@ -333,7 +333,17 @@ pub(crate) async fn keep_going(
         Error::Replaced => Ended::ForGood,
         _ => Ended::Broke,
     };
+    if window.app.is_some() && is_refused(&ended) {
+        // `serve` has asked: the server doesn't know this token, it isn't only switched off. Without
+        // it the app sees that a start takes a code.
+        held.forget_token(&link);
+    }
     out(match ended {
+        e if is_refused(&e) && window.app.is_some() => format!(
+            "This computer isn't linked to {} any more. Another one was linked, or the app was \
+             removed. Press Start to link this one again.",
+            link.name
+        ),
         e if is_refused(&e) => no_longer_linked(&link.name),
         Error::Replaced => format!(
             "{} runs in another place now, with the same link. Only one can.",

@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -96,10 +97,9 @@ impl Going {
 
 /// What's in `folder`. Nothing in it is started.
 pub async fn look(helper: &Path, folder: &Path) -> Looked {
-    let said = command(helper, LOOK, folder)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let mut command = command(helper, LOOK, folder);
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    let said = one_at_a_time(|| command.output());
     let said = match timeout(TO_LOOK, said).await {
         Ok(said) => said.map_err(|e| format!("YAPP's helper didn't start: {e}."))?,
         Err(_) => return Err("The folder takes too long to read.".to_owned()),
@@ -146,11 +146,12 @@ async fn once(
     news: &impl Fn(News),
     to_leave: Duration,
 ) -> io::Result<Option<End>> {
-    let mut child = command(&start.helper, RUN, &start.folder)
+    let mut command = command(&start.helper, RUN, &start.folder);
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    let mut child = one_at_a_time(|| command.spawn())?;
     // Before it's told what to start, so that it can't have started anything outside them.
     let _walls = match Walls::around(&child) {
         Ok(walls) => walls,
@@ -226,6 +227,14 @@ impl Lines {
         self.line.clear();
         told
     }
+}
+
+/// On a Mac a program can't be kept from having what's just being made for another one. A helper
+/// with the input of another would hold that open, and the other wouldn't hear it close.
+fn one_at_a_time<T>(start: impl FnOnce() -> T) -> T {
+    static STARTS: Mutex<()> = Mutex::new(());
+    let _alone = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+    start()
 }
 
 fn command(helper: &Path, todo: &str, folder: &Path) -> Command {

@@ -17,7 +17,7 @@ struct Started {
 }
 
 impl Started {
-    fn with(env: &Env, own: &Path, id: uuid::Uuid, go: Go) -> Started {
+    fn with(folder: &Path, own: &Path, id: uuid::Uuid, go: Go) -> Started {
         let told: Arc<Mutex<Vec<Tell>>> = Arc::default();
         let (says, tells) = (Arc::clone(&told), Arc::clone(&told));
         let window = Window {
@@ -31,7 +31,7 @@ impl Started {
             },
             own: Some(own.to_owned()),
         };
-        let folder = env.folder.path().to_owned();
+        let folder = folder.to_owned();
         let (closes, closed) = oneshot::channel();
         // On a thread of its own, as the program has it.
         let (ends, end) = oneshot::channel();
@@ -60,14 +60,17 @@ impl Started {
     }
 }
 
+/// A bot that starts something and ends before that does.
+const LEAVES_ONE: &str = "read asked
+    sleep 60 >/dev/null 2>&1 &
+    echo $! >left
+    echo '{\"say\": \"Mia\"}'";
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(pool: PgPool) {
     let run = ["sh", "bot.sh"];
     let toml = format!("run = {run:?}\n");
-    let files = [
-        ("bot.toml", toml.as_str()),
-        ("bot.sh", "read asked; echo '{\"say\": \"Mia\"}'"),
-    ];
+    let files = [("bot.toml", toml.as_str()), ("bot.sh", LEAVES_ONE)];
     let env = Env::with(pool, &["commands"], "", &files).await;
     let at = origin(&env.srv);
     let make = async |name: &str| {
@@ -91,11 +94,15 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     };
     let own = tempfile::tempdir().unwrap();
     let id = uuid::Uuid::new_v4();
-    let start = |go| Started::with(&env, own.path(), id, go);
+    let start = |go| Started::with(env.folder.path(), own.path(), id, go);
 
     let plants = make("Plants").await;
     let first = start(go(&plants, Some(&plants.link.code)));
     first.runs().await;
+    let left = std::fs::read_to_string(env.folder.path().join("left")).unwrap();
+    let left = nix::unistd::Pid::from_raw(left.trim().parse().unwrap());
+    let is_gone = async || nix::sys::signal::kill(left, None).is_err();
+    eventually("what it left behind ends", is_gone).await;
     let (end, told) = first.stops().await;
     assert_eq!(end, End::Stopped);
     assert!(told.contains(&Tell::Linked), "{told:?}");
@@ -107,6 +114,36 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     let (end, told) = again.stops().await;
     assert_eq!(end, End::Stopped);
     assert!(!told.contains(&Tell::Linked), "{told:?}");
+
+    // Started on another computer, and later here again.
+    let (other, others) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (name, text) in files {
+        std::fs::write(other.path().join(name), text).unwrap();
+    }
+    let new_code = async || {
+        let path = format!("/v1/installations/{}/link", plants.installation_id);
+        let code = ask(&env.http, &at, "POST", &env.alice, &path, json!({})).await;
+        code["code"].as_str().unwrap().to_owned()
+    };
+    let there = go(&plants, Some(&new_code().await));
+    let there = Started::with(other.path(), others.path(), uuid::Uuid::new_v4(), there);
+    there.runs().await;
+    let here = Here {
+        computer: Computer {
+            name: "ADA-LAPTOP".into(),
+            id: Some(id),
+        },
+        own: Some(own.path().to_owned()),
+    };
+    let linked_here = || found(env.folder.path(), &here).unwrap().link.unwrap().here;
+    assert!(linked_here(), "nothing here knows yet");
+    let refused = start(go(&plants, None));
+    assert_eq!(refused.end.await.unwrap().unwrap(), End::Over(Over::Said));
+    assert!(!linked_here(), "so the next start takes a code");
+    let back = start(go(&plants, Some(&new_code().await)));
+    back.runs().await;
+    assert_eq!(back.stops().await.0, End::Stopped);
+    there.stops().await;
 
     // The folder of one isn't taken for another, and the other's code isn't spent on it.
     let chess = make("Chess").await;
