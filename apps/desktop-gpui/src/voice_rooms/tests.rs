@@ -24,6 +24,7 @@ use crate::shell_fixture::{Opened, open_served, person, workspace};
 
 const OPENS: &str = "Voice rooms for Music";
 const LOUNGE: &str = "Lounge. Everyone can come in";
+const NEW_TOKEN: &str = "New token for Music…";
 const PLANNING: &str = "Planning. Private. Music isn't in this room";
 
 /// What the server has, and was asked to change.
@@ -37,6 +38,8 @@ struct Place {
     holder_gone: Option<UserDto>,
     /// What still keeps the bot from playing once it's let in.
     behind: Option<CantPlay>,
+    /// It does what the next so many changes of a room ask, and the answer never arrives.
+    loses: usize,
 }
 
 fn json(value: &impl serde::Serialize) -> (u16, Vec<u8>) {
@@ -82,6 +85,10 @@ impl Place {
         match lets_in {
             true => (room.bot_can_enter, room.why_not) = (self.behind.is_none(), self.behind),
             false => room.allowed = asked.method == "PUT",
+        }
+        if self.loses > 0 {
+            self.loses -= 1;
+            return (502, b"the proxy gave up".to_vec());
         }
         (204, Vec::new())
     }
@@ -163,6 +170,7 @@ fn general_as<'a>(
         refuses: None,
         holder_gone: None,
         behind: None,
+        loses: 0,
     }));
     let at = place.clone();
     let mut o = open_served(cx, vec![home], move |asked: Asked| {
@@ -350,6 +358,48 @@ fn pressed_twice_before_an_answer_it_ends_as_last_pressed(cx: &mut TestAppContex
     assert_eq!(methods, ["PUT", "DELETE"], "one after the other");
 }
 
+/// What went wrong with the lounge, as it's said.
+fn told_of_lounge(o: &mut Opened<'_>) -> Vec<String> {
+    let said = tree(o);
+    let alerts = said.with_role("Alert").into_iter();
+    let alerts = alerts.filter_map(|n| n.label.clone());
+    alerts.filter(|label| label.contains("Lounge")).collect()
+}
+
+/// The first change is made and its answer lost: the last press still goes out, or the room you
+/// just turned off would be on.
+#[gpui::test]
+fn the_last_press_goes_out_though_the_first_answer_got_lost(cx: &mut TestAppContext) {
+    let (mut o, place, _) = rooms(cx, &["voice:speak"]);
+    place.lock().expect("whole").loses = 1;
+    o.tab_to(LOUNGE);
+    o.press("space");
+    o.press("space");
+    settled(&mut o);
+    let methods: Vec<String> = changes(&place).into_iter().map(|(m, _)| m).collect();
+    assert_eq!(methods, ["PUT", "DELETE"]);
+    assert!(!place.lock().expect("whole").rooms[0].allowed);
+    assert!(!is_on(&mut o, LOUNGE));
+    assert!(told_of_lounge(&mut o).is_empty(), "it's as you asked");
+}
+
+/// Then it isn't said that it failed, for nobody knows.
+#[gpui::test]
+fn a_lost_answer_says_that_the_room_may_be_on(cx: &mut TestAppContext) {
+    let (mut o, place, _) = rooms(cx, &["voice:speak"]);
+    place.lock().expect("whole").loses = 1;
+    o.tab_to(LOUNGE);
+    o.press("space");
+    settled(&mut o);
+    let says = told_of_lounge(&mut o);
+    let may = "Lounge may be on, so Music may play there. ";
+    assert!(
+        matches!(&says[..], [one] if one.starts_with(may)),
+        "{says:?}"
+    );
+    assert!(is_on(&mut o, LOUNGE), "as the server has it, asked again");
+}
+
 #[gpui::test]
 fn a_refused_switch_goes_back_and_says_why(cx: &mut TestAppContext) {
     let (mut o, place, _) = rooms(cx, &["voice:speak"]);
@@ -520,7 +570,7 @@ fn timed_out_you_can_look_and_change_nothing(cx: &mut TestAppContext) {
     }
     asked_again(&mut o);
     let offers = |said: &A11yTree| {
-        ["Let Music into Planning…", "New token…"].map(|label| said.has("Button", label))
+        ["Let Music into Planning…", NEW_TOKEN].map(|label| said.has("Button", label))
     };
     assert_eq!(offers(&tree(&mut o)), [true, true]);
     o.shell(|s, _, cx| {
@@ -540,6 +590,17 @@ fn timed_out_you_can_look_and_change_nothing(cx: &mut TestAppContext) {
     o.run_jobs();
     assert!(!is_on(&mut o, LOUNGE));
     assert!(changes(&place).is_empty(), "nothing is asked");
+
+    // The keys go through the rooms all the same, and change nothing.
+    let planning = "Planning. Private. Music isn't in this room, so it plays nothing here";
+    for (room, stands) in [(LOUNGE, false), (planning, true)] {
+        o.tab_to(room);
+        o.press("space");
+        o.press("enter");
+        assert_eq!(on(&tree(&mut o)).as_deref(), Some(room));
+        assert_eq!(is_on(&mut o, room), stands);
+    }
+    assert!(changes(&place).is_empty());
 }
 
 #[gpui::test]
@@ -577,7 +638,7 @@ fn a_token_whose_holder_is_gone_says_who_and_leads_to_a_new_one(cx: &mut TestApp
     let says = "Ada (@ada) holds Music's token, and isn't in this workspace any more. They can \
                 still use Music with it, until it gets a new token.";
     assert!(tree(&mut o).has("Note", says));
-    o.tab_to("New token…");
+    o.tab_to(NEW_TOKEN);
     o.press("enter");
     assert!(changes(&place).is_empty(), "asked about first");
     assert!(tree(&mut o).has("Heading", OPENS), "still here meanwhile");

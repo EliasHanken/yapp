@@ -15,6 +15,7 @@ use crate::remote::Remote;
 use crate::settings::{choice_card, helper_text};
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::focus::reachable;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::retry_button;
 use crate::ui::pill::bot_tag;
@@ -123,6 +124,7 @@ impl VoiceRooms {
         let says = words::holder_gone(&self.name, here.holder_gone.as_ref()?);
         let button = self.timed_out().is_none().then(|| {
             let button = secondary_button("voice-rooms-new-token", "New token…", &t)
+                .aria_label(SharedString::from(words::new_token(&self.name)))
                 .on_click(cx.listener(|this, _, _, cx| this.want_new_token(cx)));
             in_view("voice-rooms-new-token-part", div().flex().child(button))
         });
@@ -204,9 +206,11 @@ impl VoiceRooms {
             &t,
         )
         .debug_selector(move || format!("voice-room-{named}"))
-        .when(may, |d| {
-            d.when_some(self.switches.get(&id), |d, keys| d.track_focus(keys))
-                .on_click(cx.listener(move |this, _, _, cx| this.press(id, cx)))
+        .when_some(self.switches.get(&id), |d, keys| d.track_focus(keys))
+        .map(|d| match may {
+            true => d.on_click(cx.listener(move |this, _, _, cx| this.press(id, cx))),
+            // The keys still go through the rooms, to hear how each stands.
+            false => reachable(d).focus_visible(|s| s.bg(t.colors.hover)),
         });
         let asked = outside && self.asking == Some(id);
         // On already, by someone who didn't let it in: there's nothing to turn on for that.

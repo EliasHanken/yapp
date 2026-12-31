@@ -357,9 +357,18 @@ impl VoiceRooms {
                 }
             }
             Err(e) => {
+                // It may have been done all the same, so the last press still has to go out.
+                if let Some(now) = wanted.filter(|now| *now != on) {
+                    return self.send(id, now, cx);
+                }
                 let room = self.room(id).map(|room| room.name.clone());
                 let room = room.unwrap_or_else(|| "the room".to_owned());
-                self.problem = Some(words::not_turned(&self.name, &room, on, &why(&e)));
+                let lost = matches!(e, ClientError::Network(_) | ClientError::Server(_));
+                let why = why(&e);
+                self.problem = Some(match (on, lost) {
+                    (true, true) => words::maybe_on(&self.name, &room, &why),
+                    _ => words::not_turned(&self.name, &room, on, &why),
+                });
             }
         }
         self.wanted.remove(&id);

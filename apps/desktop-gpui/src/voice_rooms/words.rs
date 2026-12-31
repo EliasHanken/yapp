@@ -45,6 +45,12 @@ pub(super) fn lets_it(name: &str, scopes: &[String], room: &Room) -> String {
         (has("commands"), "get the commands people write to it there"),
         (reads, "read the messages there"),
         (has("messages:write"), "write messages there"),
+        (has("reactions:write"), "react to messages there"),
+        (has("widgets"), "show panels and widgets there"),
+        (
+            has("widgets") || has("commands"),
+            "see who presses its buttons",
+        ),
     ];
     let gets: Vec<&str> = (gets.into_iter())
         .filter_map(|(gets, what)| gets.then_some(what))
@@ -80,6 +86,11 @@ pub(super) fn holder_gone(name: &str, holder: &UserDto) -> String {
     )
 }
 
+/// The button for a new token of the bot `name`, for a screen reader.
+pub(super) fn new_token(name: &str) -> String {
+    format!("New token for {name}…")
+}
+
 /// While you're timed out, until `end` on this computer's clock.
 pub(super) fn timed_out(end: &str) -> String {
     format!("You're timed out until {end}. You can look, but not change anything here.")
@@ -91,6 +102,11 @@ pub(super) fn not_turned(name: &str, room: &str, on: bool, why: &str) -> String 
         true => format!("Couldn't turn on {room}. {why}"),
         false => format!("Couldn't turn off {room}, so {name} may still play there. {why}"),
     }
+}
+
+/// Whether `room` was turned on got lost on the way, and `why`.
+pub(super) fn maybe_on(name: &str, room: &str, why: &str) -> String {
+    format!("{room} may be on, so {name} may play there. {why}")
 }
 
 pub(super) fn not_let_in(name: &str, room: &str, why: &str) -> String {
@@ -156,13 +172,17 @@ mod tests {
         };
         let music = says(&["voice:speak", "commands"]);
         assert!(music.starts_with(
-            "Music could then see who's in the call there and when they talk and get the \
-             commands people write to it there. It can't read other messages."
+            "Music could then see who's in the call there and when they talk, get the \
+             commands people write to it there and see who presses its buttons. It can't read \
+             other messages."
         ));
         let reads = says(&["voice:speak", "messages:read"]);
         assert!(reads.contains("and read the messages there.") && !reads.contains("can't read"));
         assert!(says(&["voice:speak"]).contains("It can't read messages."));
         assert!(says(&["messages:write"]).contains("and write messages there."));
+        assert!(says(&["reactions:write"]).contains("and react to messages there."));
+        let shows = ", show panels and widgets there and see who presses its buttons.";
+        assert!(says(&["widgets"]).contains(shows));
     }
 
     #[test]
