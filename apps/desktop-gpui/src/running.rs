@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role as AriaRole, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder,
+    px,
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::RememberedPeople;
@@ -45,9 +45,11 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::list::FACE;
-use crate::ui::problem::{outcome, problem};
+use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
+
+use invite_form::NewPeople;
 
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =
@@ -60,6 +62,7 @@ mod event_settings;
 mod game_settings;
 mod github;
 mod invite_form;
+mod invite_who;
 mod listed;
 pub(crate) mod look;
 mod moderation;
@@ -586,16 +589,15 @@ impl RunPanel {
                 true => Some(emoji::load(&client, workspace).await),
                 false => None,
             };
-            let sign_up = match owner {
-                // Not offered when the server can't say: making one would fail.
-                true => client
-                    .may_make_sign_up_links(workspace)
-                    .await
-                    .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
-                    .unwrap_or(false),
-                false => false,
+            let new_people = match &invites {
+                Some(listed) => {
+                    let owner_may = listed.as_ref().ok().map(|l| l.owner_makes_accounts);
+                    Some(NewPeople::ask(&client, workspace, owner, owner_may).await)
+                }
+                None => None,
             };
-            (members, roles, in_channel, invites, emoji, sign_up)
+            let invites = invites.map(|listed| listed.map(|l| l.invites));
+            (members, roles, in_channel, invites, emoji, new_people)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -604,14 +606,16 @@ impl RunPanel {
                     return;
                 }
                 match result {
-                    Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
+                    Ok((members, roles, in_channel, invites, emoji, new_people)) => {
                         if people_ask == this.people_asks {
                             this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         }
                         if channel_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }
-                        this.invite_form.set_allowed(sign_up);
+                        if let Some(said) = new_people {
+                            this.invite_form.set_new_people(said);
+                        }
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);
                     }
@@ -781,38 +785,6 @@ impl RunPanel {
         });
     }
 
-    /// Make the link the form describes and put it on the clipboard (it is never shown
-    /// or kept).
-    fn copy_invite_link(&mut self, cx: &mut Context<Self>) {
-        // The channel may have gone since it was picked: never make a link to nowhere.
-        if !self.refresh_landing_choices(cx) {
-            cx.notify();
-            return;
-        }
-        let (client, ws) = (self.client.clone(), self.target.workspace);
-        let invite = self.invite_form.request();
-        let note = invite_form::copied_note(&invite);
-        let job = self
-            .rt
-            .spawn(async move { client.create_workspace_invite(ws, &invite).await });
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            let created = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.invite_note = Some(match created {
-                    Ok(Ok(created)) => {
-                        let local = crate::settings::local_link_note(&created.link);
-                        cx.write_to_clipboard(ClipboardItem::new_string(created.link));
-                        Ok(format!("{note}{local}"))
-                    }
-                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
-                    Err(e) => Err(e.to_string()),
-                });
-                this.load(cx);
-                cx.notify();
-            });
-        }));
-    }
-
     /// Whether you may undo what `maker` made here: yours, or that of someone below you or
     /// whose account is gone.
     fn may_undo(&self, maker: Option<UserId>) -> bool {
@@ -861,10 +833,9 @@ impl RunPanel {
                     .enumerate()
                     .map(|(i, inv)| {
                         let invite = inv.clone();
-                        let kind = if inv.creates_accounts {
-                            "Account invite"
-                        } else {
-                            "Join link"
+                        let kind = match inv.creates_accounts {
+                            true => invite_who::SOMEONE_NEW,
+                            false => invite_who::WITH_AN_ACCOUNT,
                         };
                         let maker = inv
                             .created_by
@@ -908,47 +879,14 @@ impl RunPanel {
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
             }
         };
-        let note = self.invite_note.clone().map(|r| outcome(r, &t));
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(Theme::space(3))
-                .when(self.invite_form.offers_sign_up(), |d| {
-                    d.child(self.sign_up_switch(cx))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .child(div().text_color(c.muted).child("Opens in"))
-                        .child(self.landing_picker.clone()),
-                )
-                .child(
-                    div().flex().child(
-                        button::primary_button("copy-join-link", "Copy invite link", true, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_invite_link(cx))),
-                    ),
-                )
-                .children(note)
+                .gap(Theme::space(4))
+                .child(self.render_making_a_link(cx))
                 .child(list),
         )
-    }
-
-    /// "Let people without an account sign up": the owner's, where the server allows it.
-    fn sign_up_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        check_row(
-            "invite-sign-up",
-            "Let people without an account sign up",
-            "Anyone with the link can make an account on this server.",
-            self.invite_form.sign_up(),
-            &self.theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.invite_form.toggle_sign_up();
-            cx.notify();
-        }))
     }
 }
 

@@ -961,11 +961,14 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .child(
-                    div()
-                        .text_color(c.muted)
-                        .child(format!("People can only join with an invite link.{joins}")),
-                )
+                .child(note(
+                    format!(
+                        "People can only join with an invite link. Each one is for 1 person who \
+                         is new to YAPP: they make their account with it, within {} days.{joins}",
+                        INVITE_HOURS / 24
+                    ),
+                    &t,
+                ))
                 .child(
                     div().flex().child(
                         button::primary_button("create-invite", "Copy a new invite link", true, &t)
