@@ -35,6 +35,8 @@ pub(crate) struct Look {
     reports: bool,
     blocks: bool,
     doc_mentions: bool,
+    /// What's unread in each conversation.
+    conversations: bool,
     /// Messages or read marks changed in these.
     channels: HashSet<ChannelId>,
     /// These have a new name or picture.
@@ -116,7 +118,11 @@ impl Look {
                 self.channels.insert(*channel_id);
                 self.threads = true;
             }
-            ClientEvent::ThreadFollowsChanged => self.threads = true,
+            ClientEvent::ThreadFollowsChanged => {
+                self.threads = true;
+                // A reply that's in the conversation too may have been read in its thread.
+                self.conversations = true;
+            }
             ClientEvent::UserChanged { user_id } => {
                 self.directory = true;
                 self.people.insert(*user_id);
@@ -141,6 +147,7 @@ impl Look {
             reports,
             blocks,
             doc_mentions,
+            conversations,
             channels,
             people,
             time,
@@ -155,6 +162,7 @@ impl Look {
             reports,
             blocks,
             doc_mentions,
+            conversations,
             time,
         ]
         .into_iter()
@@ -186,6 +194,13 @@ impl Board {
             self.look_at_directory(sh)?;
             // Losing a channel takes its messages, and what you follow there, along.
             look.threads = true;
+        }
+        if look.conversations {
+            let all = self.sources.conversations.values_mut();
+            // A thread doesn't change how much is unread, only whether it counts.
+            for conversation in all.filter(|c| c.news.unread > 0) {
+                conversation.look(sh)?;
+            }
         }
         for channel in &look.channels {
             if let Some(conversation) = self.sources.conversations.get_mut(channel) {

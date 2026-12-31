@@ -32,7 +32,7 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use yapp_client_core::cache::DirectView;
-use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
+use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlaceKind, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::inbox::InboxKind;
@@ -111,6 +111,10 @@ impl Counts {
                 }
                 // Counted by its messages.
                 InboxAbout::Conversation { .. } => {}
+                // Said in the group too, whose messages count.
+                InboxAbout::Thread {
+                    in_channel: true, ..
+                } if in_conversation(row) => {}
                 _ => others += row.count,
             }
         }
@@ -121,6 +125,12 @@ impl Counts {
             leaves_some: new.any(|row| row.count == 0),
         }
     }
+}
+
+/// Whether `row` is in a conversation, not in a community's channel.
+fn in_conversation(row: &InboxRow) -> bool {
+    let kind = row.place.as_ref().map(|place| &place.kind);
+    matches!(kind, Some(InboxPlaceKind::Conversation(_)))
 }
 
 /// The For you page, and the shell's ear on it.

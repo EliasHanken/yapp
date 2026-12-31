@@ -123,6 +123,15 @@ impl MarkedUnread {
     }
 }
 
+/// Where to count again.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CountAgain {
+    /// Every channel with something unread.
+    Unread,
+    /// Where something is for you: in every channel, or only in this one.
+    ForYou(Option<ChannelId>),
+}
+
 impl Shell {
     /// Mark every channel of the workspace at `ix` read (here and on your other devices).
     pub(crate) fn mark_workspace_read(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -287,14 +296,16 @@ impl Shell {
         }
     }
 
-    /// What's for you may have changed in every channel where there's any, or where
-    /// something is `unread` too: count it again.
-    pub(crate) fn count_again(&mut self, unread: bool) {
+    /// What's for you may have changed in those channels: count it again.
+    pub(crate) fn count_again(&mut self, which: CountAgain) {
         let channels = self.workspaces.iter().flat_map(|w| &w.channels);
         let channels = channels.map(|c| (c.id, c.unread, c.mentions));
         let directs = self.directs.iter().map(|d| (d.id, d.unread, d.waiting));
         let any: Vec<ChannelId> = (channels.chain(directs))
-            .filter(|(_, new, for_you)| *for_you > 0 || (unread && *new > 0))
+            .filter(|(id, unread, for_you)| match which {
+                CountAgain::Unread => *unread > 0 || *for_you > 0,
+                CountAgain::ForYou(within) => *for_you > 0 && within.is_none_or(|c| c == *id),
+            })
             .map(|(id, ..)| id)
             .collect();
         for channel in any {
