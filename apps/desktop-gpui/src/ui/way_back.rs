@@ -225,7 +225,7 @@ pub(crate) fn out_of(
         .child(name(("way-out", 0), to, None, t))
 }
 
-/// How wide [`out_of`] is with [`inside`] after it, and a gap between them.
+/// How wide [`out_of`] is with a "/" after it, and a gap between them.
 pub(crate) fn wide_out_of(to: &str, t: &Theme, window: &Window) -> f32 {
     let wide = |words: &str| {
         f32::from(width_of(
@@ -235,7 +235,7 @@ pub(crate) fn wide_out_of(to: &str, t: &Theme, window: &Window) -> f32 {
             ui_font(),
         ))
     };
-    let gaps = 2.0 * f32::from(Theme::space(1)) + AROUND / 2.0;
+    let gaps = 2.0 * f32::from(Theme::space(1));
     t.layout.icon_button + (wide(to) + AROUND).min(NAME_MOST) + wide("/") + gaps
 }
 

@@ -217,7 +217,8 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(1))
                     .child(back)
-                    .child(way_back::inside(&t))
+                    // The gap to the channel's name is room enough after it.
+                    .child(way_back::inside(&t).pr_0())
             }))
             // The first to go in a small window, before the title.
             .children(place.map(|place| {
