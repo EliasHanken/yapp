@@ -22,7 +22,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
-use crate::ui::problem::{not_yet, problem};
+use crate::ui::problem::{problem, too_long};
 
 /// What's being reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,9 +255,9 @@ impl Render for ReportSheet {
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = self.subject.title().into();
-        let too_long = note_problem(self.note.read(cx).text());
+        let over = note_problem(self.note.read(cx).text());
         let button: SharedString = if self.busy { "Sending…" } else { "Report" }.into();
-        let ready = self.reason.is_some() && too_long.is_none();
+        let ready = self.reason.is_some() && over.is_none();
         let reasons = REASONS.iter().enumerate().map(|(i, &(reason, label))| {
             segment(("report-reason", i), label, self.reason == Some(reason), &t)
                 .min_w(px(88.0))
@@ -297,7 +297,7 @@ impl Render for ReportSheet {
                     ),
             )
             .child(form::field("Note (optional)", &self.note, &t, window, cx))
-            .when_some(too_long, |d, why| d.child(not_yet(why, &t)))
+            .when_some(over, |d, over| d.child(too_long(over, &t)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))
             })
@@ -373,6 +373,24 @@ mod tests {
         assert!(!tree.labelled("Report").disabled);
         form::testing::press(cx, "report-send");
         assert!(crate::a11y_tree::tree(cx).has("Alert", "Pick what's wrong first."));
+    }
+
+    #[gpui::test]
+    fn a_note_too_long_is_said_once_and_not_at_each_key(cx: &mut TestAppContext) {
+        let (sheet, cx, _kept) = open(cx);
+        let mut said = Vec::new();
+        for over in [1, 2, 30] {
+            let note = "x".repeat(MAX_REPORT_NOTE_CHARS + over);
+            let count = note_problem(&note).expect("too long");
+            let field = sheet.read_with(cx, |s, _| s.note.clone());
+            field.update(cx, |input, cx| input.set_text(note, cx));
+            let tree = crate::a11y_tree::tree(cx);
+            tree.labelled(&count);
+            let now = tree.said().into_iter();
+            said.push(now.map(|(_, w)| w.to_owned()).collect::<Vec<_>>());
+        }
+        assert_eq!(said[0].len(), 1, "{said:?}");
+        assert!(said.iter().all(|now| *now == said[0]), "{said:?}");
     }
 
     #[gpui::test]

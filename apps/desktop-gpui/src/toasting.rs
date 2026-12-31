@@ -68,6 +68,7 @@ impl Shell {
     /// The toast showing, centred near the top of the window.
     pub(crate) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (text, undoable) = self.toasts.showing()?;
+        let id = self.toasts.id()?;
         let on_undo = undoable
             .then(|| cx.listener(|this: &mut Self, _, window, cx| this.undo_toast(window, cx)));
         let toast = div()
@@ -75,6 +76,7 @@ impl Shell {
             .justify_center()
             .debug_selector(|| "toast-place".into())
             .child(toast::toast(
+                id,
                 text,
                 cx.has_active_drag(),
                 on_undo,
@@ -94,6 +96,7 @@ mod tests {
     use gpui::{TestAppContext, px};
     use yapp_domain::Role;
 
+    use crate::a11y_tree;
     use crate::shell_fixture::{open, workspace};
 
     /// It used to float over the composer, on the message just sent.
@@ -109,5 +112,21 @@ mod tests {
         let window = o.cx.update(|window, _| window.viewport_size());
         assert!(toast.top() >= px(header), "under the header");
         assert!(toast.bottom() < window.height / 2.0, "{toast:?}");
+    }
+
+    #[gpui::test]
+    fn a_toast_is_said_politely_and_so_is_the_same_one_again(cx: &mut TestAppContext) {
+        let home = workspace("Home", Role::Member, &["general"]);
+        let mut o = open(cx, vec![home], vec![]);
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            o.shell(|s, _, cx| s.show_toast("Copied", None, cx));
+            let tree = a11y_tree::tree(o.cx);
+            let toast = tree.labelled("Copied");
+            assert_eq!(toast.live.as_deref(), Some("Polite"));
+            nodes.push(toast.id.clone());
+        }
+        // The system tells of what comes, not of what stays as it was.
+        assert_ne!(nodes[0], nodes[1]);
     }
 }

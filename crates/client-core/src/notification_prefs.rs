@@ -18,6 +18,37 @@ pub struct NotificationPrefs {
     pub previews: bool,
     /// Calls ringing you.
     pub calls: bool,
+    /// When a screen reader says new messages. It's no notification: turning those off
+    /// leaves it as it is.
+    pub say_messages: SayMessages,
+}
+
+/// When a screen reader says what comes to the channel you have open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SayMessages {
+    Always,
+    /// Not over the people you're talking with.
+    #[default]
+    NotInCall,
+    Never,
+}
+
+impl SayMessages {
+    pub const ALL: [SayMessages; 3] = [
+        SayMessages::Always,
+        SayMessages::NotInCall,
+        SayMessages::Never,
+    ];
+
+    /// Whether they're said now, `in_call` or not.
+    pub fn now(self, in_call: bool) -> bool {
+        match self {
+            SayMessages::Always => true,
+            SayMessages::NotInCall => !in_call,
+            SayMessages::Never => false,
+        }
+    }
 }
 
 impl Default for NotificationPrefs {
@@ -26,6 +57,7 @@ impl Default for NotificationPrefs {
             on: true,
             previews: true,
             calls: true,
+            say_messages: SayMessages::default(),
         }
     }
 }
@@ -89,6 +121,22 @@ mod tests {
             ..NotificationPrefs::default()
         };
         assert!(no_calls.messages() && !no_calls.rings());
+    }
+
+    #[test]
+    fn new_messages_are_said_outside_calls_until_you_say_otherwise() {
+        let prefs = NotificationPrefs::parse(Some(r#"{"on":true}"#));
+        assert_eq!(prefs.say_messages, SayMessages::NotInCall);
+        let said = SayMessages::ALL.map(|say| (say.now(false), say.now(true)));
+        assert_eq!(said, [(true, true), (true, false), (false, false)]);
+        for say_messages in SayMessages::ALL {
+            let prefs = NotificationPrefs {
+                say_messages,
+                ..prefs
+            };
+            let json = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(NotificationPrefs::parse(Some(&json)), prefs);
+        }
     }
 
     #[test]
