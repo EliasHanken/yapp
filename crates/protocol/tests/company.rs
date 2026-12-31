@@ -59,6 +59,7 @@ fn company() -> VoiceCompanyDto {
             from: Some("Music".into()),
             since: datetime!(2026-12-26 20:00:00 UTC),
             listeners: vec![user(1)],
+            bot: false,
         }],
         silent: vec![user(7)],
     }
@@ -181,6 +182,7 @@ fn a_programs_name_isnt_written_out() {
         from,
         since,
         listeners: Vec::new(),
+        bot: false,
     };
     for written in [
         format!("{asked:?}"),

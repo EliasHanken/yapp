@@ -32,6 +32,10 @@ pub enum Scope {
     /// Add and remove its own reactions.
     #[serde(rename = "reactions:write")]
     ReactionsWrite,
+    /// Play sound in the voice rooms an admin allows it in. It can't hear them, and it does learn
+    /// who is there and when they talk.
+    #[serde(rename = "voice:speak")]
+    VoiceSpeak,
     /// Set the content of its widgets.
     #[serde(rename = "widgets")]
     Widgets,
@@ -39,7 +43,7 @@ pub enum Scope {
 
 impl Scope {
     /// Every scope, in canonical order.
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 10] = [
         Scope::Commands,
         Scope::DocsRead,
         Scope::DocsWrite,
@@ -48,6 +52,7 @@ impl Scope {
         Scope::MessagesRead,
         Scope::MessagesWrite,
         Scope::ReactionsWrite,
+        Scope::VoiceSpeak,
         Scope::Widgets,
     ];
 
@@ -62,6 +67,7 @@ impl Scope {
             Scope::MessagesRead => "messages:read",
             Scope::MessagesWrite => "messages:write",
             Scope::ReactionsWrite => "reactions:write",
+            Scope::VoiceSpeak => "voice:speak",
             Scope::Widgets => "widgets",
         }
     }
@@ -172,5 +178,6 @@ mod tests {
             assert_eq!(serde_json::to_string(&e).ok(), Some(format!("\"{e}\"")));
         }
         assert_eq!(Scope::parse("admin"), None);
+        assert_eq!(Scope::parse("voice:hear"), None);
     }
 }

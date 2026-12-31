@@ -258,6 +258,7 @@ impl Inner {
                 from: sound.from.as_ref().map(|name| name.as_str().to_owned()),
                 since: sound.since,
                 listeners: listeners.remove(user).unwrap_or_default(),
+                bot: false,
             });
         }
         calls

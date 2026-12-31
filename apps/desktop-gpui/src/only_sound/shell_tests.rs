@@ -192,6 +192,7 @@ impl Sharer<'_> {
                 from: Some("Player".into()),
                 since: time::OffsetDateTime::UNIX_EPOCH,
                 listeners,
+                bot: false,
             };
             let on = s.client.only_sound().of().is_some();
             s.client.pretend_in_voice(lounge, vec![you, theirs]);

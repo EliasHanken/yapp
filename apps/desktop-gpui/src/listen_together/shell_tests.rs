@@ -59,6 +59,7 @@ impl Call<'_> {
             from: Some((*from).to_owned()),
             since: time::OffsetDateTime::UNIX_EPOCH,
             listeners: listeners.to_vec(),
+            bot: false,
         };
         let now = VoiceCompanyDto {
             sounds: sounds.iter().map(sound).collect(),

@@ -480,6 +480,13 @@ pub const AGENTS_PAGES: &str = "agents.pages.v1";
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
 pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
 
+/// Bots that play sound in a voice room ([`crate::bot_voice`],
+/// docs/plans/2026-12-30-bots-that-speak.md): where an admin allows it, and `bot` on a sound in
+/// the `voice.company` frame, which an app without it shows as a person's. Also in `features` of
+/// `GET /v1/bot/me`. A server without it has none of the routes. Not among [`FEATURES`] yet: it
+/// comes there with the server's part.
+pub const BOTS_VOICE: &str = "bots.voice.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
