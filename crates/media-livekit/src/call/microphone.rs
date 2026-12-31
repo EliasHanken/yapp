@@ -61,9 +61,10 @@ const WAITS: [Duration; 4] = [
 /// you should soon hear that it's no use, and can try again yourself.
 const TRYING: Duration = Duration::from_secs(10);
 
-/// The SDK (0.13) puts it back over the connection there is once the server answers, which it
-/// waits for as long as this. Another reconnect in between, and it's sent over a connection
-/// where nobody announced it.
+/// The SDK (0.13) puts it back once the server answers, which it waits for as long as this.
+/// Another reconnect in between, and upstream's sends it over a connection where nobody
+/// announced it. Ours announces it again; what's for a few doesn't count on that, and has
+/// the microphone announced anew ([`Told::Doubtful`]).
 const PUTTING_BACK: Duration = Duration::from_secs(10);
 
 /// The wait before looking again at one that should send and doesn't.
@@ -410,7 +411,15 @@ impl Microphone {
             now.sending = send;
             now.carry_out();
         }
-        if send && self.unseen.swap(false, Ordering::SeqCst) {
+        if send {
+            self.look_if_unseen();
+        }
+    }
+
+    /// The room is to hear you from now on. One that nobody could judge while it was shut is
+    /// looked at.
+    fn look_if_unseen(&self) {
+        if self.unseen.swap(false, Ordering::SeqCst) {
             self.look();
         }
     }
@@ -454,9 +463,16 @@ impl Microphone {
 
     /// You don't talk aside any more: the room hears you, unless you're muted.
     pub(super) fn room_hears(&self) {
-        let mut now = self.lock();
-        now.turn = None;
-        now.carry_out();
+        let sends = {
+            let mut now = self.lock();
+            now.turn = None;
+            now.carry_out();
+            now.sends()
+        };
+        // Muted, it stays to be seen until you unmute.
+        if sends {
+            self.look_if_unseen();
+        }
     }
 
     /// Whom your voice is for from now on. Unless that's the call, nobody in it gets anything,
@@ -596,8 +612,8 @@ impl Microphone {
     }
 
     /// Whether it should send, and it's still to be seen whether the server receives it.
-    /// Looked at after that is noted down, as [`Microphone::send`] does the other way
-    /// around: so an unmute just before isn't missed.
+    /// Looked at after that is noted down, as [`Microphone::send`] and
+    /// [`Microphone::room_hears`] do the other way around: so neither is missed just before.
     fn is_unseen(&self) -> bool {
         self.unseen.load(Ordering::SeqCst) && self.lock().sends()
     }
@@ -608,7 +624,7 @@ impl Microphone {
 
     /// How it stands with `room`, going by what the server receives. One it doesn't is
     /// taken out: then nobody hears you, as the app says, until it's published again.
-    async fn stands(&self, room: &Room) -> Standing {
+    pub(super) async fn stands(&self, room: &Room) -> Standing {
         self.unseen.store(false, Ordering::SeqCst);
         let session = room.local_participant().sid();
         let sent = || self.numbers(room, &session);
@@ -621,10 +637,9 @@ impl Microphone {
         }
         let reception = tokio::select! {
             biased;
-            () = self.is_to_announce() => {
+            () = self.is_to_announce(room) => {
                 tracing::info!("the media server may not know the microphone: announcing it anew");
-                // The SDK may put one back meanwhile. Were that one kept, no other would be
-                // published, and what's for a few would wait for it for good.
+                // The SDK may put one back meanwhile, which what's for a few would wait for.
                 loop {
                     self.make_way(room).await;
                     let standing = self.standing(room);
@@ -695,14 +710,17 @@ impl Microphone {
         self.to_announce.notify_waiters();
     }
 
-    /// Comes back once it's to be announced anew, one time each.
-    async fn is_to_announce(&self) {
+    /// Comes back once it's to be announced anew, one time each. Once more if one is in `room`
+    /// before that's done: the SDK put it back, and were it kept, no other would be published.
+    async fn is_to_announce(&self, room: &Room) {
         loop {
             // Before looking, so none is missed.
             let asked = self.to_announce.notified();
+            let there = self.standing(room) == Standing::InTheRoom;
             {
                 let announced = &mut self.connection().announced;
-                if *announced == Announced::ToDo {
+                let again = *announced == Announced::UnderWay && there;
+                if *announced == Announced::ToDo || again {
                     *announced = Announced::UnderWay;
                     return;
                 }

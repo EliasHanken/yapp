@@ -17,7 +17,7 @@ use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
-use yapp_agent::{alone, check, claude, config, tools, worker};
+use yapp_agent::{alone, check, claude, config, tab, tools, worker};
 use yapp_agent::{connect, draw, look, mcp, place, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
@@ -112,6 +112,19 @@ enum Todo {
         /// read that can then read it in the page.
         #[arg(long, conflicts_with = "nowhere")]
         from_closed: bool,
+    },
+    /// Whether the jobs of an agent that you connected may have tabs in its channel, for everybody
+    /// there to read: the plan, and the names of the files that change. End the agent first.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Tabs {
+        agent: String,
+        /// Where whoever manages the channel allows them. That's how it is at first.
+        #[arg(long, required_unless_present = "off")]
+        on: bool,
+        /// None, whatever the channel says. No name of a file goes there.
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
     },
     /// Try the walls around the AI on this computer, with your own Claude Code, once for each of
     /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
@@ -235,6 +248,8 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             }
             None => println!("{}", place::nowhere(&Own::of_all()?, &agent)?),
         },
+        #[cfg(unix)]
+        Todo::Tabs { agent, on, off: _ } => println!("{}", tab::may(&Own::of_all()?, &agent, on)?),
         Todo::Draw => draw::run().map_err(anyhow::Error::msg)?,
         Todo::Prepare {
             agent,

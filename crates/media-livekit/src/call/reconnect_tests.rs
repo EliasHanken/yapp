@@ -12,6 +12,8 @@ use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
+use super::microphone_tests::a_reconnect_is_in_line;
+use super::relay::Relay;
 use super::*;
 use crate::capture::{ScreenSource, TestScreens};
 use crate::{Headless, Pace};
@@ -43,13 +45,18 @@ pub(super) struct Placed {
 
 /// A headless call and the turn for it, if there is a LiveKit to place it through.
 async fn placed() -> Option<(Turn, Placed)> {
+    placed_at(None).await
+}
+
+/// The same, with LiveKit's signalling at `url` for it.
+async fn placed_at(url: Option<&str>) -> Option<(Turn, Placed)> {
     let turn = turn().await;
     let silent = Headless {
         say: Arc::new(|_, samples| samples.fill(0)),
         hear: None,
         pace: Pace::default(),
     };
-    Some((turn, placed_in(ChannelId::new(), silent).await?))
+    Some((turn, placed_through(url, ChannelId::new(), silent).await?))
 }
 
 /// The LiveKit under test, if there is one.
@@ -446,6 +453,53 @@ async fn sent_again_after_a_reconnect_it_goes_on(video: Video) {
     }
     assert!(placed.comes_to_carry(video.name(), true).await);
     Box::new(placed.call).hang_up().await;
+}
+
+/// A second full reconnect comes before the SDK has `video` back after the first. It's
+/// announced once more then, and until the server has answered the call isn't back.
+async fn on_its_way_back_through_a_second_reconnect_it_goes_on(video: Video) {
+    let Some(relay) = Relay::start().await else {
+        return;
+    };
+    let (_turn, mut placed) = placed_at(Some(&relay.url)).await.unwrap();
+    video.start(&placed.call).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    let me = placed.call.room.local_participant();
+    let microphone = LocalTrack::Audio(placed.call.microphone.track());
+
+    relay.hold_announced(0);
+    placed.reconnect_in_full().await;
+    // Your microphone and the video.
+    placed.wait(|_| relay.announced_so_far() == 2).await;
+    let session = me.sid();
+    placed.reconnect_in_full().await;
+    a_reconnect_is_in_line(&me, &microphone).await;
+    relay.let_announced(2);
+    placed.wait(|_| relay.announced_so_far() == 4).await;
+    assert_ne!(me.sid(), session, "announced in a new session");
+    // Long enough for the call to say that it's back.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    relay.let_announced(usize::MAX);
+    let over = |heard| {
+        assert_eq!(ended(video, &heard), None);
+        matches!(heard, CallEvent::Reconnected).then_some(())
+    };
+    placed.hears(over).await;
+    assert!(placed.comes_to_carry(video.name(), true).await);
+    while let Ok(heard) = placed.heard.try_recv() {
+        assert_eq!(ended(video, &heard), None);
+    }
+    Box::new(placed.call).hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_on_its_way_back_through_a_second_reconnect_goes_on() {
+    on_its_way_back_through_a_second_reconnect_it_goes_on(Video::Share).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_on_its_way_back_through_a_second_reconnect_goes_on() {
+    on_its_way_back_through_a_second_reconnect_it_goes_on(Video::Camera).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

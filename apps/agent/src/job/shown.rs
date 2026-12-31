@@ -36,6 +36,22 @@ pub fn work(job: &Job, took: Duration, beside: Beside) -> String {
     lines.join("\n")
 }
 
+/// The same once the job has a tab, called `title`: the plan stands there.
+pub fn on_a_tab(job: &Job, took: Duration, beside: Beside, title: &str) -> String {
+    let mut lines = vec![promise(job)];
+    if beside.asks {
+        lines.push("**Waits for a yes, at my computer**".to_owned());
+    }
+    let foot = foot(job, took, beside);
+    lines.push(format!("{foot} · watch it on the tab **{title}**"));
+    lines.join("\n")
+}
+
+/// `how` a job with a tab ended.
+pub fn stays_on_the_tab(how: &str, title: &str) -> String {
+    format!("{how} It's on the tab **{title}**.")
+}
+
 fn promise(job: &Job) -> String {
     let Some(promise) = &job.promise else {
         return "On it.".to_owned();
@@ -150,13 +166,18 @@ pub fn begins_with(needs_you: Option<&str>, no: Option<&str>, not_done: bool) ->
     }
 }
 
+/// What `outcome` begins with. `no` as in [`begins_with`].
+pub fn begins(outcome: &Outcome, no: Option<&str>) -> Option<String> {
+    let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
+    begins_with(needs_you, no, outcome.not_done.is_some())
+}
+
 const NOT_ALL_DONE: &str = "**Not all of it is done.**";
 
 /// The result, in a message of its own. `name` is the agent's, and `no` as in [`begins_with`].
 pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> String {
     let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
-    let begins = begins_with(needs_you, no, outcome.not_done.is_some());
-    let begins = begins
+    let begins = begins(outcome, no)
         .map(|begins| format!("{begins}\n\n"))
         .unwrap_or_default();
     let mut lines = Vec::new();

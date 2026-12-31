@@ -165,7 +165,11 @@ impl E2eeManager {
         participant: LocalParticipant,
     ) {
         let identity = participant.identity();
-        let sender = track.transceiver().unwrap().sender();
+        // YAPP: another thread may have unpublished it just now. Upstream unwraps this.
+        let Some(transceiver) = track.transceiver() else {
+            return;
+        };
+        let sender = transceiver.sender();
 
         let packet_trailer_handler = if let LocalTrack::Video(video_track) = &track {
             let handler = video_track.packet_trailer_handler();

@@ -284,7 +284,7 @@ pub(crate) fn took_too_long(e: &Error) -> bool {
 }
 
 /// Whether it may be better in a while.
-fn passes(e: &Error) -> bool {
+pub(crate) fn passes(e: &Error) -> bool {
     match e {
         Error::Network(_) => true,
         e if took_too_long(e) => true,
@@ -346,6 +346,7 @@ mod tests {
             ai: None,
             works_with: None,
             pages_in: None,
+            tabs: true,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });
         let me = |owner: serde_json::Value, features: &[&str]| {

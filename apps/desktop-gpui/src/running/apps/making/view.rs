@@ -18,6 +18,7 @@ use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::updates;
 
@@ -288,9 +289,12 @@ impl Making {
             .flex_col()
             .items_start()
             .gap(Theme::space(2))
-            .child(format!(
-                "Paste this into an AI you already use, and tell it {what}. It makes a folder \
-                 with two files in it."
+            .child(to_do(
+                format!(
+                    "Paste this into an AI you already use, and tell it {what}. It makes a \
+                     folder with two files in it."
+                ),
+                &t,
             ))
             .child(
                 primary_button("making-brief", copy, known && !self.helper_is_coming(), &t)
@@ -326,7 +330,7 @@ impl Making {
             Code::Waits(until) => {
                 let body = body.child(self.render_system(cx));
                 if self.system != System::this_one() {
-                    return body.child(ELSEWHERE);
+                    return body.child(to_do(ELSEWHERE, &t));
                 }
                 if let Some(none) = self.render_no_helper(cx) {
                     return body.child(none);
@@ -336,7 +340,7 @@ impl Making {
                     return body.child(problem(why, &t));
                 };
                 let how = self.system.terminal_in_folder();
-                body.child(format!("{how} Then paste this line."))
+                body.child(to_do(format!("{how} Then paste this line."), &t))
                     .child(line_box("making-line", line.clone(), &t))
                     .child(
                         buttons()
@@ -357,7 +361,7 @@ impl Making {
                     ))
             }
             Code::None => body
-                .child("A code links the computer that keeps it going.")
+                .child(to_do("A code links the computer that keeps it going.", &t))
                 .child(self.render_new_code(cx)),
             Code::Over => body
                 .child(status(
@@ -379,20 +383,26 @@ impl Making {
             Code::Linked(computer) => {
                 let linked = format!("It's linked to {}.", computer.name);
                 let again = match (self.render_no_helper(cx), self.line()) {
-                    (Some(none), _) => div().child(linked).child(none),
-                    (None, None) => div().child(format!("{linked} {ELSEWHERE}")),
-                    (None, Some(line)) => div()
-                        .child(format!(
+                    (Some(none), _) => div().child(to_do(linked, &t)).child(none),
+                    (None, None) => div().child(to_do(format!("{linked} {ELSEWHERE}"), &t)),
+                    (None, Some(line)) => {
+                        let how = self.system.terminal_in_folder();
+                        let says = format!(
                             "{linked} To start it there again, open this page on that computer. \
-                             {} Then paste this line.",
-                            self.system.terminal_in_folder()
-                        ))
-                        .child(line_box("making-again", line.clone(), &t))
-                        .child(buttons().child(self.render_copy(&line, cx))),
+                             {how} Then paste this line."
+                        );
+                        div()
+                            .child(to_do(says, &t))
+                            .child(line_box("making-again", line.clone(), &t))
+                            .child(buttons().child(self.render_copy(&line, cx)))
+                    }
                 };
                 let again = again.flex().flex_col().gap(Theme::space(2));
                 body.child(again.w_full())
-                    .child("To move it to another computer, make a code. That ends the other one.")
+                    .child(to_do(
+                        "To move it to another computer, make a code. That ends the other one.",
+                        &t,
+                    ))
                     .child(self.render_new_code(cx))
             }
         }
@@ -548,6 +558,12 @@ fn step(
                 )
                 .child(body),
         )
+}
+
+/// What to do in a step, in the colour of the text around it.
+#[track_caller]
+fn to_do(words: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    note(words, t).text_color(t.colors.text)
 }
 
 /// A line to paste into a terminal, all of it to be seen.

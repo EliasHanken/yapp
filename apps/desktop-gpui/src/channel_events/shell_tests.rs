@@ -312,6 +312,28 @@ fn the_page_is_reached_from_the_sidebar_and_leads_back_to_the_channel(cx: &mut T
 }
 
 #[gpui::test]
+fn from_one_opened_in_activity_the_keys_lead_back_there(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    let client = f.o.shell(|s, _, _| s.client.clone());
+    (f.o.rt.block_on(client.pretend_inbox(Some(Vec::new())))).expect("kept");
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.o.cx.simulate_keystrokes("escape");
+    assert!(f.o.shell(|s, _, _| s.events_open()), "nothing is before it");
+    for back in ["cmd-[", "escape"] {
+        f.o.shell(|s, window, cx| {
+            s.open_activity(window, cx);
+            s.keeping_activity(cx, |s, cx| s.open_event(event.message_id, window, cx));
+        });
+        assert!(f.has("Heading", "Board games"), "{back}");
+        f.o.cx.simulate_keystrokes(back);
+        assert!(f.has("Heading", "Events"), "{back}: to the list first");
+        f.o.cx.simulate_keystrokes(back);
+        assert!(f.o.shell(|s, _, _| s.activity_open()), "{back}");
+    }
+}
+
+#[gpui::test]
 fn the_page_gives_way_and_goes_with_its_server(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
     let general = f.general;

@@ -4,6 +4,7 @@
 
 mod adding;
 mod chart;
+mod jobs;
 mod lines;
 mod live_lines;
 mod looks;

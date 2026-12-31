@@ -1,4 +1,5 @@
-//! Saved messages from the client: save, list (from the server), unsave.
+//! Saved messages from the client: save, list (from the server), unsave. It shows on the
+//! click, and goes back if the server says no (#840).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/mod.rs"]
@@ -9,6 +10,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use support::{Env, eventually};
 use yapp_client_core::{ClientHandle, ConnectionState};
+use yapp_domain::MessageId;
 
 const T: Duration = support::PATIENCE;
 
@@ -27,12 +29,22 @@ async fn save_list_unsave(pool: PgPool) {
     assert!(eventually(T, || async { id().is_some() }).await);
     let id = id().unwrap();
 
-    alice.save_message(ch, id, true).await.unwrap();
+    let saves = alice.save_message(ch, id, true);
+    assert!(alice.is_saved(id), "on the click");
+    saves.await.unwrap();
+    assert!(alice.is_saved(id));
     let saved = alice.saved().await.unwrap();
     assert_eq!(
         saved.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
         ["keep this"]
     );
     alice.save_message(ch, id, false).await.unwrap();
+    assert!(!alice.is_saved(id));
     assert!(alice.saved().await.unwrap().is_empty());
+
+    let gone = MessageId::new();
+    let saves = alice.save_message(ch, gone, true);
+    assert!(alice.is_saved(gone), "on the click");
+    saves.await.unwrap_err();
+    assert!(!alice.is_saved(gone), "there's no such message");
 }

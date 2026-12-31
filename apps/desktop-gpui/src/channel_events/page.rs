@@ -257,6 +257,11 @@ impl EventsPage {
         }
     }
 
+    /// Around all of it that can have the keys.
+    pub(crate) fn scope(&self) -> &FocusHandle {
+        &self.scope
+    }
+
     /// The event open inside, if one is.
     pub(crate) fn inside(&self) -> Option<Arc<EventDto>> {
         let at = self.place_of(self.inside.as_ref()?.message)?;

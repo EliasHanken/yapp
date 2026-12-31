@@ -441,6 +441,7 @@ impl Shell {
         let line = record_line(call, mine);
         div()
             .id(SharedString::from(format!("call-record-{}", row.local_id)))
+            .role(Role::ListItem)
             .aria_label(SharedString::from(format!("{line}, {time}")))
             .px(Theme::space(4))
             .py(Theme::space(1))
