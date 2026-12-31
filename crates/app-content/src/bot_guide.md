@@ -61,7 +61,7 @@ What it writes, one of these two:
 ```
 
 - `say`: only the person who asked sees it. This is the usual one.
-- `post`: everybody in the channel sees it. The person has to tick "Write messages in the chat" in YAPP for that. Until then it goes only to whoever asked, so nothing is lost.
+- `post`: everybody in the channel sees it. The person has to tick "Write messages in the chat" in YAPP for that. Until then it goes only to whoever asked, so nothing is lost. The same while only the person who made the bot can use it.
 
 Good to know:
 
@@ -121,6 +121,6 @@ The line that checks it is at the end of this text. Run it in the folder, and ad
 
 If you can't run commands, ask the person to do it: the end of this text says how to open a terminal there. They give you what it answers.
 
-It sends nothing to YAPP. It starts the program for each of these, and then for some messages that try to do harm, also behind yours. It shows what the bot said, or it names each problem and what to do. Fix those, then check again, until there is none. It catches plain mistakes and isn't a wall: read your program once more yourself and follow `text` to everywhere it goes.
+It sends nothing to YAPP. It starts the program for each of these, and then for some messages that try to do harm, also behind yours. It shows what the bot said, or it stops at the first message that went wrong and says what to do. Fix that, then check again, until nothing is left. It catches plain mistakes and isn't a wall: read your program once more yourself and follow `text` to everywhere it goes.
 
-Then tell the person in two or three sentences what people can write to the bot and what it doesn't do. They go on in YAPP, at "Start it". It gives them a line that has to keep running in a terminal. At first only they can write to the bot: everybody else can once they say so in YAPP.
+Then tell the person in two or three sentences what people can write to the bot and what it doesn't do. They go on in YAPP, at "Start it". It gives them a line that has to keep running in a terminal. At first only they can write to the bot: everybody else can once they say so in YAPP. If the bot says that something went wrong, that window says why: ask them to copy it to you.

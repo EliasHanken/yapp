@@ -223,6 +223,27 @@ async fn one_person_cant_use_up_the_bot(pool: PgPool) {
     running.abort();
 }
 
+/// Only its maker can do something about it, and has the window that says why.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn when_it_breaks_its_maker_hears_where_to_look(pool: PgPool) {
+    let broken = [HANGS[0], ("bot.sh", "exit 3\n")];
+    let env = Env::with(pool, &["commands"], COMMAND, &broken).await;
+    let running = env.run().await;
+    let channel = env.s.a_general;
+    let data = tempfile::tempdir().unwrap();
+    let alice = sign_in(&origin(&env.srv), data.path(), "alice").await;
+    let commands = alice.commands(channel).await.unwrap();
+    let used = alice.use_command(channel, &commands[0], "hello", Vec::new(), 0);
+    used.await.unwrap();
+    eventually("Alice hears", async || {
+        told(&alice, channel).contains("runs says why")
+    })
+    .await;
+    write(&env, "hello").await;
+    env.told(yapp_bot::WENT_WRONG).await;
+    running.abort();
+}
+
 /// Everyone waits while it runs, so it's stopped after as long as `check` gives it.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_program_that_hangs_doesnt_keep_the_rest_waiting(pool: PgPool) {

@@ -94,10 +94,11 @@ impl Folder {
         match held.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                bail!("The panel in this folder is running already, in another window.")
+                bail!("What's in this folder is running already, in another window.")
             }
             Err(TryLockError::Error(e)) => {
-                return Err(e).context("Can't tell whether this folder's panel is running already");
+                return Err(e)
+                    .context("Can't tell whether what's in this folder is running already");
             }
         }
         Ok(Folder {
@@ -354,7 +355,7 @@ pub fn no_longer_linked(name: &str) -> String {
 /// Nothing was linked here.
 pub fn not_linked() -> anyhow::Error {
     anyhow!(
-        "This folder isn't linked to a panel yet. Copy the line with --link from YAPP and run it \
+        "This folder isn't linked to YAPP yet. Copy the line with --link from YAPP and run it \
          here."
     )
 }

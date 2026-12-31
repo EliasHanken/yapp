@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use yapp_app_content::bot_guide;
+use yapp_app_content::program::TIME;
 
 const MIRA: &str = "0193f000-0000-7000-8000-000000000001";
 
@@ -170,6 +171,8 @@ fn the_text_is_whole_and_plain() {
     for line in shown.flat_map(|b| b.split("\n```").next().unwrap().lines()) {
         serde_json::from_str::<Value>(line).unwrap_or_else(|e| panic!("{line}: {e}"));
     }
+    // What the helper holds a bot to, and not the longer time a panel has for a press.
+    assert!(text.contains(&format!("It has {} seconds.", TIME.as_secs())));
     let words = text.split_whitespace().count();
     assert!(words < 2_000, "{words} words");
     assert!(text.is_ascii(), "it goes through any clipboard");
