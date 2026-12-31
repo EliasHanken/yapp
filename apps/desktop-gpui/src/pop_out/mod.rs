@@ -6,7 +6,8 @@
 //! - `placing.rs`: where tiles stand on a display and how big they are, as plain sums.
 //! - `tile.rs`: what a tile's window draws, and what can be done to it.
 //! - `place_menu.rs`: the menu on the place where a share was.
-//! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's.
+//! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's, and `windows.rs`
+//!   Windows', for now only in debug builds.
 //! - here: the tiles that are out, kept by the shell. It opens and closes their windows,
 //!   hands them the pictures your call already receives, and says what size each camera
 //!   is drawn at.
@@ -26,6 +27,8 @@ pub(crate) mod rules;
 #[cfg(test)]
 mod shell_tests;
 mod tile;
+#[cfg(all(windows, any(debug_assertions, test)))]
+pub(crate) mod windows;
 
 use std::time::Duration;
 
