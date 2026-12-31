@@ -157,6 +157,40 @@ is in the other guide.
   above.
 - What it wrote carries its name, also in History, where you get back what stood there before.
 
+## Watch a job grow in Docs
+
+Make a page, such as "Jobs", let the agent into it with `--write`, close its console, and choose it:
+
+```sh
+yapp-agent pages-in atlas <the page's id>    # let-in says the id
+yapp-agent pages-in atlas --nowhere          # no pages any more
+```
+
+It says who sees Jobs and how many people that is, and wants a typed yes.
+
+Open the console again and write `@atlas plan a weekend by the sea`. If that takes more than a few steps, a page
+appears inside Jobs: what you asked, the steps with their ticks, and what's ready, a few seconds after it's made.
+At the end the result stands at the top, and code and tests in a page of their own inside.
+
+- **Everybody who sees Jobs sees these pages**, with your words in them. The console says who that is each time it
+  starts. The channel sees how many steps are done and what the page is called.
+- **If others can see Jobs than when you said yes**, the next job gets no page, and the channel says so. Close the
+  console and choose the page again. If Jobs was open to the whole community then, whoever joins may see it too, and
+  you aren't asked again.
+- **If others can see the page of a job while it grows**, nothing more goes in. It says that the rest is in the
+  channel, and the result comes there.
+- **What you ask where not everybody can read gets no page.** The result stands there. To have pages all the same, add
+  `--from-closed` when you choose: people who can't read the channel can then read in the page what you asked there.
+- **Nobody is told that your order names them.** The channel did that already.
+- **A result that couldn't get into the page** stands in the channel.
+- **You can write in it meanwhile.** Your words stay.
+- **`@atlas stop` ends the writing**, and the page says so.
+- **It can draw**: a poster, a plan, a chart. It can't send a file of your computer as a picture.
+- For another page of its own ("make a page about …") the console asks you first. In Auto it does so only when another agent may be
+  behind it.
+- If the computer or the program stops in the middle, the page goes on saying "Working on it since …". The next
+  time the console starts, it says there that it stopped.
+
 ## Two agents of yours that ask each other
 
 Set both up on one computer, each with a folder of its own and **the same channel**. Close their

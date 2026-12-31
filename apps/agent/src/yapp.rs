@@ -11,10 +11,12 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use yapp_bot::types::{BOT_FORWARDED, BotMessageDto, BotSelfDto, ClientMessageId};
 use yapp_bot::{Client, Error, Message, Page};
-use yapp_domain::{MessageId, Seq};
+use yapp_domain::{DocId, MessageId, Seq};
 
 use crate::config::Config;
-use crate::pages::{self, Ask};
+use crate::job_page::Not;
+use crate::pace::Request;
+use crate::pages::{self, Ask, Got};
 use crate::words::Me;
 
 const EVERY: Duration = Duration::from_secs(2);
@@ -22,7 +24,7 @@ const EVERY: Duration = Duration::from_secs(2);
 const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
 pub const AT_ONCE: u16 = 50;
 /// How long the start of a console waits for YAPP.
-const AT_THE_START: Duration = Duration::from_secs(3);
+pub const AT_THE_START: Duration = Duration::from_secs(3);
 /// How often a post is tried while the server can't be reached.
 const TRIES: u32 = 3;
 
@@ -37,8 +39,12 @@ pub enum Heard {
     Posted(u64, Result<MessageId, String>),
     /// The message with this id as it stands now, or nothing if it's gone.
     Looked(MessageId, Result<Option<BotMessageDto>, String>),
-    /// What came of a [`pages::Ask`] with this `id`, in words for the AI: a page, or the channel.
-    Page(u64, Result<String, String>),
+    /// What came of a [`pages::Ask`] with this `id`, in words for the AI: a page, or the channel. With
+    /// what was sent for it after the first time.
+    Page(u64, Result<Got, String>, Vec<Request>),
+    /// What became of the [`Write`](crate::job_page::Write) with this `id`: the page, if it made one.
+    /// With what was sent for it after the first time.
+    Wrote(u64, Result<Option<DocId>, Not>, Vec<Request>),
     /// It's over until the console is started again, and why.
     Closed(String),
 }
@@ -65,6 +71,8 @@ pub enum Wish {
 pub struct Wishes {
     pub channel: mpsc::Receiver<Wish>,
     pub pages: mpsc::Receiver<Ask>,
+    /// What never leaves this computer.
+    pub secrets: Vec<String>,
 }
 
 /// Something to say in the channel.
@@ -121,6 +129,7 @@ fn fits(me: BotSelfDto, config: &Config) -> Result<Me> {
         owner_name: owner.display_name,
         channel: config.channel,
         partner: config.works_with.clone(),
+        pages_in: config.pages_in.clone(),
     })
 }
 
@@ -158,7 +167,7 @@ async fn go_between(
         ended = listen(client, config, heard, &mut last) => ended,
         () = speak(client, config, heard, &mut wishes.channel) => Ok(()),
         // Nor may a page hold up what's said, or the other way round.
-        () = pages::serve(client, &me, heard, &mut wishes.pages) => Ok(()),
+        () = pages::serve(client, &me, &wishes.secrets, heard, &mut wishes.pages) => Ok(()),
     }
 }
 
@@ -296,7 +305,7 @@ mod tests {
             Heard::Posted(1, Err("no way there".into())),
             Heard::Posted(1, Ok(id)),
             Heard::Looked(id, Err("no way there".into())),
-            Heard::Page(1, Err("no way there".into())),
+            Heard::Page(1, Err("no way there".into()), Vec::new()),
             Heard::Closed("gone".into()),
         ] {
             assert!(!heard.brings_words(), "{heard:?}");
@@ -313,6 +322,7 @@ mod tests {
             list: List::default(),
             ai: None,
             works_with: None,
+            pages_in: None,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });
         let me = |owner: serde_json::Value, features: &[&str]| {

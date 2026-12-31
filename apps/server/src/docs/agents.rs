@@ -24,6 +24,7 @@ use yapp_protocol::http::AuditAction;
 use super::tree::View;
 use super::{doc, docs, read, record_doc};
 use crate::app::AppState;
+use crate::apps::agents::readers::Readers;
 use crate::db::not_found_if_gone;
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -255,4 +256,16 @@ pub(crate) async fn page(
         }),
         false => Err(AppError::NotFound),
     }
+}
+
+/// Who sees `page`, and the pages it's in, for the agent `bot` that sees these.
+pub(crate) async fn readers(
+    state: &AppState,
+    bot: UserId,
+    page: DocId,
+) -> Result<(Readers, Vec<DocId>), AppError> {
+    let mut conn = state.pool.acquire().await?;
+    let view = View::at(&mut conn, bot, page).await?;
+    let readers = view.people_who_see(&mut conn, page).await?;
+    Ok((readers, view.pages_above(page)))
 }

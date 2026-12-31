@@ -18,8 +18,8 @@ use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
 use yapp_protocol::agents::{
-    AgentDocDto, AgentDocResponse, AgentDocsResponse, ChangeDocRequest, ChangedDocResponse,
-    MakePageRequest,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
+    ChangedDocResponse, MakePageRequest,
 };
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::bot::{
@@ -335,6 +335,19 @@ impl Client {
         let request = self.request(Method::POST, url).timeout(UPLOAD_TIMEOUT);
         let sent = request.body(picture).send().await.map_err(network)?;
         decode(check(sent).await?).await
+    }
+
+    /// For an agent (`docs:read`): how many people see one of those pages. A server knows this and
+    /// [`Self::channel_readers`] if it names
+    /// [`AGENTS_READERS`](yapp_protocol::version::AGENTS_READERS) among its features.
+    pub async fn doc_readers(&self, doc: DocId) -> Result<AgentReadersDto> {
+        self.get(&["docs", &doc.to_string(), "readers"]).await
+    }
+
+    /// For an agent (`messages:read`): how many people read `channel`.
+    pub async fn channel_readers(&self, channel: ChannelId) -> Result<AgentReadersDto> {
+        let channel = channel.to_string();
+        self.get(&["channels", &channel, "readers"]).await
     }
 
     /// Set what widget `widget_id` (from the manifest) shows in `channel` (`widgets`).

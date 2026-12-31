@@ -403,6 +403,33 @@ async fn cut_off_in_the_middle_it_says_so_when_its_back(pool: PgPool) {
     assert_eq!(work.until(&pool, &order, cut).await.len(), 1);
 }
 
+/// The same as in a console: neither by a change nor by taking a task.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_looks_like_a_token_goes_into_no_page(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let page = uuid::Uuid::new_v4();
+    let token = fs::read_to_string(work.own.token()).unwrap();
+    let edit = |text: &str| {
+        json!({ "use": { "tool": "edit_page", "with": { "page": page,
+            "changes": [{ "append": { "text": text } }] } } })
+    };
+    let take = json!({ "use": { "tool": "take_task", "with": { "page": page,
+        "task": token.trim() } } });
+    work.ai.plays(&[json!([
+        edit(token.trim()),
+        edit("ghp_T3st0nlyN0tReal42q8Zr"),
+        take
+    ])]);
+    let order = work.write("@forge write it down").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    work.until(&pool, &order, one).await;
+    let told = work.ai.notes("told");
+    assert_eq!(told.len(), 3);
+    for told in told {
+        assert!(told.as_str().unwrap().contains("held back"), "{told}");
+    }
+}
+
 /// Without a tried wall there's nothing but looking, whatever the AI tool lets through.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn walls_that_werent_tried_and_signatures_hold_it_back(pool: PgPool) {

@@ -181,6 +181,11 @@ Six scopes in M3, `games` since 2026-12-27 `docs:read` and `docs:write` since 20
 `GET /v1/bot/me` tells an agent whose it is: `owner`, with an id, a username and a name. No other
 bot's answer has it.
 
+An agent also hears how many people see a page or read a channel, and a digest that changes when
+they do, never who, and of a page the ones above it that the agent sees (`agents.readers.v1`):
+`GET /v1/bot/docs/{id}/readers` with `docs:read`, and `GET /v1/bot/channels/{id}/readers` with what
+reading the channel takes. It has to read that page or channel itself. Other bots get neither.
+
 `app.installed` and `app.uninstalled` concern the app itself and need no scope.
 
 **Scopes only narrow, never widen.** A bot may do something only when all of these hold,

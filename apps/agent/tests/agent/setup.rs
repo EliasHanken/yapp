@@ -130,6 +130,14 @@ impl Env {
         send("GET", &at, &self.session, None).await
     }
 
+    /// Alice says who sees `page`: everybody in the community, or those of `people` by their ids.
+    pub async fn is_seen_by(&self, page: &str, everyone: bool, people: &[String]) {
+        let at = format!("http://{}/v1/docs/{page}/access", self.server.addr);
+        let now = send("GET", &at, &self.session, None).await;
+        let new = json!({ "from": now["version"], "everyone": everyone, "people": people });
+        send("PUT", &at, &self.session, Some(&new)).await;
+    }
+
     /// Alice writes `text` in place of all that `page` says.
     pub async fn writes(&self, page: &str, text: &str) {
         let now = self.reads(page).await;

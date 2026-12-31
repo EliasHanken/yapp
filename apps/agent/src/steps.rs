@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::settings::{ASK, EDIT_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK, ours};
+use crate::settings::{
+    ADD_PICTURE, ASK, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, SHOW, TAKE_TASK, ours,
+};
 use crate::tokens;
 
 /// How many are shown.
@@ -22,6 +24,10 @@ enum Kind {
     /// A page in Docs. Never which one: not everybody in the channel may see it.
     ReadPage,
     ChangePage,
+    MakePage,
+    AddPicture,
+    /// It says how its job stands. That isn't a step to show: the message says it anyway.
+    Show,
     ReadChannel,
     /// A question to the other agent. It stands in the channel itself.
     Ask,
@@ -83,7 +89,12 @@ impl Steps {
             may_call: is_ours(kind).then(|| tool.to_owned()),
         });
         let over = |step: &Step| step.how != How::Open;
-        while self.steps.len() > SHOWN
+        while self
+            .steps
+            .iter()
+            .filter(|step| step.kind != Kind::Show)
+            .count()
+            > SHOWN
             && let Some(first) = self.steps.iter().position(over)
         {
             self.steps.remove(first);
@@ -189,6 +200,9 @@ impl Steps {
             Kind::Run => "to run a command".to_owned(),
             Kind::ReadPage => "to read a page".to_owned(),
             Kind::ChangePage => "to change a page".to_owned(),
+            Kind::MakePage => "to make a page".to_owned(),
+            Kind::AddPicture => "to add a picture to a page".to_owned(),
+            Kind::Show => "to show how it stands".to_owned(),
             Kind::ReadChannel => "to read the channel".to_owned(),
             Kind::Ask => "to ask another agent".to_owned(),
         })
@@ -235,16 +249,17 @@ impl Steps {
         self.steps.iter().any(runs)
     }
 
+    /// Whether there's none to show.
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.steps.iter().all(|step| step.kind == Kind::Show)
     }
 
     /// The last ones, a line for each, and what Auto stopped of all. **What that was stands at the
     /// computer alone:** everybody in the channel reads this.
     pub fn shown(&self) -> String {
-        let from = self.steps.len().saturating_sub(SHOWN);
-        let lines = self.steps.iter().skip(from).map(Step::shown);
-        let mut lines: Vec<_> = lines.collect();
+        let shows = self.steps.iter().filter(|step| step.kind != Kind::Show);
+        let mut lines: Vec<_> = shows.rev().take(SHOWN).map(Step::shown).collect();
+        lines.reverse();
         let how_many = match self.stopped {
             0 => return lines.join("\n"),
             1 => "one step".to_owned(),
@@ -259,8 +274,9 @@ impl Steps {
 }
 
 fn is_ours(kind: Kind) -> bool {
-    use Kind::{Ask, ChangePage, ReadChannel, ReadPage};
-    matches!(kind, ReadPage | ChangePage | ReadChannel | Ask)
+    use Kind::{AddPicture, Ask, ChangePage, MakePage, ReadChannel, ReadPage, Show};
+    let of_pages = matches!(kind, ReadPage | ChangePage | MakePage | AddPicture | Show);
+    of_pages || matches!(kind, ReadChannel | Ask)
 }
 
 impl Kind {
@@ -275,6 +291,9 @@ impl Kind {
             tool if [EDIT_PAGE, TAKE_TASK].iter().any(|page| tool == ours(page)) => {
                 Some(Kind::ChangePage)
             }
+            tool if tool == ours(MAKE_PAGE) => Some(Kind::MakePage),
+            tool if tool == ours(ADD_PICTURE) => Some(Kind::AddPicture),
+            tool if tool == ours(SHOW) => Some(Kind::Show),
             tool if tool == ours(READ_CHANNEL) => Some(Kind::ReadChannel),
             tool if tool == ours(ASK) => Some(Kind::Ask),
             _ => None,
@@ -291,6 +310,9 @@ impl Step {
             Kind::Run => "Runs a command",
             Kind::ReadPage => "Reads a page",
             Kind::ChangePage => "Changes a page",
+            Kind::MakePage => "Makes a page",
+            Kind::AddPicture => "Adds a picture",
+            Kind::Show => "Shows how it stands",
             Kind::ReadChannel => "Reads the channel",
             Kind::Ask => "Asks another agent",
         };
@@ -387,6 +409,26 @@ mod tests {
             steps.shown(),
             "- Looks something up: no answer\n- Runs a command: didn't work\n\
              - Changes a file: didn't work"
+        );
+    }
+
+    /// It would push out what people want to see.
+    #[test]
+    fn showing_how_it_stands_is_no_step_to_show() {
+        let mut steps = Steps::default();
+        steps.begins("0", "Bash");
+        steps.ended("0", true);
+        for id in ["1", "2", "3", "4"] {
+            steps.begins(id, "mcp__yapp__show");
+            assert_eq!(steps.calls("mcp__yapp__show").as_deref(), Some(id));
+            assert!(steps.goes_on(id));
+            steps.ended(id, true);
+        }
+        steps.begins("5", "mcp__yapp__make_page");
+        steps.begins("6", "mcp__yapp__add_picture");
+        assert_eq!(
+            steps.shown(),
+            "- Runs a command ✓\n- Makes a page …\n- Adds a picture …"
         );
     }
 

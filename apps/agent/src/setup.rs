@@ -155,6 +155,7 @@ pub async fn run(
         list: List { runs },
         ai: None,
         works_with: None,
+        pages_in: None,
     };
     can_read(&client, &config).await?;
     let agent = Agent {
@@ -292,6 +293,7 @@ impl Agent {
             list,
             ai: _,
             works_with: _,
+            pages_in: _,
         } = &self.config;
         let runs = match list.runs.is_empty() {
             true => "nothing".to_owned(),
@@ -321,11 +323,15 @@ impl Agent {
         told += &proxy_with_a_sign_in(&self.also);
         if own.config().exists() {
             told += &format!("\nThis replaces what's in {}", own.path().display());
-            if let Some(with) = Config::read(own).ok().and_then(|old| old.works_with) {
+            let old = Config::read(own).ok();
+            if let Some(with) = old.as_ref().and_then(|old| old.works_with.as_ref()) {
                 told += &format!(
                     ". It won't ask @{} any more: join them again with yapp-agent together",
                     with.username
                 );
+            }
+            if old.is_some_and(|old| old.pages_in.is_some()) {
+                told += ". Its jobs make no page any more: choose again with yapp-agent pages-in";
             }
         }
         told

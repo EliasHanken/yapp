@@ -247,8 +247,8 @@ async fn a_stop_reaches_both(pool: PgPool) {
     assert!(why.contains("stopped you"), "{why}");
 }
 
-/// Its owner's order runs in Auto unasked, and what the other agent asks doesn't: no command and no
-/// file that steers something, also once that was answered and Claude Code started us again.
+/// Its owner's order runs in Auto unasked, and what the other agent asks doesn't: no command, no
+/// file that steers something and no page of its own, also once that was answered and Claude Code started us again.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn in_auto_a_question_has_its_person_asked(pool: PgPool) {
     let mut two = Two::new(&pool).await;
@@ -260,6 +260,7 @@ async fn in_auto_a_question_has_its_person_asked(pool: PgPool) {
         [
             console.runs("rm -r old", "auto"),
             console.writes("Write", ".envrc"),
+            console.takes("mcp__yapp__make_page", "auto"),
         ]
     };
     two.write("@forge tidy up").await;
@@ -268,7 +269,7 @@ async fn in_auto_a_question_has_its_person_asked(pool: PgPool) {
         (console.push(), does(console))
     })
     .await;
-    assert_eq!(given.1, [Does::GoesOn, Does::GoesOn]);
+    assert_eq!(given.1, [const { Does::GoesOn }; 3]);
     on(&mut two.its, move |console| {
         let id = given.0["meta"]["message_id"].clone();
         let answer = json!({ "message_id": id, "text": "Tidy." });
@@ -284,10 +285,10 @@ async fn in_auto_a_question_has_its_person_asked(pool: PgPool) {
         does(console)
     })
     .await;
-    assert_eq!(asked, [Does::Asks, Does::Asks]);
+    assert_eq!(asked, [const { Does::Asks }; 3]);
     two.its = None;
     two.forge_anew().await;
-    assert_eq!(on(&mut two.its, does).await, [Does::Asks, Does::Asks]);
+    assert_eq!(on(&mut two.its, does).await, [const { Does::Asks }; 3]);
 }
 
 /// Only at the computer that has both, by what the server says of each, and after a typed yes.

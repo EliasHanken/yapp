@@ -33,9 +33,10 @@ use yapp_domain::{
 };
 
 use crate::app::AppState;
+use crate::apps::agents::readers::Readers;
 use crate::error::AppError;
 use crate::moderation::{BanLock, lock_bans};
-use crate::standing::{Standing, holds_role};
+use crate::standing::{Standing, everyone_in, holds_role};
 
 /// The roles and people a setting names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -496,9 +497,51 @@ impl View {
         !self.tree.seen_by_around(Some(doc)).is_empty()
     }
 
+    /// The people of the workspace, bots aside, who see `doc`, and whether everybody there does.
+    pub(super) async fn people_who_see(
+        &self,
+        db: &mut PgConnection,
+        doc: DocId,
+    ) -> Result<Readers, AppError> {
+        self.item(doc)?;
+        let standings = everyone_in(&mut *db, self.workspace).await?;
+        let people: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(concat!(
+            "SELECT m.user_id, ARRAY(SELECT wr.id FROM workspace_roles wr \
+             WHERE wr.workspace_id = m.workspace_id AND ",
+            holds_role!("m", "wr"),
+            ") FROM memberships m JOIN users u ON u.id = m.user_id \
+             WHERE m.workspace_id = $1 AND u.kind <> 'bot'"
+        ))
+        .bind(self.workspace.as_uuid())
+        .fetch_all(db)
+        .await?;
+        let sees = |(id, roles): &(Uuid, Vec<Uuid>)| {
+            let standing = standings.get(&UserId::from_uuid(*id));
+            let who = Who {
+                id: *id,
+                roles: roles.iter().copied().collect(),
+                runs_it: standing.is_some_and(|s| s.level().is_at_least(Level::Admin)),
+                agent: None,
+            };
+            self.tree.sees(&who, doc)
+        };
+        let seen = people.iter().filter(|one| sees(one));
+        Ok(Readers {
+            people: seen.map(|(id, _)| *id).collect(),
+            everyone: self.tree.is_open(doc),
+        })
+    }
+
     /// `doc` and what it's in, from the inside out.
     pub(super) fn up_from(&self, doc: DocId) -> impl Iterator<Item = DocId> {
         self.tree.up_from(doc)
+    }
+
+    /// The pages that `doc` is in, from the inside out, as far as they see them.
+    pub(super) fn pages_above(&self, doc: DocId) -> Vec<DocId> {
+        let above = self.tree.up_from(doc).skip(1);
+        let is_page = |at: &DocId| self.item(*at).is_ok_and(|item| item.kind.is_page());
+        above.filter(is_page).collect()
     }
 
     /// If this is an agent's: what it was let into that `doc` is in, or is.

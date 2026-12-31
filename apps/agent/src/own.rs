@@ -42,6 +42,18 @@ impl Own {
         Ok(Own(all.join(username.to_ascii_lowercase())))
     }
 
+    /// The agent that goes by `name`, with or without the ending that every bot gets.
+    pub fn find(all: &Path, name: &str) -> Result<Own> {
+        let name = name.trim_start_matches('@');
+        for name in [name.to_owned(), format!("{name}-bot")] {
+            let own = Own::named(all, &name)?;
+            if own.config().exists() {
+                return Ok(own);
+            }
+        }
+        bail!("There's no agent called {name} on this computer. Set it up with: yapp-agent setup")
+    }
+
     pub fn at(path: PathBuf) -> Own {
         Own(path)
     }
@@ -111,6 +123,17 @@ impl Own {
     /// commands from making one.
     pub fn gits(&self) -> PathBuf {
         self.0.join("gits.json")
+    }
+
+    /// The pages of jobs that say they're worked on ([`crate::job_page::AtWork`]). Whoever finds some at
+    /// the start knows that the one before was ended in the middle.
+    pub fn at_work(&self) -> PathBuf {
+        self.0.join("at-work.json")
+    }
+
+    /// The pages that jobs made ([`crate::job_page::Made`]).
+    pub fn made(&self) -> PathBuf {
+        self.0.join("job-pages.json")
     }
 
     /// Make the folder, or make it private again.

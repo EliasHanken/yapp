@@ -19,20 +19,23 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use yapp_bot::types::BotMessageDto;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::{MessageId, Seq};
+use yapp_domain::{DocEditId, DocId, MessageId, Seq};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::board::Show;
 use crate::channel::{self, Called, Channel, Do, End, May, Since, Tells};
+use crate::checked::Checked;
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
 use crate::guard::{Auto, Guard, Verdict};
+use crate::job_page::{self, AtWork, Made, Not};
 use crate::own::{Kind, Own};
-use crate::pages::{Ask, Off, UNSURE, What};
+use crate::pace::Request;
+use crate::pages::{Ask, Got, Off, UNSURE, What};
 use crate::settings::{
-    ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, OURS, PAGES, READ_CHANNEL, READ_PAGE,
-    READ_REQUEST, REPLY, SAY, SERVER, STOPPED, TAKE_TASK,
+    ADD_PICTURE, ASK, ASKS, COMMAND, EDIT_PAGE, FILE, HELLO, HOOK, MAKE_PAGE, OURS, PAGES,
+    READ_CHANNEL, READ_PAGE, READ_REQUEST, REPLY, SAY, SERVER, SHOW, STOPPED, TAKE_TASK,
 };
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
 
@@ -42,8 +45,13 @@ const TICK: Duration = Duration::from_secs(1);
 /// How long what was said last may take to go out once the console closed.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 32;
+/// How long the AI waits to hear whether its result is in the page.
+const RESULT_WAITS: Duration = Duration::from_secs(15);
 const ASKED: &str = "It's in the channel. End your turn now if there's nothing else to do: the \
     answer comes to you by itself.";
+const NO_PAGE_YET: &str = "The picture wasn't added: this job has no page, or not yet. If you called \
+    show just now, try again in a few seconds. Otherwise name a page.";
+const IN_THE_PAGE: &str = "The picture goes into the page of the job.";
 /// In the file that says how far we read, before the time we began, while we heard nothing yet.
 const BEGAN: &str = "began ";
 const UNKEPT: &str = "This Stop holds now, but I couldn't keep it on the computer. If a part of my \
@@ -100,12 +108,16 @@ fn way(own: &Own, guard: &Guard) -> Way {
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
-    let to_yapp = Wishes { channel, pages };
     let mut secrets = vec![guard.secret.clone()];
     if guard.wrong.is_none() {
         match reach(own) {
             Ok((client, config, token)) => {
                 secrets.push(token);
+                let to_yapp = Wishes {
+                    channel,
+                    pages,
+                    secrets: secrets.clone(),
+                };
                 tokio::spawn(yapp::run(client, config, to_us, to_yapp));
             }
             Err(why) => {
@@ -234,6 +246,41 @@ impl Way {
         }
     }
 
+    /// The pages that the `yapp-agent` before this one left in the middle.
+    fn left_at_work(&self) -> Vec<AtWork> {
+        let kept = self
+            .own
+            .as_ref()
+            .map(|own| std::fs::read_to_string(own.at_work()));
+        kept.and_then(Result::ok)
+            .map(|kept| AtWork::read(&kept))
+            .unwrap_or_default()
+    }
+
+    fn keep_at_work(&self, pages: &[AtWork]) {
+        if let Some(own) = &self.own {
+            // If that fails, one that's ended in the middle stays like that.
+            let _ = match pages.is_empty() {
+                true => std::fs::remove_file(own.at_work()).map_err(Into::into),
+                false => own.put(&own.at_work(), &AtWork::kept(pages), Kind::Kept),
+            };
+        }
+    }
+
+    /// The pages that jobs made before.
+    fn made(&self) -> Made {
+        let own = self.own.as_ref();
+        let kept = own.and_then(|own| std::fs::read_to_string(own.made()).ok());
+        kept.map(|kept| Made::read(&kept)).unwrap_or_default()
+    }
+
+    fn keep_made(&self, made: &Made) {
+        if let Some(own) = &self.own {
+            // If that fails, the next one goes by where they stand alone.
+            let _ = own.put(&own.made(), &made.kept(), Kind::Kept);
+        }
+    }
+
     /// `page` was heard, and what came of it is kept.
     fn has_read(&self, page: &[BotMessageDto]) {
         let newest = page.iter().filter_map(|message| message.seq).max();
@@ -267,7 +314,7 @@ pub async fn serve(
     let mut clock = interval(TICK);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let to_console = tokio::select! {
+        let mut to_console = tokio::select! {
             ended = &mut read, if reads => {
                 ended?;
                 reads = false;
@@ -280,7 +327,9 @@ pub async fn serve(
             Some(heard) = console.way.heard.recv() => console.heard(heard),
             _ = clock.tick() => console.tick(),
         };
+        to_console.extend(console.settles());
         console.calls_off();
+        console.keeps_pages();
         for message in to_console {
             out.write_all(format!("{message}\n").as_bytes()).await?;
         }
@@ -289,6 +338,7 @@ pub async fn serve(
     // Its last words were taken already, so they still go out, and what became of its work.
     console.closes();
     let _ = timeout(LAST_WORDS, console.last_words()).await;
+    console.keeps_pages();
     Ok(())
 }
 
@@ -309,6 +359,8 @@ struct Page {
     step: String,
     changes: bool,
     off: Off,
+    /// It's a picture for this page of its job, which shows this.
+    picture: Option<(DocId, Checked)>,
 }
 
 struct Console {
@@ -321,6 +373,14 @@ struct Console {
     closed: Option<String>,
     said: HashMap<u64, Said>,
     pages: HashMap<u64, Page>,
+    /// The AI gave the result of its job, and waits to hear whether that's in the page.
+    result: Option<(Page, Instant)>,
+    /// The pages that say they're worked on, as they're kept on the computer.
+    at_work: Vec<AtWork>,
+    /// The pages that jobs made, as they're kept there too.
+    made: Made,
+    /// What's on its way into the pages of jobs, by their ids.
+    writes: HashMap<u64, (DocEditId, Off)>,
     posts: u64,
     /// Its person said stop to the `yapp-agent` before this one.
     stopped: bool,
@@ -335,12 +395,16 @@ impl Console {
             guard,
             again,
             stopped: way.is_stopped(),
+            made: way.made(),
             way,
             channel: None,
             ready: false,
             closed: None,
             said: HashMap::new(),
             pages: HashMap::new(),
+            result: None,
+            at_work: Vec::new(),
+            writes: HashMap::new(),
             posts: 0,
         }
     }
@@ -519,6 +583,10 @@ impl Console {
             Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
                 let (may, then) = channel.wants_to(word("id"), word("tool"), now);
                 let verdict = match may {
+                    // As with a command: another agent's words may be behind it.
+                    May::GoOn if verdict == Verdict::GoesOn => self
+                        .guard
+                        .look_at_ours(word("tool"), channel.asks_its_person()),
                     May::GoOn => verdict,
                     May::Wait(why) => Verdict::No(why),
                     May::End(why) => Verdict::End(why),
@@ -563,6 +631,9 @@ impl Console {
         if let Some(tool) = far.find(|far| *far == tool) {
             return self.page(id, tool, with);
         }
+        if tool == SHOW {
+            return self.show(id, with);
+        }
         let (called, then) = match tool {
             HELLO => channel.hello(now),
             REPLY => (channel.reply(text("message_id"), text("text")), Vec::new()),
@@ -593,18 +664,39 @@ impl Console {
         let Some(channel) = &mut self.channel else {
             return Vec::new();
         };
-        let asked = What::read(tool, with);
-        let puts = asked.as_ref().map(What::puts).unwrap_or_default();
-        let step = match channel.may_use(tool, &puts) {
+        let mut asked = What::read(tool, with, channel.secrets());
+        let step = match channel.may_use(tool) {
             Ok(step) => step,
             Err(why) => return vec![answer(id, &told(&why, true))],
         };
+        let mut its_own = None;
+        if let Ok(What::Picture(picture)) = &mut asked
+            && picture.page.is_none()
+        {
+            picture.page = channel.job_page();
+            its_own = picture.page.map(|page| (page, picture.shows.clone()));
+            if its_own.is_none() {
+                asked = Err(NO_PAGE_YET.to_owned());
+            }
+        }
+        if let Ok(What::Change(page, changes)) = &asked
+            && let Err(why) = channel.keeps_ours(*page, changes)
+        {
+            asked = Err(why);
+        }
+        let made = channel.made().clone();
+        if let Some(request) = asked.as_ref().ok().and_then(What::request)
+            && let Err(why) = channel.may_change(&step, request, Instant::now())
+        {
+            asked = Err(why);
+        }
         self.posts += 1;
         let page = Page {
             call: id.clone(),
             step,
             changes: asked.as_ref().is_ok_and(What::changes),
             off: Off::default(),
+            picture: its_own,
         };
         let what = match asked {
             Ok(what) => what,
@@ -614,6 +706,7 @@ impl Console {
             id: self.posts,
             off: page.off.clone(),
             what,
+            made,
         };
         if self.way.pages.try_send(ask).is_err() {
             let why = "That wasn't done: too much waits for YAPP already.".to_owned();
@@ -621,6 +714,72 @@ impl Console {
         }
         self.pages.insert(self.posts, page);
         Vec::new()
+    }
+
+    /// The AI shows how its job stands. That's known at once, and written down as it goes.
+    fn show(&mut self, id: &Value, with: &Value) -> Vec<Value> {
+        let Some(channel) = &mut self.channel else {
+            return Vec::new();
+        };
+        let show = job_page::Show::read(with, channel.secrets());
+        let step = match channel.may_use(SHOW) {
+            Ok(step) => step,
+            Err(why) => return vec![answer(id, &told(&why, true))],
+        };
+        let came = show.and_then(|show| channel.shows(show));
+        let page = Page {
+            call: id.clone(),
+            step,
+            changes: false,
+            off: Off::default(),
+            picture: None,
+        };
+        if came.is_ok() && channel.gives_a_result() {
+            self.result = Some((page, Instant::now() + RESULT_WAITS));
+            return self.tick();
+        }
+        self.page_ended(&page, came.map(Got::from))
+    }
+
+    /// The AI hears what became of its result, once that's known or takes too long.
+    fn settles(&mut self) -> Vec<Value> {
+        let Some((page, until)) = self.result.take() else {
+            return Vec::new();
+        };
+        let Some(channel) = &self.channel else {
+            return Vec::new();
+        };
+        let is_late = channel.is_stopped() || Instant::now() >= until;
+        let settled = channel.result_settled();
+        match settled.or(is_late.then_some(job_page::NOT_FOR_NOW)) {
+            Some(told) => self.page_ended(&page, Ok(told.to_owned().into())),
+            None => {
+                self.result = Some((page, until));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Keep which pages say that they're worked on, and which ones jobs made, for whoever comes after
+    /// this one.
+    fn keeps_pages(&mut self) {
+        let Some(channel) = &self.channel else { return };
+        let now = channel.pages_at_work();
+        if now != self.at_work {
+            self.way.keep_at_work(&now);
+            self.at_work = now;
+        }
+        if *channel.made() != self.made {
+            self.made = channel.made().clone();
+            self.way.keep_made(&self.made);
+        }
+    }
+
+    /// The server heard these besides what the pace reckoned with.
+    fn sent_again(&mut self, requests: &[Request]) {
+        if let Some(channel) = &mut self.channel {
+            channel.sent_again(requests, Instant::now());
+        }
     }
 
     /// What waits to go to YAPP for a page, and isn't wanted any more, isn't sent.
@@ -632,13 +791,28 @@ impl Console {
         };
         let over = self.pages.values().filter(|page| !wanted(page));
         over.for_each(|page| page.off.call());
+        let writes = |job| {
+            self.channel
+                .as_ref()
+                .is_some_and(|channel| channel.writes(job))
+        };
+        let over = self.writes.values().filter(|(job, _)| !writes(*job));
+        over.for_each(|(_, off)| off.call());
     }
 
     /// What the AI is told of a page in the end.
-    fn page_ended(&mut self, page: &Page, came: Result<String, String>) -> Vec<Value> {
+    fn page_ended(&mut self, page: &Page, came: Result<Got, String>) -> Vec<Value> {
         let Some(channel) = &mut self.channel else {
             return Vec::new();
         };
+        let mut came = came;
+        if let (Ok(got), Some((at, shows))) = (&mut came, &page.picture)
+            && let Some(picture) = got.picture
+        {
+            channel.adds_picture(*at, picture, shows);
+            IN_THE_PAGE.clone_into(&mut got.text);
+        }
+        let came = came.map(|got| got.text);
         let then = channel.page_ended(&page.step, came.is_ok(), Instant::now());
         let stopped = channel.is_stopped().then(|| channel.stopped());
         let is_error = came.is_err();
@@ -664,10 +838,13 @@ impl Console {
                 if self.guard.auto.is_some() {
                     channel.may_auto(self.way.asks());
                 }
-                let then = match self.again {
+                let mut then = match self.again {
                     Some(since) => channel.started_again(&before, since, now),
                     None => Vec::new(),
                 };
+                channel.knows(self.made.clone());
+                self.at_work = self.way.left_at_work();
+                then.extend(channel.were_left(self.at_work.clone(), now));
                 self.channel = Some(channel);
                 let mut out = self.all(then);
                 self.way.has_read(&before);
@@ -729,21 +906,37 @@ impl Console {
                 }
                 out
             }
-            Heard::Page(id, came) => match self.pages.remove(&id) {
-                Some(page) => self.page_ended(&page, came),
-                None => Vec::new(),
-            },
+            Heard::Page(id, came, again) => {
+                self.sent_again(&again);
+                match self.pages.remove(&id) {
+                    Some(page) => self.page_ended(&page, came),
+                    None => Vec::new(),
+                }
+            }
+            Heard::Wrote(id, came, again) => {
+                self.sent_again(&again);
+                match (self.writes.remove(&id), &mut self.channel) {
+                    (Some((job, _)), Some(channel)) => {
+                        let then = channel.wrote(job, came, now);
+                        self.all(then)
+                    }
+                    _ => Vec::new(),
+                }
+            }
             Heard::Closed(why) => {
+                self.writes.clear();
                 // What it knows of a Stop holds on.
                 let why = format!("There's no way to YAPP any more: {why}");
                 self.closed = Some(why.clone());
+                let result = self.result.take();
+                let result = result.map(|(page, _)| answer(&page.call, &told(&why, true)));
                 let pages = self.pages.drain().map(|(_, page)| match page.changes {
                     true => answer(&page.call, &told(&format!("{why} {UNSURE}"), true)),
                     false => answer(&page.call, &told(&why, true)),
                 });
                 let waits = self.said.drain().filter_map(|(_, said)| said.call);
                 let waits = waits.map(|id| answer(&id, &told(&why, true)));
-                waits.chain(pages).collect()
+                waits.chain(pages).chain(result).collect()
             }
         }
     }
@@ -846,6 +1039,24 @@ impl Console {
                         out.extend(self.post(said, None, format!("{UNKEPT_ASKS} ({why:#})")));
                     }
                 }
+                Do::Write(job, write) => {
+                    self.posts += 1;
+                    let off = Off::default();
+                    let ask = Ask {
+                        id: self.posts,
+                        off: off.clone(),
+                        what: What::Write(write),
+                        // The job knows its own.
+                        made: Made::default(),
+                    };
+                    if self.way.pages.try_send(ask).is_ok() {
+                        self.writes.insert(self.posts, (job, off));
+                    } else if let Some(channel) = &mut self.channel {
+                        let later = Err(Not::Yet(TICK));
+                        let then = channel.wrote(job, later, Instant::now());
+                        out.extend(self.all(then));
+                    }
+                }
                 Do::Look(id, seq) => {
                     if self.way.wishes.try_send(Wish::Look(id, seq)).is_err() {
                         let why = "too much waits to be sent already".to_owned();
@@ -900,10 +1111,10 @@ impl Console {
     }
 
     async fn last_words(&mut self) {
-        while !self.said.is_empty() {
+        while !self.said.is_empty() || !self.writes.is_empty() {
             match self.way.heard.recv().await {
                 // A word about the work may have a last one behind it.
-                Some(posted @ Heard::Posted(..)) => drop(self.heard(posted)),
+                Some(posted @ (Heard::Posted(..) | Heard::Wrote(..))) => drop(self.heard(posted)),
                 Some(Heard::Closed(_)) | None => return,
                 Some(_) => {}
             }
@@ -919,7 +1130,7 @@ pub(crate) fn told(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn tools() -> [Value; 10] {
+fn tools() -> [Value; 13] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let ours_tool = |name: &str, about: &str, with: Value| {
         let needs: Vec<_> = with
@@ -955,6 +1166,16 @@ fn tools() -> [Value; 10] {
         read_page(),
         edit_page(),
         take_task(),
+        show(),
+        ours_tool(
+            MAKE_PAGE,
+            "Make a page in Docs inside one that you may change, when your person asks for one. \
+             Whoever sees that one sees it too. The page of a job makes itself: use show for that.",
+            json!({ "page": text("The id of the page it's made in"),
+                "title": text("What it's called, up to 80 characters, without @"),
+                "text": text("What it says, in Markdown") }),
+        ),
+        add_picture(),
         ours_tool(
             ASK,
             "Ask the other agent of your person something, or ask it to do a part of the work. One \
@@ -987,6 +1208,45 @@ pub(crate) fn take_task() -> Value {
         "inputSchema": { "type": "object", "required": ["page", "task"],
             "additionalProperties": false, "properties": { "page": text("The page's id"),
                 "task": text("The task's words, without the box, on one line") } } })
+}
+
+fn show() -> Value {
+    let word = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "name": SHOW,
+        "description": "Show people how your job stands. Call it before you begin with something that \
+            takes more than a few steps, and again when a step is done or something is ready. If \
+            your person chose a place, the job has a page in Docs that fills up with this, a few \
+            seconds later: you don't make or change it yourself. The channel sees the title and how \
+            many steps are done. Write for people who don't code.",
+        "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+            "title": word("The first time: what the job is called, up to 80 characters, without @. \
+                Everybody in the channel reads it."),
+            "steps": { "type": "array", "minItems": 1, "maxItems": 8,
+                "description": "The first time, and when one is done or they change: all of them, in \
+                    plain words",
+                "items": { "type": "object", "additionalProperties": false, "required": ["text"],
+                    "properties": { "text": { "type": "string" }, "done": { "type": "boolean" } } } },
+            "add": word("Something that's ready, as Markdown for the end of the page: whole \
+                paragraphs, not single lines, up to 6000 letters"),
+            "result": word("At the end: what came of it, for the top of the page, up to 2900 letters. \
+                No code. Nothing can be shown after it."),
+            "not_checked": word("With the result: what nobody checked, or that nothing is left open"),
+            "how": word("With the result, if there's code: how it was made, what was changed and \
+                which tests ran. It goes into a page of its own inside, for those who want it.") } } })
+}
+
+fn add_picture() -> Value {
+    let word = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "name": ADD_PICTURE,
+        "description": "Draw a picture into a page: a poster, a plan or a chart. You write it as \
+            SVG with shapes, paths, text, groups and gradients, and attributes instead of styles. \
+            Nothing else is drawn.",
+        "inputSchema": { "type": "object", "additionalProperties": false,
+            "required": ["svg", "shows"], "properties": {
+            "svg": word("The whole SVG with its width and height, 1600 pixels a side at most"),
+            "shows": word("What it shows, for those who can't see it, on one line"),
+            "page": word("The id of a page you may change. Without it, it goes into the page of the \
+                job you show.") } } })
 }
 
 pub(crate) fn read_page() -> Value {
@@ -1132,6 +1392,33 @@ mod tests {
         }
     }
 
+    /// How a job ended still gets into its page when the console is closed.
+    #[tokio::test]
+    async fn the_last_words_in_a_page_are_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        let guard = Guard {
+            more: &[],
+            secret: "s3cret".into(),
+            home: home.path().to_owned(),
+            folder: home.path().join("shop"),
+            wrong: None,
+            version: None,
+            gits: None,
+            auto: None,
+            connected: false,
+        };
+        let (from_yapp, heard) = mpsc::channel(1);
+        let mut console = Console::new(guard, way(heard, mpsc::channel(1).0));
+        console.writes.insert(1, (DocEditId::new(), Off::default()));
+        let soon = Duration::from_millis(50);
+        assert!(timeout(soon, console.last_words()).await.is_err());
+        from_yapp
+            .send(Heard::Wrote(1, Ok(None), Vec::new()))
+            .await
+            .unwrap();
+        timeout(LAST_WORDS, console.last_words()).await.unwrap();
+    }
+
     #[tokio::test]
     async fn it_never_speaks_the_newer_mcp() {
         let lines = call(1, "server/discover", json!({}))
@@ -1164,6 +1451,9 @@ mod tests {
                 "read_page",
                 "edit_page",
                 "take_task",
+                "show",
+                "make_page",
+                "add_picture",
                 "ask",
                 "read_request",
                 "read_channel"
@@ -1280,7 +1570,7 @@ mod tests {
         let mut stop = message(&me, me.owner, "@atlas stop");
         stop.created_at = time::OffsetDateTime::now_utc();
         from_yapp.send(Heard::Words(vec![stop])).await.unwrap();
-        let came = Heard::Page(page.id, Ok("The plan".to_owned()));
+        let came = Heard::Page(page.id, Ok("The plan".to_owned().into()), Vec::new());
         from_yapp.send(came).await.unwrap();
         let told = next().await;
         assert_eq!(

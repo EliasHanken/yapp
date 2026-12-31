@@ -27,6 +27,7 @@ pub async fn read(client: &Client, me: &Me, goes_on: impl Fn() -> bool) -> Resul
         Left::CalledOff => "It wasn't read: it was called off before.".to_owned(),
         Left::Lost => "It wasn't read: YAPP can't be reached. Try again in a while.".to_owned(),
         Left::Refused { why, .. } => format!("It wasn't read. YAPP says: {why}"),
+        Left::Held { held, .. } => format!("It wasn't read. {}", held.told),
     })?;
     let said = marked("what was said in the channel", &shown(&page.messages, me));
     Ok(format!(
@@ -103,6 +104,7 @@ mod tests {
         };
         let me = Me {
             partner: Some(forge.clone()),
+            pages_in: None,
             ..me()
         };
         let (kari, hook) = (UserId::new(), UserId::new());

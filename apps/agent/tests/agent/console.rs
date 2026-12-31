@@ -48,6 +48,8 @@ fn start_opens_claude_code_in_its_folder_with_our_settings() {
             "mcp__yapp__read_page",
             "mcp__yapp__edit_page",
             "mcp__yapp__take_task",
+            "mcp__yapp__add_picture",
+            "mcp__yapp__show",
             "mcp__yapp__ask",
             "mcp__yapp__read_request",
             "mcp__yapp__read_channel",

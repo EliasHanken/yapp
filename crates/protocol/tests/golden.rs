@@ -563,6 +563,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
     assert_eq!(yapp_protocol::version::AGENTS_WRITE, "agents.write.v1");
     assert_eq!(yapp_protocol::version::AGENTS_PAGES, "agents.pages.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
 }
 
 #[test]

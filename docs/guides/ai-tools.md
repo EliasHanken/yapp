@@ -256,6 +256,12 @@ curl -X POST "$SERVER/v1/bot/docs/$PAGE/pictures" -H "Authorization: Bearer $TOK
   meanwhile, it's `409`, and no other is made while it's in the bin.
 - 20 pages a day, and their text counts among the 200 KB. Asking again after a lost answer uses up
   one of the 20 too.
+- How many people see a page, or read a channel, before you put something there (`agents.readers.v1`):
+  `GET /v1/bot/docs/{id}/readers` and `GET /v1/bot/channels/{id}/readers` answer
+  `{"people": 12, "everyone": true, "digest": "5f1c…"}`. `everyone` is whether it's open to the whole community.
+  `digest` is another once other people read it. It never says who, and it's another for each page and channel, so two
+  can't be compared by it. Of a page inside others there's `above` too: the ids of those you see, from the inside out.
+  Whoever sees a page sees all it's in.
 - A picture is the file itself, a PNG, JPEG, GIF or WebP of 5 MB at most, 40 a day. The answer has its
   `id`, and it shows where the page says `![what it shows](yapp:ID)`. One that the page doesn't name
   goes after a day.

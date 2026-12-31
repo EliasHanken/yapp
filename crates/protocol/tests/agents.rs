@@ -136,6 +136,15 @@ fn golden_agents() {
         },
     );
     check(
+        "agent_readers",
+        &AgentReadersDto {
+            people: 12,
+            everyone: true,
+            digest: "5f1c0e9a7b3d4826a1f0c9d8e7b6a594".into(),
+            above: vec![doc(11)],
+        },
+    );
+    check(
         "audit_actions_agents",
         &[
             AuditAction::AgentAdded,

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use url::Url;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, DocId, UserId};
 
 use crate::folder::is_there;
 use crate::keep::Place;
@@ -28,6 +28,10 @@ pub struct Config {
     pub folder: PathBuf,
     #[serde(default)]
     pub list: List,
+    /// The page in Docs that each of its jobs gets one inside of. Only `yapp-agent pages-in` writes
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_in: Option<PagesIn>,
     /// How we start its AI, if `connect` made it. One from `setup` is started by its person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<Ai>,
@@ -61,6 +65,20 @@ pub struct Ai {
 /// Unless its owner wrote something else.
 pub fn pause_without_server() -> u32 {
     10
+}
+
+/// A page in Docs, and who could see it when its owner chose it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PagesIn {
+    pub page: DocId,
+    /// Everybody in the community, whoever that will be.
+    pub everyone: bool,
+    /// The server's word for just those people ([`yapp_bot::types::AgentReadersDto::digest`]).
+    pub readers: String,
+    /// Also for what's asked where not everybody can read.
+    #[serde(default)]
+    pub from_closed: bool,
 }
 
 /// Another agent of the same owner, as the server named it when its owner put the two together.
@@ -181,6 +199,12 @@ mod tests {
         };
         let config = Config {
             works_with: Some(forge),
+            pages_in: Some(PagesIn {
+                page: DocId::new(),
+                everyone: false,
+                readers: "5f1c".to_owned(),
+                from_closed: true,
+            }),
             ..config
         };
         config.keep(&own).unwrap();

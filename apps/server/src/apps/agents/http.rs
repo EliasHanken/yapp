@@ -7,11 +7,11 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use yapp_domain::{DocId, MAX_DOC_CHANGES_BYTES, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, MAX_DOC_CHANGES_BYTES, UserId, WorkspaceId};
 use yapp_protocol::agents::{
-    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentsResponse, ChangeDocRequest,
-    ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse, MakeAgentRequest,
-    MakePageRequest,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentReadersDto, AgentsResponse,
+    ChangeDocRequest, ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
+    MakeAgentRequest, MakePageRequest,
 };
 use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::making::LinkCodeDto;
@@ -47,6 +47,8 @@ pub(crate) fn bot_routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(docs::MAX_BODY_BYTES)),
         )
         .route("/v1/bot/docs/{id}", get(page))
+        .route("/v1/bot/docs/{id}/readers", get(page_readers))
+        .route("/v1/bot/channels/{id}/readers", get(channel_readers))
         .route(
             "/v1/bot/docs/{id}/edits",
             post(change).layer(DefaultBodyLimit::max(MAX_CHANGES_BODY)),
@@ -156,6 +158,26 @@ async fn page(
 ) -> Result<Json<AgentDocResponse>, AppError> {
     let doc = parse_id::<DocId>(&doc)?;
     super::page(&state, &bot, doc).await.map(Json)
+}
+
+async fn page_readers(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(doc): Path<String>,
+) -> Result<Json<AgentReadersDto>, AppError> {
+    let doc = parse_id::<DocId>(&doc)?;
+    super::page_readers(&state, &bot, doc).await.map(Json)
+}
+
+async fn channel_readers(
+    State(state): State<AppState>,
+    AgentOrBot(bot): AgentOrBot,
+    Path(channel): Path<String>,
+) -> Result<Json<AgentReadersDto>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    super::channel_readers(&state, &bot, channel)
+        .await
+        .map(Json)
 }
 
 async fn change(

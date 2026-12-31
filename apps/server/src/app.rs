@@ -498,6 +498,8 @@ pub struct AppState {
     pub kept_answers: Arc<crate::apps::kept_answers::KeptAnswers>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// Under what agents hear who reads something ([`crate::apps::agents`]).
+    pub(crate) readers_key: Arc<tokio::sync::OnceCell<[u8; 32]>>,
     /// Who looks at which panel.
     pub panel_lookers: Arc<crate::apps::panels::Lookers>,
     /// The channels whose people are being told of its panels.
@@ -753,6 +755,7 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             speaking_changed: Arc::default(),
+            readers_key: Arc::default(),
             kept_answers: Arc::default(),
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),

@@ -17,7 +17,7 @@ use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
 use yapp_agent::{alone, check, claude, config, tools, worker};
-use yapp_agent::{connect, look, mcp, setup, start, together};
+use yapp_agent::{connect, draw, look, mcp, place, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
 #[derive(Parser)]
@@ -96,6 +96,22 @@ enum Todo {
     },
     /// End that: the agent asks no other any more, and takes no question of one.
     Apart { agent: String },
+    /// Choose the page in Docs that each longer job of an agent gets a page inside of, where people
+    /// see it grow. Let the agent into it first: yapp-cli agent let-in … --write. Close its console
+    /// first, too.
+    PagesIn {
+        agent: String,
+        /// The page's id, or a link that ends in it.
+        #[arg(required_unless_present = "nowhere")]
+        page: Option<String>,
+        /// Its jobs make no page.
+        #[arg(long, conflicts_with = "page")]
+        nowhere: bool,
+        /// Also for what you ask in a channel or a chat that isn't for everybody. People who can't
+        /// read that can then read it in the page.
+        #[arg(long, conflicts_with = "nowhere")]
+        from_closed: bool,
+    },
     /// Try the walls around the AI on this computer, with your own Claude Code, once for each of
     /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
     /// gave way, or what couldn't be tried.
@@ -127,6 +143,9 @@ enum Todo {
     #[cfg(unix)]
     #[command(hide = true)]
     StandIn,
+    /// For `mcp`: draws the SVG on its input as a PNG file.
+    #[command(hide = true)]
+    Draw,
     /// For the script `start`: look around, and write the settings anew.
     #[command(hide = true)]
     Prepare {
@@ -200,6 +219,22 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             };
             connect::run(said, &Own::of_all()?, &mut talk).await?;
         }
+        Todo::PagesIn {
+            agent,
+            page,
+            nowhere: _,
+            from_closed,
+        } => match page {
+            Some(page) => {
+                let mut talk = setup::Talk {
+                    input: stdin().lock(),
+                    out: stdout(),
+                };
+                place::choose(&Own::of_all()?, &agent, &page, from_closed, &mut talk).await?;
+            }
+            None => println!("{}", place::nowhere(&Own::of_all()?, &agent)?),
+        },
+        Todo::Draw => draw::run().map_err(anyhow::Error::msg)?,
         Todo::Prepare {
             agent,
             claude,
@@ -222,6 +257,9 @@ async fn run(todo: Todo) -> Result<ExitCode> {
                 eprintln!("{}", terminal_safe(&new));
             }
             if let Some(word) = mcp::word_at_the_start(&own).await {
+                eprintln!("{}", terminal_safe(&word));
+            }
+            if let Some(word) = place::word_at_the_start(&own).await {
                 eprintln!("{}", terminal_safe(&word));
             }
             #[cfg(unix)]
