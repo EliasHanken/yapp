@@ -50,6 +50,8 @@ use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
 
 use invite_form::NewPeople;
+#[cfg(test)]
+pub(crate) use invite_who::SOMEONE_NEW;
 
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =

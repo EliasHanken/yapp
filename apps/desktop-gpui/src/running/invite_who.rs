@@ -20,7 +20,7 @@ use crate::ui::problem::outcome;
 
 /// The choice's name. A friend without an account is told to ask for a link with these words
 /// (`invite_offer.rs`, and the server's page for a link), so they have to stay the same.
-pub(super) const SOMEONE_NEW: &str = "Someone new to YAPP";
+pub(crate) const SOMEONE_NEW: &str = "Someone new to YAPP";
 /// The other kind, in the list of open links.
 pub(super) const WITH_AN_ACCOUNT: &str = "People with an account";
 const HAS_ACCOUNT: &str = "People who already have an account here";

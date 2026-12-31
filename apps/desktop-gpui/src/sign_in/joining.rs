@@ -228,6 +228,9 @@ impl SignIn {
                     creates_accounts: true,
                 } => Answer::Place(offer.workspace().map(str::to_owned)),
                 Stage::Failed(why) => Answer::Not(why.clone()),
+                Stage::NeedsAccount => {
+                    Answer::Not(format!("{}. {}", offer.question(), offer.detail()))
+                }
                 _ => Answer::SignIn,
             };
             let _ = this.update_in(cx, |this, window, cx| {

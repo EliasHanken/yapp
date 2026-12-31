@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
@@ -36,6 +36,7 @@ use crate::servers::Servers;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
+use crate::ui::problem::outcome;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 /// The most of a workspace's name the card shows.
@@ -71,6 +72,9 @@ pub(crate) enum Stage {
     Acting,
     /// The link can't be used here, or something went wrong; nothing to do.
     Failed(String),
+    /// It's only for people with an account on a server this app doesn't use: there's another
+    /// link to ask for, and words to ask for it with.
+    NeedsAccount,
     /// Signed in to another server: nothing to do here.
     Elsewhere { host: String },
 }
@@ -135,10 +139,7 @@ impl Offer {
             // Only for people with an account there, on a server this app doesn't use:
             // signing in is never offered from a link.
             Ok(Some(p)) if !p.creates_accounts && !self.signed_in && !self.known => {
-                Stage::Failed(format!(
-                    "This invite is only for people who already have an account on {host}. \
-                     YAPP doesn’t offer signing in to a server from a link."
-                ))
+                Stage::NeedsAccount
             }
             Ok(Some(p)) => {
                 self.workspace = p.workspace_name.as_deref().map(shown_name);
@@ -196,6 +197,7 @@ impl Offer {
             (Stage::Unknown, _) => "Open an invite for another server?",
             (Stage::Elsewhere { .. }, _) => "This invite is for another server",
             (Stage::Failed(_), _) => "This invite can’t be used",
+            (Stage::NeedsAccount, _) => "You need another link to join",
             (_, Some(_)) => "Join this workspace?",
             (_, None) => "Join a workspace on this server?",
         }
@@ -264,6 +266,9 @@ impl Offer {
                 )
             }
             Stage::Failed(why) => why.clone(),
+            Stage::NeedsAccount => {
+                format!("This one is for people who already have an account on that server. {ASK}")
+            }
             Stage::Elsewhere { host: current } => format!(
                 "You’re signed in to {current}. This app uses one server at a time for now."
             ),
@@ -366,6 +371,14 @@ fn is_quote(c: char) -> bool {
     )
 }
 
+/// What someone without an account asks for, in the words of the page that makes the links
+/// (`running/invite_who.rs`).
+pub(crate) const ASK: &str = "Ask whoever sent it for a link for someone new to YAPP.";
+
+/// And what they can send back.
+const MESSAGE: &str = "I don’t have an account yet, so your link doesn’t work for me. Can you \
+                       send me one for someone new to YAPP? It’s under Invite people.";
+
 /// What the sign-in form gets for an invite the person chose to use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FormFill {
@@ -396,6 +409,10 @@ pub(crate) fn form_fill(
         return None;
     }
     let notice = match current.filter(|_| !known) {
+        None if register_with.is_none() => format!(
+            "This invite is for people who already have an account on {host}. No account yet? \
+             {ASK}"
+        ),
         None => format!("This invite is for {host}."),
         Some(current) => format!("This invite is for {host}, not {current}: a new account there."),
     };
@@ -426,6 +443,8 @@ pub struct InviteOffer {
     theme: Theme,
     /// The picture on the workspace's icon, once it's here.
     picture: Option<Arc<RenderImage>>,
+    /// The words to send back are on the clipboard.
+    copied: bool,
     focus: FocusHandle,
 }
 
@@ -451,6 +470,7 @@ impl InviteOffer {
             servers,
             theme,
             picture: None,
+            copied: false,
             focus: cx.focus_handle(),
         };
         cx.on_release(|this, cx| {
@@ -535,6 +555,12 @@ impl InviteOffer {
         cx.notify();
     }
 
+    fn copy_message(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(MESSAGE.to_owned()));
+        self.copied = true;
+        cx.notify();
+    }
+
     fn act(&mut self, cx: &mut Context<Self>) {
         let Stage::Ask { creates_accounts } = self.offer.stage else {
             return;
@@ -588,6 +614,18 @@ impl Render for InviteOffer {
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx))),
                 )
                 .child(cancel(&t, cx))
+                .into_any_element(),
+            Stage::NeedsAccount => div()
+                .flex()
+                .gap(Theme::space(2))
+                .child(
+                    button::primary_button("invite-offer-copy", "Copy this message", true, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_message(cx))),
+                )
+                .child(
+                    button::secondary_button("invite-offer-close", "Close", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OfferEvent::Dismiss))),
+                )
                 .into_any_element(),
             Stage::Checking | Stage::Failed(_) | Stage::Elsewhere { .. } => {
                 div().flex().child(cancel(&t, cx)).into_any_element()
@@ -660,7 +698,23 @@ impl Render for InviteOffer {
                     .child(offer.question()),
             )
             .child(note(offer.detail(), &t))
+            .when(offer.stage == Stage::NeedsAccount, |d| {
+                d.child(
+                    note(MESSAGE, &t)
+                        .px(Theme::space(3))
+                        .py(Theme::space(2))
+                        .rounded(px(t.radius.md))
+                        .bg(c.hover)
+                        .text_color(c.text),
+                )
+            })
             .child(buttons)
+            .when(self.copied, |d| {
+                d.child(outcome::<SharedString>(
+                    Ok("Copied. Send it to whoever sent you the link.".into()),
+                    &t,
+                ))
+            })
     }
 }
 
@@ -812,11 +866,7 @@ mod tests {
         offer.previewed(said("Lobby", false));
         assert!(!offer.may_act());
         assert!(!offer.act());
-        assert!(
-            offer
-                .detail()
-                .contains("only for people who already have an account")
-        );
+        assert_eq!(offer.stage, Stage::NeedsAccount);
         // And the form is never set up for it either.
         assert_eq!(
             form_fill(&invite(), false, false, Some("home.example.net")),
@@ -847,6 +897,12 @@ mod tests {
         assert_eq!(fill.register_with, None);
         assert!(!fill.clear_username);
         assert_eq!(fill.then_ask, Some(invite()), "asked again once signed in");
+        assert!(
+            fill.notice.contains("already have an account"),
+            "{}",
+            fill.notice
+        );
+        assert!(fill.notice.ends_with(ASK), "{}", fill.notice);
     }
 
     #[test]
@@ -1019,6 +1075,48 @@ mod tests {
         });
         let named = "Workspace, as that server names it: Lobby";
         assert!(says(cx).has("Label", named));
+    }
+
+    /// A friend without an account reads what's missing, and has the words to ask for it.
+    #[gpui::test]
+    fn a_link_for_people_with_an_account_says_what_to_ask_for(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let (rt, _client, dir) = crate::form::testing::offline_client();
+        let servers = Servers::new(None, dir.path().into());
+        let handle = crate::job::Jobs::on(rt.handle());
+        let mut offer = Offer::new(invite(), out(false));
+        offer.trust();
+        offer.previewed(said("Lobby", false));
+        let (card, cx) = cx.add_window_view(|window, cx| {
+            let card = InviteOffer::new(offer, handle, servers, Theme::load(true), cx);
+            window.focus(&card.focus, cx);
+            card
+        });
+        let tree = crate::a11y_tree::tree(cx);
+        let dialog = tree.one("Dialog");
+        assert_eq!(
+            dialog.label.as_deref(),
+            Some("You need another link to join")
+        );
+        let why = "This one is for people who already have an account on that server. Ask \
+                   whoever sent it for a link for someone new to YAPP.";
+        assert!(tree.has("Note", why));
+        assert!(tree.has("Note", MESSAGE));
+        // The words the page for links has, but for its first letter.
+        let choice = crate::running::SOMEONE_NEW.replacen('S', "s", 1);
+        assert!(MESSAGE.contains(&choice) && why.contains(&choice));
+        assert!(!tree.nodes.iter().any(|n| {
+            (n.label.as_deref()).is_some_and(|l| l.contains("Sign in") || l.contains("Lobby"))
+        }));
+
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some(MESSAGE));
+        assert!(card.read_with(cx, |card, _| card.copied));
+        let tree = crate::a11y_tree::tree(cx);
+        assert!(tree.has("Status", "Copied. Send it to whoever sent you the link."));
+        assert!(tree.has("Button", "Close"));
     }
 
     #[gpui::test]
