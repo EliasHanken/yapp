@@ -160,7 +160,7 @@ fn rules_come_first_and_agreeing_goes_on_to_what_to_do(cx: &mut TestAppContext) 
 
     // The rules once more, and back with the keys.
     s.press("Read the rules again");
-    assert_eq!(s.headings(), ["The rules", "Rules"]);
+    assert_eq!(s.headings(), ["The rules"], "said once");
     s.press("Back to Welcome");
     assert_eq!(s.headings(), ["Welcome to Night Owls", three]);
 

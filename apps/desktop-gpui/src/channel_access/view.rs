@@ -29,7 +29,7 @@ use crate::ui::in_view::{follow_within, in_view};
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 
 /// How high the cards are before they scroll.
 const CARDS_HIGH: Pixels = px(460.0);
@@ -132,18 +132,18 @@ impl Render for AccessPage {
 }
 
 impl AccessPage {
-    /// "‹ Edit channel › Who can see and use #general".
+    /// "[‹] Edit channel / Who can see and use #general".
     fn render_header(&self, title: SharedString, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let to = "Edit channel";
+        let back = back_button("access-back", to, Some(keys::BACK.here(cx)), &t);
+        let go = cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Back));
         div()
             .flex()
             .items_center()
             .gap(Theme::space(1))
             .text_size(px(t.size.title))
-            .child(
-                back_to("access-back", "Edit channel", Some(keys::BACK.here(cx)), &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccessEvent::Back))),
-            )
+            .child(out_of(back, to, go, &t))
             .child(way_back::inside(&t))
             .child(
                 div()

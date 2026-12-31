@@ -32,7 +32,7 @@ use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::way_back::{self, GoBack, back_to};
+use crate::ui::way_back::{self, GoBack, back_button, out_of};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
@@ -298,13 +298,16 @@ fn paragraphs(id: &'static str, text: &str, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The rules, and when they last changed.
-fn render_rules(page: &WelcomeDto, t: &Theme) -> Div {
+/// The rules, and when they last changed. While you're `reading` them, the top has said already
+/// what this is.
+fn render_rules(page: &WelcomeDto, reading: bool, t: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(Theme::space(2))
-        .child(heading("welcome-rules", "Rules", 2, t))
+        .when(!reading, |d| {
+            d.child(heading("welcome-rules", "Rules", 2, t))
+        })
         .child(paragraphs("welcome-rules-text", &page.rules, t))
         .children(updated(page).map(|updated| {
             div()
@@ -363,14 +366,14 @@ impl WelcomeSheet {
         let t = self.theme;
         if self.reading {
             let key = crate::keys::BACK.here(cx);
-            let back = back_to("welcome-back", "Welcome", Some(key), &t)
-                .on_click(cx.listener(|this, _, window, cx| this.read_rules(false, window, cx)));
+            let back = back_button("welcome-back", "Welcome", Some(key), &t);
+            let go = cx.listener(|this, _, window, cx| this.read_rules(false, window, cx));
             return div()
                 .flex()
                 .items_center()
                 .gap(Theme::space(1))
                 .text_size(px(t.size.title))
-                .child(back)
+                .child(out_of(back, "Welcome", go, &t))
                 .child(way_back::inside(&t))
                 .child(heading("welcome-title", "The rules", 1, &t))
                 .into_any_element();
@@ -398,7 +401,7 @@ impl WelcomeSheet {
             parts.push(paragraphs("welcome-description", &page.description, &t));
         }
         if shows_rules(page, self.reading) {
-            parts.push(render_rules(page, &t).into_any_element());
+            parts.push(render_rules(page, self.reading, &t).into_any_element());
             return parts;
         }
         let things = things(page, self.agreed_now);
