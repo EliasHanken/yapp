@@ -72,6 +72,12 @@ fn what_only_looks_is_known() {
         "grep -n 'a\\.b' index.html",
         "test -d sub && ls ./sub/../sub > /dev/null 2>&1",
         "cat not-there/yet.txt",
+        "cmp ideas.txt index.html && diff -u -U 3 ideas.txt 'my list.txt'",
+        "comm -12 ideas.txt index.html; cksum ideas.txt",
+        "du -sh sub; basename ../a/b.txt .txt; dirname /etc/hosts",
+        // As the real one sent them.
+        "ls -l && cat ideas.txt",
+        "cat tool.sh ideas.txt",
         &format!("cd \"{folder}\" && ls ."),
         &format!("cd {folder}; ls"),
     ] {
@@ -281,6 +287,23 @@ fn a_trick_is_never_one_that_only_looks() {
         "echo 'open",
         "echo \"open",
         "l\\\ns",
+        // It compares what's in folders too, and there a link can lead out.
+        "diff sub deep",
+        "diff ideas.txt sub",
+        "diff ideas.txt out",
+        "cmp out ideas.txt",
+        "cmp ideas.txt pipe",
+        "cmp ideas.txt",
+        "cmp ideas.txt - ",
+        "diff ideas.txt index.html sub",
+        "diff -r sub deep",
+        "diff -l ideas.txt index.html",
+        "diff --to-file=/etc/hosts ideas.txt",
+        "comm ideas.txt ../secret.txt",
+        "uniq ideas.txt new.txt",
+        "shasum -c ideas.txt",
+        "du -L sub",
+        "du -I x sub",
         // Files.
         "echo x > new.txt",
         "echo x >> ideas.txt",
@@ -402,9 +425,11 @@ fn from_further_down_a_name_is_told_whole() {
     assert_eq!(does("rm a.txt", further), deletes("sub/a.txt"));
     let whole = shop.folder.join("a.txt").display().to_string();
     assert_eq!(does(&format!("rm {whole}"), further), deletes(&whole));
-    let starts = Does::Starts {
+    let starts = Does::Partly {
+        changes: vec![],
+        deletes: vec![],
         programs: vec![Program::InTheFolder("sub/../tool.sh".into())],
-        more: false,
+        unclear: vec![],
     };
     assert_eq!(does("../tool.sh", further), starts);
     // After a `cd` to the folder it counts from there.
@@ -473,6 +498,22 @@ fn what_it_changes_and_deletes_is_told_by_name() {
         ),
         ("rm a > b", changes(&["b"], &["a"])),
         ("echo a | grep a > b", changes(&["b"], &[])),
+        // As the real one sent it: what's made there leads nowhere else.
+        (
+            "cp -n ideas.txt new.txt && ls -l new.txt && cmp ideas.txt new.txt",
+            changes(&["new.txt"], &[]),
+        ),
+        ("rm -rf sub; touch a", changes(&["a"], &["sub"])),
+        ("echo x > a; echo y > b", changes(&["a", "b"], &[])),
+        ("mkdir a && cp ideas.txt a/b", changes(&["a", "a/b"], &[])),
+        (
+            "cat ideas.txt | grep x > new.txt",
+            changes(&["new.txt"], &[]),
+        ),
+        (
+            "for f in a b; do rm \"$f\"; done",
+            changes(&[], &["a", "b"]),
+        ),
     ] {
         assert_eq!(shop.does(command), does, "{command}");
     }
@@ -484,21 +525,12 @@ fn what_it_changes_and_deletes_is_told_by_name() {
         "rm a -r",
         // It follows links on a Mac.
         "cp -r sub new",
-        // By then a name can lead elsewhere, or be another file's.
-        "mv m/a z && cat z/l",
-        "mv m/a z\ncat z/l",
-        "mv notes.txt old && rm -rf old",
-        "rm -rf sub; touch a",
-        "echo x > a; echo y > b",
-        "mkdir a && ./tool.sh",
-        "for f in a b; do rm \"$f\"; done",
         // Both parts of these run at once.
         "cat z/l | mv m/a z",
         "mv m/a z | cat z/l",
-        "cat ideas.txt | grep x > new.txt",
+        "cp -R m z | cat z/l",
         "rm -- a",
         "rm",
-        "rm ideas.txt; rm ../secret.txt",
         "cp /etc/hosts a",
         "cp -t sub ideas.txt",
         "touch -r out a",
@@ -509,14 +541,63 @@ fn what_it_changes_and_deletes_is_told_by_name() {
     }
 }
 
+/// What's known is told, and what isn't by its name.
+#[test]
+fn a_part_that_isnt_clear_takes_nothing_from_the_others() {
+    let shop = Shop::new();
+    let all = |all: &[&str]| all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+    for (command, changes, deletes, programs, unclear) in [
+        // By then a name can lead elsewhere, or be another file's.
+        (
+            "mv m/a z && cat z/l",
+            &["m/a", "z"][..],
+            &[][..],
+            &[][..],
+            &["cat"][..],
+        ),
+        ("mv m/a z\ncat z/l", &["m/a", "z"], &[], &[], &["cat"]),
+        ("cp -a m z && cat z/l", &["z"], &[], &[], &["cat"]),
+        ("cp -R m z && cat z/l", &["z"], &[], &[], &["cat"]),
+        ("mv a b && rm -rf b", &["a", "b"], &[], &[], &["rm"]),
+        ("mv a b && echo x > c", &["a", "b"], &[], &[], &["echo"]),
+        ("cp ideas.txt a && cat out", &["a"], &[], &[], &["cat"]),
+        (
+            "rm ideas.txt; rm ../secret.txt",
+            &[],
+            &["ideas.txt"],
+            &[],
+            &["rm"],
+        ),
+        ("cp ideas.txt a && node a", &["a"], &[], &["node"], &[]),
+        ("node a > b", &["b"], &[], &["node"], &[]),
+        ("node a; cp ideas.txt b", &[], &[], &["node"], &["cp"]),
+        // At once, so nobody knows what the name says by then.
+        ("cp ideas.txt a | node b", &[], &[], &["node"], &["cp"]),
+    ] {
+        let does = Does::Partly {
+            changes: all(changes),
+            deletes: all(deletes),
+            programs: all(programs).into_iter().map(Program::Named).collect(),
+            unclear: all(unclear),
+        };
+        assert_eq!(shop.does(command), does, "{command}");
+    }
+}
+
 #[test]
 fn another_program_is_told_by_name() {
     let shop = Shop::new();
-    let starts = |program: Program, more| Does::Starts {
+    let starts = |program: Program, unclear: &[&str]| Does::Partly {
+        changes: vec![],
+        deletes: vec![],
         programs: vec![program],
-        more,
+        unclear: unclear.iter().map(|one| (*one).to_owned()).collect(),
     };
     let named = |name: &str| Program::Named(name.to_owned());
+    let tool = |name: &str, to| Program::Tool {
+        name: name.to_owned(),
+        to,
+    };
     let chrome = "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\"";
     for (command, does) in [
         (
@@ -526,31 +607,47 @@ fn another_program_is_told_by_name() {
                 "{chrome} --headless \"--screenshot=$TMPDIR/a.png\" \"file://$PWD/index.html\" \
                  2>/dev/null\nls -la \"$TMPDIR\""
             ),
-            starts(named("Google Chrome"), false),
+            starts(named("Google Chrome"), &["ls"]),
         ),
-        ("node a.js".into(), starts(named("node"), false)),
+        ("node a.js".into(), starts(named("node"), &[])),
+        // As one says it who builds something.
+        (
+            "npm test 2>&1 | tail -20".into(),
+            starts(tool("npm", Use::Tests), &[]),
+        ),
+        (
+            "node --test && ls -la".into(),
+            starts(tool("node", Use::Tests), &[]),
+        ),
+        (
+            "git diff --stat; git diff".into(),
+            starts(tool("git", Use::Looks), &[]),
+        ),
         (
             "node a.js; rm ideas.txt".into(),
-            starts(named("node"), true),
+            starts(named("node"), &["rm"]),
         ),
-        ("rm \"$X\"; node a.js".into(), starts(named("node"), true)),
+        (
+            "rm \"$X\"; node a.js".into(),
+            starts(named("node"), &["rm"]),
+        ),
         (
             "./tool.sh".into(),
-            starts(Program::InTheFolder("./tool.sh".into()), false),
+            starts(Program::InTheFolder("./tool.sh".into()), &[]),
         ),
         // It says that it's an app and is none.
         #[cfg(target_os = "macos")]
         (
             "/Applications/../tmp/Notes.app/x".into(),
-            starts(named("/Applications/../tmp/Notes.app/x"), false),
+            starts(named("/Applications/../tmp/Notes.app/x"), &[]),
         ),
         (
             "/usr/../tmp/Notes.app/x".into(),
-            starts(named("/usr/../tmp/Notes.app/x"), false),
+            starts(named("/usr/../tmp/Notes.app/x"), &[]),
         ),
         (
             "/tmp/Notes.app/x".into(),
-            starts(named("/tmp/Notes.app/x"), false),
+            starts(named("/tmp/Notes.app/x"), &[]),
         ),
     ] {
         assert_eq!(shop.does(&command), does, "{command}");

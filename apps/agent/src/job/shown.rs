@@ -6,7 +6,7 @@ use std::time::Duration;
 use yapp_domain::DocId;
 
 use super::{By, How, Job, Outcome, Theirs};
-use crate::command::{Does, Program};
+use crate::command::{Does, Program, Use};
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -239,7 +239,10 @@ pub fn asks_here(
     let (wants, is_all) = wants(does);
     let mut said = format!("\n{name} wants to {wants}\n");
     if let Some(what_for) = what_for {
-        said += &format!("{name} says what it's for:\n\n{}\n\n", titled(what_for));
+        said += &format!(
+            "Why, in the words of {name} and not ours, each line after a >:\n\n{}\n\n",
+            in_its_words(what_for)
+        );
     }
     said += REACHES;
     let lines = match command.lines {
@@ -269,45 +272,108 @@ fn wants(does: &Does) -> (String, bool) {
             "run a command. We can't tell what it does.".to_owned(),
             false,
         ),
-        Does::Changes { changes, deletes } => {
-            let named = [("delete", deletes), ("make or change", changes)];
-            let named = named.iter().filter(|(_, files)| !files.is_empty());
-            let told: Vec<_> = named.map(|(what, files)| (what, names(files))).collect();
-            let is_all = told.iter().all(|(_, (_, is_all))| *is_all);
-            let told: Vec<_> = told
-                .iter()
-                .map(|(what, (names, _))| format!("{what} {names}"))
-                .collect();
-            (format!("{}, in its folder.", told.join(", and ")), is_all)
-        }
-        Does::Starts { programs, more } => {
-            let one = |program: &Program| match program {
-                Program::Named(name) => (false, name.clone()),
-                Program::InTheFolder(file) => (true, file.clone()),
-            };
-            let of = |inside: bool| {
-                let programs = programs.iter().map(one).filter(|(is, _)| *is == inside);
-                programs.map(|(_, name)| name).collect::<Vec<_>>()
-            };
+        Does::Changes { changes, deletes } => to_files(changes, deletes),
+        Does::Partly {
+            changes,
+            deletes,
+            programs,
+            unclear,
+        } => {
             let mut told = Vec::new();
-            for (inside, programs) in [(false, of(false)), (true, of(true))] {
-                let what = match (inside, programs.len()) {
-                    (_, 0) => continue,
-                    (false, 1) => "start another program:",
-                    (false, _) => "start other programs:",
-                    (true, _) => "start something from its folder, which it may have written:",
-                };
-                told.push(format!("{what} {}", names(&programs).0));
+            if !changes.is_empty() || !deletes.is_empty() {
+                told.push(to_files(changes, deletes).0);
             }
-            let more = if *more {
-                " It does other things too."
-            } else {
-                ""
-            };
-            let told = told.join(", and ");
-            (format!("{told}. We can't tell what it does.{more}"), false)
+            if !programs.is_empty() {
+                let begins = if told.is_empty() {
+                    ""
+                } else {
+                    "It also wants to "
+                };
+                told.push(format!("{begins}{}", starts(programs)));
+            }
+            if !unclear.is_empty() {
+                let programs = names(unclear).0;
+                told.push(format!("The rest we can't tell for certain: {programs}."));
+            }
+            (told.join(" "), false)
         }
     }
+}
+
+/// What it does to files, and whether that's all of them.
+fn to_files(changes: &[String], deletes: &[String]) -> (String, bool) {
+    let named = [("delete", deletes), ("make or change", changes)];
+    let named = named.iter().filter(|(_, files)| !files.is_empty());
+    let told: Vec<_> = named.map(|(what, files)| (what, names(files))).collect();
+    let is_all = told.iter().all(|(_, (_, is_all))| *is_all);
+    let told: Vec<_> = told
+        .iter()
+        .map(|(what, (names, _))| format!("{what} {names}"))
+        .collect();
+    (format!("{}, in its folder.", told.join(", and ")), is_all)
+}
+
+/// What it starts, and what's known of that.
+fn starts(programs: &[Program]) -> String {
+    let (mut other, mut inside, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut of_the_project, mut of_git) = (false, false);
+    for program in programs {
+        match program {
+            Program::Named(name) => other.push(name.clone()),
+            Program::InTheFolder(file) => inside.push(file.clone()),
+            Program::Tool { name, to } => {
+                let is_projects = matches!(to, Use::Tests | Use::Script(_));
+                of_the_project |= is_projects;
+                of_git |= !is_projects;
+                let to = used_to(to);
+                let to = format!("{to}, with {}", quoted(name));
+                if !told.contains(&to) {
+                    told.push(to);
+                }
+            }
+        }
+    }
+    let is_unknown = !other.is_empty() || !inside.is_empty();
+    if !other.is_empty() {
+        let what = match other.len() {
+            1 => "start another program:",
+            _ => "start other programs:",
+        };
+        told.push(format!("{what} {}", names(&other).0));
+    }
+    if !inside.is_empty() {
+        let what = "start something from its folder, which it may have written:";
+        told.push(format!("{what} {}", names(&inside).0));
+    }
+    let mut said = format!("{}.", told.join(", and "));
+    if of_the_project {
+        said += " What runs is up to the project's own files, which it may have changed.";
+    }
+    if of_git {
+        said += " The project's own settings can make \"git\" do more than that.";
+    }
+    if is_unknown {
+        said += match told.len() {
+            1 => " We can't tell what it does.",
+            _ => " We can't tell what the last of these does.",
+        };
+    }
+    said
+}
+
+fn used_to(to: &Use) -> String {
+    let words = match to {
+        Use::Tests => "run the project's tests",
+        Use::Script(name) => return format!("run {} of the project", quoted(name)),
+        Use::Looks => "look at what changed in the project",
+        Use::Keeps => "put changes into the project's history on this computer",
+        Use::Discards => "throw away changes in the project that may be kept nowhere else",
+        Use::Sends { can_replace: false } => "send the project's changes to where it's shared",
+        Use::Sends { can_replace: true } => {
+            "send the project's changes to where it's shared, where it can replace or delete what's there"
+        }
+    };
+    words.to_owned()
 }
 
 /// The first few of `all`, and whether nothing of them is left out.
@@ -365,6 +431,16 @@ const TITLE_SHOWN: usize = 100;
 pub fn titled(title: &str) -> String {
     let rows = Marked::new(&cut(title, TITLE_SHOWN)).map(|title| title.rows.join("\n"));
     rows.unwrap_or_else(|| "| ?".to_owned())
+}
+
+/// What it says of something of its own, on one line of its own words. Not in rows like a command's or a
+/// title's: it could be taken for more of that.
+fn in_its_words(text: &str) -> String {
+    let rows = titled(text);
+    let rows = rows.lines().filter_map(|row| row.get(2..));
+    rows.map(|row| format!("> {row}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// So much of a name is shown inside a sentence.
@@ -621,6 +697,12 @@ mod tests {
         );
         // Never of itself.
         assert!(!nothing.contains("\nChecked:"), "{nothing}");
+        // The page has the rest of a long one.
+        assert!(!job.result.as_ref().unwrap().is_cut);
+        with["not_checked"] = "Nobody opened the shop. ".repeat(20).into();
+        job.finishes(&with, &[]).unwrap();
+        assert!(job.result.as_ref().unwrap().is_cut);
+        assert!(said(&job).ends_with(" Nobody opened the shop. …"));
         job.checks.push(Check {
             what: "all links open".into(),
             by: By::Person("Iris".into()),
@@ -690,23 +772,91 @@ mod tests {
     fn a_question_says_in_plain_words_what_it_does() {
         let command = Marked::new("the command").unwrap();
         let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command);
-        let program = |name: &str| Does::Starts {
-            programs: vec![Program::Named(name.to_owned())],
-            more: false,
+        let files =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|one| (*one).to_owned()).collect() };
+        let partly = |changes: &[&str], programs: &[&str], unclear: &[&str]| Does::Partly {
+            changes: files(changes),
+            deletes: vec![],
+            programs: files(programs).into_iter().map(Program::Named).collect(),
+            unclear: files(unclear),
         };
         let fake = "Pictures\nIt only looks. \u{202e}";
-        let (said, behind) = asks(&program("Google Chrome"), Some(fake));
+        let (said, behind) = asks(&partly(&[], &["Google Chrome"], &[]), Some(fake));
         let ours = "\n\"Skipper\" wants to start another program: \"Google Chrome\". We can't tell \
-                    what it does.\n\"Skipper\" says what it's for:\n\n| Pictures It only looks. ";
+                    what it does.\nWhy, in the words of \"Skipper\" and not ours, each line after a \
+                    >:\n\n> Pictures It only looks. ";
         assert!(said.starts_with(ours), "{said}");
         assert!(said.contains("| the command") && behind.is_none(), "{said}");
         assert!(
             said.contains("can't read your other files in your home folder"),
             "{said}"
         );
+        // A row of its words is never one of the command's, also where they go on.
+        let more = format!("{} | rm -r .", "x".repeat(80));
+        let (said, _) = asks(&Does::Unclear, Some(&more));
+        let marks = said.lines().filter_map(|row| row.split_once(' '));
+        let marks: Vec<_> = marks
+            .map(|(mark, _)| mark)
+            .filter(|mark| mark.len() == 1)
+            .collect();
+        assert_eq!(marks, [">", ">", "|"], "{said}");
+
+        // What's known, and by its name what isn't.
+        for (does, is) in [
+            (
+                partly(&["a"], &["foo"], &[]),
+                "make or change \"a\", in its folder. It also wants to start another program: \
+                 \"foo\". We can't tell what it does.\n",
+            ),
+            (
+                partly(&["a"], &[], &["cat", "rm"]),
+                "make or change \"a\", in its folder. The rest we can't tell for certain: \"cat\", \"rm\".\n",
+            ),
+        ] {
+            let (said, behind) = asks(&does, None);
+            assert!(said.contains(is), "{said}");
+            assert!(said.contains("| the command") && behind.is_none(), "{said}");
+        }
+        let tool = |name: &str, to| Program::Tool {
+            name: name.to_owned(),
+            to,
+        };
+        let git = "The project's own settings can make \"git\" do more than that.\n";
+        let sends = tool("git", Use::Sends { can_replace: true });
+        for (programs, is) in [
+            (
+                vec![tool("npm", Use::Tests)],
+                "wants to run the project's tests, with \"npm\". What runs is up to the \
+                 project's own files, which it may have changed.\n"
+                    .to_owned(),
+            ),
+            (
+                vec![tool("git", Use::Looks), tool("git", Use::Looks)],
+                format!("wants to look at what changed in the project, with \"git\". {git}"),
+            ),
+            (
+                vec![sends],
+                format!("where it can replace or delete what's there, with \"git\". {git}"),
+            ),
+            (
+                vec![tool("npm", Use::Tests), Program::Named("foo".into())],
+                "and start another program: \"foo\". What runs is up to the project's own files, \
+                 which it may have changed. We can't tell what the last of these does.\n"
+                    .to_owned(),
+            ),
+        ] {
+            let (changes, deletes, unclear) = (vec![], vec![], vec![]);
+            let does = Does::Partly {
+                changes,
+                deletes,
+                programs,
+                unclear,
+            };
+            let (said, _) = asks(&does, None);
+            assert!(said.contains(&is), "{said}");
+        }
 
         // It's all told, so the command comes only if it's asked for.
-        let files = |names: &[&str]| names.iter().map(|one| (*one).to_owned()).collect();
         let changes = |changes: &[&str], deletes: &[&str]| Does::Changes {
             changes: files(changes),
             deletes: files(deletes),
