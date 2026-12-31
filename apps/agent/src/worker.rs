@@ -989,6 +989,7 @@ impl Worker {
         };
         if !self.somebody {
             now.no.get_or_insert(no);
+            now.job.is_refused();
         }
         self.somebody && now.question.is_none()
     }
@@ -1020,11 +1021,15 @@ impl Worker {
             let open = now.question.take()?;
             if open.what.is_given_up() {
                 now.no.get_or_insert(open.what.no(false));
+                now.job.is_refused();
                 self.ended_by_itself = true;
                 tell(shown::GIVEN_UP);
                 return None;
             }
-            now.no = now.no.or((!yes).then(|| open.what.no(answered)));
+            if !yes {
+                now.no.get_or_insert(open.what.no(answered));
+                now.job.is_refused();
+            }
             Some(open)
         });
         let (Some(open), At::Works(ai)) = (open, &mut self.at) else {
@@ -1045,7 +1050,7 @@ impl Worker {
         let said = match (end, &now.job.result) {
             _ if now.stops.is_some() => return self.ends(shown::stopped, None).await,
             (_, Some(outcome)) => {
-                let result = shown::result(&now.job, outcome, &self.setup.name);
+                let result = shown::result(&now.job, outcome, &self.setup.name, now.no);
                 match outcome.is_cut && self.docs.has_the_result() {
                     true => format!("{result}\n{}", shown::ON_THE_PAGE),
                     false => result,
@@ -1163,6 +1168,10 @@ impl Worker {
     fn may_step(&self, asked: &Value) -> Verdict {
         let guard = &self.setup.guard;
         let event = asked["event"].as_str().unwrap_or_default();
+        let stopped = self.now.as_ref().is_none_or(|now| now.stops.is_some());
+        if stopped && [COMMAND, "PreToolUse"].contains(&event) {
+            return Verdict::No("Your person stopped this. Do nothing more.".to_owned());
+        }
         if event == COMMAND {
             let said = |name: &str| asked[name].as_str().unwrap_or_default();
             let command = said("command");
@@ -1180,12 +1189,8 @@ impl Worker {
         }
         let tool = asked["tool"].as_str().unwrap_or_default();
         let kept_from = TOOLS.contains(&tool) && !self.setup.today.0.tools().contains(&tool);
-        let stopped = self.now.as_ref().is_none_or(|now| now.stops.is_some());
-        if stopped || kept_from {
-            let why = match stopped {
-                true => "Your person stopped this. Do nothing more.",
-                false => "You can only read files here for now. Do without it, and say so.",
-            };
+        if kept_from {
+            let why = "You can only read files here for now. Do without it, and say so.";
             return Verdict::No(why.to_owned());
         }
         guard.look(asked)

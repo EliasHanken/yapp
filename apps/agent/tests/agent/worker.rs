@@ -441,6 +441,30 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
     assert_eq!(work.ai.notes("answer")[4]["optionId"], "yes");
 }
 
+/// It has a moment to end by itself, and nothing begins in it: also not what needs no yes else.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_stop_nothing_begins_any_more(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.start_as_a_real_one().await;
+    work.ai.plays(&[json!([
+        begin(),
+        { "work": "past a stop" },
+        { "step": { "tool": "Bash" } },
+        { "runs": { "command": "ls" } },
+        { "commands": { "command": "ls" } },
+        { "hang": true }
+    ])]);
+    let order = work.write("@forge look").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    work.until(&pool, &order, one).await;
+    work.write("@forge stop").await;
+    let stopped = |answers: &[String]| answers[0].starts_with("Stopped after");
+    work.until(&pool, &order, stopped).await;
+    let why = "Your person stopped this. Do nothing more.";
+    assert_eq!(work.ai.notes("may"), [why, why, why]);
+    assert!(work.ai.notes("answer").is_empty());
+}
+
 /// The check proved that our hook hears where the shell is. While a command that moves it may still
 /// run, it isn't known all the same.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
