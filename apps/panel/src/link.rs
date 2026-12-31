@@ -169,9 +169,14 @@ impl Folder {
     /// Move the token of `link` out of the folder, where helpers before this one kept it. The
     /// link as it is then, if there was one to move. After an error the folder works as it did.
     pub fn move_token_out(&self, link: &Link) -> Result<Option<Link>> {
-        let Some(tokens) = self.tokens.as_ref().filter(|_| self.token_is_in_it()) else {
+        let Some(tokens) = self.tokens.as_ref() else {
             return Ok(None);
         };
+        if !self.token_is_in_it() {
+            // One that was never finished opens nothing here, but may be whole.
+            let _ = secrets::remove_token(&self.path);
+            return Ok(None);
+        }
         let file = secrets::token_file(&self.path);
         let token = secrets::token_in(&self.path)?;
         let link = match tokens.of(link) {
@@ -192,7 +197,7 @@ impl Folder {
                 moved
             }
         };
-        std::fs::remove_file(&file).with_context(|| {
+        secrets::remove_token(&self.path).with_context(|| {
             format!(
                 "it's kept outside now, but {} is still there",
                 file.display()
@@ -243,9 +248,7 @@ impl Folder {
                 link.kept = Some(tokens.keep(&link, &self.path, &token)?);
                 self.keep(&link)?;
                 // The ones from before open something else, or nothing.
-                if self.token_is_in_it() {
-                    std::fs::remove_file(&in_it)?;
-                }
+                secrets::remove_token(&self.path)?;
                 if let Some(before) = before {
                     tokens.forget(&before, &self.path);
                 }
@@ -669,6 +672,9 @@ mod tests {
         let link = held.link_to(&server, CODE).await.unwrap();
         assert!(held.token_is_in_it() && link.kept.is_none());
         let token = std::fs::read_to_string(secrets::token_file(folder.path())).unwrap();
+        // A new one that was never finished, from a computer that stopped.
+        let leftover = secrets::dir(folder.path()).join("bot-token.new");
+        std::fs::write(&leftover, &token).unwrap();
         let held = held.with_token_in(Some(own.path()));
         // Until then nobody knows whether it was given away and back.
         assert_eq!(held.origin(&link), Origin::Unsure);
@@ -677,7 +683,9 @@ mod tests {
         assert!(!all_in(folder.path()).contains("yapp_b_"));
         held.client(&moved).unwrap();
         assert_eq!(held.origin(&moved), Origin::Here);
+        std::fs::write(&leftover, &token).unwrap();
         assert_eq!(held.move_token_out(&moved).unwrap(), None, "once");
+        assert!(!all_in(folder.path()).contains("yapp_b_"));
         // The computer stopped before the old file was gone.
         secrets::write(&secrets::token_file(folder.path()), token.trim()).unwrap();
         assert_eq!(held.move_token_out(&moved).unwrap(), Some(moved));
