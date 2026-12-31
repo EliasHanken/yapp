@@ -24,6 +24,8 @@ const SENTENCE_CHARS: usize = 200;
 const STEP_CHARS: usize = 80;
 const RESULT_CHARS: usize = 2000;
 const LINE_CHARS: usize = 200;
+/// What nobody checked.
+const OPEN_CHARS: usize = 400;
 const STEPS: usize = 30;
 const DECIDED: usize = 5;
 
@@ -73,7 +75,7 @@ pub enum How {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub what: Theirs,
-    /// There was more of it than a message takes.
+    /// There was more of it, or of what nobody checked, than a message takes. The page has all.
     #[serde(default)]
     pub is_cut: bool,
     pub place: Option<Theirs>,
@@ -170,7 +172,7 @@ impl Job {
         let what = with["result"].as_str().unwrap_or_default();
         let whole = Theirs::text(what, usize::MAX, secrets);
         let what = Theirs::text(what, RESULT_CHARS, secrets).ok_or("`result` is missing.")?;
-        let is_cut = whole.as_ref() != Some(&what);
+        let mut is_cut = whole.as_ref() != Some(&what);
         let open = with["not_checked"].as_str().unwrap_or_default().trim();
         let open = match open.trim_end_matches('.').to_lowercase().as_str() {
             "" => {
@@ -181,7 +183,11 @@ impl Job {
                 );
             }
             "nothing" | "nothing i know of" | "none" => None,
-            _ => Theirs::line(open, LINE_CHARS, secrets),
+            _ => {
+                let line = Theirs::line(open, OPEN_CHARS, secrets);
+                is_cut |= line != Theirs::line(open, usize::MAX, secrets);
+                line
+            }
         };
         let decided = list(with, "decided_for_you");
         let decided = decided.filter_map(|one| Theirs::line(one, LINE_CHARS, secrets));

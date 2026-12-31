@@ -3728,7 +3728,7 @@ impl Render for Shell {
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
         self.settle_call_question();
-        self.settle_call_in_view(window);
+        self.settle_call_in_view(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -4090,26 +4090,20 @@ impl Render for Shell {
                             .flex_col()
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
-                                if let Some(page) = self.activity_page() {
-                                    d.children(banner)
-                                        .child(self.with_way_to_sidebar(page.clone(), cx))
-                                } else if let Some(page) = self.events_page() {
-                                    d.children(banner)
-                                        .children(self.render_back_bar(cx))
-                                        .child(self.with_way_to_sidebar(page.clone(), cx))
-                                } else if let Some(page) = self.docs_page() {
+                                if self.activity_open() {
+                                    d.children(banner).child(self.place_page(window, cx))
+                                } else if self.events_open() || self.docs_open() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(self.with_way_to_sidebar(page.clone(), cx))
+                                        .child(self.place_page(window, cx))
                                 } else if let Some(end) = self.render_caught_up(cx) {
                                     d.children(banner).child(self.with_way_to_sidebar(end, cx))
-                                } else if let Some(open) = &self.requests {
+                                } else if self.requests_open() {
                                     d.children(banner)
                                         .children(self.render_back_bar(cx))
-                                        .child(self.with_way_to_sidebar(open.page.clone(), cx))
-                                } else if let Some(open) = &self.friends {
-                                    d.children(banner)
-                                        .child(self.with_way_to_sidebar(open.page.clone(), cx))
+                                        .child(self.place_page(window, cx))
+                                } else if self.friends_open() {
+                                    d.children(banner).child(self.place_page(window, cx))
                                 } else if crate::welcome::welcome_shown(
                                     self.workspaces.len(),
                                     self.channel.is_some(),
@@ -4117,13 +4111,13 @@ impl Render for Shell {
                                     let welcome = self.render_welcome(cx).into_any_element();
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(welcome, cx))
-                                } else if let Some((page, wide)) = for_you {
+                                } else if let Some(wide) = for_you {
                                     let list = div()
                                         .debug_selector(|| "for-you-list".into())
                                         .flex_none()
                                         .w(px(wide))
                                         .h_full()
-                                        .child(self.with_way_to_sidebar(page, cx));
+                                        .child(self.place_page(window, cx));
                                     let opened = div()
                                         .debug_selector(|| "beside-for-you".into())
                                         .flex_1()

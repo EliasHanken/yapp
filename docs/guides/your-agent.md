@@ -194,7 +194,9 @@ At the end the result stands at the top, and code and tests in a page of their o
 **An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
 channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
 page. For another page of its own, and before most commands that could change something, it asks at the computer, one question at a
-time. The question says first what the command does, if we can tell, and `s` shows the command where it isn't there already.
+time. The question says first what the command does, as far as we can tell, and by its name what we can't. `s` shows the command where it isn't there already.
+Of the tools that people build with, such as `npm test` and `git push`, it says what they're for. What runs is up to the project's own files, which the agent may have changed, so it asks each time.
+What the agent says it's for comes after a `>`: those are its words, and not ours.
 Commands that only look at files in the folder run without a question, if we can tell that for certain. Answer once it says "May it?": what you type before counts for nothing. If a question ended by itself, the next one
 takes a yes with a number, such as `y 2`. A command too long for one screen is refused, and the agent is told to split it.
 It changes files in its folder without asking. **It can't read your other files** once the check held. It can read what every program here can, such as what's in `/tmp`, and everybody in the channel reads what it

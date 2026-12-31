@@ -87,8 +87,9 @@ Settings → This device → Voice, in six sections, top to bottom:
   that's up. The menu of a share you watch has it too, under the share's volume. How it
   works and its numbers: `crates/media-livekit/src/quieter.rs`.
 - **Keep the call in view:** wired to client-core (`keeps_call_in_view`): kept on this device,
-  on by default. The screen you watch lies in the corner of the messages while you read a
-  channel or a direct message (`call_in_view.rs`, #1026). X there is for one call only.
+  on by default. The screen you watch lies in the corner of the messages while you read
+  something else, and beside Docs, For you, Events, Friends and message requests, which make
+  room for it (`call_in_view.rs`, #1026). X there is for one call only.
 - **Leave when I'm alone:** wired to client-core (`leaves_when_alone`,
   `set_leaves_when_alone`): kept on this device, on by default. You leave a call two
   minutes after the others have left, or after ten if nobody came. For the last 30

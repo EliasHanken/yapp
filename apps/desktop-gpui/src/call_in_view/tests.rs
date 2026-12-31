@@ -45,6 +45,35 @@ struct InCall<'a> {
     ada: UserId,
 }
 
+/// You're in a call in `room` with someone whose screen you watch.
+pub(crate) fn watch_someone(s: &mut Shell, room: ChannelId, cx: &mut Context<Shell>) {
+    let ada = UserId::new();
+    let you = seat(room, s.client.user_id(), 0);
+    (s.client).pretend_in_voice(room, vec![seat(room, ada, 1), you]);
+    s.client.watch_share(ada);
+    s.client.pretend_share_frame(ada, frame());
+    s.share_frame_came(ada.into(), cx);
+    cx.notify();
+}
+
+fn frame() -> ShareFrame {
+    ShareFrame {
+        width: 32,
+        height: 18,
+        picture: Picture::Bgra(std::sync::Arc::new(vec![128; 32 * 18 * 4])),
+    }
+}
+
+/// Their share is over.
+pub(crate) fn share_ends(s: &mut Shell, room: ChannelId, cx: &mut Context<Shell>) {
+    let you = seat(room, s.client.user_id(), 0);
+    s.client.pretend_in_voice(room, vec![you]);
+    cx.notify();
+}
+
+/// How long a press waits after the picture came or went.
+pub(crate) const WAITS: Duration = NOT_YET;
+
 /// You're in the lounge with Ada, whose `shares` you watch, and read #general.
 fn reading(cx: &mut TestAppContext, shares: usize) -> InCall<'_> {
     let mut home = workspace("Home", Standing::Member, &["general", "lounge", "plans"]);
@@ -93,13 +122,8 @@ impl InCall<'_> {
     /// A new picture of `share` arrives.
     fn sends(&mut self, share: impl Into<ShareId>) {
         let share = share.into();
-        let frame = ShareFrame {
-            width: 32,
-            height: 18,
-            picture: Picture::Bgra(std::sync::Arc::new(vec![128; 32 * 18 * 4])),
-        };
         self.o.shell(|s, _, cx| {
-            s.client.pretend_share_frame(share, frame);
+            s.client.pretend_share_frame(share, frame());
             s.share_frame_came(share, cx);
         });
     }
@@ -485,38 +509,178 @@ fn a_page_has_room_from_640_by_420() {
     assert!(!has_room(640.0, 240.0, 420.0), "much written in the box");
 }
 
-/// Channels and direct messages, for now. On each other page the call's box has the picture,
-/// and back in the channel it's in the corner again.
-#[gpui::test]
-fn it_isnt_on_other_pages(cx: &mut TestAppContext) {
-    type Opens = fn(&mut Shell, &mut Window, &mut Context<Shell>);
-    let pages: [(&str, Opens); 4] = [
-        ("Docs", |s, window, cx| s.open_docs(window, cx)),
-        ("For you", |s, window, cx| s.open_activity(window, cx)),
-        ("Events", |s, window, cx| s.open_events(window, cx)),
-        ("Friends", |s, window, cx| s.open_friends(window, cx)),
-    ];
-    for (page, opens) in pages {
-        let mut call = reading(cx, 1);
-        call.o.shell(|s, _, _| {
-            s.client.pretend_server_has(true, true);
-            s.client.pretend_events(Some(Vec::new()), &[]);
-            s.client.pretend_docs(true);
-            s.friends_shown = true;
+type Opens = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+
+const PAGES: [(&str, Opens); 5] = [
+    ("Docs", |s, window, cx| s.open_docs(window, cx)),
+    ("For you", |s, window, cx| s.open_activity(window, cx)),
+    ("Events", |s, window, cx| s.open_events(window, cx)),
+    ("Friends", |s, window, cx| s.open_friends(window, cx)),
+    ("Requests", |s, window, cx| s.open_requests(window, cx)),
+];
+
+/// The same, on a server that has all of these pages.
+fn with_pages(cx: &mut TestAppContext, shares: usize) -> InCall<'_> {
+    let mut call = reading(cx, shares);
+    call.o.shell(|s, _, _| {
+        s.client.pretend_server_has(true, true);
+        s.client.pretend_events(Some(Vec::new()), &[]);
+        s.client.pretend_docs(true);
+        s.friends_shown = true;
+    });
+    let client = call.o.shell(|s, _, _| s.client.clone());
+    (call.o.rt)
+        .block_on(client.pretend_inbox(Some(Vec::new())))
+        .expect("kept");
+    call.passes(NOT_YET);
+    call
+}
+
+impl InCall<'_> {
+    fn page_drawn(&mut self) -> usize {
+        self.o.shell(|s, _, cx| s.sections.page.read(cx).drawn)
+    }
+
+    /// The open page itself says that it changed, and not the shell.
+    fn page_changes(&mut self) {
+        self.o.shell(|s, _, cx| {
+            if let Some(page) = s.docs_page().cloned() {
+                page.update(cx, |_, cx| cx.notify());
+            } else if let Some(page) = s.events_page().cloned() {
+                page.update(cx, |_, cx| cx.notify());
+            } else if let Some(page) = s.activity_page().cloned() {
+                page.update(cx, |_, cx| cx.notify());
+            } else if let Some(open) = &s.requests {
+                open.page.clone().update(cx, |_, cx| cx.notify());
+            } else if let Some(open) = &s.friends {
+                open.page.clone().update(cx, |_, cx| cx.notify());
+            }
         });
-        let client = call.o.shell(|s, _, _| s.client.clone());
-        (call.o.rt)
-            .block_on(client.pretend_inbox(Some(Vec::new())))
-            .expect("kept");
-        assert!(call.shows(PICTURE) && !call.shows("live-call-picture"));
+    }
+}
+
+/// These have buttons where it lies: what's under their header is narrower while it's there, and never under it.
+#[gpui::test]
+fn each_page_makes_room_for_it(cx: &mut TestAppContext) {
+    for (page, opens) in PAGES {
+        let mut call = with_pages(cx, 1);
+        let (lounge, general) = (call.lounge, call.general);
         call.o.shell(opens);
+        call.passes(NOT_YET);
         assert!(call.o.shell(|s, _, _| s.page_open()), "{page} is open");
+        assert!(!call.shows("live-call-picture"), "{page}: the box has none");
+        let (at, beside) = (call.at(PICTURE), call.at("beside-call"));
+        assert!(at.left() >= beside.right(), "{page}: {at:?}, {beside:?}");
+        assert_eq!(at.size, size(px(WIDE), px(HIGH)), "{page}");
+        let header = call.o.shell(|s, _, _| s.theme.layout.header_height);
+        // Under its header, which is as wide as ever.
+        let whole = call.at("the-page");
+        assert!(at.top() >= whole.top() + px(header), "{page}");
+        assert_eq!(whole.right(), px(1300.0), "{page}");
+
+        // Away with the keys: they're on the page, which is as wide as before.
+        call.o
+            .shell(|s, window, cx| window.focus(&s.call_in_view.keys, cx));
+        call.o.cx.simulate_keystrokes("h");
+        call.o.cx.run_until_parked();
         assert!(!call.shows(PICTURE), "{page}");
-        assert!(call.shows("live-call-picture"), "{page}: the box has it");
-        let general = call.general;
+        let alone = call.at("beside-call");
+        assert_eq!(alone.right(), whole.right(), "{page}");
+        assert_eq!((alone.top(), alone.left()), (beside.top(), beside.left()));
+        assert!(
+            call.o.shell(|s, _, _| s.page_open()),
+            "{page} is open still"
+        );
+        let on_page = call
+            .o
+            .shell(|s, window, _| s.call_in_view.keys.is_focused(window));
+        assert!(!on_page, "{page}");
+        assert!(call.offers(), "{page}: the search has it");
+        call.o
+            .shell(|s, window, cx| s.run_command(Command::ShowCallPicture, window, cx));
+        call.passes(NOT_YET);
+
+        // A press goes back to the call.
+        let at = call.at(PICTURE).center();
+        call.click(at);
+        assert!(!call.o.shell(|s, _, _| s.page_open()), "{page}");
+        assert_eq!(call.open_now(), Some(lounge), "{page}");
         call.reads(general);
         assert!(call.shows(PICTURE), "back from {page}");
-        assert!(!call.shows("live-call-picture"), "back from {page}");
+    }
+}
+
+/// So large YAPP opens the first time: these have room for it. Friends and a page of text
+/// would be laid out anew, and have it once the sidebar is folded.
+#[gpui::test]
+fn the_first_window_has_room_for_it(cx: &mut TestAppContext) {
+    for (page, opens) in PAGES {
+        let mut call = with_pages(cx, 1);
+        call.o.cx.simulate_resize(size(px(1200.0), px(800.0)));
+        call.o.shell(opens);
+        let has = !matches!(page, "Friends" | "Requests");
+        assert_eq!(call.shows(PICTURE), has, "{page}");
+        call.o.shell(|s, window, cx| s.toggle_sidebar(window, cx));
+        assert!(call.shows(PICTURE), "{page}, with the sidebar folded");
+    }
+}
+
+/// Too narrow for both: the page has all of it, and the call's box the picture.
+#[gpui::test]
+fn a_narrow_page_keeps_its_room(cx: &mut TestAppContext) {
+    for (page, opens) in PAGES {
+        let mut call = with_pages(cx, 1);
+        let ada = call.ada;
+        call.o.cx.simulate_resize(size(px(1000.0), px(900.0)));
+        call.o.shell(opens);
+        assert!(!call.shows(PICTURE), "{page}");
+        assert_eq!(call.at("beside-call").right(), px(1000.0), "{page}");
+        call.o.shell(|s, _, _| s.call_card_pictured = None);
+        call.sends(ada);
+        assert!(call.shows("live-call-picture"), "{page}: the box has it");
+    }
+}
+
+/// A new picture draws none of the page, and what the page says by itself is still drawn.
+#[gpui::test]
+fn a_new_picture_doesnt_draw_the_page_again(cx: &mut TestAppContext) {
+    for (page, opens) in PAGES {
+        let mut call = with_pages(cx, 1);
+        let ada = call.ada;
+        call.o.shell(opens);
+        call.passes(NOT_YET);
+        call.passes(NOT_YET);
+        let before = (call.page_drawn(), call.drawn());
+        assert!(before.0 > 0, "{page}: drawn at all");
+        let first = call.o.shell(|s, _, _| s.call_in_view.pictured);
+        for _ in 0..30 {
+            call.sends(ada);
+            call.passes(EVERY);
+        }
+        let last = call.o.shell(|s, _, _| s.call_in_view.pictured);
+        assert_ne!(first, last, "{page}: new ones came");
+        assert_eq!((call.page_drawn(), call.drawn()), before, "{page}");
+        call.page_changes();
+        assert!(call.page_drawn() > before.0, "{page}: its own change");
+        // Who's online, what's new for you and the minutes going by come through the shell.
+        let before = call.page_drawn();
+        call.o.shell(|_, _, cx| cx.notify());
+        assert!(call.page_drawn() > before, "{page}: the shell's change");
+    }
+}
+
+/// What you type on a page is drawn as you type it.
+#[gpui::test]
+fn what_you_type_on_a_page_is_drawn(cx: &mut TestAppContext) {
+    let mut call = with_pages(cx, 1);
+    call.o.shell(PAGES[0].1);
+    call.o.cx.simulate_keystrokes("cmd-f");
+    call.o.cx.run_until_parked();
+    for letter in ["a", "b", "c"] {
+        let before = call.page_drawn();
+        call.o.cx.simulate_input(letter);
+        call.o.cx.run_until_parked();
+        assert!(call.page_drawn() > before, "{letter}");
     }
 }
 

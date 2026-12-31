@@ -19,6 +19,8 @@ enum Takes {
     Files,
     /// The same, and only the last file is changed.
     FilesAndWhereTo,
+    /// Options and two files, which it compares.
+    TwoFiles,
     /// Options, what's looked for, and files.
     APatternAndFiles,
     /// A question about one file or one text, up to a `]` if it began with `[`.
@@ -35,20 +37,36 @@ pub struct Known {
     valued: &'static str,
     /// Without a file it reads what comes in.
     reads: bool,
+    /// Whether it can move a link, or copy one as it is.
+    moves_links: MovesLinks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MovesLinks {
+    Never,
+    /// If it takes a folder whole.
+    WithFolders,
+    Always,
 }
 
 /// One that isn't here isn't known. Left out on purpose: `find`, `sort`, `sed`, `awk` and `git`, which
-/// can write or start programs by an option, and the options that follow links or never end: also
-/// `cp -r`, which follows those inside a folder on a Mac.
+/// can write or start programs by an option, `uniq`, whose second file is written, and `shasum`, which
+/// reads what a list names. And the options that follow links or never end: also `cp -r`, which follows
+/// those inside a folder on a Mac, `diff -r`, and `diff -l`, which starts another program.
 pub fn known(program: &str) -> Option<Known> {
     use Effect::{Changes, Deletes, Looks};
-    use Takes::{APatternAndFiles, ATest, Files, FilesAndWhereTo, Words};
+    use Takes::{APatternAndFiles, ATest, Files, FilesAndWhereTo, TwoFiles, Words};
     let (does, takes, plain, valued) = match program {
-        "echo" | "true" | "pwd" => (Looks, Words, "", ""),
+        "echo" | "true" | "pwd" | "basename" | "dirname" => (Looks, Words, "", ""),
         "ls" => (Looks, Files, "laAhtrS1FpRdGign", ""),
         "cat" => (Looks, Files, "nbsetuv", ""),
         "head" | "tail" => (Looks, Files, "qv", "nc"),
         "wc" => (Looks, Files, "lwcm", ""),
+        "cksum" => (Looks, Files, "", ""),
+        "du" => (Looks, Files, "ahkmsc", "d"),
+        "cmp" => (Looks, TwoFiles, "bls", ""),
+        "diff" => (Looks, TwoFiles, "abBciqstuwy", "UC"),
+        "comm" => (Looks, TwoFiles, "123", ""),
         // In Claude Code's shell it may be a `grep` of its own, `ugrep`. In both these say the same.
         "grep" => (Looks, APatternAndFiles, "inrlLcvwEFhHoqsx", "ABCme"),
         "test" => (Looks, ATest { closed: false }, "", ""),
@@ -65,7 +83,12 @@ pub fn known(program: &str) -> Option<Known> {
         takes,
         plain,
         valued,
-        reads: matches!(program, "cat" | "head" | "tail" | "wc"),
+        reads: matches!(program, "cat" | "head" | "tail" | "wc" | "cksum"),
+        moves_links: match program {
+            "mv" => MovesLinks::Always,
+            "cp" => MovesLinks::WithFolders,
+            _ => MovesLinks::Never,
+        },
     })
 }
 
@@ -84,6 +107,10 @@ impl Known {
                 }
                 (!files.is_empty() || fed || !self.reads).then_some(files)
             }
+            Takes::TwoFiles => {
+                let files = self.operands(words)?.files;
+                (files.len() == 2).then_some(files)
+            }
             Takes::APatternAndFiles => {
                 let mut given = self.operands(words)?;
                 if !given.has_pattern {
@@ -93,6 +120,24 @@ impl Known {
                 let some = !given.files.is_empty() || fed && !given.goes_down;
                 some.then_some(given.files)
             }
+        }
+    }
+
+    /// The last of its files can be a folder that the others go into.
+    pub fn copies(&self) -> bool {
+        self.takes == Takes::FilesAndWhereTo
+    }
+
+    pub fn is_for_two(&self) -> bool {
+        self.takes == Takes::TwoFiles
+    }
+
+    /// Whether a name could lead elsewhere once it ran with these `words`, if they're known.
+    pub fn leads_away(&self, words: Option<&[String]>) -> bool {
+        match self.moves_links {
+            MovesLinks::Never => false,
+            MovesLinks::Always => true,
+            MovesLinks::WithFolders => words.is_none_or(takes_folders),
         }
     }
 
@@ -139,6 +184,12 @@ impl Known {
         }
         Some(given)
     }
+}
+
+/// Whether `cp` copies folders whole with these `words`, and the links in them as links.
+pub fn takes_folders(words: &[String]) -> bool {
+    let mut options = words.iter().filter(|word| word.starts_with('-'));
+    options.any(|word| word.contains(['R', 'a']))
 }
 
 /// What a program was given.

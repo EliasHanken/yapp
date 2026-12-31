@@ -87,8 +87,30 @@ fn cut(text: &str, most: usize) -> Option<Theirs> {
     if text.chars().count() <= most {
         return Some(Theirs(text.to_owned()));
     }
-    let short: String = text.chars().take(most.saturating_sub(1)).collect();
-    Some(Theirs(format!("{}…", short.trim_end())))
+    let short: String = text.chars().take(most.saturating_sub(2)).collect();
+    let next = text.chars().nth(short.chars().count());
+    Some(Theirs(ends_well(&short, next)))
+}
+
+/// `short` up to its last whole sentence, or else to its last whole word, if that leaves at least half of
+/// it. `next` is what came after.
+fn ends_well(short: &str, next: Option<char>) -> String {
+    let is_enough = |end: &usize| *end >= short.len() / 2;
+    let mut ends = short
+        .char_indices()
+        .rev()
+        .map(|(at, c)| (at + c.len_utf8(), c));
+    let goes_on = |at: usize| short[at..].chars().next().or(next);
+    let is_a_break = |at: usize| goes_on(at).is_some_and(char::is_whitespace);
+    let sentence = ends
+        .clone()
+        .find(|(at, c)| ".!?".contains(*c) && is_a_break(*at));
+    if let Some((end, _)) = sentence.filter(|(end, _)| is_enough(end)) {
+        return format!("{} …", &short[..end]);
+    }
+    let word = ends.find(|(at, c)| !c.is_whitespace() && is_a_break(*at));
+    let end = word.map(|(end, _)| end).filter(is_enough);
+    format!("{}…", short[..end.unwrap_or(short.len())].trim_end())
 }
 
 /// One line without what our own are made of.
@@ -187,7 +209,21 @@ mod tests {
             let plain = Theirs::plain_line(text, 200, &[]);
             assert_eq!(plain.unwrap().0, text);
         }
-        assert_eq!(Theirs::line("abcdef", 4, &[]).unwrap().0, "abc…");
+        for (text, most, is) in [
+            ("abcdef", 5, "abc…"),
+            ("One two three", 11, "One two…"),
+            ("One two three", 9, "One two…"),
+            ("It rains. It snows", 14, "It rains. …"),
+            ("It costs 3.50 euro", 13, "It costs…"),
+            // Too little would be left.
+            ("No. Afterwards it rains", 16, "No. Afterwards…"),
+            ("a bcdefghijklm", 10, "a bcdefg…"),
+            ("ÆØÅ æøå", 6, "ÆØÅ…"),
+        ] {
+            let line = Theirs::line(text, most, &[]).unwrap().0;
+            assert_eq!(line, is);
+            assert!(line.chars().count() <= most, "{line}");
+        }
     }
 
     #[test]

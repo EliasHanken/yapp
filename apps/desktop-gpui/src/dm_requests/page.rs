@@ -27,6 +27,7 @@ use super::keys::{self, Place};
 use super::{asking, block_target, names, others, preview_line};
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::friends::FriendAction;
@@ -154,6 +155,8 @@ pub struct RequestsPage {
     /// Why the last answer didn't go through.
     pub(super) error: Option<String>,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
     /// The message requests' rows as last listed, for the keys to go to.
@@ -172,6 +175,7 @@ impl RequestsPage {
     ) -> Self {
         let mut page = RequestsPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -914,6 +918,16 @@ impl Focusable for RequestsPage {
     }
 }
 
+impl RequestsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for RequestsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
@@ -970,8 +984,16 @@ impl Render for RequestsPage {
             .flex()
             .flex_col()
             .child(header)
-            .children(error)
-            .child(body)
+            .child(beside_call(
+                self.beside_call,
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(error)
+                    .child(body),
+            ))
     }
 }
 
