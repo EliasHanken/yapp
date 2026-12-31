@@ -102,6 +102,7 @@ pub(super) fn draw(
                         .text_size(px(t.size.small))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
+                        .text_ellipsis()
                         .child(card.title.clone()),
                 )
                 .children(card.author.clone().map(quiet)),
