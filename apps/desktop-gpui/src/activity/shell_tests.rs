@@ -2,6 +2,7 @@
 //! messages: the sidebar's row, finishing and Undo, opening a row and coming Back, and
 //! what each place shows with and without For you on the server.
 
+mod answering;
 mod beside;
 
 use std::rc::Rc;

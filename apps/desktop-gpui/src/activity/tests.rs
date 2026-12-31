@@ -1,11 +1,15 @@
 //! For you without the shell: what's listed and that it holds still ([`Board`]), what
 //! rows say ([`Words`]), and the page with its keys.
 
+mod answering;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    Context, Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+};
 use time::OffsetDateTime;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow};
