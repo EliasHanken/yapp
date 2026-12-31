@@ -12,6 +12,7 @@ mod appearance;
 mod apps;
 mod at_once;
 mod backlog;
+mod bot_voice;
 pub mod cache;
 pub mod call;
 mod call_answers;

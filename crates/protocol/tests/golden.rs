@@ -4150,11 +4150,10 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_WRITE, BOTS_VOICE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES,
-        GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
-        app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_CARD,
+        GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, BOTS_VOICE]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";

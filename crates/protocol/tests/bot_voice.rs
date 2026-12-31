@@ -272,8 +272,8 @@ fn neither_a_pass_nor_whats_played_is_written_out() {
 }
 
 #[test]
-fn only_the_server_names_it_so_far() {
+fn both_the_server_and_the_app_name_it() {
     assert_eq!(BOTS_VOICE, "bots.voice.v1");
     assert!(FEATURES.contains(&BOTS_VOICE));
-    assert!(!app_features().contains(&BOTS_VOICE));
+    assert!(app_features().contains(&BOTS_VOICE));
 }

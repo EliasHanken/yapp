@@ -1104,6 +1104,7 @@ impl ClientHandle {
             server_mcp: Default::default(),
             server_apps_dev: Default::default(),
             server_official_apps: Default::default(),
+            server_bot_voice: Default::default(),
             server_voice_messages: Default::default(),
             server_soundboard: Default::default(),
             server_games: Default::default(),
