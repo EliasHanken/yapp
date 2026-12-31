@@ -54,6 +54,8 @@ pub(crate) fn back_button(
 /// A name on the path before the last. Pressed, it leads there.
 pub(crate) struct Place {
     name: SharedString,
+    /// What's shown of a name that's too long.
+    cut: Option<SharedString>,
     more: Option<SharedString>,
     go: Go,
 }
@@ -65,6 +67,7 @@ impl Place {
     ) -> Place {
         Place {
             name: name.into(),
+            cut: None,
             more: None,
             go: Rc::new(go),
         }
@@ -101,7 +104,7 @@ impl Here {
 /// asked with none too, when all of them are shown. Then the last name is cut.
 pub(crate) fn path(
     id: &'static str,
-    names: Vec<Place>,
+    mut names: Vec<Place>,
     here: Here,
     behind: impl FnOnce(Range<usize>, &mut Window, &mut App) -> Option<AnyElement> + 'static,
     t: &Theme,
@@ -116,8 +119,11 @@ pub(crate) fn path(
         };
         let after = 2.0 * gap + wide("/", FontWeight::NORMAL);
         let whole = |name: &str| wide(name, FontWeight::NORMAL) + AROUND;
-        let each: Vec<f32> = names.iter().map(|p| whole(&p.name)).collect();
-        let widths: Vec<f32> = each.iter().map(|w| w.min(NAME_MOST) + after).collect();
+        for place in &mut names {
+            place.cut = cut(&place.name, |words| whole(words) <= NAME_MOST);
+        }
+        let shown = names.iter().map(|p| p.cut.as_ref().unwrap_or(&p.name));
+        let widths: Vec<f32> = shown.map(|name| whole(name) + after).collect();
         let dots = whole("…").max(NAME_HIGH) + after;
         let last = gap + AROUND / 2.0 + wide(&here.name, FontWeight::MEDIUM);
         let room = f32::from(room.width);
@@ -136,7 +142,7 @@ pub(crate) fn path(
                 // It has the place of the first of them.
                 true => behind.take(),
                 false => {
-                    let whole = (each[ix] > NAME_MOST).then(|| place.name.clone());
+                    let whole = place.cut.as_ref().map(|_| place.name.clone());
                     let hint = place.more.clone().or(whole);
                     Some(name((id, ix), place, hint, &t).into_any_element())
                 }
@@ -183,6 +189,18 @@ pub(crate) fn path(
     .flex_1()
     .min_w_0()
     .h(px(t.layout.icon_button))
+}
+
+/// As much of `name` as `fits` with a "…" after it, if all of it doesn't. Its box is then as wide
+/// as what's left of it, so the "/" after it is as near as after any other.
+fn cut(name: &str, fits: impl Fn(&str) -> bool) -> Option<SharedString> {
+    if fits(name) {
+        return None;
+    }
+    let ends: Vec<usize> = name.char_indices().map(|(at, _)| at).collect();
+    let left = |end: usize| format!("{}…", name[..end].trim_end());
+    let fitting = ends.partition_point(|end| fits(&left(*end)));
+    Some(left(ends[fitting.saturating_sub(1)]).into())
 }
 
 /// Which names go behind "…" where there's `room`, of `names` as wide as they are with what comes
@@ -267,7 +285,12 @@ fn name(
         .when_some(place.more, |d, more| d.aria_description(more))
         .when_some(hint, |d, hint| d.tooltip(Tooltip::builder(hint, theme)))
         .on_click(move |click, window, cx| go(click, window, cx))
-        .child(div().min_w_0().truncate().child(place.name))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(place.cut.unwrap_or(place.name)),
+        )
 }
 
 /// "…" for the names `behind` it ("Raids / Bosses"). Its press is the owner's, and so is the menu,
@@ -446,6 +469,33 @@ mod tests {
         let (before, slash, here) = (at("way-0"), at("slash"), at("here"));
         let to_name = slash.left() - (before.right() - px(AROUND / 2.0));
         assert_eq!(here.left() - slash.right(), to_name);
+    }
+
+    #[gpui::test]
+    fn a_cut_name_takes_no_more_room_than_whats_left_of_it(cx: &mut TestAppContext) {
+        let names = [
+            "What everyone should have read",
+            "Everything about the bosses and their friends",
+            "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        ];
+        let (_, cx) = header(cx, &names, "Your copy", 1400.0);
+        let size = Theme::load(false).size.body;
+        let wide = |words: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, _| f32::from(width_of(window.text_system(), words, size, ui_font())))
+        };
+        for (ix, name) in names.into_iter().enumerate() {
+            let cuts = name.char_indices().rev();
+            let mut cuts = cuts.map(|(end, _)| format!("{}…", name[..end].trim_end()));
+            let left = cuts.find(|cut| wide(cut, cx) + AROUND <= NAME_MOST);
+            let left = wide(&left.expect("some of it fits"), cx) + AROUND;
+            let at = cx.debug_bounds(["way-0", "way-1", "way-2"][ix]);
+            let is = f32::from(at.expect("drawn").size.width);
+            assert!((is - left).abs() < 1.0, "{name}: {is}, not {left}");
+            assert!(
+                a11y_tree::tree(cx).has("Link", name),
+                "{name} is told whole"
+            );
+        }
     }
 
     #[gpui::test]
