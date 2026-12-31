@@ -23,10 +23,10 @@ pub enum Kind {
     Steer = 2,
     /// Work that somebody else handed in, made the owner's own.
     TakeOver = 3,
-    /// Yes to a question that needs no new touch.
+    /// Yes to a question that the day's key is enough for.
     YesSmall = 4,
-    /// Yes to something that can't be taken back. Only the device's own key signs it, with a
-    /// new touch. What it holds is still to come, as for the two below.
+    /// Yes to something that can't be taken back. Only the device's own key signs it, and
+    /// the owner proves anew that it's them. What it holds is still to come, as for the two below.
     YesBig = 0x81,
     /// What the agent may do.
     Policy = 0x82,
@@ -45,7 +45,7 @@ impl Kind {
         Kind::DeviceAdd,
     ];
 
-    /// May the day's key sign it? The others need the device's own key and a new touch,
+    /// May the day's key sign it? The others need the device's own key,
     /// whatever a certificate says.
     pub const fn is_for_a_day_key(self) -> bool {
         match self {
@@ -131,6 +131,9 @@ pub struct OrderDraft {
     /// At most [`MAX_ORDER_SECONDS`] after `issued`.
     pub expires: Time,
     pub number: Number,
+    /// The number of the last order this device sent to this agent, wherever that was and
+    /// whatever came of it, or `None` for the first. It tells the owner when one wasn't done.
+    pub previous: Option<Number>,
     pub what: What,
 }
 
@@ -154,6 +157,8 @@ impl OrderDraft {
         to.time(self.issued);
         to.time(self.expires);
         to.raw(self.number.as_bytes());
+        let previous = self.previous.as_ref();
+        to.optional(previous.map(|number| number.as_bytes().as_slice()));
         to.byte(self.what.kind().code());
         match &self.what {
             What::Order | What::Steer => {}
@@ -181,6 +186,7 @@ fn read(signed: &[u8]) -> Result<OrderBody, Malformed> {
     let answers = from.optional(|from| from.raw().map(AnsweredHash::from_bytes))?;
     let (issued, expires) = (from.time()?, from.time()?);
     let number = Number(from.raw()?);
+    let previous = from.optional(|from| from.raw().map(Number))?;
     let what = match Kind::read(&mut from)? {
         Kind::Order => What::Order,
         Kind::Steer => What::Steer,
@@ -198,7 +204,7 @@ fn read(signed: &[u8]) -> Result<OrderBody, Malformed> {
     let day_key = DayKeyId::from_bytes(from.raw()?);
     from.end()?;
     check_stretch(issued, expires, MAX_ORDER_SECONDS)?;
-    if number.0 == [0; 16] {
+    if number.0 == [0; 16] || previous == Some(Number([0; 16])) {
         return Err(Malformed::EmptyNumber);
     }
     let draft = OrderDraft {
@@ -210,6 +216,7 @@ fn read(signed: &[u8]) -> Result<OrderBody, Malformed> {
         issued,
         expires,
         number,
+        previous,
         what,
     };
     Ok(OrderBody { draft, day_key })
@@ -256,7 +263,7 @@ mod tests {
         /// If changed bytes still read as an order, they're the only spelling of it.
         #[test]
         fn an_order_has_one_spelling(
-            name in prop::sample::select(vec!["order", "order_with_nothing_seen", "take_over", "answer"]),
+            name in prop::sample::select(vec!["order", "order_with_nothing_seen", "take_over", "answer", "next_order"]),
             changes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..4),
         ) {
             let mut bytes = example(name);

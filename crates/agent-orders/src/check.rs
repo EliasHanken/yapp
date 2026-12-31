@@ -4,13 +4,15 @@
 use crate::bytes::Time;
 use crate::certificate::{DayCertDraft, SignedDayCert};
 use crate::keys::{AgentPublicKey, DevicePublicKey};
-use crate::order::{Kind, Number, OrderDraft, SignedOrder, What};
+use crate::memory::{Follows, Kept, MemoryError, OrderMemory};
+use crate::order::{Kind, OrderDraft, SignedOrder, What};
 use crate::place::{File, FileHash, SaidHash, TextHash, Where};
 use crate::said::{SaidKind, SignedSaid, Yes};
 use crate::whole_message::WholeMessage;
 
 /// How far ahead of ours the owner's clock may be: 10 minutes. (Behind, an order is too old
-/// after the at most 10 minutes that it's good for.)
+/// after the at most 10 minutes that it's good for.) An order of a clock that is as far ahead is
+/// good for up to 20 minutes by ours.
 pub const CLOCK_SKEW_SECONDS: u64 = 10 * 60;
 
 /// Why something signed was refused. Safe to show and to log: no text, key or signature is in it.
@@ -70,35 +72,54 @@ pub enum Refusal {
     NoOpenQuestion,
     #[error("it answers another question")]
     AnotherQuestion,
-    #[error("this question needs a new touch on the owner's device")]
+    #[error("for this question the owner has to prove anew, on their device, that it's them")]
     NeedsABigYes,
+    #[error("what this agent said last isn't known any more")]
+    LastSaidUnknown,
     #[error("it was used before")]
     UsedBefore,
-    #[error("a newer order was already taken")]
-    NewerTaken,
-    #[error("whether it was used before couldn't be found out")]
-    NumbersUnavailable,
+    #[error(
+        "a newer order was already taken. If this one is newer, the clock of the device it was \
+         signed on is behind the other device's"
+    )]
+    NewerTaken {
+        issued: Time,
+        /// When the newest one taken was issued, by the clock of its own device.
+        newest: Time,
+    },
+    #[error(
+        "the clock of the agent's computer is behind a time it showed before. Set it right, or \
+         say at that computer that it had been ahead"
+    )]
+    ClockWentBack { now: Time, latest: Time },
+    #[error("the agent's computer couldn't read or save which orders it took")]
+    MemoryUnavailable,
+    #[error(
+        "the agent's computer remembers orders in two places, and they differ. The owner has to \
+         look at that computer"
+    )]
+    MemoryPlacesDiffer,
 }
 
-/// What [`UsedNumbers`] says to an order's number.
+impl From<MemoryError> for Refusal {
+    fn from(error: MemoryError) -> Refusal {
+        match error {
+            MemoryError::Unavailable => Refusal::MemoryUnavailable,
+            MemoryError::PlacesDiffer => Refusal::MemoryPlacesDiffer,
+        }
+    }
+}
+
+/// The last thing the agent said in a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Taken {
-    /// It's new, and is now kept as used.
-    New,
-    UsedBefore,
-    /// A newer order was taken before, and this store refuses older ones. That holds after the
-    /// computer came back from a backup, which forgets numbers.
-    NewerTaken,
-    /// It couldn't be looked up or kept. The order is refused.
-    Unavailable,
-}
-
-/// Keeps which numbers were used, over restarts.
-pub trait UsedNumbers {
-    /// Looks `number` up and keeps it, as one step: of two at the same time only one is
-    /// [`Taken::New`], and that only once it's safely kept. It may be forgotten after `expires`,
-    /// when the order is too old anyway.
-    fn take(&mut self, number: &Number, issued: Time, expires: Time) -> Taken;
+pub enum LastSaid {
+    /// This computer knows that the agent said nothing there yet.
+    Nothing,
+    Said(SaidHash),
+    /// This computer doesn't know, or not any more. Every order is refused until the agent has
+    /// said something there again. Never put [`Nothing`](LastSaid::Nothing) for this: a server
+    /// that shows the owner an empty thread would have them agree.
+    Unknown,
 }
 
 /// The question the agent waits with. It has the hash from when it signed the question.
@@ -108,22 +129,34 @@ pub struct OpenQuestion {
     pub needs: Yes,
 }
 
-/// What the agent's computer knows by itself, to check an order against.
+/// What an order is checked against. The check can only be as true as this, so each part says
+/// where it has to come from. "This computer" is the agent's.
 #[derive(Debug, Clone, Copy)]
 pub struct OrderCheck<'a> {
-    /// The owner's trusted devices, kept on this computer from when the agent was connected.
+    /// The owner's trusted devices. From this computer, kept when the agent was connected; never
+    /// from the server.
     pub devices: &'a [DevicePublicKey],
-    /// This agent and its own key, and where the message was delivered.
+    /// In two halves. The agent, its key and the server are from this computer, kept when the
+    /// agent was connected. The workspace, channel, thread and message are where the server says
+    /// it delivered the order. That's only its word, and safe only because the agent then
+    /// works and answers in [`CheckedOrder::at`] and nowhere else.
     pub at: &'a Where,
-    /// The last thing this agent said in that place, if anything.
-    pub last_said: Option<SaidHash>,
-    /// The work handed in that waits for the owner, if the order is to take it over.
-    /// All of it as this computer received it, with the contents of files hashed here.
+    /// The last message or question this agent signed in the same place: the server, workspace,
+    /// channel and thread of `at`, or the channel itself without a thread. The message in `at`
+    /// is the owner's and doesn't count. From this computer's own disk, saved when it was signed;
+    /// never from the channel's history, which the server shows.
+    pub last_said: LastSaid,
+    /// The work handed in that waits for the owner, if the order is to take it over. As this
+    /// computer received it from the server, with what's in the files hashed here. The owner's
+    /// signature then says whether it's what they saw.
     pub handed_in: Option<&'a WholeMessage>,
     /// The message that the order came as an answer to, if it did, received and hashed in the
     /// same way.
     pub answers: Option<&'a WholeMessage>,
+    /// The question that's open in that place. From this computer's own disk, as `last_said`.
     pub question: Option<OpenQuestion>,
+    /// What this computer's clock shows. The check compares it with the latest time in its
+    /// memory and refuses a clock that went back. See also [`crate::note_the_time`].
     pub now: Time,
 }
 
@@ -131,17 +164,17 @@ impl OrderCheck<'_> {
     /// Checks everything an order says, the signatures first and the number last: an order
     /// refused for another reason doesn't use up its number. `text` and `files` are what came
     /// with the order; what's in the files is hashed on this computer, never by the server.
+    ///
+    /// When this gives an order back, `memory` has saved that it was taken.
     pub fn check(
         &self,
         order: &SignedOrder,
         certificate: &SignedDayCert,
         text: &str,
         files: &[File],
-        used: &mut impl UsedNumbers,
+        memory: &mut impl OrderMemory,
     ) -> Result<CheckedOrder, Refusal> {
         let certificate = certificate.check_signature(self.devices)?;
-        self.check_certificate_time(certificate)?;
-
         let body = order.unchecked();
         if body.day_key != certificate.day_key.id() {
             return Err(Refusal::AnotherDayKey);
@@ -150,9 +183,21 @@ impl OrderCheck<'_> {
         if !certificate.day_key.signed(signed, signature) {
             return Err(Refusal::Signature);
         }
+        // From here on the owner's day key vouches for what the order says. All that's left is
+        // one step with the memory, so that the time and the number are those that are saved.
+        memory.change(|kept| self.check_signed(&body.draft, certificate, text, files, kept))?
+    }
 
-        // From here on the owner's day key vouches for what the order says.
-        let order = &body.draft;
+    fn check_signed(
+        &self,
+        order: &OrderDraft,
+        certificate: &DayCertDraft,
+        text: &str,
+        files: &[File],
+        kept: &mut Kept,
+    ) -> Result<CheckedOrder, Refusal> {
+        let now = kept.see_time(self.now)?;
+        check_certificate_time(certificate, now)?;
         if order.issued < certificate.issued || order.issued >= certificate.expires {
             return Err(Refusal::OutsideCertificate);
         }
@@ -161,38 +206,40 @@ impl OrderCheck<'_> {
             return Err(Refusal::KindNotAllowed(kind));
         }
         same_place(&order.at, self.at)?;
-        if order.issued > self.now.plus(CLOCK_SKEW_SECONDS) {
+        if order.issued > now.plus(CLOCK_SKEW_SECONDS) {
             return Err(Refusal::FromTheFuture);
         }
-        if self.now >= order.expires {
+        if now >= order.expires {
             return Err(Refusal::TooOld);
         }
         same_content(order.text, &order.files, text, files)?;
         self.check_answers(order)?;
-        if order.seen != self.last_said {
-            return Err(Refusal::SawSomethingElse);
-        }
-        self.check_what(&order.what)?;
-        match used.take(&order.number, order.issued, order.expires) {
-            Taken::New => Ok(CheckedOrder {
-                order: order.clone(),
-                text: text.to_owned(),
-                files: files.to_vec(),
-            }),
-            Taken::UsedBefore => Err(Refusal::UsedBefore),
-            Taken::NewerTaken => Err(Refusal::NewerTaken),
-            Taken::Unavailable => Err(Refusal::NumbersUnavailable),
-        }
+        self.check_seen(order.seen)?;
+        let handed_in = self.check_what(&order.what)?;
+        let follows = kept.take(
+            order.number,
+            order.issued,
+            certificate.device,
+            order.previous,
+            self.devices,
+        )?;
+        Ok(CheckedOrder {
+            order: order.clone(),
+            text: text.to_owned(),
+            files: files.to_vec(),
+            handed_in: handed_in.cloned(),
+            answers: self.answers.cloned(),
+            follows,
+        })
     }
 
-    fn check_certificate_time(&self, certificate: &DayCertDraft) -> Result<(), Refusal> {
-        if certificate.issued > self.now.plus(CLOCK_SKEW_SECONDS) {
-            return Err(Refusal::CertificateNotYet);
+    fn check_seen(&self, seen: Option<SaidHash>) -> Result<(), Refusal> {
+        match (self.last_said, seen) {
+            (LastSaid::Unknown, _) => Err(Refusal::LastSaidUnknown),
+            (LastSaid::Nothing, None) => Ok(()),
+            (LastSaid::Said(last), Some(seen)) if last == seen => Ok(()),
+            (LastSaid::Nothing | LastSaid::Said(_), _) => Err(Refusal::SawSomethingElse),
         }
-        if self.now >= certificate.expires {
-            return Err(Refusal::CertificateOver);
-        }
-        Ok(())
     }
 
     fn check_answers(&self, order: &OrderDraft) -> Result<(), Refusal> {
@@ -205,19 +252,15 @@ impl OrderCheck<'_> {
         }
     }
 
-    fn check_what(&self, what: &What) -> Result<(), Refusal> {
+    /// Gives back the work handed in, if this takes it over.
+    fn check_what(&self, what: &What) -> Result<Option<&WholeMessage>, Refusal> {
         match what {
-            What::Order | What::Steer => Ok(()),
-            What::TakeOver { original } => {
-                let ours = self
-                    .handed_in
-                    .and_then(|handed_in| handed_in.hash_as_handed_in().ok());
-                if ours == Some(*original) {
-                    Ok(())
-                } else {
-                    Err(Refusal::AnotherOriginal)
-                }
-            }
+            What::Order | What::Steer => Ok(None),
+            What::TakeOver { original } => self
+                .handed_in
+                .filter(|ours| ours.hash_as_handed_in() == Ok(*original))
+                .map(Some)
+                .ok_or(Refusal::AnotherOriginal),
             What::YesSmall { question } => match self.question {
                 None => Err(Refusal::NoOpenQuestion),
                 Some(open) if open.hash != *question => Err(Refusal::AnotherQuestion),
@@ -226,10 +269,20 @@ impl OrderCheck<'_> {
                 }) => Err(Refusal::NeedsABigYes),
                 Some(OpenQuestion {
                     needs: Yes::Small, ..
-                }) => Ok(()),
+                }) => Ok(None),
             },
         }
     }
+}
+
+fn check_certificate_time(certificate: &DayCertDraft, now: Time) -> Result<(), Refusal> {
+    if certificate.issued > now.plus(CLOCK_SKEW_SECONDS) {
+        return Err(Refusal::CertificateNotYet);
+    }
+    if now >= certificate.expires {
+        return Err(Refusal::CertificateOver);
+    }
+    Ok(())
 }
 
 /// Is what was signed for the place we know ourselves?
@@ -277,6 +330,9 @@ pub struct CheckedOrder {
     order: OrderDraft,
     text: String,
     files: Vec<File>,
+    handed_in: Option<WholeMessage>,
+    answers: Option<WholeMessage>,
+    follows: Follows,
 }
 
 /// Without the text, so that it stays out of logs.
@@ -298,10 +354,28 @@ impl CheckedOrder {
         &self.files
     }
 
+    /// The work the owner took over, as it was checked. Work from this and not from a copy that's
+    /// fetched again. It's what the owner said yes to, in somebody else's words.
+    pub fn handed_in(&self) -> Option<&WholeMessage> {
+        self.handed_in.as_ref()
+    }
+
+    /// The message the order answers, as it was checked. It's material and not an order.
+    pub fn answers(&self) -> Option<&WholeMessage> {
+        self.answers.as_ref()
+    }
+
+    /// Whether the owner's order before this one was taken. A gap is no reason to refuse; the
+    /// owner is told which one wasn't done.
+    pub fn follows(&self) -> Follows {
+        self.follows
+    }
+
     pub fn what(&self) -> &What {
         &self.order.what
     }
 
+    /// Where the agent works and answers for this order, and nowhere else.
     pub fn at(&self) -> &Where {
         &self.order.at
     }
@@ -321,8 +395,11 @@ pub struct SaidCheck<'a> {
 }
 
 impl SaidCheck<'_> {
-    /// Checks that the agent said this, here. `text` is the text as it is drawn, not a hash or
-    /// a copy that the server gives beside it.
+    /// Checks that the agent said this, here. `text` is the raw text, the same string the app then
+    /// draws from, and `files` are hashed from what was downloaded.
+    ///
+    /// Formatting can hide a part of that text, such as the address under a link's words. So the
+    /// app shows a question with nothing hidden: as plain text, or with the address written out.
     pub fn check(
         &self,
         said: &SignedSaid,
@@ -365,7 +442,8 @@ impl CheckedSaid {
         self.kind
     }
 
-    /// When the agent said it, by its own clock.
+    /// When the agent said it, by its own clock. The app shows this time and not the server's, so
+    /// that old words shown again look old, and it refuses a second message with the same id.
     pub fn issued(&self) -> Time {
         self.issued
     }

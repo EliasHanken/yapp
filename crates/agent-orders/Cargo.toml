@@ -19,6 +19,8 @@ ring = "0.17"
 thiserror = "2"
 uuid = "1"
 yapp-domain = { path = "../domain" }
+# One idea of how a server's address is written.
+yapp-server-address = { path = "../server-address" }
 zeroize = "1"
 
 [dev-dependencies]

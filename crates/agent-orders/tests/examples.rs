@@ -24,6 +24,7 @@ fn the_keys_have_the_names_written_down() {
     );
     assert_eq!(
         ServerFingerprint::of_address("https://chat.example.org")
+            .unwrap()
             .as_bytes()
             .as_slice(),
         example("server_fingerprint")
@@ -106,6 +107,15 @@ fn the_orders_are_written_as_the_examples() {
         ..draft()
     };
     assert_eq!(order(answer), example("answer"));
+
+    let next = OrderDraft {
+        text: TextHash::of("And then this."),
+        files: vec![],
+        number: Number::from_random([0xb0; 16]),
+        previous: Some(draft().number),
+        ..draft()
+    };
+    assert_eq!(order(next), example("next_order"));
 }
 
 #[test]
@@ -115,7 +125,7 @@ fn the_order_of_the_examples_is_taken() {
         ..Desk::default()
     };
     let order = SignedOrder::from_bytes(&example("order")).unwrap();
-    let taken = desk.take(&order, &mut Numbers::default()).unwrap();
+    let taken = desk.take(&order, &mut Disk::default()).unwrap();
     assert_eq!(taken.text(), TEXT);
     assert_eq!(taken.files(), files());
     assert_eq!(taken.what(), &What::Order);

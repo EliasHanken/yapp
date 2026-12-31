@@ -85,7 +85,7 @@ fn a_device_that_isnt_trusted_lets_no_key_in() {
 #[test]
 fn a_certificate_that_somebody_else_made_for_their_own_key_is_refused() {
     let their_chip = SigningKey::from_slice(&[5; 32]).unwrap();
-    let their_day_key = DayKey::from_random(&[6; 32]);
+    let their_day_key = DayKey::from_random(&[6; 32]).unwrap();
     let order = draft().sign(&their_day_key).unwrap();
     let refusal = |device: DeviceKeyFingerprint| {
         let to_sign = DayCertDraft {
@@ -99,7 +99,7 @@ fn a_certificate_that_somebody_else_made_for_their_own_key_is_refused() {
         let signature = DeviceSignature::from_raw(signature.to_bytes().as_slice()).unwrap();
         let whole = [to_sign.bytes(), signature.as_bytes()].concat();
         desk_with(SignedDayCert::from_bytes(&whole).unwrap())
-            .take(&order, &mut Numbers::default())
+            .take(&order, &mut Disk::default())
             .unwrap_err()
     };
     let their_public = their_chip.verifying_key().to_sec1_point(false);
@@ -114,16 +114,16 @@ fn a_certificate_that_somebody_else_made_for_their_own_key_is_refused() {
 
 #[test]
 fn a_key_that_the_certificate_doesnt_name_is_refused() {
-    let other = DayKey::from_random(&[7; 32]);
+    let other = DayKey::from_random(&[7; 32]).unwrap();
     let order = draft().sign(&other).unwrap();
-    let refused = Desk::default().take(&order, &mut Numbers::default());
+    let refused = Desk::default().take(&order, &mut Disk::default());
     assert_eq!(refused.unwrap_err(), Refusal::AnotherDayKey);
 
     // It names the right key, and is signed by another.
     let signed = example("order");
     let forged = signed_anyway(without_signature(&signed), "agent_secret");
     let order = SignedOrder::from_bytes(&forged).unwrap();
-    let refused = Desk::default().take(&order, &mut Numbers::default());
+    let refused = Desk::default().take(&order, &mut Disk::default());
     assert_eq!(refused.unwrap_err(), Refusal::Signature);
 }
 
@@ -216,7 +216,7 @@ fn a_certificate_counts_from_its_beginning_to_its_end() {
             ..draft()
         };
         let order = order.sign(&day_key()).unwrap();
-        desk.take(&order, &mut Numbers::default()).err()
+        desk.take(&order, &mut Disk::default()).err()
     };
     let (begins, ends) = (CERTIFICATE_ISSUED, CERTIFICATE_ISSUED + 43_200);
     // The agent's clock may be ten minutes behind.
@@ -243,6 +243,12 @@ fn a_signature_by_another_chip_shows_on_the_owners_device() {
         to_sign.signed(&over_something_else, &device()).unwrap_err(),
         Refusal::CertificateSignature
     );
+}
+
+#[test]
+fn a_secret_of_zeros_is_refused() {
+    assert_eq!(DayKey::from_random(&[0; 32]).err(), Some(EmptySecret));
+    assert_eq!(AgentKey::from_random(&[0; 32]).err(), Some(EmptySecret));
 }
 
 #[test]

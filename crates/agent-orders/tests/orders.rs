@@ -16,7 +16,8 @@ const SEEN_MARK: usize = FILE_COUNT + 1 + 2 * 32;
 const ANSWERS_MARK: usize = SEEN_MARK + 1 + 32;
 const ISSUED_AT: usize = ANSWERS_MARK + 1;
 const NUMBER: usize = ISSUED_AT + 8 + 8;
-const KIND: usize = NUMBER + 16;
+const PREVIOUS_MARK: usize = NUMBER + 16;
+const KIND: usize = PREVIOUS_MARK + 1;
 
 /// Reads the example `order` after `change`, truly signed by the day's key.
 fn read_changed(change: impl FnOnce(&mut Vec<u8>)) -> Result<SignedOrder, Malformed> {
@@ -26,35 +27,15 @@ fn read_changed(change: impl FnOnce(&mut Vec<u8>)) -> Result<SignedOrder, Malfor
 }
 
 #[test]
-fn an_order_works_once() {
-    let order = draft().sign(&day_key()).unwrap();
-    let (desk, mut used) = (Desk::default(), Numbers::default());
-    assert!(desk.take(&order, &mut used).is_ok());
-    assert_eq!(
-        desk.take(&order, &mut used).unwrap_err(),
-        Refusal::UsedBefore
-    );
-}
-
-#[test]
 fn an_order_refused_for_another_reason_keeps_its_number() {
     let order = draft().sign(&day_key()).unwrap();
-    let mut used = Numbers::default();
+    let mut memory = Disk::default();
     let elsewhere = Desk {
         text: "Something else".into(),
         ..Desk::default()
     };
-    assert!(elsewhere.take(&order, &mut used).is_err());
-    assert!(used.0.is_empty());
-    assert!(Desk::default().take(&order, &mut used).is_ok());
-}
-
-#[test]
-fn an_order_is_refused_when_its_number_cant_be_kept_or_a_newer_one_was_taken() {
-    let order = draft().sign(&day_key()).unwrap();
-    let says = |taken| Desk::default().take(&order, &mut Says(taken)).unwrap_err();
-    assert_eq!(says(Taken::Unavailable), Refusal::NumbersUnavailable);
-    assert_eq!(says(Taken::NewerTaken), Refusal::NewerTaken);
+    assert!(elsewhere.take(&order, &mut memory).is_err());
+    assert!(Desk::default().take(&order, &mut memory).is_ok());
 }
 
 #[test]
@@ -65,7 +46,7 @@ fn a_change_anywhere_in_the_bytes_is_refused() {
             let mut changed = whole.clone();
             changed[at] ^= bit;
             if let Ok(order) = SignedOrder::from_bytes(&changed) {
-                let refused = Desk::default().take(&order, &mut Numbers::default());
+                let refused = Desk::default().take(&order, &mut Disk::default());
                 assert!(
                     matches!(refused, Err(Refusal::Signature | Refusal::AnotherDayKey)),
                     "byte {at}: {refused:?}"
@@ -104,6 +85,7 @@ fn what_this_program_doesnt_know_is_refused_though_its_signed() {
     assert_eq!(changed(THREAD_MARK, 2), Malformed::UnknownMark);
     assert_eq!(changed(SEEN_MARK, 0xff), Malformed::UnknownMark);
     assert_eq!(changed(ANSWERS_MARK, 2), Malformed::UnknownMark);
+    assert_eq!(changed(PREVIOUS_MARK, 2), Malformed::UnknownMark);
     assert_eq!(changed(FILE_COUNT, 11), Malformed::TooManyFiles);
     assert_eq!(changed(KIND, 0), Malformed::UnknownKind);
     assert_eq!(changed(KIND, 5), Malformed::UnknownKind);
@@ -115,6 +97,14 @@ fn zeros_dont_pass_for_an_id_or_a_number() {
     assert_eq!(zeros(19), Malformed::EmptyId);
     assert_eq!(zeros(THREAD_MARK + 1), Malformed::EmptyId);
     assert_eq!(zeros(NUMBER), Malformed::EmptyNumber);
+    let previous = OrderDraft {
+        previous: Some(Number::from_random([0; 16])),
+        ..draft()
+    };
+    assert_eq!(
+        previous.sign(&day_key()).unwrap_err(),
+        Malformed::EmptyNumber
+    );
 }
 
 #[test]
@@ -170,7 +160,9 @@ fn an_order_for_elsewhere_is_refused() {
         Refusal::AnotherAgentKey
     );
     assert_eq!(
-        elsewhere(|at| at.server = ServerFingerprint::of_address("https://other.example.org")),
+        elsewhere(
+            |at| at.server = ServerFingerprint::of_address("https://other.example.org").unwrap()
+        ),
         Refusal::AnotherServer
     );
     assert_eq!(
@@ -206,7 +198,7 @@ fn the_time_is_checked_both_ways() {
             ..Desk::default()
         };
         let order = draft().sign(&day_key()).unwrap();
-        desk.take(&order, &mut Numbers::default()).err()
+        desk.take(&order, &mut Disk::default()).err()
     };
     assert_eq!(at(ISSUED - 601), Some(Refusal::FromTheFuture));
     assert_eq!(at(ISSUED - 600), None);
@@ -255,13 +247,13 @@ fn another_text_and_other_files_are_refused() {
 #[test]
 fn an_order_given_while_seeing_something_else_is_refused() {
     let since = Desk {
-        last_said: Some(SaidHash::from_bytes([1; 32])),
+        last_said: LastSaid::Said(SaidHash::from_bytes([1; 32])),
         ..Desk::default()
     };
     assert_eq!(since.refuses(&draft()), Refusal::SawSomethingElse);
 
     let silent = Desk {
-        last_said: None,
+        last_said: LastSaid::Nothing,
         ..Desk::default()
     };
     assert_eq!(silent.refuses(&draft()), Refusal::SawSomethingElse);
@@ -275,6 +267,21 @@ fn an_order_given_while_seeing_something_else_is_refused() {
         Refusal::SawSomethingElse
     );
     assert_eq!(silent.takes(&saw_nothing).text(), TEXT);
+}
+
+#[test]
+fn an_agent_that_lost_what_it_said_takes_no_order() {
+    // The server shows the owner an empty thread, so the order says that nothing was seen.
+    let saw_nothing = OrderDraft {
+        seen: None,
+        ..draft()
+    };
+    let lost = Desk {
+        last_said: LastSaid::Unknown,
+        ..Desk::default()
+    };
+    assert_eq!(lost.refuses(&saw_nothing), Refusal::LastSaidUnknown);
+    assert_eq!(lost.refuses(&draft()), Refusal::LastSaidUnknown);
 }
 
 /// Why the owner's yes to [`handed_in`] is refused when the server gives the agent something else.
@@ -292,12 +299,26 @@ fn refusal_after(change: impl FnOnce(&mut WholeMessage)) -> Option<Refusal> {
         ..Desk::default()
     };
     let order = take_over.sign(&day_key()).unwrap();
-    desk.take(&order, &mut Numbers::default()).err()
+    desk.take(&order, &mut Disk::default()).err()
 }
 
 #[test]
 fn work_is_taken_over_only_with_everything_the_owner_saw() {
     assert_eq!(refusal_after(|_| {}), None);
+    let desk = Desk {
+        handed_in: Some(handed_in()),
+        answers: Some(answered()),
+        ..Desk::default()
+    };
+    let taken = desk.takes(&OrderDraft {
+        what: What::TakeOver {
+            original: handed_in().hash_as_handed_in().unwrap(),
+        },
+        answers: Some(answered().hash_as_answered().unwrap()),
+        ..draft()
+    });
+    assert_eq!(taken.handed_in(), Some(&handed_in()));
+    assert_eq!(taken.answers(), Some(&answered()));
     let refused = Some(Refusal::AnotherOriginal);
     assert_eq!(
         refusal_after(|work| work.message = MessageId::from_uuid(id(1))),
@@ -363,6 +384,62 @@ fn work_that_cant_be_named_in_one_way_has_no_hash() {
 }
 
 #[test]
+fn work_handed_in_is_given_back_only_by_the_order_that_takes_it_over() {
+    let desk = Desk {
+        handed_in: Some(handed_in()),
+        ..Desk::default()
+    };
+    let taken = desk.takes(&draft());
+    assert_eq!(taken.handed_in(), None);
+    assert_eq!(taken.answers(), None);
+}
+
+#[test]
+fn a_server_has_one_address_however_its_written() {
+    let server = |address| ServerFingerprint::of_address(address);
+    let one = server("https://chat.example.org").unwrap();
+    for same in [
+        "https://chat.example.org/",
+        "chat.example.org",
+        " https://Chat.Example.org:443/ ",
+        "https://chat.example.org/i/invite",
+    ] {
+        assert_eq!(server(same), Ok(one), "{same}");
+    }
+    for other in [
+        "http://chat.example.org",
+        "https://chat.example.org:8443",
+        "https://chat.example.com",
+    ] {
+        assert_ne!(server(other), Ok(one), "{other}");
+    }
+    assert_eq!(server("not an address"), Err(BadAddress));
+}
+
+#[test]
+fn the_longest_order_fits_and_anything_longer_than_ours_isnt_read() {
+    let longest = OrderDraft {
+        files: vec![file("a.txt", "a file").hash(); MAX_FILES],
+        answers: Some(answered().hash_as_answered().unwrap()),
+        previous: Some(Number::from_random([1; 16])),
+        what: What::YesSmall {
+            question: question_hash(),
+        },
+        ..draft()
+    };
+    let longest = longest.sign(&day_key()).unwrap();
+    assert_eq!(longest.as_bytes().len(), 761);
+
+    let too_long = [longest.as_bytes(), &[0; MAX_SIGNED_BYTES]].concat();
+    let read = [
+        SignedOrder::from_bytes(&too_long).err(),
+        SignedDayCert::from_bytes(&too_long).err(),
+        SignedSaid::from_bytes(&too_long).err(),
+    ];
+    assert_eq!(read, [Some(Malformed::TooLong); 3]);
+}
+
+#[test]
 fn a_file_name_that_the_server_wouldnt_keep_is_refused() {
     let long = "a".repeat(256);
     for name in [
@@ -398,7 +475,7 @@ fn refusal_of_an_answer(what: What, change: impl FnOnce(&mut WholeMessage)) -> O
         ..Desk::default()
     };
     let order = answer.sign(&day_key()).unwrap();
-    desk.take(&order, &mut Numbers::default()).err()
+    desk.take(&order, &mut Disk::default()).err()
 }
 
 #[test]

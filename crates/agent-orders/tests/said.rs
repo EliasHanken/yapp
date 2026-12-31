@@ -91,7 +91,7 @@ fn words_from_elsewhere_or_by_another_key_are_refused() {
     assert_eq!(check(&said, QUESTION), Err(Refusal::AnotherChannel));
 
     // An agent the server put behind the same name.
-    let other = AgentKey::from_random(&[9; 32]);
+    let other = AgentKey::from_random(&[9; 32]).unwrap();
     let mut theirs = question_draft();
     assert_eq!(theirs.sign(&other).unwrap_err(), Malformed::AnotherKey);
     theirs.at.agent_key = other.public().fingerprint();

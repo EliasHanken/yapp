@@ -40,8 +40,12 @@ macro_rules! hash_type {
 }
 pub(crate) use hash_type;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this isn't a server's address")]
+pub struct BadAddress;
+
 hash_type!(
-    /// SHA-256 of a text's exact UTF-8 bytes. Nothing is trimmed or changed first, so hash
+    /// SHA-256 of a text's exact UTF-8 bytes, formatting signs and all. Nothing is trimmed or changed first, so hash
     /// the text as it's sent.
     TextHash
 );
@@ -141,12 +145,15 @@ impl SaidHash {
 }
 
 impl ServerFingerprint {
-    /// `address` has to be written the same way by the app and the agent's computer: the
-    /// scheme, host and port, as the crate `yapp-server-address` reads them.
-    pub fn of_address(address: &str) -> ServerFingerprint {
-        ServerFingerprint(sha256(
-            &[b"yapp/server-address/1\0".as_slice(), address.as_bytes()].concat(),
-        ))
+    /// `address` may be written in any way that `yapp-server-address` reads. What's hashed is
+    /// that crate's one spelling of it, such as `https://chat.example.org/`: the scheme, the host
+    /// in small letters, a port that isn't the usual one, and a slash. A path isn't part of it.
+    pub fn of_address(address: &str) -> Result<ServerFingerprint, BadAddress> {
+        let address = yapp_server_address::read(address).map_err(|_| BadAddress)?;
+        let address = address.as_str().as_bytes();
+        Ok(ServerFingerprint(sha256(
+            &[b"yapp/server-address/1\0".as_slice(), address].concat(),
+        )))
     }
 }
 

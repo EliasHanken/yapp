@@ -4,8 +4,6 @@
 // Each test program uses its own part of this.
 #![allow(dead_code)]
 
-use std::collections::HashSet;
-
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use ring::signature::Ed25519KeyPair;
@@ -42,11 +40,11 @@ pub fn id(byte: u8) -> Uuid {
 }
 
 pub fn day_key() -> DayKey {
-    DayKey::from_random(&example_of("day_secret"))
+    DayKey::from_random(&example_of("day_secret")).unwrap()
 }
 
 pub fn agent_key() -> AgentKey {
-    AgentKey::from_random(&example_of("agent_secret"))
+    AgentKey::from_random(&example_of("agent_secret")).unwrap()
 }
 
 pub fn device() -> DevicePublicKey {
@@ -75,7 +73,7 @@ pub fn place() -> Where {
     Where {
         agent: UserId::from_uuid(id(0x11)),
         agent_key: agent_key().public().fingerprint(),
-        server: ServerFingerprint::of_address("https://chat.example.org"),
+        server: ServerFingerprint::of_address("https://chat.example.org").unwrap(),
         workspace: WorkspaceId::from_uuid(id(0x22)),
         channel: ChannelId::from_uuid(id(0x33)),
         thread: Some(MessageId::from_uuid(id(0x44))),
@@ -150,6 +148,7 @@ pub fn draft() -> OrderDraft {
         issued: time(ISSUED),
         expires: time(ISSUED + 600),
         number: Number::from_random(std::array::from_fn(|i| 0xa0 + i as u8)),
+        previous: None,
         what: What::Order,
     }
 }
@@ -170,26 +169,43 @@ pub fn certify(draft: &DayCertDraft) -> SignedDayCert {
     to_sign.signed(&signature, &device()).unwrap()
 }
 
-/// Numbers in memory only, for tests.
-#[derive(Default)]
-pub struct Numbers(pub HashSet<[u8; 16]>);
+/// A computer's two places for what it remembers, in memory only. It follows the rules of
+/// [`OrderMemory`]: it reads both, saves both, and gives nothing back before.
+pub struct Disk {
+    pub first: Option<Vec<u8>>,
+    pub second: Option<Vec<u8>>,
+    pub full: bool,
+}
 
-impl UsedNumbers for Numbers {
-    fn take(&mut self, number: &Number, _: Time, _: Time) -> Taken {
-        if self.0.insert(*number.as_bytes()) {
-            Taken::New
-        } else {
-            Taken::UsedBefore
+impl Disk {
+    /// Of an agent that was connected at `now`.
+    pub fn connected(now: u64) -> Disk {
+        let kept = Kept::when_connecting(time(now)).to_bytes();
+        Disk {
+            first: Some(kept.clone()),
+            second: Some(kept),
+            full: false,
         }
     }
 }
 
-/// A store that always says the same.
-pub struct Says(pub Taken);
+impl Default for Disk {
+    /// Connected well before all of the tests' orders.
+    fn default() -> Disk {
+        Disk::connected(CERTIFICATE_ISSUED - 86_400)
+    }
+}
 
-impl UsedNumbers for Says {
-    fn take(&mut self, _: &Number, _: Time, _: Time) -> Taken {
-        self.0
+impl OrderMemory for Disk {
+    fn change<R>(&mut self, change: impl FnOnce(&mut Kept) -> R) -> Result<R, MemoryError> {
+        let mut kept = Kept::from_both_places(self.first.as_deref(), self.second.as_deref())?;
+        let said = change(&mut kept);
+        if self.full {
+            return Err(MemoryError::Unavailable);
+        }
+        self.first = Some(kept.to_bytes());
+        self.second = Some(kept.to_bytes());
+        Ok(said)
     }
 }
 
@@ -198,7 +214,7 @@ impl UsedNumbers for Says {
 pub struct Desk {
     pub devices: Vec<DevicePublicKey>,
     pub at: Where,
-    pub last_said: Option<SaidHash>,
+    pub last_said: LastSaid,
     pub handed_in: Option<WholeMessage>,
     pub answers: Option<WholeMessage>,
     pub question: Option<OpenQuestion>,
@@ -213,7 +229,7 @@ impl Default for Desk {
         Desk {
             devices: vec![device()],
             at: place(),
-            last_said: Some(question_hash()),
+            last_said: LastSaid::Said(question_hash()),
             handed_in: None,
             answers: None,
             question: None,
@@ -229,7 +245,7 @@ impl Desk {
     pub fn take(
         &self,
         order: &SignedOrder,
-        used: &mut impl UsedNumbers,
+        memory: &mut impl OrderMemory,
     ) -> Result<CheckedOrder, Refusal> {
         let check = OrderCheck {
             devices: &self.devices,
@@ -240,17 +256,17 @@ impl Desk {
             question: self.question,
             now: time(self.now),
         };
-        check.check(order, &self.certificate, &self.text, &self.files, used)
+        check.check(order, &self.certificate, &self.text, &self.files, memory)
     }
 
     /// Why it refuses `draft`, signed by the day's key.
     pub fn refuses(&self, draft: &OrderDraft) -> Refusal {
         let order = draft.sign(&day_key()).unwrap();
-        self.take(&order, &mut Numbers::default()).unwrap_err()
+        self.take(&order, &mut Disk::default()).unwrap_err()
     }
 
     pub fn takes(&self, draft: &OrderDraft) -> CheckedOrder {
         let order = draft.sign(&day_key()).unwrap();
-        self.take(&order, &mut Numbers::default()).unwrap()
+        self.take(&order, &mut Disk::default()).unwrap()
     }
 }

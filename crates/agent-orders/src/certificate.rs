@@ -1,5 +1,5 @@
-//! The day's certificate: with one touch, the key in the device's chip lets the day's key sign
-//! for some hours.
+//! The day's certificate: once the owner proved that it's them, the key in the device's chip lets
+//! the day's key sign for some hours.
 
 use crate::bytes::{Domain, Malformed, Reader, Time, Writer, check_stretch, signed_bytes};
 use crate::check::Refusal;

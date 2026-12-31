@@ -14,35 +14,37 @@
 //!
 //! What was signed travels as the exact bytes, and is read from them: nothing is written anew
 //! to be checked. There is no network, disk, clock or randomness in here. Time, random bytes
-//! and keys are passed in, and which numbers were used is asked through [`UsedNumbers`].
+//! and keys are passed in, and what has to be remembered is a value ([`Kept`]) that an [`OrderMemory`] stores.
 
 mod bytes;
 mod certificate;
 mod check;
 mod hidden;
 mod keys;
+mod memory;
 mod order;
 mod place;
 mod said;
 mod whole_message;
 
-pub use bytes::{MAX_FILES, Malformed, Time};
+pub use bytes::{MAX_FILES, MAX_SIGNED_BYTES, Malformed, Time};
 pub use certificate::{
     DayCertDraft, DayCertToSign, DayKinds, MAX_CERTIFICATE_SECONDS, SignedDayCert,
 };
 pub use check::{
-    CLOCK_SKEW_SECONDS, CheckedOrder, CheckedSaid, OpenQuestion, OrderCheck, Refusal, SaidCheck,
-    Taken, UsedNumbers,
+    CLOCK_SKEW_SECONDS, CheckedOrder, CheckedSaid, LastSaid, OpenQuestion, OrderCheck, Refusal,
+    SaidCheck,
 };
 pub use hidden::{Hidden, Hides, hidden_characters};
 pub use keys::{
     AgentKey, AgentKeyFingerprint, AgentPublicKey, BadKey, BadSignature, DayKey, DayKeyId,
-    DayPublicKey, DeviceKeyFingerprint, DevicePublicKey, DeviceSignature,
+    DayPublicKey, DeviceKeyFingerprint, DevicePublicKey, DeviceSignature, EmptySecret,
 };
+pub use memory::{CLOCK_STEP_SECONDS, Follows, Kept, MemoryError, OrderMemory, note_the_time};
 pub use order::{Kind, MAX_ORDER_SECONDS, Number, OrderDraft, SignedOrder, What};
 pub use place::{
-    AnsweredHash, ContentHash, File, FileHash, HandedInHash, SaidHash, ServerFingerprint, TextHash,
-    Where,
+    AnsweredHash, BadAddress, ContentHash, File, FileHash, HandedInHash, SaidHash,
+    ServerFingerprint, TextHash, Where,
 };
 pub use said::{SaidDraft, SaidKind, SignedSaid, Yes};
 pub use whole_message::WholeMessage;

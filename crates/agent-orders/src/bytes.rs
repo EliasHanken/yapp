@@ -12,6 +12,10 @@ pub const MAX_FILES: usize = yapp_domain::MAX_ATTACHMENTS_PER_MESSAGE;
 /// How long both kinds of signature are: r and s for P-256, R and S for ed25519.
 pub(crate) const SIGNATURE_BYTES: usize = 64;
 
+/// More than the longest of our signed types has with its signature (an order with everything:
+/// 761 bytes). Anything longer is refused before it's copied or read.
+pub const MAX_SIGNED_BYTES: usize = 1024;
+
 /// Whole seconds since 1970 (UTC). Passed in everywhere: this crate never asks for the time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Time(u64);
@@ -36,6 +40,8 @@ impl Time {
 pub enum Malformed {
     #[error("it ends too early")]
     TooShort,
+    #[error("it is longer than any of ours")]
+    TooLong,
     #[error("there are bytes left over")]
     LeftOver,
     #[error("it is something else than expected")]
@@ -104,6 +110,12 @@ impl Writer {
         self.raw(bytes.unwrap_or_default());
     }
 
+    /// How many, in four bytes: for what's kept on a disk, where a list can be longer.
+    pub fn long_count(&mut self, count: usize) {
+        let count = u32::try_from(count).expect("fewer than four billion were kept");
+        self.raw(&count.to_be_bytes());
+    }
+
     /// How many, then each.
     pub fn list<'a>(
         &mut self,
@@ -152,6 +164,10 @@ impl<'a> Reader<'a> {
 
     pub fn time(&mut self) -> Result<Time, Malformed> {
         Ok(Time(u64::from_be_bytes(self.raw()?)))
+    }
+
+    pub fn long_count(&mut self) -> Result<u32, Malformed> {
+        self.raw().map(u32::from_be_bytes)
     }
 
     /// Reads with `read` what follows a 1, and nothing after a 0.
@@ -215,6 +231,9 @@ macro_rules! signed_bytes {
             /// Reads the bytes that travelled. This says only that they have the right form;
             /// who signed them, and whether they count, is for the check.
             pub fn from_bytes(whole: &[u8]) -> Result<Self, $crate::bytes::Malformed> {
+                if whole.len() > $crate::bytes::MAX_SIGNED_BYTES {
+                    return Err($crate::bytes::Malformed::TooLong);
+                }
                 let (signed, _) = $crate::bytes::split_signature(whole)?;
                 Ok(Self { whole: whole.to_vec(), body: $read(signed)? })
             }

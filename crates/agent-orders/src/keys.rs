@@ -22,6 +22,10 @@ pub struct BadKey;
 #[error("this isn't a P-256 signature")]
 pub struct BadSignature;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the random bytes for a key are all zeros: they weren't filled")]
+pub struct EmptySecret;
+
 hash_type!(
     /// Names an agent's public key.
     AgentKeyFingerprint
@@ -41,10 +45,13 @@ hash_type!(
 struct Secret(Box<Zeroizing<[u8; 32]>>);
 
 impl Secret {
-    fn new(random: &[u8; 32]) -> Secret {
+    fn new(random: &[u8; 32]) -> Result<Secret, EmptySecret> {
+        if random == &[0; 32] {
+            return Err(EmptySecret);
+        }
         let mut secret = Box::new(Zeroizing::new([0_u8; 32]));
         secret.copy_from_slice(random);
-        Secret(secret)
+        Ok(Secret(secret))
     }
 
     fn pair(&self) -> Ed25519KeyPair {
@@ -78,8 +85,9 @@ macro_rules! ed25519_keys {
 
         impl $secret {
             /// From 32 bytes of the system's secure randomness. The caller wipes its own copy.
-            pub fn from_random(random: &[u8; 32]) -> $secret {
-                $secret(Secret::new(random))
+            /// All zeros are refused: that's a buffer nobody filled.
+            pub fn from_random(random: &[u8; 32]) -> Result<$secret, EmptySecret> {
+                Secret::new(random).map($secret)
             }
 
             pub fn public(&self) -> $public {

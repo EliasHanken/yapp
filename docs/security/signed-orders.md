@@ -11,17 +11,22 @@ the app doesn't sign and `yapp-agent` doesn't check. This page describes version
 
 | Key | Kind | Where it is | What it signs |
 |---|---|---|---|
-| Device key | P-256 | In the chip of the owner's device. It can't be copied out | The day's certificate, after a touch |
+| Device key | P-256 | In the chip of the owner's device. It can't be copied out | The day's certificate, after the owner proved to the device that it's them |
 | Day key | ed25519 | In the app's memory, 12 hours at most | Orders |
 | Agent key | ed25519 | On the agent's computer | What the agent says |
+
+How the owner proves it differs: a finger on a Mac that has a sensor, the password on one that
+hasn't, Windows Hello with a face, a finger or a PIN, and on Linux a PIN or nothing at all. Below,
+**"proves it anew"** means whatever that device has. Where it has nothing, the key only shows that
+the order comes from that device, and the app has to say so.
 
 When an agent is connected, its computer keeps the device's public key and the app keeps the
 agent's. Neither is ever taken from the server later.
 
 One order goes like this:
 
-1. The agent signs its message or question. The app checks it against the text it draws, and
-   only then shows it as the agent's.
+1. The agent signs its message or question. The app checks it against the raw text that it then
+   draws from, and only then shows it as the agent's.
 2. The owner writes, and presses Send. The app signs the exact text, the files, the place, the
    time, and the hash of the last thing of the agent that was on the screen.
 3. The order travels with the day's certificate. The agent's computer checks both.
@@ -30,6 +35,7 @@ One order goes like this:
 
 What travels is **the signed bytes, then the signature of 64 bytes**. The bytes that were signed
 are the ones that are read. Nothing is written anew to be checked, and there's no JSON to tidy.
+More than 1,024 bytes are refused before they're read; the longest order has 761.
 
 All numbers have the largest byte first. Times are whole seconds since 1970 (UTC) in 8 bytes.
 Ids are the 16 bytes of the UUID, and never all zeros. Hashes are SHA-256, 32 bytes. "Optional"
@@ -60,6 +66,7 @@ is a byte 0, or a byte 1 and the value. A list is one byte with how many, then e
 | Issued | 8 |
 | Expires, at most 10 minutes later | 8 |
 | Random number that works once, never all zeros | 16 |
+| Number of the order before it, from the same device to the same agent. Without one, it's the first | optional, 16 |
 | Kind | 1 |
 | Only for `take_over`: hash of all that was handed in. Only for `yes_small`: hash of the question | 32 |
 | Id of the day key | 32 |
@@ -81,7 +88,7 @@ is a byte 0, or a byte 1 and the value. A list is one byte with how many, then e
 |---|---|
 | `yapp/agent-said/1` and a zero byte | 18 |
 | Place | 129 or 145 |
-| 1 a message, 2 a question that a day key may say yes to, 3 a question that needs a new touch | 1 |
+| 1 a message, 2 a question that a day key may say yes to, 3 a question that the owner proves anew for | 1 |
 | Hash of the text's UTF-8 bytes | 32 |
 | Hash of each file with its name, in the order shown | list of 32, at most 10 |
 | Issued | 8 |
@@ -133,9 +140,9 @@ to a person.
 | `steer` | `02` | Day key |
 | `take_over` | `03` | Day key |
 | `yes_small` | `04` | Day key |
-| `yes_big` | `81` | Only the device key, with a new touch |
-| `policy` | `82` | Only the device key, with a new touch |
-| `device_add` | `83` | Only the device key, with a new touch |
+| `yes_big` | `81` | Only the device key, and the owner proves it anew |
+| `policy` | `82` | Only the device key, and the owner proves it anew |
+| `device_add` | `83` | Only the device key, and the owner proves it anew |
 
 The last three have a code so that they can be refused by name. What they hold comes later.
 A no, Stop, and taking a right away need no signature: safety doesn't wait for a key.
@@ -147,9 +154,12 @@ A no, Stop, and taking a right away need no signature: safety doesn't wait for a
 | Agent's key | `yapp/agent-key/1` | The public key, 32 bytes |
 | Day key | `yapp/day-key/1` | The public key, 32 bytes |
 | Device's key | `yapp/device-key/1` | The public key as `04`, x and y, 65 bytes |
-| Server | `yapp/server-address/1` | Its address, such as `https://chat.example.org` |
+| Server | `yapp/server-address/1` | Its address, such as `https://chat.example.org/` |
 
-Both sides use the address that they connect to themselves, not a name the server gives.
+Both sides use the address that they connect to themselves, not a name the server gives. It's
+written as `yapp-server-address` gives it: the scheme, the host in small letters, the port if it
+isn't the usual one, and a slash. A path isn't part of it, so two servers under paths of one host
+count as one.
 
 Examples with every byte written down are in
 [`crates/agent-orders/tests/examples.txt`](../../crates/agent-orders/tests/examples.txt). They
@@ -176,24 +186,57 @@ refused when it's checked. The last two rows still have to be tried on real chip
 
 On the agent's computer, in this order. The first that fails is the answer, and it says which.
 
-1. **Form.** An unknown type, version, kind or mark, bytes missing or left over, an empty id, a
-   time that's too long: refused before anything else.
-2. **The certificate:** by a device that's trusted, with a right signature, and not over.
-3. **The order's signature,** by the day key that the certificate names.
-4. **The order was issued while the certificate held,** and the certificate allows its kind.
-5. **The place:** this agent, its key, this server, workspace, channel, thread and message.
-6. **The time:** issued at most 10 minutes in the future (clocks differ), and not expired.
-7. **The text and the files** are the ones that were signed.
-8. **The message it answers** is the one that was signed, with nothing changed. An answer where
+1. **Form.** Too long, an unknown type, version, kind or mark, bytes missing or left over, an
+   empty id, a time that's too long: refused before anything else.
+2. **The certificate's signature,** by a device that's trusted.
+3. **The order's signature,** by the day key that the certificate names. Whatever fails up to here
+   leaves no trace in what's remembered.
+4. **This computer's clock** isn't behind a time it showed before (see below).
+5. **The certificate** isn't over, the order was issued while it held, and it allows the kind.
+6. **The place:** this agent, its key, this server, workspace, channel, thread and message.
+7. **The time:** issued at most 10 minutes in the future (clocks differ), and not expired.
+8. **The text and the files** are the ones that were signed.
+9. **The message it answers** is the one that was signed, with nothing changed. An answer where
    the order says none is refused, and so is none where the order says one.
-9. **What the owner saw** is the last thing the agent said here.
-10. **What it's about:** all of the work handed in (message, author, text and files), or the
-    question that's open now. A question that needs a new touch takes no `yes_small`.
-11. **The number** wasn't used before. It's kept in the same step, and used up only by an order
-    that passed all the rest.
+10. **What the owner saw** is the last thing the agent said in this thread, or in the channel
+    outside of threads. If the agent's computer doesn't know that any more, it refuses.
+11. **What it's about:** all of the work handed in (message, author, text and files), or the
+    question that's open now. A question that the owner proves anew for takes no `yes_small`.
+12. **It wasn't used before, and no newer one was taken.** That's saved before the order is given
+    out, and only an order that passed all the rest uses up its number.
+
+An order also tells whether the one before it was taken. If not, it's done all the same, and the
+owner is told which one wasn't.
+
+### An old order never comes back
+
+A clock can be set back, by a person, a flat battery or a backup. So "it's too old" isn't enough,
+and the agent's computer remembers more:
+
+- **The newest order taken.** One issued earlier is refused for good, whatever the clock says. Of
+  two in the same second, the number decides. Numbers are forgotten only when a newer order was
+  taken, never because time went by.
+- **The latest time its clock showed.** An order that the server held back was never seen, so
+  only this tells that it's over. A clock that's behind by up to a minute is taken as standing
+  still. Further behind, every order is refused, and the owner is told to look at the clock. If it
+  had jumped ahead by mistake, the owner says so at that computer.
+
+Both are saved in two places, before anything is done. If the computer stops in between, an order
+is lost and never done twice. If a place can't be read, is empty, or differs from the other, no
+order is taken until the owner was asked at that computer.
+
+**The price:** with two devices, orders from the one with the slower clock are refused for as
+long as it's behind the other's last order. The owner is told that a newer one was taken, and
+that a clock may be the reason.
+
+**What's left:** a whole computer set back at once, clock and both places, as with a copy of a
+virtual machine, knows nothing of what it did since.
 
 In the app, for what an agent says: the form, the signature by the key that was kept, the place,
-the text as it's drawn, and the files with their names.
+the raw text, and the files with their names. **What's hashed is the raw text, and not what's
+seen.** Formatting can hide a part of it: a link's words can cover its address. So the app draws
+from exactly the text it checked, and shows a question with nothing hidden, as plain text or
+with addresses written out.
 
 Text is signed exactly as it is. `hidden_characters` names the characters that hide or turn it
 (controls that turn the direction, zero-width characters, tags), for the app to show or refuse.
@@ -212,13 +255,25 @@ are only the server's word, for orders and for every message they name:
 - **What the thread's first message says.** The order names it only by its id.
 - **People's names** and that a message was forwarded.
 
+They also don't say everything about what came before or after:
+
+- **The order of the owner's own orders, and gaps.** A server can hold one back and deliver the
+  next. The next one is done, and tells that one is missing. If it delivers them the wrong way
+  round, the earlier one is refused.
+- **Edits and deletions.** An edited order is no new order. An order that was deleted after it was
+  delivered was still given; Stop is what ends it.
+- **What the agent said, shown again or left out.** A server can show the owner an old message of
+  the agent, or leave the newest out. An order given then is refused, as the agent's last words
+  are others. The app helps by showing the time that the agent signed and refusing a second
+  message with the same id.
+
 ## What it protects against, and what not
 
 | It protects against | It doesn't protect against |
 |---|---|
 | Somebody with the owner's password or session | Somebody at the owner's open computer, until the day key is dropped |
 | A server that writes orders, changes them, or sends them elsewhere | A server that holds orders, or a Stop, back |
-| An old order sent again | A harmful program on the owner's computer, or an app that was tampered with |
+| An old order sent again, also after the clock of the agent's computer was set back | A harmful program on the owner's computer, or an app that was tampered with |
 | A server that puts words in the agent's mouth and gets a yes to them | Hidden instructions in what the agent reads |
 | Another agent put behind the same name | A harmful program on the agent's own computer, which holds the agent's key |
 
@@ -232,11 +287,50 @@ The crate has no network, disk, clock or randomness, so these are for the progra
 - Drop the day key when the screen locks, at sleep, at sign-out and when the app quits.
 - Sign only what was typed or picked on this device and shown, at the press of Send, and the
   text exactly as it's sent (the server turns Windows's line breaks into plain ones).
-- Keep used numbers over restarts, in one step with looking them up, and the time of the newest
-  order in another place, so that a computer brought back from a backup takes no old one.
+- Remember each device's last order to each agent, saved before it's sent, for the next one to name.
 - Hash files from the bytes that were downloaded, and not take a hash from the server.
 - Never go on without signatures because the server says so.
 - Treat everything but the text of a checked order as material, never as the owner's word.
+
+An order is good for 10 minutes by the clock it was signed with. If that one is 10 minutes ahead,
+that's up to 20 minutes by the clock of the agent's computer.
+
+## What the agent must do
+
+For whoever builds the check into `yapp-agent`. The crate can't do these.
+
+**One step for each agent.** Checking an order, saving that it was taken, closing the question it
+answers and marking the work it takes over all happen under one lock, also between processes, and
+are saved together. So two orders can't both answer one question.
+
+**Note the time** at the start and at least every minute (`note_the_time`), or an order that was
+held back can't be known to be over. Until that has worked, take no orders.
+
+**No means no.** An order that the owner was told wasn't done never runs later, even if it would
+pass then. A refused order doesn't use up its number, so keep the hash of its bytes and refuse
+those bytes from then on.
+
+**What counts as the last thing said** is the last message or question that the agent signed in
+that place, saved when it was signed. A word that an order was refused, and answers to other
+people, don't count: else each refusal would make the owner's next order wrong too. The app has
+to leave them out in the same way. Version 1 has no kind that tells it so; that's still open.
+
+**If that's lost, say "unknown"** and never "nothing". A server that shows the owner an empty
+thread would have both sides agree.
+
+**`yapp-agent` decides which yes a question needs,** by what is asked. The AI doesn't: a text it
+read could talk it into calling a big thing small.
+
+**Work from what was checked:** the text, files, answered message and handed-in work that the
+checked order gives back. Never fetch them again, as the server could then send others.
+
+**Act and answer where the order says,** and nowhere else. Where a message was delivered is only
+the server's word until then.
+
+**Files:** hash the bytes that were downloaded. Two names that differ can become one file on a disk
+that doesn't tell `Plan.md` from `plan.md`, or that writes `é` in one way: refuse to write over a
+file that came with the same order. Limit sizes before anything is unpacked, decoded or read
+whole.
 
 ## Libraries
 

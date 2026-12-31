@@ -21,6 +21,7 @@ prop_compose! {
         rest in any::<[u8; 15]>(),
         steer in any::<bool>(),
         answers in any::<bool>(),
+        previous in any::<bool>(),
     ) -> (String, Vec<File>, OrderDraft) {
         let files: Vec<File> = files.iter().map(|(name, has)| file(name, has)).collect();
         let mut number = [first; 16];
@@ -34,6 +35,7 @@ prop_compose! {
             issued: time(issued),
             expires: time(issued + lasts),
             number: Number::from_random(number),
+            previous: previous.then(|| Number::from_random([first; 16])),
             what: if steer { What::Steer } else { What::Order },
         };
         (text, files, draft)
@@ -45,7 +47,7 @@ fn desk_for(text: &str, files: &[File], draft: &OrderDraft) -> Desk {
     Desk {
         text: text.to_owned(),
         files: files.to_vec(),
-        last_said: draft.seen,
+        last_said: draft.seen.map_or(LastSaid::Nothing, LastSaid::Said),
         answers: draft.answers.map(|_| answered()),
         now: draft.issued.unix_seconds(),
         ..Desk::default()
@@ -61,7 +63,7 @@ proptest! {
         let sent = draft.sign(&day_key()).unwrap();
         let came = SignedOrder::from_bytes(sent.as_bytes()).unwrap();
         prop_assert_eq!(came.as_bytes(), sent.as_bytes());
-        let taken = desk_for(&text, &files, &draft).take(&came, &mut Numbers::default()).unwrap();
+        let taken = desk_for(&text, &files, &draft).take(&came, &mut Disk::default()).unwrap();
         prop_assert_eq!(taken.text(), text);
         prop_assert_eq!(taken.files(), files);
         prop_assert_eq!(taken.what(), &draft.what);
@@ -77,7 +79,7 @@ proptest! {
         let at = at.index(bytes.len());
         bytes[at] ^= change;
         if let Ok(order) = SignedOrder::from_bytes(&bytes) {
-            prop_assert!(desk_for(&text, &files, &draft).take(&order, &mut Numbers::default()).is_err());
+            prop_assert!(desk_for(&text, &files, &draft).take(&order, &mut Disk::default()).is_err());
         }
     }
 

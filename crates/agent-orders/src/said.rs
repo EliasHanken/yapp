@@ -15,7 +15,7 @@ const DOMAIN: Domain = Domain {
 pub enum Yes {
     /// One that the day's key may sign.
     Small,
-    /// One that needs a new touch.
+    /// One that the owner proves anew for, on their device.
     Big,
 }
 
@@ -50,7 +50,7 @@ pub struct SaidDraft {
     /// The agent itself, and where it says this.
     pub at: Where,
     pub kind: SaidKind,
-    /// Of the whole text as people see it. A question's answers to pick from belong in it too:
+    /// Of the whole text as it's sent, formatting signs and all. A question's answers to pick from belong in it too:
     /// what isn't in the text or the files isn't signed, and the app mustn't draw it as part
     /// of what the agent said.
     pub text: TextHash,
