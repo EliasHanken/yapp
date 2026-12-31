@@ -498,3 +498,25 @@ fn your_own_change_is_asked_for_at_once(cx: &mut TestAppContext) {
     let asked = f.kept.lock().unwrap().lists_asked - asked;
     assert_eq!(asked, 1, "what others changed was in it");
 }
+
+/// Not once more for each row in sight: the list may be long, and it's drawn while you type.
+#[gpui::test]
+fn a_draw_doesnt_go_through_the_list_for_each_row(cx: &mut TestAppContext) {
+    const PAGES: usize = 400;
+    let mut f = gamers(cx, true);
+    f.pretend_live();
+    let ws = f.ws;
+    for n in 1..PAGES {
+        (f.kept.lock().unwrap()).add(ws, &format!("Page {n:03}"), "Words");
+    }
+    f.is_wide(1400.0);
+    f.at_docs();
+    let list = f.steps() / PAGES;
+    assert!(list <= 3, "{list} times for the list");
+    f.keys("home enter");
+    f.opened(true, 0, super::RULES);
+    assert_eq!(f.written().as_deref(), Some(super::RULES));
+    assert!(f.has_tree());
+    // The page's own text takes a few steps too.
+    assert_eq!(f.steps() / PAGES, 1, "the tree beside a page");
+}

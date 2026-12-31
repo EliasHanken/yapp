@@ -158,7 +158,7 @@ impl Fx<'_> {
     }
 
     /// How much is gone through to draw what's on screen once.
-    fn steps(&mut self) -> usize {
+    pub(super) fn steps(&mut self) -> usize {
         steps::of(|| {
             self.o.cx.update(|window, _| window.refresh());
             self.o.cx.run_until_parked();
