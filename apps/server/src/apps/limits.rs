@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use yapp_app_manifest::bounds;
 use yapp_domain::{ChannelId, InstallationId};
+use yapp_protocol::bot_voice::MAX_ASKS_A_MINUTE;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -48,6 +49,10 @@ pub struct Budget {
     pub doc_changes_per_hour: u32,
     /// What they put into pages in a day, in bytes, new ones among them.
     pub doc_bytes_per_day: u32,
+    /// Times it comes into a voice room to play, or says what it plays; refused ones too.
+    pub places_per_minute: u32,
+    /// Times it asks who is in one ([`super::speaking`]).
+    pub heres_per_minute: u32,
     /// Pages an agent makes, and pictures it adds to pages, refused ones too: writes as well.
     pub new_pages_per_day: u32,
     pub doc_pictures_per_day: u32,
@@ -73,6 +78,8 @@ impl Default for Budget {
             line_bytes_per_day: 200_000_000,
             doc_changes_per_hour: 60,
             doc_bytes_per_day: 200_000,
+            places_per_minute: 20,
+            heres_per_minute: MAX_ASKS_A_MINUTE,
             new_pages_per_day: 20,
             doc_pictures_per_day: 40,
         }
@@ -138,6 +145,10 @@ pub enum Use {
     SheetLines(u64, u32),
     /// Changing a page as an agent, with so many bytes put into it.
     DocChange(u32),
+    /// Coming into a voice room to play, or saying what's played.
+    Place,
+    /// Asking who of some people is in a voice room.
+    Here,
     /// Making one as an agent, with so many bytes in it.
     NewPage(u32),
     /// Adding a picture to one as an agent.
@@ -167,6 +178,8 @@ enum Counter {
     LineBytes,
     DocChanges,
     DocBytes,
+    Places,
+    Heres,
     NewPages,
     DocPictures,
 }
@@ -261,6 +274,18 @@ impl BotLimiter {
                 budget.panel_requests_per_minute,
                 MINUTE,
                 "panel requests a minute",
+            )],
+            Use::Place => vec![(
+                Counter::Places,
+                budget.places_per_minute,
+                MINUTE,
+                "times a minute of coming into a voice room, or saying what's played",
+            )],
+            Use::Here => vec![(
+                Counter::Heres,
+                budget.heres_per_minute,
+                MINUTE,
+                "times a minute of asking who is in a voice room",
             )],
             Use::PanelChange(_) => vec![
                 (
@@ -476,7 +501,9 @@ fn span(counter: Counter) -> Duration {
         | Counter::Storage
         | Counter::FailedAcks
         | Counter::Panel
-        | Counter::PanelChanges => MINUTE,
+        | Counter::PanelChanges
+        | Counter::Places
+        | Counter::Heres => MINUTE,
         Counter::DocChanges => HOUR,
         Counter::WritesDay
         | Counter::PanelBytes

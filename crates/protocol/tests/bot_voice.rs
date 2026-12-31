@@ -20,6 +20,7 @@ use yapp_protocol::bot_voice::{
 };
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
 use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{AuditAction, UserDto};
 use yapp_protocol::version::{BOTS_VOICE, FEATURES, app_features};
 
 fn uid(n: u128) -> Uuid {
@@ -116,6 +117,12 @@ fn golden_what_a_bot_hears() {
 }
 
 #[test]
+fn golden_what_the_log_says() {
+    let actions = [AuditAction::AppVoiceAllowed, AuditAction::AppVoiceStopped];
+    check("audit_actions_bot_voice", &actions);
+}
+
+#[test]
 fn golden_what_an_admin_sees() {
     let room = |n, allowed, why_not: Option<CantPlay>| AppVoiceRoomDto {
         channel_id: ChannelId::from_uuid(uid(n)),
@@ -130,7 +137,20 @@ fn golden_what_an_admin_sees() {
         room(6, true, Some(CantPlay::KeptOut)),
         room(7, true, Some(CantPlay::Lockdown)),
     ];
-    check("app_voice_rooms_response", &AppVoiceRoomsResponse { rooms });
+    let mut list = AppVoiceRoomsResponse {
+        rooms,
+        token_holder_gone: None,
+    };
+    check("app_voice_rooms_response", &list);
+    list.rooms.truncate(1);
+    list.token_holder_gone = Some(UserDto {
+        id: user(1),
+        username: "ada".into(),
+        display_name: "Ada".into(),
+        avatar: None,
+        bot: false,
+    });
+    check("app_voice_rooms_holder_gone", &list);
 }
 
 #[test]
@@ -252,8 +272,8 @@ fn neither_a_pass_nor_whats_played_is_written_out() {
 }
 
 #[test]
-fn nothing_names_it_until_the_server_can_do_it() {
+fn only_the_server_names_it_so_far() {
     assert_eq!(BOTS_VOICE, "bots.voice.v1");
-    assert!(!FEATURES.contains(&BOTS_VOICE));
+    assert!(FEATURES.contains(&BOTS_VOICE));
     assert!(!app_features().contains(&BOTS_VOICE));
 }
