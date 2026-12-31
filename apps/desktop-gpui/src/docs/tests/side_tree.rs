@@ -54,7 +54,7 @@ impl Fx<'_> {
         row.label.clone()
     }
 
-    fn into_the_tree(&mut self) {
+    fn keys_to_the_tree(&mut self) {
         for _ in 0..80 {
             self.keys("tab");
             if self.keys_at().is_some() {
@@ -134,7 +134,7 @@ fn the_keys_walk_it_as_they_walk_the_list(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);
     f.is_wide(1400.0);
     f.reads_in_bosses();
-    f.into_the_tree();
+    f.keys_to_the_tree();
     assert_eq!(f.keys_at().as_deref(), Some("The first"));
     f.keys("left");
     assert_eq!(f.keys_at().as_deref(), Some("Bosses. 1 inside"));
@@ -153,12 +153,12 @@ fn the_keys_walk_it_as_they_walk_the_list(cx: &mut TestAppContext) {
     f.keys("end up down down enter");
     assert!(f.has("Paragraph", "It bites"), "it's open already");
     assert_eq!(f.keys_at(), None, "the keys are in the page");
-    f.into_the_tree();
+    f.keys_to_the_tree();
     f.keys("home enter");
     f.sees("Heading", "Be kind");
     assert_eq!(f.keys_at(), None);
     // Escape goes to the page first, and from there back to the list.
-    f.into_the_tree();
+    f.keys_to_the_tree();
     f.keys("escape");
     assert!(f.has("Heading", "Be kind") && f.keys_at().is_none());
     f.keys("escape");
@@ -339,7 +339,7 @@ fn in_a_long_list_the_open_page_is_in_sight_and_only_a_few_rows_are_drawn(cx: &m
         }
     });
     assert!(is_in_sight(&mut f, "tree-Page 299"));
-    f.into_the_tree();
+    f.keys_to_the_tree();
     f.keys("home");
     assert!(is_in_sight(&mut f, "tree-New 39"));
 }
@@ -349,7 +349,7 @@ fn the_menu_key_is_about_the_row_its_on(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, true);
     f.is_wide(1400.0);
     f.reads_in_bosses();
-    f.into_the_tree();
+    f.keys_to_the_tree();
     f.keys("home shift-f10");
     assert!(f.has("Menu", "House rules"), "{:#?}", f.named());
     assert_eq!(a11y_tree::tree(f.o.cx).with_role("Menu").len(), 1);
@@ -417,7 +417,7 @@ fn deleting_the_folder_the_open_page_is_in_leads_to_the_list(cx: &mut TestAppCon
     let mut f = with_raids(cx, true);
     f.is_wide(1400.0);
     f.reads_in_bosses();
-    f.into_the_tree();
+    f.keys_to_the_tree();
     f.keys("home down shift-f10 up enter");
     assert!(f.warns("this folder and the 2 docs in it"));
     f.keys("enter");
