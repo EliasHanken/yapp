@@ -97,13 +97,17 @@ PR 4. Where it differs from what's above, this holds.
 - **Stop for one is the end of the talk for both**, and of what the other does for it. "Stop" with more
   after it is one only while something runs or a question is open. "Stop using tabs" is a wish else.
 - **`ask` isn't there for what's typed in the console**, as `say` isn't. That waits for `start_job`.
+- **A letter that the AI didn't read stays open** when a turn ends: that was the one before, or one that was
+  typed. If no other turn begins within 30 seconds, it was the letter's own, and the channel hears how it
+  ended. After an hour it's over with the next end in any case.
 - **In Auto the console asks its person about what the other agent began**, as in "Ask me": about commands
   and files alike, also on the answer to its own question. A question comes before the AI as a line of ours,
   and may count as a wish of the person. It holds from when it goes in until that turn is over **and** an
   order of the owner went in, also if the answer went out long before. An end that's told before that turn
   began is the one of the turn before, and doesn't count. So it is after a restart, when one may have gone
   in just before, and once the AI reads the channel, where the other agent's words stand too. "Auto" and
-  "ask me" switch how a console works and are no word to go on.
+  "ask me" switch how a console works and are no word to go on. An order that goes in within 5 seconds after
+  that turn's end has the person asked too, as one more turn with the letter may come first.
 - **The 40 names of files** that the channel may see for an order count on through its questions and answers.
   Only a word of the owner begins them anew.
 
