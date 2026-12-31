@@ -16,6 +16,7 @@ use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
 use super::closed;
+use super::jobs::without_its_name;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
 use crate::app_commands::working_line;
@@ -63,6 +64,8 @@ pub(super) enum PanelAction {
     LookAtIt(Look),
     CopyText,
     About,
+    /// A job's: whether it's to stay.
+    Keep(bool),
     Remove,
 }
 
@@ -445,6 +448,7 @@ impl Shell {
             Some(PanelShows::Page(page)) => {
                 let reader = self.node_reader(self.channel?);
                 let page = self.look().of(page.clone(), &reader);
+                let page = without_its_name(page, panel);
                 match page.content.is_empty() {
                     true => Shown::Words(Icon::Apps, "Nothing here right now.".to_owned(), None),
                     false => Shown::Page(page),
@@ -657,6 +661,13 @@ impl Shell {
                     .enabled(has_text),
             )
             .item(MenuItem::new(PanelAction::About, "About this app").icon(Icon::Info));
+        let menu = match panel.job.as_ref().filter(|_| self.may_keep(panel)) {
+            Some(job) if job.kept => {
+                menu.item(MenuItem::new(PanelAction::Keep(false), "Don't keep").icon(Icon::Pin))
+            }
+            Some(_) => menu.item(MenuItem::new(PanelAction::Keep(true), "Keep").icon(Icon::Pin)),
+            None => menu,
+        };
         let menu = match self.may_remove_panel(panel) {
             true => menu.separator().item(
                 MenuItem::new(PanelAction::Remove, "Remove from this channel…")
@@ -690,6 +701,7 @@ impl Shell {
             match action {
                 PanelAction::ShowToEveryone => self.show_panel_to_everyone(key, window, cx),
                 PanelAction::LookAtIt(look) => self.look_at_it(look, cx),
+                PanelAction::Keep(kept) => self.keep_tab(key, kept, window, cx),
                 PanelAction::Remove => self.ask_to_remove_panel(key, window, cx),
                 PanelAction::CopyText => self.copy_panel(&key, cx),
                 PanelAction::About => {

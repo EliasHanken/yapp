@@ -55,7 +55,7 @@ use crate::text_input::{
 };
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::failed_state;
 use crate::ui::in_view;
 use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
@@ -359,7 +359,7 @@ pub struct Shell {
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
-    list_error: Option<String>,
+    pub(crate) list_error: Option<String>,
     /// The message you were brought to, marked for a moment, and how many there were.
     pub(crate) found: Option<crate::small_moves::Found>,
     pub(crate) times_found: usize,
@@ -396,12 +396,8 @@ pub struct Shell {
     pub(crate) lockdown_suggested: Option<(WorkspaceId, u32)>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
-    /// Which messages are saved (to show the Save action's state).
-    pub(crate) saved_ids: crate::saved::SavedIds,
     /// The threads you follow and their unread replies.
     pub(crate) followed: crate::thread_follows::ThreadUnread,
-    /// The open channel's pinned messages, if you may pin there.
-    pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
@@ -897,9 +893,7 @@ impl Shell {
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
-            saved_ids: Default::default(),
             followed,
-            pinned: None,
             editing: None,
             keys_of_lost: Default::default(),
             lost_edits: None,
@@ -1553,6 +1547,7 @@ impl Shell {
                 }
                 // Who can read a channel may have changed with it, and roles.
                 self.channel_members.readers_may_differ();
+                self.panels.readers_may_differ();
                 self.member_roles.forget();
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
@@ -3667,7 +3662,7 @@ impl Shell {
         }
         let t = self.theme;
         if let Some(e) = &self.list_error {
-            return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
+            return failed_state(e.clone(), &t).into_any_element();
         }
         if let Some(forum) = self.render_forum(cx) {
             self.watch_forum(cx);
@@ -3792,7 +3787,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
-                this.escape(window, cx);
+                this.escape_or_leave_page(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {

@@ -138,7 +138,7 @@ pub const NO_FILES: [&str; 8] = [
 /// can't tell. `.env.example` is there to be read, and neither list takes an exception, so the
 /// patterns for the others leave out what begins with `ex`, in capitals too: a Mac takes both for
 /// one.
-const NO_READS: [&str; 32] = [
+pub const NO_READS: [&str; 32] = [
     ".env",
     "*.env",
     ".envrc",

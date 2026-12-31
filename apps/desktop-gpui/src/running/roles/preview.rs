@@ -46,11 +46,17 @@ pub(super) fn with_article(name: &str) -> String {
     format!("{} {name}", if vowel { "an" } else { "a" })
 }
 
+/// What a role that turns nothing on is for.
+const A_NAME: &str = "It's a name for people who belong together.";
+
 /// All of it in words, for a screen reader: the drawn menu is only a picture.
 pub(super) fn said(name: &str, switches: Switches) -> String {
     let can: Vec<&str> = switches.iter().map(|s| about(s).name).collect();
     match can.is_empty() {
-        true => format!("Preview: {} has no extra powers", with_article(name)),
+        true => format!(
+            "Preview: {} has no extra powers. {A_NAME}",
+            with_article(name)
+        ),
         false => format!("Preview: {} can: {}", with_article(name), can.join(", ")),
     }
 }
@@ -109,17 +115,15 @@ pub(super) fn preview(name: &str, switches: Switches, was: Switches, t: &Theme) 
 fn rest(switches: Switches, t: &Theme) -> Div {
     let c = t.colors;
     let side = div().flex_1().min_w_0().flex().flex_col().gap(px(3.0));
-    let quiet = |text: &'static str| div().text_color(c.muted).child(text);
+    let quiet = |text: String| div().text_color(c.muted).child(text);
     if switches.is_empty() {
-        return side.child(quiet(
-            "No extra powers. It's a name for people who belong together.",
-        ));
+        return side.child(quiet(format!("No extra powers. {A_NAME}")));
     }
     let also = also(switches);
     match also.is_empty() {
-        true => side.child(quiet("Nothing else.")),
+        true => side.child(quiet("Nothing else.".into())),
         false => side
-            .child(quiet("And also"))
+            .child(quiet("And also".into()))
             .children(also.into_iter().map(|name| div().child(name))),
     }
 }

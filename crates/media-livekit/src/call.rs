@@ -1397,6 +1397,8 @@ mod share_sound_tests;
 #[cfg(test)]
 mod sounds_tests;
 #[cfg(test)]
+mod stopped_share_tests;
+#[cfg(test)]
 mod switch_tests;
 #[cfg(test)]
 mod two_shares_tests;

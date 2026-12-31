@@ -51,7 +51,7 @@ use thiserror::Error;
 use tokio::sync::{
     broadcast,
     mpsc::{self, UnboundedReceiver},
-    oneshot, Mutex as AsyncMutex,
+    oneshot, watch, Mutex as AsyncMutex,
 };
 use tokio::task::JoinHandle;
 
@@ -535,6 +535,8 @@ pub(crate) struct RoomSession {
     active_speakers: RwLock<Vec<Participant>>,
     local_participant: LocalParticipant,
     remote_participants: RwLock<HashMap<ParticipantIdentity, RemoteParticipant>>,
+    /// YAPP: how many full reconnects still have tracks to publish again.
+    republishing: watch::Sender<usize>,
     e2ee_manager: E2eeManager,
     incoming_data_stream_input: ds::incoming::ManagerInput,
     pub(crate) outgoing_stream_manager: ds::outgoing::Manager,
@@ -736,7 +738,11 @@ impl Room {
             let e2ee_manager = e2ee_manager.clone();
             move |participant, publication| {
                 log::debug!("local track published: {}", publication.sid());
-                let track = publication.track().unwrap();
+                // YAPP: another thread may have unpublished it just now, and then nothing is
+                // to be said of it any more. Upstream unwraps this, and panics.
+                let Some(track) = publication.track() else {
+                    return;
+                };
                 let event = RoomEvent::LocalTrackPublished {
                     participant: participant.clone(),
                     publication: publication.clone(),
@@ -853,6 +859,7 @@ impl Room {
                 reliable_dc_options: Default::default(),
             }),
             remote_participants: Default::default(),
+            republishing: Default::default(),
             active_speakers: Default::default(),
             options: options.clone(),
             rtc_engine: rtc_engine.clone(),
@@ -1943,7 +1950,10 @@ impl RoomSession {
     }
 
     fn handle_resumed(self: &Arc<Self>, tx: oneshot::Sender<()>) {
-        if self.update_connection_state(ConnectionState::Connected) {
+        // YAPP: with tracks still on their way back after a full reconnect, that one says it.
+        if *self.republishing.borrow() == 0
+            && self.update_connection_state(ConnectionState::Connected)
+        {
             self.dispatcher.dispatch(&RoomEvent::Reconnected);
         }
 
@@ -2004,6 +2014,9 @@ impl RoomSession {
         // we need to update the track subscription permissions after reconnection
         let local_participant = self.local_participant.clone();
 
+        // YAPP: before anything of it can be over.
+        self.republishing.send_modify(|many| *many += 1);
+
         // Spawining a new task because we need to wait for the RtcEngine to close the reconnection
         // lock.
         tokio::spawn({
@@ -2054,6 +2067,11 @@ impl RoomSession {
                 while set.join_next().await.is_some() {}
 
                 local_participant.update_track_subscription_permissions().await;
+
+                // YAPP: a reconnect before this one may still be announcing its tracks, over
+                // this connection by now. Upstream says that all is back without them.
+                session.republishing.send_modify(|many| *many -= 1);
+                let _ = session.republishing.subscribe().wait_for(|many| *many == 0).await;
 
                 if session.update_connection_state(ConnectionState::Connected) {
                     session.dispatcher.dispatch(&RoomEvent::Reconnected);

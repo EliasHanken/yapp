@@ -375,8 +375,22 @@ impl Shell {
         }
     }
 
+    /// Escape. From Docs, Events and the message requests it leads back to For you, if you came
+    /// from there and they've nothing left to close themselves. What waits in the channel under
+    /// them isn't seen, and stays as it is.
+    pub(crate) fn escape_or_leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let docs = self.docs_page().map(|page| page.read(cx).scope());
+        let events = self.events_page().map(|page| page.read(cx).scope());
+        let page = docs.or(events).or_else(|| self.requests_scope(cx));
+        let has_keys = page.is_some_and(|page| page.contains_focused(window, cx));
+        match has_keys && self.activity_waits() && !self.window_covered() {
+            true => self.leave_page(window, cx),
+            false => _ = self.escape(window, cx),
+        }
+    }
+
     /// The list you put aside, in the place it was in.
-    fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_activity(window, cx);
     }
 
@@ -562,6 +576,9 @@ impl Shell {
                 p.put_aside();
                 p.has_beside(beside, cx);
             });
+            if let Some(page) = self.docs_page() {
+                page.update(cx, |p, cx| p.came_from_for_you(cx));
+            }
         }
     }
 
@@ -652,8 +669,11 @@ impl Shell {
         })
     }
 
-    /// The same over a page with a header of its own.
+    /// The same over a page with a header of its own, unless it's in that.
     pub(crate) fn render_back_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if (self.docs_page()).is_some_and(|page| page.read(cx).leads_to_for_you()) {
+            return None;
+        }
         let back = self.render_back_to_activity(cx)?;
         Some(
             div()

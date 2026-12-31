@@ -18,15 +18,15 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS,
-    CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS,
-    DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS,
-    FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS,
-    LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS,
-    PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
-    TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME,
-    WELCOME_TO_DO,
+    AGENTS, AGENTS_TAB, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE,
+    CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS,
+    DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING,
+    EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM,
+    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
+    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
+    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS,
+    WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -72,6 +72,8 @@ pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<ClientEvent>,
     pub(crate) state: watch::Sender<ConnectionState>,
     pub(crate) outbox_wake: Notify,
+    /// Your saved messages and the channels' pinned ones.
+    pub(crate) marks: crate::marks::Marks,
     /// Read marks to send, and the signal that there are some.
     pub(crate) pending_reads: PendingReads,
     pub(crate) reads_wake: Notify,
@@ -238,6 +240,8 @@ pub(crate) struct Shared {
     pub(crate) server_games: std::sync::atomic::AtomicBool,
     /// Whether a game there can have a program of its own.
     pub(crate) server_game_programs: std::sync::atomic::AtomicBool,
+    /// Whether they make tabs for their jobs (`agents.tab.v1`).
+    pub(crate) server_agents_tab: std::sync::atomic::AtomicBool,
     /// Whether it has panels (`panels.v1`).
     pub(crate) server_panels: std::sync::atomic::AtomicBool,
     /// Whether it makes apps for people (`apps.make.v1`).
@@ -763,6 +767,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_agents_write.store(
                 ready.features.iter().any(|f| f == AGENTS_WRITE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_agents_tab.store(
+                ready.features.iter().any(|f| f == AGENTS_TAB),
                 std::sync::atomic::Ordering::Relaxed,
             );
             sh.server_doc_trees.store(

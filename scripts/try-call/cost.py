@@ -38,57 +38,47 @@ def moves(p, within):
     return sum(not np.array_equal(a, b) for a, b in zip(looks, looks[1:]))
 
 
-def steps(trial):
-    found = {}
+def reads_nothing_aloud(trial):
+    """With a screen reader on, the whole window is drawn for each picture, and there are two a second."""
+    for p in trial.people:
+        p.read_aloud(False)
+    time.sleep(3)
+    for p in trial.people:
+        assert "Accessibility deactivated" in p.log(), f"{p.who}'s app doesn't say so"
+
+
+def finds(bob, at, found):
+    """Keeps where things are for later, when nothing has a name."""
+    bob.front()
+    bob.point(*middle(at))
+    x, y, w, h = bob.place("Put it away")
+    found.update(corner=at, x=(x + w // 2, y + h // 2), messages=messages(bob))
+    return f"{at}, X at {found['x']}"
+
+
+def compare(trial, bob, color, found, alone, stop, needs, also=lambda: ""):
+    """Measures the call's page, the corner and after X by turns, and at the end after `stop`, as `alone`."""
     counts = {}
-
-    @trial.step("Bob watches a share that moves, with the corner where it should be")
-    def _():
-        _, bob = prepare(trial, [MOVING])
-        go(bob, "general")
-        at = in_corner(bob, "red")
-        found["corner"] = at
-        bob.front()
-        bob.point(*middle(at))
-        x, y, w, h = bob.place("Put it away")
-        found["x"] = (x + w // 2, y + h // 2)
-        found["messages"] = messages(bob)
-        trial.keep("corner")
-        return f"{at}, X at {found['x']}"
-
-    if len(trial.people) < 2:
-        return
-    alice, bob = trial.people
-    ready = "Bob watches a share that moves, with the corner where it should be"
-
-    # With a screen reader on, the whole window is drawn for each picture, and there are two a second.
-    @trial.step("no screen reader is on any more", [ready])
-    def _():
-        for p in trial.people:
-            p.read_aloud(False)
-        time.sleep(3)
-        for p in trial.people:
-            assert "Accessibility deactivated" in p.log(), f"{p.who}'s app doesn't say so"
 
     def count(where):
         counts.setdefault(where, []).append(now := measure(bob))
         bob.picture("cost-" + where.replace("'", "").replace(",", "").replace(" ", "-") + f"-{len(counts[where])}")
-        return now
+        return f"{now}{also()}"
 
     # Nothing has a name now: the keys, and places that were found before.
     for turn in range(1, ROUNDS + 1):
-        @trial.step(f"{turn}: {CALL}", ["no screen reader is on any more"])
+        @trial.step(f"{turn}: {CALL}", [needs])
         def _():
             go(bob, "lounge")
-            assert bob.colors()["red"] > 5, "it isn't large"
+            assert bob.colors()[color] > 5, "it isn't large"
             return count(CALL)
 
-        @trial.step(f"{turn}: {CORNER}", ["no screen reader is on any more"])
+        @trial.step(f"{turn}: {CORNER}", [needs])
         def _():
             go(bob, "general")
             bob.point(found["messages"][0] + 200, 400)
             time.sleep(1)
-            assert bob.colors()["red"] > 1, "it isn't in the corner"
+            assert bob.colors()[color] > 1, "it isn't in the corner"
             new = moves(bob, found["corner"])
             assert new >= 8, f"the picture stands still: {new} of 10 looks were new"
             return count(CORNER)
@@ -99,17 +89,17 @@ def steps(trial):
             bob.click(*found["x"])
             bob.point(found["messages"][0] + 200, 400)
             time.sleep(1)
-            assert patch(bob.grab(), "red", found["messages"]) is None, "it's still in the corner"
+            assert patch(bob.grab(), color, found["messages"]) is None, "it's still in the corner"
             now = count(AWAY)
             go(bob, "show the call's picture")
             return now
 
-    @trial.step(ALONE, ["no screen reader is on any more"])
+    @trial.step(alone, [needs])
     def _():
-        alice.key("ctrl+shift+s")
-        time.sleep(3)
-        assert max(bob.colors().values()) < 0.3, "it's still shared"
-        return count(ALONE)
+        stop()
+        time.sleep(5)
+        assert max(bob.colors().values()) < 0.3, "it's still there"
+        return count(alone)
 
     lines = [f"Processor time of Bob's app, in % of one processor, {SECONDS} s each:"]
     for where, some in counts.items():
@@ -118,3 +108,26 @@ def steps(trial):
     print("\n".join(lines), flush=True)
     (trial.out / "cost.txt").write_text("\n".join(lines) + "\n")
     (trial.out / "cost.json").write_text(json.dumps(counts, indent=1))
+
+
+def steps(trial):
+    found = {}
+
+    @trial.step("Bob watches a share that moves, with the corner where it should be")
+    def _():
+        _, bob = prepare(trial, [MOVING])
+        go(bob, "general")
+        said = finds(bob, in_corner(bob, "red"), found)
+        trial.keep("corner")
+        return said
+
+    if len(trial.people) < 2:
+        return
+    alice, bob = trial.people
+    silent = "no screen reader is on any more"
+
+    @trial.step(silent, ["Bob watches a share that moves, with the corner where it should be"])
+    def _():
+        reads_nothing_aloud(trial)
+
+    compare(trial, bob, "red", found, ALONE, lambda: alice.key("ctrl+shift+s"), silent)

@@ -460,6 +460,12 @@ fn the_token_is_offered_to_copy_once_and_never_drawn(cx: &mut TestAppContext) {
 
     let tree = m.tree();
     assert_eq!(tree.labelled("“Claude” for Friends").role, "Group");
+    let notes = tree.with_role("Note").into_iter();
+    let copy_now = |n: &&a11y_tree::A11yNode| {
+        let words = n.label.as_deref();
+        words.is_some_and(|w| w.starts_with("Copy it now: it's shown only once."))
+    };
+    assert_eq!(notes.filter(copy_now).count(), 1);
     for action in [
         "Copy HTTP config",
         "Copy stdio config",
