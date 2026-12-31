@@ -87,6 +87,14 @@ pub(crate) fn moved_line(name: &str, room: &str, outcome: MoveOutcome) -> String
     }
 }
 
+/// What became of sending the bot `name` out of `room`, for a toast: whether it still was there.
+pub(crate) fn sent_out_line(name: &str, room: &str, was_there: bool) -> String {
+    match was_there {
+        true => format!("Sent {name} out of {room}. It stays out for 10 minutes."),
+        false => format!("{name} had already left {room}"),
+    }
+}
+
 /// How long a mute for everyone lasts, as its menu and its toast say it.
 pub(crate) fn mute_length(minutes: u32) -> &'static str {
     match minutes {
@@ -191,6 +199,18 @@ mod tests {
         ] {
             assert!(line(outcome).contains("Kim"), "{outcome:?}");
         }
+    }
+
+    #[test]
+    fn a_bot_sent_out_stays_out_and_one_that_left_had_left() {
+        assert_eq!(
+            sent_out_line("Music", "lounge", true),
+            "Sent Music out of lounge. It stays out for 10 minutes."
+        );
+        assert_eq!(
+            sent_out_line("Music", "lounge", false),
+            "Music had already left lounge"
+        );
     }
 
     #[test]

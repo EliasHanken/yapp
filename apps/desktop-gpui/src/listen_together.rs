@@ -160,12 +160,18 @@ impl Shell {
     }
 
     /// From the keys or the search: listen to the one who shares, or stop. With several you
-    /// choose; with none, it says so. It never shares anything.
+    /// choose, and so you do with a bot you blocked that you may send out, as the list is the
+    /// only place in the call that has it; with none, it says so. It never shares anything.
     pub(crate) fn listen_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.voice_here().is_none() {
             return;
         }
-        match &self.sharers()[..] {
+        let sharers = self.sharers();
+        let unheard = |bot: &UserId| !sharers.iter().any(|sharer| sharer.user == *bot);
+        if self.bots_to_send_out().iter().any(unheard) {
+            return self.open_sharers(window, cx);
+        }
+        match &sharers[..] {
             [] => self.show_toast("Nobody else shares only a sound here now.", None, cx),
             [only] => {
                 let says = match only.heard {
@@ -180,7 +186,7 @@ impl Shell {
         }
     }
 
-    /// The list of those who share a sound; open, it closes.
+    /// The list of those who share a sound, and of the bots to send out; open, it closes.
     pub(crate) fn open_sharers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.listen_menu.target().is_some() {
@@ -192,9 +198,14 @@ impl Shell {
         self.listen_menu.open_at((), at, window, cx);
     }
 
+    /// Whether the list would have a row.
+    fn has_sharers_to_list(&self) -> bool {
+        !(self.sharers().is_empty() && self.bots_to_send_out().is_empty())
+    }
+
     /// Before each draw: the list closes once nobody is left in it.
     pub(crate) fn settle_listen_menu(&mut self, window: &mut Window, cx: &mut App) {
-        if self.listen_menu.target().is_some() && self.sharers().is_empty() {
+        if self.listen_menu.target().is_some() && !self.has_sharers_to_list() {
             self.listen_menu.dismiss();
         }
         self.listen_menu.settle(window, cx);
@@ -204,15 +215,23 @@ impl Shell {
         self.listen_menu.target()?;
         let muted = self.theme.colors.muted;
         let sharers = self.sharers();
-        let mut menu = Menu::new("listen-menu", "Listen to")
-            .width(2.0 * HALF_LIST)
-            .note(YOUR_NAME_SHOWS, muted);
+        let name = match sharers.is_empty() {
+            true => "Bots in the call",
+            false => "Listen to",
+        };
+        let mut menu = Menu::new("listen-menu", name).width(2.0 * HALF_LIST);
+        if !sharers.is_empty() {
+            menu = menu.note(YOUR_NAME_SHOWS, muted);
+        }
         for sharer in &sharers {
             let row = MenuItem::new(ListenChoice::Listen(sharer.user), sharer.sound());
             let row = row.icon(Icon::Sounds).checked(sharer.heard);
             menu = menu.item(match sharer.bot {
                 // Under the words, so a long name leaves it whole, and it's read aloud.
-                true => row.detail("Bot"),
+                true => row.detail(match self.username_to_tell(sharer.user) {
+                    Some(username) => format!("Bot · {username}"),
+                    None => "Bot".to_owned(),
+                }),
                 false => row,
             });
         }
@@ -221,16 +240,27 @@ impl Shell {
             menu = menu.separator().item(stop);
         }
         // For whoever may take people out of the call.
-        let out = sharers.iter().filter(|sharer| {
-            let guest = self.guest(sharer.user);
-            guest.is_some_and(|guest| guest.bot && guest.powers.disconnect)
-        });
-        for (nth, bot) in out.enumerate() {
-            let row = MenuItem::new(ListenChoice::SendOut(bot.user), send_out(&bot.name));
-            if nth == 0 {
+        for (nth, bot) in self.bots_to_send_out().into_iter().enumerate() {
+            let label = send_out(&self.name_in_call(bot));
+            let row = MenuItem::new(ListenChoice::SendOut(bot), label);
+            let row = row.icon(Icon::LeaveVoice).danger();
+            if nth == 0 && !sharers.is_empty() {
                 menu = menu.separator();
             }
-            menu = menu.item(row.icon(Icon::LeaveVoice).danger());
+            // Why there's nothing of it to listen to, and which of two it is.
+            let blocked = self
+                .client
+                .is_blocked(bot)
+                .then(|| "You blocked it".to_owned());
+            let told: Vec<String> = self
+                .username_to_tell(bot)
+                .into_iter()
+                .chain(blocked)
+                .collect();
+            menu = menu.item(match told.is_empty() {
+                true => row,
+                false => row.detail(told.join(" · ")),
+            });
         }
         self.listen_menu.render(
             menu,
@@ -243,10 +273,8 @@ impl Shell {
                     }
                     MenuEvent::Chose(ListenChoice::Stop) => this.stop_hearing(cx),
                     MenuEvent::Chose(ListenChoice::SendOut(user)) => {
-                        if let Some(guest) = this.guest(user) {
-                            let bot = this.person_in_call(user);
-                            this.ask_to_send_out(&bot, guest.room, window, cx);
-                        }
+                        let bot = this.person_in_call(user);
+                        this.chose_to_send_out(&bot, window, cx);
                     }
                     _ => {}
                 }
