@@ -15,7 +15,7 @@ fn said_open(o: &mut Opened<'_>) -> Vec<String> {
     let labels = tree.nodes.into_iter().filter_map(|n| n.label);
     let mut open: Vec<_> = labels
         .filter(|l| l.split(", ").any(|part| part == "open"))
-        .filter(|l| !l.starts_with("Workspace ") && !l.starts_with("Your place, "))
+        .filter(|l| !l.starts_with("Workspace ") && !l.starts_with("Home, "))
         .collect();
     open.sort();
     open

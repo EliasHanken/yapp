@@ -127,6 +127,8 @@ impl Shell {
                 Vec::new()
             }
         };
+        // A reply that's in the channel too may have been read in its thread.
+        self.count_again(false);
         self.read_thread_if_watching(cx);
         for (channel, root, before) in rose {
             self.thread_sound(channel, root, before);

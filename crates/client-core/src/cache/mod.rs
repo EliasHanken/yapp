@@ -174,6 +174,9 @@ pub struct DirectView {
     pub others: Vec<UserDto>,
     pub latest_seq: Seq,
     pub unread: u32,
+    /// Of those, the ones that were to reach you: not sent silently, nor by someone you
+    /// blocked.
+    pub waiting: u32,
     /// You muted it, and the mute is still on.
     pub muted: bool,
     /// When that mute ends by itself, as for a channel.
@@ -1812,8 +1815,14 @@ impl Cache {
 
     // ---- reads --------------------------------------------------------------------
 
-    /// Your workspaces and their channels; `username` is yours, for counting mentions.
-    pub fn workspaces(&self, me: UserId, username: &str) -> Result<Vec<WorkspaceView>> {
+    /// Your workspaces and their channels; `username` is yours, for counting mentions, but
+    /// none by someone `blocked`.
+    pub fn workspaces(
+        &self,
+        me: UserId,
+        username: &str,
+        blocked: impl Fn(UserId) -> bool,
+    ) -> Result<Vec<WorkspaceView>> {
         let me = blob(me.as_uuid());
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
@@ -1857,7 +1866,9 @@ impl Cache {
                 let unread = read_state::unread_count(conn, &blob(id), &me, mark, base)?;
                 let mentions = match unread {
                     0 => 0,
-                    _ => read_state::unread_mentions(conn, &blob(id), &me, username, mark)?,
+                    _ => {
+                        read_state::unread_mentions(conn, &blob(id), &me, username, mark, &blocked)?
+                    }
                 };
                 let id = ChannelId::from_uuid(id);
                 let mute = over.mute_of(id, mute);
@@ -1900,8 +1911,9 @@ impl Cache {
         })
     }
 
-    /// Direct-message conversations, newest first, each with its other members.
-    pub fn directs(&self, me: UserId) -> Result<Vec<DirectView>> {
+    /// Direct-message conversations, newest first, each with its other members. What someone
+    /// `blocked` wrote doesn't wait for you.
+    pub fn directs(&self, me: UserId, blocked: impl Fn(UserId) -> bool) -> Result<Vec<DirectView>> {
         let over = self.inner.over.now();
         self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(
@@ -1924,11 +1936,24 @@ impl Cache {
                     let (id, latest, mark, base, mute) = row?;
                     let channel = ChannelId::from_uuid(id);
                     let mute = over.mute_of(channel, mute);
+                    let unread = read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?;
+                    let waiting = match unread {
+                        0 => 0,
+                        _ => read_state::waiting_count(
+                            conn,
+                            &blob(id),
+                            &me_blob,
+                            mark,
+                            base,
+                            &blocked,
+                        )?,
+                    };
                     Ok(DirectView {
                         id: channel,
                         others: Vec::new(),
                         latest_seq: seq(latest)?,
-                        unread: read_state::unread_count(conn, &blob(id), &me_blob, mark, base)?,
+                        unread,
+                        waiting,
                         muted: mute.on,
                         muted_until: mute.until,
                     })

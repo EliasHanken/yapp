@@ -992,7 +992,7 @@ impl Shell {
             picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
-                // The notice in the sidebar and the dots on your picture and Settings follow the updater.
+                // The notice in the sidebar and the dots on Home and Settings follow the updater.
                 if let Some(updates) = crate::updates::updates(cx) {
                     // The restart another session asked for went with it.
                     updates.update(cx, |u, _| u.take_back_restart());
@@ -1261,6 +1261,10 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
                 self.ring_room_bells(cx);
+                // Nothing of theirs is for you, or it is again.
+                self.count_again(true);
+                self.friends_changed(cx);
+                self.requests_changed(cx);
             }
             // The Members button's count is read while rendering; Reports fetches them
             // again, if it's there.
@@ -1610,6 +1614,7 @@ impl Shell {
         {
             Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.count_replies();
                 self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
                 self.yours.talked();
@@ -3168,6 +3173,7 @@ impl Shell {
                         pinned: false,
                         person: None,
                         tint,
+                        for_you: false,
                     },
                     cx,
                 );
@@ -3379,7 +3385,11 @@ impl Shell {
             lead,
             aria,
             label: name,
-            unread: d.unread,
+            // In red those that were to reach you, as Home counts them.
+            unread: match self.waits_in(d) {
+                true => d.waiting,
+                false => d.unread,
+            },
             // Everything in a conversation is to you already.
             mentions: 0,
             muted: d.muted,
@@ -3390,6 +3400,7 @@ impl Shell {
             pinned,
             person,
             tint: None,
+            for_you: self.waits_in(d),
         };
         // By conversation: a row that moves keeps the keys.
         div()
@@ -3416,6 +3427,7 @@ impl Shell {
             pinned,
             person,
             tint,
+            for_you,
         } = item;
         let tint = tint.filter(|_| self.channel == Some(channel));
         let t = self.theme;
@@ -3426,7 +3438,7 @@ impl Shell {
         let active = here && !self.for_you_is_beside();
         let aria = named(aria, active);
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
-            (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
+            (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} for you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
             _ => aria,
         };
@@ -3451,10 +3463,15 @@ impl Shell {
             true => format!("{aria}, tells you when someone's here"),
             false => aria,
         };
-        // Mentions of you show instead of the plain count, in the danger colour.
+        // What's for you is red: mentions of you, in place of the plain count, and messages
+        // in a conversation.
+        let plain = match for_you {
+            true => pill::Count::ForYou,
+            false => pill::Count::Unread,
+        };
         let badge = match unread::row_badge(unread, mentions, muted) {
-            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::Mentions, &t)),
-            Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, pill::Count::Unread, &t)),
+            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::ForYou, &t)),
+            Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, plain, &t)),
             None => None,
         };
         let lead = match lead {
@@ -4279,7 +4296,7 @@ struct SidebarItem {
     aria: String,
     label: String,
     unread: u32,
-    /// Unread messages that mention you.
+    /// Unread messages that mention you or reply to you.
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
@@ -4297,6 +4314,8 @@ struct SidebarItem {
     person: Option<yapp_protocol::http::UserDto>,
     /// How it looks while it's the open one, if not as everywhere.
     tint: Option<Tint>,
+    /// Everything new in it is for you, as in a conversation: its count is red.
+    for_you: bool,
 }
 
 /// What starts a sidebar row.

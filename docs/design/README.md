@@ -77,12 +77,17 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
   meanwhile: the room, the microphone and Leave (`sidebar.rs`).
-- Your picture is at the top of the rail, over a hairline, with your status and one red number:
-  what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
+- Home is at the top of the rail, a house over a hairline (`your_place.rs`; `HOME_ICON` is its
+  icon everywhere). It has a sidebar of its own, with what's yours.
   That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
   and All messages unfolds the rest 50 at a time.
+- **Red is for you, and only that.** A red number (`pill::Count::ForYou`) is a mention, a reply, a
+  private message or a request: on Home, on a community's icon and on their rows. Never one
+  from someone you blocked, or sent silently. Other new messages have the accent's number on
+  a row, and a quiet dot on an icon.
+- A green speaker on a community's icon: a friend is in a voice room there.
 - A community's sidebar has only the community's things: its rows, channels and rooms. Friends,
-  messages and what's yours are in your place. Run is first in the menu under the community's
+  messages and what's yours are in Home. Run is first in the menu under the community's
   name, for those who help with that; the name has a number while reports wait for them.
 - You are at the foot of every sidebar (`profile_bar.rs`): your picture and name open your card,
   the badge on the picture or a right-click how you're shown, the gear Settings, with a dot while

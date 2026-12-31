@@ -313,7 +313,7 @@ impl Shell {
         // Those who may answer them learn of reports here; the menu says how many on Run.
         let reports = self.client.open_reports(ws.id);
         let waiting = badge(reports).map(|n| {
-            pill::count(n, pill::Count::Mentions, &t).debug_selector(|| "reports-waiting".into())
+            pill::count(n, pill::Count::ForYou, &t).debug_selector(|| "reports-waiting".into())
         });
         let says = match reports {
             0 => format!("{}, workspace menu", ws.name),

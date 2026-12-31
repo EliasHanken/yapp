@@ -362,6 +362,7 @@ fn who_isnt_in_your_call_says_why_where_the_words_dont_fit_too(cx: &mut TestAppC
             others: vec![mira],
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];

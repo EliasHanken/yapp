@@ -207,6 +207,7 @@ fn a_conversations_call_goes_by_its_people(cx: &mut TestAppContext) {
             others: vec![person("Mira")],
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }]

@@ -935,12 +935,12 @@ fn the_icons_are_one_stop_and_walked_by_arrows(cx: &mut TestAppContext) {
 /// The bar under the channels, in a call: Tab reaches all that can be pressed on it, each by
 /// its name, and goes on.
 #[gpui::test]
-fn your_picture_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
+fn home_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
     let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
     home.channels[1].medium = ChannelMedium::Voice;
     let lounge = home.channels[1].id;
     let mut o = open(cx, vec![home], Vec::new());
-    let name = o.shell(|s, window, cx| {
+    o.shell(|s, window, cx| {
         s.client.pretend_online();
         s.connection = yapp_client_core::ConnectionState::Online;
         let me = s.client.user();
@@ -949,11 +949,9 @@ fn your_picture_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
         (s.client).pretend_in_call(lounge, vec![seat], YourCamera::Off);
         s.focus_composer(window, cx);
         cx.notify();
-        me.display_name.clone()
     });
-    let you = format!("Your place, {name}, online");
     let passed = round(o.cx);
-    for wanted in ["Mute", "Deafen", "Leave voice", &you] {
+    for wanted in ["Mute", "Deafen", "Leave voice", "Home"] {
         assert!(
             passed.iter().any(|name| name == wanted),
             "{wanted}: {passed:#?}"

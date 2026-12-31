@@ -106,13 +106,18 @@ impl A11yTree {
         notes.iter().copied().filter(said_twice).collect()
     }
 
-    /// The names of the buttons right in the node labelled `label`, in order.
+    /// The names of the buttons right in the node labelled `label`, in order. A part of the
+    /// window can have the name of its title and of the button that leads there: those have none.
     pub fn buttons_in(&self, label: &str) -> Vec<String> {
-        let inside = self.children_of(self.labelled(label)).into_iter();
-        inside
-            .filter(|n| n.role == "Button")
-            .filter_map(|n| n.label.clone())
-            .collect()
+        self.labelled(label);
+        let named = self.nodes.iter();
+        let named = named.filter(|n| n.label.as_deref() == Some(label));
+        let mut buttons = named.map(|n| {
+            let inside = self.children_of(n).into_iter();
+            let buttons = inside.filter(|n| n.role == "Button");
+            buttons.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+        });
+        buttons.find(|all| !all.is_empty()).unwrap_or_default()
     }
 }
 
