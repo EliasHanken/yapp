@@ -100,6 +100,10 @@ fn auto(own: &Own) -> Option<Auto> {
     Some(Auto {
         tried: Version::read(tried.trim())?,
         runs: Config::read(own).ok()?.list.runs,
+        // Written at each start, and at no other time.
+        since: std::fs::metadata(own.secret())
+            .and_then(|secret| secret.modified())
+            .ok(),
     })
 }
 
@@ -482,7 +486,7 @@ impl Console {
             }
             "PostToolUse" => Some(Tells::Ended(word("id"), true)),
             "PostToolUseFailure" => Some(Tells::Ended(word("id"), false)),
-            ASKS => Some(Tells::Asks(word("tool"))),
+            ASKS => Some(Tells::Asks(word("tool"), word("command"))),
             STOPPED => Some(Tells::Stopped(word("id"))),
             "PostToolBatch" => Some(Tells::AllEnded),
             "Stop" => Some(Tells::TurnEnded(End::Done)),
@@ -549,10 +553,15 @@ impl Console {
 
     /// The second question about a command: where it runs, and in Auto whether its person is asked.
     fn asked_of_a_command(&mut self, asked: &Value, now: Instant) -> (Value, Vec<Do>) {
+        let word = |name: &str| asked[name].as_str().unwrap_or_default();
         let verdict = self.guard.look_at_command(asked, self.asks());
-        let refused = matches!(verdict, Verdict::No(_)).then_some(&mut self.channel);
-        let then = match (refused, asked["id"].as_str()) {
-            (Some(Some(channel)), Some(id)) => channel.told(Tells::Ended(id, false), now).1,
+        let tells = asked["id"].as_str().and_then(|id| match &verdict {
+            Verdict::No(_) => Some(Tells::Ended(id, false)),
+            Verdict::AskToDelete(what) => Some(Tells::Deletes(id, word("command"), what)),
+            _ => None,
+        });
+        let then = match (tells, &mut self.channel) {
+            (Some(tells), Some(channel)) => channel.told(tells, now).1,
             _ => Vec::new(),
         };
         let not_the_hook = verdict == Verdict::NotTheHook;

@@ -3,14 +3,15 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use crate::claude::Version;
-use crate::folder::{Gits, New, TooLong, bans_below, no_settings_of_its_own};
+use crate::deletes::{self, Deletes};
+use crate::folder::{Gits, New, TooLong, bans_below, in_a_line, no_settings_of_its_own};
 use crate::settings::{
-    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours,
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, OURS, TOOLS, is_listed, may_steer, ours,
 };
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
@@ -46,6 +47,8 @@ pub struct Auto {
     pub tried: Version,
     /// The owner's list.
     pub runs: Vec<String>,
+    /// When the console was started, if that's known.
+    pub since: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +57,8 @@ pub enum Verdict {
     GoesOn,
     /// Claude Code asks its person, also in Auto.
     Ask,
+    /// The same, as it deletes this.
+    AskToDelete(Deletes),
     /// The step is refused, and why.
     No(String),
     /// Refused as every step is by now, until the person does something: why, and what the
@@ -130,7 +135,8 @@ impl Guard {
     }
 
     /// The command that `asked` tells of: never one that would run in the background. In Auto, with
-    /// `asks`, all that isn't on the owner's list is asked about.
+    /// `asks`, all that isn't on the owner's list is asked about. Before a whole folder is deleted
+    /// its person is asked either way, unless those very words are on their list.
     pub fn look_at_command(&self, asked: &Value, asks: bool) -> Verdict {
         if !self.is_the_hook(asked) {
             return Verdict::NotTheHook;
@@ -153,9 +159,28 @@ impl Guard {
             let command = asked["command"].as_str();
             command.is_some_and(|command| is_listed(command, &auto.runs))
         };
-        match &self.auto {
-            Some(auto) if asks && !listed(auto) => Verdict::Ask,
-            _ => Verdict::GoesOn,
+        let Some(auto) = &self.auto else {
+            return Verdict::GoesOn;
+        };
+        let command = asked["command"].as_str().unwrap_or_default();
+        // It wasn't told, so nobody knows what it does.
+        if command.is_empty() || command == ITS_COMMAND {
+            return Verdict::Ask;
+        }
+        let at = deletes::At {
+            folder: &self.folder,
+            cwd: Path::new(asked["cwd"].as_str().unwrap_or_default()),
+            since: auto.since,
+        };
+        let word_for_word = |entry: &String| entry == command && !entry.ends_with('*');
+        if !auto.runs.iter().any(word_for_word)
+            && let Some(deletes) = deletes::asks_about(command, at)
+        {
+            return Verdict::AskToDelete(deletes);
+        }
+        match asks && !listed(auto) {
+            true => Verdict::Ask,
+            false => Verdict::GoesOn,
         }
     }
 
@@ -316,6 +341,12 @@ impl Verdict {
         match self {
             Verdict::GoesOn => json!({}),
             Verdict::Ask => decides("ask", "Your person wants to be asked about this one."),
+            Verdict::AskToDelete(deletes) => {
+                let says = deletes.says(|name| Some(in_a_line(name)));
+                let what = says.unwrap_or_else(|| "a folder, or could".to_owned());
+                let why = format!("This deletes {what}. Nothing brings it back.");
+                decides("ask", &why)
+            }
             Verdict::No(why) | Verdict::Shut(why, _) => no(why),
             Verdict::End(why) => {
                 let mut answer = no(why);
@@ -445,6 +476,7 @@ mod tests {
         let auto = Auto {
             tried: Version::read("2.1.358").unwrap(),
             runs: vec!["cargo test *".into(), "cargo fmt".into()],
+            since: None,
         };
         let auto = Some(auto);
         (home, Guard { auto, ..guard })
@@ -493,6 +525,65 @@ mod tests {
     }
 
     #[test]
+    fn in_auto_a_command_that_isnt_told_is_asked_about() {
+        let (_home, guard) = in_auto();
+        let mut missing = command("");
+        missing.as_object_mut().unwrap().remove("command");
+        let mut no_text = command("");
+        no_text["command"] = json!(["ls"]);
+        for asked in [missing, no_text, command(""), command(ITS_COMMAND)] {
+            for asks in [true, false] {
+                let verdict = guard.look_at_command(&asked, asks);
+                assert_eq!(verdict, Verdict::Ask, "{asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_goes_only_after_a_question() {
+        let (_home, mut guard) = in_auto();
+        let folder = guard.folder.clone();
+        std::fs::create_dir(folder.join("photos")).unwrap();
+        let mut asked = command("rm -rf photos");
+        asked["cwd"] = json!(folder);
+        let photos = Verdict::AskToDelete(Deletes {
+            whole: vec!["photos".into()],
+            ..Deletes::default()
+        });
+        for asks in [true, false] {
+            assert_eq!(guard.look_at_command(&asked, asks), photos);
+        }
+        let said = photos.answer()["hookSpecificOutput"].clone();
+        assert_eq!(said["permissionDecision"], "ask");
+        let why = said["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.contains("deletes the folder photos. Nothing"), "{why}");
+        // The person's own list says it word for word, or it asks.
+        let mut on_the_list = |entry: &str| {
+            guard.auto.as_mut().unwrap().runs = vec![entry.into()];
+            guard.look_at_command(&asked, false)
+        };
+        assert_eq!(on_the_list("rm *"), photos);
+        assert_eq!(on_the_list("rm -rf photos"), Verdict::GoesOn);
+        // There the star stands for more words, and in the command for every file.
+        guard.auto.as_mut().unwrap().runs = vec!["rm -rf *".into()];
+        let mut all = asked.clone();
+        all["command"] = "rm -rf *".into();
+        let verdict = guard.look_at_command(&all, false);
+        assert!(matches!(verdict, Verdict::AskToDelete(_)), "{verdict:?}");
+        // It says that in one line, however it's called. Windows has no such names.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(folder.join("old\nphotos")).unwrap();
+            asked["command"] = "rm -rf 'old\nphotos'".into();
+            let why = guard.look_at_command(&asked, false).answer().to_string();
+            assert!(why.contains("old\\\\nphotos. Nothing"), "{why}");
+        }
+        // In another console Claude Code asks by itself, and we don't hear the command.
+        guard.auto = None;
+        assert_eq!(guard.look_at_command(&asked, false), Verdict::GoesOn);
+    }
+
+    #[test]
     fn in_an_auto_console_nothing_hangs_on_a_listed_command() {
         let (_home, guard) = in_auto();
         for listed in ["cargo fmt", "cargo test", "cargo test -p shop --lib a::b"] {
@@ -503,7 +594,7 @@ mod tests {
         }
         for asks in [
             "cargo fmt --all",
-            "cargo test; rm -r x",
+            "cargo test; rm x",
             "cargo test && x",
             "cargo test | sh",
             "cargo test\nrm x",
@@ -522,8 +613,6 @@ mod tests {
             " cargo test",
             "X=1 cargo test",
             "git status",
-            "",
-            "${tool_input.command}",
         ] {
             assert_eq!(
                 guard.look_at_command(&command(asks), true),

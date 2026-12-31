@@ -4,7 +4,7 @@
 //! its steps.
 //!
 //! What's here: [`setup`], what a [`start`] does each time, and the [`guard`] behind the tool
-//! that Claude Code's hook calls ([`mcp`]). What's said in YAPP comes in over [`yapp`],
+//! that Claude Code's hook calls ([`mcp`]). Before a whole folder goes it asks ([`deletes`]). What's said in YAPP comes in over [`yapp`],
 //! [`words`] says whose of it is an order, and the [`channel`] brings those to the AI and its
 //! answers back, with a [`board`] that shows its [`steps`] and holds it back after a Stop.
 //! The [`pages`] are what it reads and changes in Docs, at its [`pace`], and a job has one that grows as
@@ -35,6 +35,7 @@ pub mod claude;
 pub mod command;
 pub mod config;
 pub mod connect;
+pub mod deletes;
 pub mod draw;
 pub mod empty;
 #[cfg(unix)]
