@@ -164,7 +164,7 @@ pub(crate) async fn make(
     tell_gone(state, gone, PanelGone::Removed);
     match placed.filter(|_| is_new) {
         Some(placed) => tell(state, &[placed]),
-        None => page_changed(state, Place::of(bot, channel, &id)),
+        None => tell_of(state, &Place::of(bot, channel, &id), &answer, &req.page).await?,
     }
     Ok(answer)
 }
@@ -325,13 +325,25 @@ pub(crate) async fn set(
     let owner = hold(state, &mut tx, bot, channel).await?;
     let answer = says(state, &mut tx, bot, (channel, &id), &owner, req).await?;
     tx.commit().await?;
-    if answer.changed {
-        page_changed(state, Place::of(bot, channel, &id));
-        if req.how.is_over() {
-            tell_of_one(state, &Place::of(bot, channel, &id)).await?;
-        }
-    }
+    tell_of(state, &Place::of(bot, channel, &id), &answer, req).await?;
     Ok(answer)
+}
+
+/// Tell of what the agent said of its job, if that changed something.
+async fn tell_of(
+    state: &AppState,
+    at: &Place,
+    answer: &SetPanelResponse,
+    job: &JobPage,
+) -> Result<(), AppError> {
+    if !answer.changed {
+        return Ok(());
+    }
+    page_changed(state, at.clone());
+    match job.how.is_over() {
+        true => tell_of_one(state, at).await,
+        false => Ok(()),
+    }
 }
 
 /// Its tab says that it's over, too, and that's read with the list.
@@ -431,20 +443,25 @@ pub(crate) async fn end_by_agent(
     let (tab, _) = Kept::hold(state, &mut tx, bot, channel, &id).await?;
     let stopped = format!("{} stopped it", owner.name);
     let why = why.unwrap_or(&stopped);
-    ends(&mut tx, &tab, &owner.name, req.how, why).await?;
+    let is_new = ends(&mut tx, &tab, &owner.name, req.how, why).await?;
     tx.commit().await?;
-    page_changed(state, Place::of(bot, channel, &id));
-    tell_of_one(state, &Place::of(bot, channel, &id)).await
+    if !is_new {
+        return Ok(());
+    }
+    let at = Place::of(bot, channel, &id);
+    page_changed(state, at.clone());
+    tell_of_one(state, &at).await
 }
 
-/// `tab`'s job ended `how`, if it hadn't: its page says so, and nothing else on it changes.
+/// `tab`'s job ended `how`, if it hadn't: its page says so, and nothing else on it changes. Whether it
+/// hadn't.
 async fn ends(
     tx: &mut PgConnection,
     tab: &Placed,
     owner: &str,
     how: JobHow,
     why: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let content: Option<Option<Json<Vec<WidgetNode>>>> = sqlx::query_scalar(
         "SELECT content FROM app_panels WHERE channel_id = $1 AND installation_id = $2 \
          AND panel_id = $3 AND job_ended_at IS NULL FOR UPDATE",
@@ -455,7 +472,7 @@ async fn ends(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(content) = content else {
-        return Ok(());
+        return Ok(false);
     };
     let mut content = content.map(|content| content.0).unwrap_or_default();
     let title = &tab.title;
@@ -472,7 +489,8 @@ async fn ends(
     .bind(Json(content))
     .execute(&mut *tx)
     .await?;
-    end(tx, tab).await
+    end(tx, tab).await?;
+    Ok(true)
 }
 
 /// `installation` was switched off, in this `tx`: if it's an agent, its jobs are stopped. Its program

@@ -20,11 +20,12 @@ use agent_support::{Agents, Linked, config, ok, refused};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::error_code;
+use support::{error_code, next_matching};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId};
 use yapp_protocol::agent_tabs::{TabAgentDto, TabAgentsResponse};
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::panels::{PanelDto, PanelsResponse, SetPanelResponse};
 use yapp_server::app::Config;
@@ -285,6 +286,35 @@ async fn a_job_whose_program_is_gone_is_cut_off(pool: PgPool) {
     }
     assert!(!shown.contains("Working") && !shown.contains("stopped it"));
     assert!(a.only_tab(&a.alice, general).await.job.unwrap().over);
+}
+
+/// Nor does the channel hear of what changed nothing, however often it's said.
+#[sqlx::test]
+async fn what_changes_nothing_is_told_to_nobody(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let cut_off = a.a_tab(&a.bob, &agent, general).await;
+    let r = a.end_tab(&agent, general, cut_off, "cut_off").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let done = a.a_tab(&a.bob, &agent, general).await;
+    let r = a.set_tab(&agent, general, done, page("done")).await;
+    assert!(ok::<SetPanelResponse>(r).await.changed);
+
+    let features = yapp_protocol::version::FEATURES;
+    let mut alices = a.c.gateway_with(&a.alice, features).await;
+    let r = a.end_tab(&agent, general, cut_off, "cut_off").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let r = a.set_tab(&agent, general, done, page("done")).await;
+    assert!(!ok::<SetPanelResponse>(r).await.changed);
+    a.order(&a.bob, general).await;
+    let is_a_message = next_matching(&mut alices, "the message", |frame| match frame {
+        ServerFrame::PanelsChanged { .. } => Some(false),
+        ServerFrame::MessageCreated { .. } => Some(true),
+        _ => None,
+    });
+    assert!(is_a_message.await, "told of panels");
 }
 
 // ---- Who may ----
