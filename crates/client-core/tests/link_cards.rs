@@ -18,9 +18,11 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Repository};
-use yapp_protocol::link_cards::LinkCardState;
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::plain;
+use yapp_protocol::link_cards::{LinkCardKind, LinkCardState};
 use yapp_server::app::Config;
-use yapp_server::link_cards::{LinkCards, LinkCardsConfig};
+use yapp_server::link_cards::{LinkCards, LinkCardsConfig, YouTubeConfig};
 
 const PATIENCE: Duration = support::PATIENCE;
 const PULL: &str = "https://github.com/acme/app/pull/412";
@@ -82,6 +84,46 @@ async fn linked(pool: PgPool) -> (Env, GitHub) {
         ..server_config()
     };
     (Env::with_config(pool, config).await, github)
+}
+
+/// A server that asks a stand-in for YouTube, where every video is this one.
+async fn with_youtube(pool: PgPool) -> Env {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut asked = [0; 4096];
+            let n = stream.read(&mut asked).await.unwrap_or(0);
+            let (kind, body) = match asked[..n].starts_with(b"GET /oembed?") {
+                true => (
+                    "application/json",
+                    br#"{"title": "Fold a paper boat", "author_name": "Slow Harbour Crafts"}"#
+                        .to_vec(),
+                ),
+                false => ("image/jpeg", plain(Kind::Jpeg).to_vec()),
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n\
+                 content-length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.into_bytes(), body].concat()).await;
+        }
+    });
+    let cards = LinkCards::new(LinkCardsConfig {
+        every: Duration::from_millis(50),
+        youtube: YouTubeConfig {
+            site_url: url.clone(),
+            pictures_url: url,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let config = Config {
+        link_cards: Some(Arc::new(cards.unwrap())),
+        ..server_config()
+    };
+    Env::with_config(pool, config).await
 }
 
 async fn online(c: &ClientHandle) {
@@ -223,4 +265,29 @@ async fn a_channels_repository_shows_at_once_and_its_numbers_are_asked_about_onc
     alice.choose_repository(ch, None).await.unwrap();
     assert!(eventually(PATIENCE, || async { bob.channel_repository(ch).is_none() }).await);
     assert_eq!(bob.number_leads_to(ch, 412).await.unwrap(), None);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_videos_picture_comes_from_the_server_and_is_kept_here(pool: PgPool) {
+    let env = with_youtube(pool).await;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let link = "https://youtu.be/dQw4w9WgXcQ";
+    bob.send_message(ch, link).await.unwrap();
+    assert!(shows(&bob, ch, &[LinkCardState::Plain]).await);
+    let m = last(&bob, ch).unwrap();
+    let (card, message) = (&m.link_cards[0], m.id.unwrap());
+    assert_eq!(card.kind, LinkCardKind::YouTube);
+    assert_eq!(card.title, "Fold a paper boat");
+    let picture = card.picture.unwrap();
+    let file = bob.link_picture_file(ch, message, picture).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), plain(Kind::Jpeg));
+
+    // Kept: it's there without the server's leave to show it again.
+    bob.hide_link_cards(ch, message).await.unwrap();
+    let again = bob.link_picture_file(ch, message, picture).await.unwrap();
+    assert_eq!(again, file);
+    std::fs::remove_file(&file).unwrap();
+    assert!(bob.link_picture_file(ch, message, picture).await.is_err());
 }

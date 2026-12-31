@@ -446,6 +446,8 @@ pub struct Shell {
     pub(crate) video_player: crate::video_message::VideoPlayer,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
+    /// And of link cards' pictures.
+    pub(crate) link_pictures: HashMap<yapp_domain::LinkPictureId, LocalFile>,
     /// The moving pictures here, as far as they've played.
     pub(crate) pictures: crate::gif_play::Pictures,
     /// Local copies of profile pictures and banners, as fetched.
@@ -938,6 +940,7 @@ impl Shell {
             voice_messages,
             video_player: Default::default(),
             local_files: HashMap::new(),
+            link_pictures: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
             look_banners: LookBanners::default(),

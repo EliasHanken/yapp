@@ -969,6 +969,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
+            crate::spawning::spawn(crate::link_cards::tidy_loop(shared.clone())),
             crate::spawning::spawn(crate::games::seats::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
