@@ -179,7 +179,7 @@ impl Making {
         cx: &mut Context<Self>,
     ) -> (String, bool, Div) {
         let t = self.theme;
-        let runs = self.runs(bot, cx);
+        let runs = self.runs(start, bot, cx);
         let now = runs == Runs::Now && start.asked == Asked::Fine && bot.standing == Standing::May;
         let place = self.tried_in(bot).and_then(|channel| self.name_of(channel));
         let title = match place {
@@ -320,10 +320,20 @@ impl Making {
         in_view("making-remove-part", part).into_any_element()
     }
 
-    fn runs(&self, bot: &Bot, cx: &gpui::App) -> Runs {
-        bot.runs(cx.background_executor().now(), OffsetDateTime::now_utc())
+    fn runs(&self, start: &Start, bot: &Bot, cx: &gpui::App) -> Runs {
+        let runs = bot.runs(cx.background_executor().now(), OffsetDateTime::now_utc());
+        let over_here = self.here.as_ref().and_then(|here| here.over_at(start, cx));
+        let heard_at = bot.made.as_ref().and_then(|made| made.heard_at);
+        match (runs, over_here, heard_at) {
+            // The server notices later. Another computer may have started it since.
+            (Runs::Now, Some(over), Some(heard)) if heard <= over + AT_ONCE => Runs::Since(over),
+            _ => runs,
+        }
     }
 }
+
+/// The server may hear the last of it a moment after it's over here.
+const AT_ONCE: time::Duration = time::Duration::seconds(5);
 
 const LET_EVERYONE: &str = "Let everyone use it";
 

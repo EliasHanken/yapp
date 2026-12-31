@@ -87,6 +87,10 @@ const SHUT_OTHERS: &str = "Its page gets no more, as other people can see it now
     for it was chosen.";
 const TOO_MANY: &str = "It has no page: I've made as many as I may for now.";
 const GONE: &str = "It has no page: that couldn't be made or changed.";
+/// Nobody answered for long, so it isn't known what got there.
+const MAYBE_A_PAGE: &str = "YAPP didn't answer for long, so its page may be in Docs or not.";
+const MAYBE_NOT_ALL: &str =
+    "YAPP didn't answer for long, so its page in Docs may not have all of it.";
 
 /// What the AI is told.
 const NO_PAGE: &str = "There's no page for this job, so the channel sees only how many steps are done. \
@@ -748,7 +752,10 @@ impl Job {
             Err(Not::Lost) => {
                 self.failed += 1;
                 if self.failed >= TRIES {
-                    return self.has_none(GONE);
+                    return self.has_none(match self.page {
+                        Page::There(_) => MAYBE_NOT_ALL,
+                        Page::In(_) | Page::None => MAYBE_A_PAGE,
+                    });
                 }
                 let again = Some(now + AGAIN);
                 self.sending = Some(Sending { again, ..sending });

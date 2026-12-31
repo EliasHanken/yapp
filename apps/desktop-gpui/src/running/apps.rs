@@ -25,6 +25,7 @@ use yapp_protocol::official::OfficialAppsResponse;
 use crate::confirm::{Ask, Confirmation, asks};
 use crate::errors;
 use crate::file_dialog;
+use crate::going_here;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::keys_to::{self, KeysTo};
@@ -667,7 +668,12 @@ impl AppsPage {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 let went = match done {
-                    Ok(Ok(())) => Ok(format!("{name} is gone from {workspace}.")),
+                    Ok(Ok(())) => {
+                        if let Some(here) = going_here::of_theirs(cx) {
+                            here.update(cx, |here, cx| here.forget(id, cx));
+                        }
+                        Ok(format!("{name} is gone from {workspace}."))
+                    }
                     Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
                     Err(e) => Err(e.to_string()),
                 };

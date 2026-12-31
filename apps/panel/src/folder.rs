@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use toml::{Table, Value};
 
 use super::contract::Kind;
+use super::secrets;
 
 pub const FILE: &str = "panel.toml";
 pub const BOT_FILE: &str = "bot.toml";
@@ -36,7 +37,7 @@ impl Panel {
             false => (FILE, Kind::Panel),
         };
         let path = folder.join(file);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match secrets::read_plain(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Not "." for the one it's started in.
@@ -79,18 +80,41 @@ impl Panel {
     }
 }
 
-/// Mostly somebody who never saw a terminal is in another folder than their program's, or saved
-/// the file with an ending that Windows and macOS don't show.
-fn none_in(folder: &Path) -> String {
-    for file in [BOT_FILE, FILE] {
+/// Why `folder` can't be used by somebody who picks it in YAPP: there's nothing of theirs in it.
+pub fn missing_in(folder: &Path) -> Option<String> {
+    if [BOT_FILE, FILE]
+        .iter()
+        .any(|file| folder.join(file).exists())
+    {
+        return None;
+    }
+    let nothing = || {
+        format!(
+            "There's no {BOT_FILE} or {FILE} in {}. Choose the folder that your AI made.",
+            folder.display()
+        )
+    };
+    Some(with_another_ending(folder).unwrap_or_else(nothing))
+}
+
+fn with_another_ending(folder: &Path) -> Option<String> {
+    [BOT_FILE, FILE].iter().find_map(|file| {
         let hidden = format!("{file}.txt");
-        if folder.join(&hidden).exists() {
-            return format!(
+        folder.join(&hidden).exists().then(|| {
+            format!(
                 "The file in {} is called {hidden}, though its ending may not be shown. Save it \
                  again as {file}.",
                 folder.display()
-            );
-        }
+            )
+        })
+    })
+}
+
+/// Mostly somebody who never saw a terminal is in another folder than their program's, or saved
+/// the file with an ending that Windows and macOS don't show.
+fn none_in(folder: &Path) -> String {
+    if let Some(why) = with_another_ending(folder) {
+        return why;
     }
     format!(
         "Your program isn't in {}. This has to start in the folder that your AI made, the one with \
@@ -224,5 +248,28 @@ mod tests {
         std::fs::write(folder.path().join("bot.toml.txt"), BOT_EXAMPLE).unwrap();
         let said = Panel::in_folder(folder.path()).unwrap_err().to_string();
         assert!(said.contains("called bot.toml.txt"), "{said}");
+    }
+
+    /// It may be somebody else's folder, and it's read as soon as it's picked.
+    #[test]
+    fn only_a_plain_file_of_a_sane_size_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(BOT_FILE);
+        let why = || format!("{:#}", Panel::in_folder(folder.path()).unwrap_err());
+        std::fs::write(&file, "#".repeat(65_000) + "\nrun = ['x']").unwrap();
+        assert_eq!(Panel::in_folder(folder.path()).unwrap().run, ["x"]);
+        std::fs::write(&file, "#".repeat(65_537)).unwrap();
+        assert!(why().contains("longer than 64 KB"), "{}", why());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(why().contains("plain file"), "{}", why());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&file).unwrap();
+            // Nobody writes to it, so reading it would never end.
+            let pipe = std::process::Command::new("mkfifo").arg(&file).status();
+            assert!(pipe.unwrap().success());
+            assert!(why().contains("plain file"), "{}", why());
+        }
     }
 }

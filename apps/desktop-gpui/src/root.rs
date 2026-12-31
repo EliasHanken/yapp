@@ -181,7 +181,11 @@ impl Root {
                 cx.notify();
             }
             Ok(Opened::Ready(client)) => self.signed_in(client, self.codes_put_off, window, cx),
-            Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
+            Ok(Opened::SignedOut) => {
+                let server = self.servers.as_ref().and_then(|servers| servers.usual());
+                crate::going_here::no_session_at(server.as_ref(), cx);
+                self.show_sign_in(None, None, window, cx)
+            }
             Ok(Opened::TooOld) => self.show_too_old(window, cx),
         }
     }
@@ -283,6 +287,9 @@ impl Root {
             crate::staying::follow(&shell, cx);
         }
         // A fixture is in no call.
+        if !fixture {
+            crate::going_here::signed_in(&client, &self.rt, cx);
+        }
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
         let capture = (!fixture)
@@ -314,6 +321,7 @@ impl Root {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
         crate::staying::signed_out(cx);
+        crate::going_here::signed_out(cx);
         crate::games::forget_lost(&self.rt, cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
