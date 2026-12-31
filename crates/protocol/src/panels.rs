@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known, UserId};
 
+use crate::agent_tabs::PanelJobDto;
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::widgets::WidgetNode;
@@ -277,7 +278,7 @@ pub struct PanelsResponse {
 pub struct PanelDto {
     pub installation_id: InstallationId,
     pub panel_id: String,
-    /// From the approved manifest.
+    /// From the approved manifest, or what the job of an agent's tab is called.
     pub title: String,
     pub bot: UserDto,
     pub state: PanelState,
@@ -300,6 +301,9 @@ pub struct PanelDto {
     /// no more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_sheets: Vec<String>,
+    /// It's an agent's tab for one job, and no panel of an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<PanelJobDto>,
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what someone who manages the channel may add.

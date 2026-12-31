@@ -76,7 +76,8 @@ Issue #976, step 1. A share that's on can show another screen or window without 
 - What a share is called comes from what's shared now, in one place: the line, its menu, the tile and the picker's mark name the
   same thing at any time, also before the switch's answer is here. A screen is never called a window. With two, the menus name them,
   or say "the first share" and "the second share" where the names don't tell them apart.
-- In the app's own picker nothing is picked at first, and what's shared now can't be picked.
+- In the app's own picker nothing is picked at first, and what's shared now can't be picked. It opens
+  on the tab of what's shared now, and has no tab for only sound then.
 - Later: a bitrate cap that follows the size of what's shown (`RtpSender::set_parameters`). Our copy of LiveKit has all but a
   way to the sender: `transceiver()` is closed there.
 - A share's bitrate cap no longer depends on the first window's size, as a screen may take its place. A small window may use

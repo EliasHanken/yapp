@@ -530,6 +530,9 @@ pub async fn set_enabled(
         if enabled && row.reads_messages() {
             ensure_reads_as(&mut tx, actor, bot, workspace).await?;
         }
+        if !enabled {
+            panels::jobs::stop_all(&mut tx, installation).await?;
+        }
         moderation::record(&mut tx, workspace, actor, action, Some(bot), &name).await?;
     }
     tx.commit().await?;

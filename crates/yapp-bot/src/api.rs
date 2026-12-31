@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use url::Url;
 use yapp_domain::{ChannelId, ClientMessageId, DocId, InteractionId, MessageId, Seq, UserId};
+use yapp_protocol::agent_tabs::{EndTabRequest, JobHow, JobPage, MakeTabRequest};
 use yapp_protocol::agents::{
     AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentReadersDto, ChangeDocRequest,
     ChangedDocResponse, MakePageRequest,
@@ -413,6 +414,43 @@ impl Client {
         let channel = channel.to_string();
         let url = self.url(&["channels", &channel, "panels", panel_id, "lines", sheet]);
         self.send(Method::POST, url, Some(lines)).await.map(drop)
+    }
+
+    /// For an agent (`messages:write`): make its tab for the job that its owner's message `order`
+    /// began, in that message's channel. Asked again, it's the same tab. `forbidden` where nobody
+    /// who manages the channel said yes to that. A server knows this if it names
+    /// [`AGENTS_TAB`](yapp_protocol::version::AGENTS_TAB) among the agent's features.
+    pub async fn make_tab(
+        &self,
+        channel: ChannelId,
+        tab: &MakeTabRequest,
+    ) -> Result<SetPanelResponse> {
+        let url = self.url(&["channels", &channel.to_string(), "tabs"]);
+        decode(self.send(Method::POST, url, Some(tab)).await?).await
+    }
+
+    /// For an agent: say how the job of its tab stands. `conflict` once it's over, `not_found` if
+    /// somebody took the tab out.
+    pub async fn set_tab(
+        &self,
+        channel: ChannelId,
+        order: MessageId,
+        page: &JobPage,
+    ) -> Result<SetPanelResponse> {
+        let url = self.tab_url(channel, order, &[]);
+        decode(self.send(Method::PUT, url, Some(page)).await?).await
+    }
+
+    /// For an agent: its job ended without a word on what else is on the tab.
+    pub async fn end_tab(&self, channel: ChannelId, order: MessageId, how: JobHow) -> Result<()> {
+        let url = self.tab_url(channel, order, &["end"]);
+        let how = EndTabRequest { how };
+        self.send(Method::POST, url, Some(&how)).await.map(drop)
+    }
+
+    fn tab_url(&self, channel: ChannelId, order: MessageId, more: &[&str]) -> Url {
+        let (channel, order) = (channel.to_string(), order.to_string());
+        self.url(&[&["channels", &channel, "tabs", &order], more].concat())
     }
 
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this

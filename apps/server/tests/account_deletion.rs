@@ -776,6 +776,7 @@ const EMPTIED: &[(&str, &str)] = &[
     // A panel stays for the channel, whoever added it.
     ("app_panels", "added_by"),
     ("bot_voice_rooms", "allowed_by"),
+    ("agent_tab_channels", "allowed_by"),
     // That they were among those who wrote a doc's version. The version stays.
     ("workspace_doc_authors", "user_id"),
     // Who added a picture to a page, which only their export asks. The picture stays.
@@ -969,6 +970,24 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         let seed = sqlx::query(seed).bind(agent).bind(c.s.bob.as_uuid());
         assert_eq!(seed.execute(&c.pool).await.unwrap().rows_affected(), 1);
     }
+    // And he let somebody else's make tabs in a channel.
+    let hers = c.bot_app(&alice, "com.example.hers", &["messages:read"], "");
+    let hers = hers.await.installation.id.as_uuid();
+    for (seed, who) in [
+        (
+            "INSERT INTO agents (installation_id, bot_id, owner_id) \
+             SELECT id, bot_id, $2 FROM app_installations WHERE id = $1",
+            c.s.alice,
+        ),
+        (
+            "INSERT INTO agent_tab_channels (installation_id, channel_id, allowed_by) \
+             SELECT $1, id, $2 FROM channels WHERE name = 'general' LIMIT 1",
+            c.s.bob,
+        ),
+    ] {
+        let seed = sqlx::query(seed).bind(hers).bind(who.as_uuid());
+        assert_eq!(seed.execute(&c.pool).await.unwrap().rows_affected(), 1);
+    }
     // And an export waiting to be downloaded.
     sqlx::query(
         "INSERT INTO account_exports (id, user_id, state, size, ready_at, expires_at) \
@@ -1042,6 +1061,11 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         .await
         .unwrap();
     assert_eq!(panels, 1, "a panel stays for the channel");
+    let tabs: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_tab_channels")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(tabs, 1, "the channel's yes stays, without who gave it");
     let handle: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT passkey_handle FROM users WHERE id = $1")
             .bind(c.s.bob.as_uuid())

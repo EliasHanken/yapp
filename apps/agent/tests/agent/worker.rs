@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +22,7 @@ use crate::check::{
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{OURS, words};
+use crate::made_up_program::makes_program;
 use crate::setup::Env;
 
 const PROMISE: &str = "I'll look at the shop. You get a list.";
@@ -111,8 +111,7 @@ impl Work {
             let real = self.env.home.path.join("bin").join(name);
             let program = programs.path().join(name);
             let script = format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display());
-            fs::write(&program, script).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            makes_program(&program, &script);
         }
         self.programs = Some(programs);
         self.start().await;

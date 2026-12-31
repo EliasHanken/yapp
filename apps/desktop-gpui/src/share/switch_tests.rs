@@ -267,9 +267,15 @@ fn the_line_stays_one_line_with_the_button(cx: &mut TestAppContext) {
     }
 }
 
-/// Picks the `nth` in the app's picker, as you do: `switching`, nothing is picked before.
-fn picks_there(o: &mut Opened<'_>, nth: usize, switching: bool) {
+/// Picks the `nth` on a tab of the app's picker, as you do: `switching`, nothing is picked
+/// before.
+fn picks_there(o: &mut Opened<'_>, (tab, nth): (&'static str, usize), switching: bool) {
     o.run_jobs();
+    if switching {
+        o.cx.run_until_parked();
+        let tab = o.cx.debug_bounds(tab).expect("the tab");
+        o.cx.simulate_click(tab.center(), Default::default());
+    }
     let downs = nth + usize::from(switching);
     for _ in 0..downs {
         o.cx.simulate_keystrokes("down");
@@ -299,8 +305,10 @@ fn everything_names_the_same_after_a_start_and_after_each_switch(cx: &mut TestAp
     let (mut o, mut call) = can_share(cx, YourCamera::Off);
     o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
     // Where it is in the picker, how the picker calls it, and how the line does.
-    let (one, two) = ((0, "Screen 1", "Screen 1"), (1, "Screen 2", "Screen 2"));
-    let notes = (2, "Notes", "“Notes”");
+    let (screens, windows) = ("share-tab-0", "share-tab-1");
+    let one = ((screens, 0), "Screen 1", "Screen 1");
+    let two = ((screens, 1), "Screen 2", "Screen 2");
+    let notes = ((windows, 0), "Notes", "“Notes”");
     for slot in ShareSlot::BOTH {
         for (nth, (there, name, in_line)) in [one, notes, two, notes, one].into_iter().enumerate() {
             let switching = nth > 0;

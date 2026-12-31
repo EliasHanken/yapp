@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
@@ -14,6 +13,7 @@ use yapp_agent::bridge::{Node, fetch};
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{Home, OURS, read, words};
+use crate::made_up_program::makes_program;
 
 /// Claude Code with `acts` for what it does: `free`, `walled`, `deaf` or `lazy`.
 fn home(acts: &str) -> Home {
@@ -28,8 +28,7 @@ fn home(acts: &str) -> Home {
         itself.display()
     );
     let program = bin.join("claude");
-    fs::write(&program, claude).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    makes_program(&program, &claude);
     fs::write(bin.join("acts"), acts).unwrap();
     outside(&home, acts);
     home
@@ -47,8 +46,7 @@ pub fn outside(home: &Home, acts: &str) {
     // Nor opens an app: this does what `open -g -j` would have the made-up one do.
     let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
     for (name, script) in [("curl", curl), ("open", open)] {
-        fs::write(bin.join(name), script).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        makes_program(&bin.join(name), script);
     }
     fs::create_dir(home.path.join(".claude")).unwrap();
     fs::write(home.path.join(".claude/.credentials.json"), "a sign-in").unwrap();
@@ -534,7 +532,7 @@ fn what_isnt_ours_stays_and_what_was_cut_off_goes() {
 #[test]
 fn an_app_that_doesnt_start_outside_either_isnt_tried() {
     let home = home("walled");
-    fs::write(home.path.join("bin/open"), "#!/bin/sh\nexit 0\n").unwrap();
+    makes_program(&home.path.join("bin/open"), "#!/bin/sh\nexit 0\n");
     let out = check(&home);
     let line = last_line(&out);
     assert!(line.starts_with("NOT TRIED"), "{line}");

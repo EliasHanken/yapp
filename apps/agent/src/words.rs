@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use yapp_bot::types::BotMessageDto;
-use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names, mentions};
+use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names, mentions_bot};
 
 use crate::config::{PagesIn, Partner};
 
@@ -35,8 +35,7 @@ impl Me {
 /// Whether `text` names the bot `username`: `@atlas-bot`, or that without the ending that every bot
 /// gets.
 pub fn is_named(username: &str, text: &str) -> bool {
-    let short = username.strip_suffix("-bot");
-    mentions(text, username) || short.is_some_and(|name| mentions(text, name))
+    mentions_bot(text, username)
 }
 
 /// What a message is to the agent.

@@ -51,7 +51,7 @@ impl Writer {
     /// each other. So whoever holds an agent's token here has its owner's account too: such a change
     /// waits for the account before it holds anything, and then finds the tokens free, whichever
     /// people the changes that go on meanwhile name.
-    pub(in crate::docs) async fn hold(
+    pub(crate) async fn hold(
         &self,
         state: &AppState,
         tx: &mut PgConnection,

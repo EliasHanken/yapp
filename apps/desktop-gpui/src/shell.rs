@@ -701,9 +701,10 @@ impl Shell {
                     this.game_out_of_sight(false, cx);
                 }
                 this.tell_your_game(window, cx);
-                this.follow_cameras(window);
-                this.follow_your_preview(window);
                 this.call_in_view.sight_is(visibility.is_visible());
+                this.follow_cameras(window);
+                this.pop_outs_ask(cx);
+                this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 this.settle_live_lines(window, cx);
@@ -3957,6 +3958,7 @@ impl Render for Shell {
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
+                self.pop_outs_ask(cx);
                 // An enlarged share, camera or terminal takes the place of the stage with the
                 // others along it (`stage/large.rs`), and the messages and composer go where
                 // you want them (`chat_place.rs`).

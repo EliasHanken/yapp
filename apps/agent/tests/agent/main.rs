@@ -10,6 +10,8 @@ mod console;
 mod job;
 mod made_up_ai;
 mod made_up_console;
+#[path = "../../src/made_up_program.rs"]
+mod made_up_program;
 mod pages;
 mod setup;
 mod together;

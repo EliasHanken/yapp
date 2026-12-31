@@ -103,7 +103,7 @@ pub use look::{
 };
 pub use mention::{
     MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names,
-    mentioning_only, mentions,
+    mentioning_only, mentions, mentions_bot,
 };
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
