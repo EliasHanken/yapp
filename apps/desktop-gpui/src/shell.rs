@@ -396,12 +396,8 @@ pub struct Shell {
     pub(crate) lockdown_suggested: Option<(WorkspaceId, u32)>,
     /// Redraws while someone in the open channel is typing, so they drop off in time.
     pub(crate) typing_ticker: Option<Task<()>>,
-    /// Which messages are saved (to show the Save action's state).
-    pub(crate) saved_ids: crate::saved::SavedIds,
     /// The threads you follow and their unread replies.
     pub(crate) followed: crate::thread_follows::ThreadUnread,
-    /// The open channel's pinned messages, if you may pin there.
-    pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
     /// Where the keys may be as an edit goes with its message.
@@ -895,9 +891,7 @@ impl Shell {
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
-            saved_ids: Default::default(),
             followed,
-            pinned: None,
             editing: None,
             keys_of_lost: Default::default(),
             lost_edits: None,

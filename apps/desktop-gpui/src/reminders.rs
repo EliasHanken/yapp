@@ -34,6 +34,7 @@ pub const REMINDERS: PanelKind = PanelKind {
     from_a_message: true,
     removable: true,
     remove_label: "Done",
+    still_there: crate::message_panel::never,
 };
 
 /// The listed form of `reminder`: its message, and when it reminds (or that it's due).
