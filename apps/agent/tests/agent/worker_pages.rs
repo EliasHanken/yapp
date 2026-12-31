@@ -420,7 +420,7 @@ async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
 async fn a_result_that_comes_late_is_told(pool: PgPool) {
     let (work, _) = with_a_place(&pool).await;
     work.ai
-        .plays(&[json!([begin(), { "wait": 6000 }, finish("Four things.")])]);
+        .plays(&[json!([begin(), { "stay": "" }, finish("Four things.")])]);
     let order = work.write("@forge look").await;
     let made = work.env.once_it_says(&pool, TITLE, "## Steps").await;
     // Nothing gets into it meanwhile.
@@ -428,6 +428,9 @@ async fn a_result_that_comes_late_is_told(pool: PgPool) {
     let holds =
         sqlx::query("SELECT 1 FROM workspace_docs WHERE id = $1::uuid FOR UPDATE").bind(&*made.0);
     holds.execute(&mut *held).await.unwrap();
+    // The change waits longer than anybody waits for it: the server says so, or our side gives up
+    // before. Both are after 10 seconds, so it's one or the other.
+    work.ai.may_go_on();
     let done = |answers: &[String], page: &str| {
         answers[0].starts_with("Done in") && answers[0].ends_with(page)
     };
