@@ -37,6 +37,9 @@ pub(crate) struct Floating {
     /// Put it here on the desktop, and show it if it isn't shown yet. Run it outside of
     /// any window's update: the system tells GPUI at once.
     pub place: Place,
+    /// Have this point of it, from its top left, come under the pointer: a step of a drag
+    /// where the system has no way of its own ([`Ports::drag`]). Run it as `place`.
+    pub carry: Rc<dyn Fn(Point<Pixels>)>,
     /// Where it is now.
     pub at: Rc<dyn Fn() -> Option<Bounds<Pixels>>>,
 }
@@ -52,8 +55,8 @@ pub(crate) struct Ports {
     /// Where the pointer is.
     pub pointer: fn() -> Option<Point<Pixels>>,
     /// The system's own way to have the window come along with the pointer until the button
-    /// is let go, without giving it the keyboard. None: it has none, and YAPP puts the tile
-    /// where the pointer is, step by step.
+    /// is let go, without giving it the keyboard. None: it has none, and YAPP carries the
+    /// tile there step by step ([`Floating::carry`]).
     pub drag: Option<fn(&Window)>,
     /// Whether the mouse's main button is held down, in any app.
     pub held: fn() -> bool,

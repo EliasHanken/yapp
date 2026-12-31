@@ -59,6 +59,8 @@ pub(crate) fn float(window: &Window) -> Option<Floating> {
             // Without making YAPP the app in front, or this the window with the keyboard.
             placed.orderFrontRegardless();
         }),
+        // Never asked: the window server drags it (`ports`).
+        carry: Rc::new(|_| {}),
         at: Rc::new(move || Some(from_appkit(read.frame(), main_height()?))),
     })
 }
