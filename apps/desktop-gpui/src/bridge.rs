@@ -51,9 +51,15 @@ pub fn source_from_env() -> Result<Source, String> {
     // Voice audio through the microphone and speakers (M2a slice 3a): client-core
     // connects it while this device holds a voice seat.
     let engine = call_engine(|name| std::env::var(name).ok())?;
+    // Of nobody's speech where the microphone is made up.
+    let speech = (engine
+        .has_devices()
+        .then(yapp_media_livekit::speech::speech))
+    .flatten();
     let servers = Servers::new(told, data_dir()?)
         .keeping_sessions_in(token_store())
-        .calling_with(Arc::new(engine));
+        .calling_with(Arc::new(engine))
+        .hearing_with(speech);
     #[cfg(debug_assertions)]
     let servers = {
         let alone = std::env::var(crate::dev_alone::VAR).ok();

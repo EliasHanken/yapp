@@ -1121,6 +1121,19 @@ impl Api {
         self.send(Method::DELETE, share_path(slot)).await
     }
 
+    /// You speak to the bot `to` in the call this device holds (`voice.ask.v1`).
+    pub(crate) async fn ask_aloud(&self, to: UserId) -> Result<(), ApiError> {
+        let req = yapp_protocol::ask::AskRequest { to };
+        self.send_json(Method::PUT, "/v1/voice/ask", &req)
+            .await
+            .map(drop)
+    }
+
+    /// You don't any more. Fine if you didn't.
+    pub(crate) async fn end_asking(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/ask").await
+    }
+
     /// From now on you talk aside to `to` in the call this device holds (`voice.aside.v1`).
     pub(crate) async fn choose_aside(&self, to: Vec<UserId>) -> Result<(), ApiError> {
         let req = AsideRequest { to };

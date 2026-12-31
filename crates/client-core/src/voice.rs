@@ -1898,6 +1898,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }
     }
 

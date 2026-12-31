@@ -30,6 +30,8 @@ pub(crate) struct Cards {
     pub(crate) rings: FocusHandle,
     /// You were moved, your call was lost, or an edit was.
     pub(crate) notices: FocusHandle,
+    /// What you ask a bot aloud.
+    pub(crate) ask: FocusHandle,
 }
 
 impl Cards {
@@ -37,11 +39,12 @@ impl Cards {
         Cards {
             rings: cx.focus_handle(),
             notices: cx.focus_handle(),
+            ask: cx.focus_handle(),
         }
     }
 
-    fn all(&self) -> [FocusHandle; 2] {
-        [self.rings.clone(), self.notices.clone()]
+    fn all(&self) -> [FocusHandle; 3] {
+        [self.rings.clone(), self.notices.clone(), self.ask.clone()]
     }
 }
 

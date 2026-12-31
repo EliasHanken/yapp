@@ -511,6 +511,7 @@ fn in_a_low_window_the_call_stays_and_the_icons_scroll(cx: &mut TestAppContext) 
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_voice(room, vec![seat]);

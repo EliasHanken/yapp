@@ -6,12 +6,15 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_client_core::ClientEvent;
+use yapp_client_core::ask::{AskStep, Asking};
 use yapp_client_core::call::{
     AsideWay, AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CallStats, DeviceConnection,
     OnlySound, PersonStats, Picture, ProgramSound, Reception, ScreenShare, ShareFrame, ShareId,
     ShareSoundState, ShareStarted, ShareTarget, SoundOf, Speaker, TalkingAside, Unheard,
     YourCamera, YourTerminal,
 };
+use yapp_client_core::speech::Words;
+use yapp_client_core::speech::made_up::MadeUpSpeech;
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
@@ -23,6 +26,7 @@ use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
 use super::steps::MadeUpCall;
+use crate::ask::{Owner, ToAsk};
 use crate::pop_out::Target;
 use crate::root::Root;
 use crate::shell::Shell;
@@ -71,9 +75,16 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         let before = others.iter().rev().nth(1).map(|person| person.id);
         (last, before)
     });
+    let atlas = UserDto {
+        username: "atlas".into(),
+        display_name: "Atlas".into(),
+        bot: true,
+        ..other(1)
+    };
+    let agent = atlas.id;
     let chosen_too = chosen.clone();
     let heard_by = chosen.clone();
-    let mut people = others.clone();
+    let mut people: Vec<UserDto> = others.iter().cloned().chain([atlas.clone()]).collect();
     let music = UserDto {
         display_name: "Music".into(),
         username: "music-bot".into(),
@@ -127,6 +138,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                     kind: Some(ShareKind::Window),
                     since: OffsetDateTime::UNIX_EPOCH,
                 }),
+                asking: (call.agent && nth == 1).then_some(agent),
             })
             .collect();
         let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
@@ -260,6 +272,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         shell.client.pretend_talking_aside(yours);
         let soon = call.alone.then(|| Duration::from_secs(25));
         shell.client.pretend_leaving_alone(soon);
+        if call.agent {
+            pretend_asking(shell, atlas, call);
+        }
         cx.notify();
         Some(())
     })?;
@@ -553,6 +568,36 @@ fn other(nth: usize) -> UserDto {
         avatar: None,
         bot: false,
     }
+}
+
+/// Atlas, your agent, reads the call's chat; and you ask it, or did, as `call` says.
+fn pretend_asking(shell: &mut Shell, atlas: UserDto, call: MadeUpCall) {
+    let (to, channel) = (atlas.id, shell.client.voice_here());
+    let whom = ToAsk {
+        bot: atlas,
+        of: Some(Owner::You),
+        there: true,
+    };
+    let speech =
+        MadeUpSpeech::saying("add the boat to the harbour and make the water a bit calmer");
+    shell.client.pretend_speech(speech, &shell.rt);
+    shell.pretend_to_ask(vec![whom]);
+    shell.client.pretend_hold_ask(call.silent);
+    let step = match (call.asking, call.asked) {
+        (true, _) => AskStep::Listening,
+        (false, true) => AskStep::Waiting,
+        (false, false) => return,
+    };
+    let words = match call.asking {
+        true => "Add the boat to the harbour and make",
+        false => "Add the boat to the harbour and make the water a bit calmer.",
+    };
+    shell.client.pretend_asking(channel.map(|channel| Asking {
+        to,
+        channel,
+        step,
+        words: Words::new(words),
+    }));
 }
 
 /// What your terminal shows.

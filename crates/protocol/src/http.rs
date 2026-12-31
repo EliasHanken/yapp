@@ -1807,6 +1807,10 @@ pub struct VoiceStateDto {
     /// `sharing`; left out when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_share: Option<crate::share::ShareDto>,
+    /// The bot they speak to right now, so the call doesn't hear them (`voice.ask.v1`, see
+    /// [`crate::ask`]); left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<UserId>,
 }
 
 impl VoiceStateDto {

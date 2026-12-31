@@ -56,6 +56,7 @@ pub(crate) fn in_call_beside<'a>(
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         s.client.pretend_online();
         s.client.pretend_in_call(lounge, vec![seat], camera);

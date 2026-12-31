@@ -399,19 +399,23 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
-                    let shut = self.aside.begins_shut(sh);
+                    let asks = &sh.calls.asks;
+                    let shut = self.aside.begins_shut(sh) || asks.takes_your_voice();
                     // Leaving or moving while connecting gives the connect up (dropping
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = stay_ends(&mut self.wake, sh, stay) => continue,
+                        // Your voice could be out before the call is told: begun anew it's shut.
+                        () = asks.held(), if !shut => continue,
                         attempt = connect(sh, self.engine.as_ref(), (room, stay), shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
                             sh.calls.set_up_in(Some(live.room));
                             terminals::line_is(sh, live.call.packets());
+                            sh.calls.asks.voice_is(live.call.own_voice());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -1450,6 +1454,7 @@ fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 /// Hang `live` up; the shares in it stop for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     sh.calls.set_up_in(None);
+    sh.calls.asks.voice_is(None);
     // First: one on the speakers isn't the call's to end, and one still being read would
     // be sent there once the call is over.
     crate::soundboard::stop(sh);
@@ -1679,9 +1684,11 @@ fn follow_volumes(sh: &Shared, live: &mut Live) {
 }
 
 /// Whether others can hear you in `live`: you're sending (not muted, nor push-to-talk let
-/// go), and your microphone is in the call.
+/// go, nor asking a bot aloud), and your microphone is in the call.
 fn heard(sh: &Shared, live: &Live) -> bool {
-    live.controls.send && sh.calls.microphone() == MicrophoneState::InTheCall
+    live.controls.send
+        && !sh.calls.asks.takes_your_voice()
+        && sh.calls.microphone() == MicrophoneState::InTheCall
 }
 
 /// Whoever can't be heard now goes dark at once, without the hold: you when not
