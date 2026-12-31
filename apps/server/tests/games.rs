@@ -15,7 +15,7 @@ use support::{Ctx, error_code};
 use yapp_domain::MAX_GAMES;
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_server::app::Config;
-use yapp_server::games::operator;
+use yapp_server::games::operator::{self, NoUse};
 use yapp_server::storage::ObjectStore;
 use yapp_web_game::package::{Package, digest};
 use yapp_web_game::page::RULES;
@@ -42,7 +42,7 @@ impl Here {
     }
 
     async fn add(&self, folder: &Path) -> anyhow::Result<operator::Added> {
-        operator::add(&self.c.pool, &self.store, folder).await
+        operator::add(&self.c.pool, &self.store, folder, NoUse::Refuse).await
     }
 
     async fn get(&self, token: &str, path: &str) -> Response {
@@ -89,7 +89,11 @@ async fn everyone_gets_the_approved_game(pool: PgPool) {
 
     let folder = game("Snake", "1", "<p>one");
     std::fs::write(folder.path().join("setup.sh"), "x").unwrap();
-    let added = here.add(folder.path()).await.unwrap();
+    let e = here.add(folder.path()).await.unwrap_err();
+    assert!(e.to_string().contains("can't use setup.sh"), "{e}");
+    assert_eq!(here.games(&bob).await, []);
+    let added = operator::add(&here.c.pool, &here.store, folder.path(), NoUse::LeaveOut);
+    let added = added.await.unwrap();
     assert_eq!((added.files, added.instead_of), (1, None));
     assert_eq!(added.left_out, ["setup.sh"], "the note isn't news");
 
@@ -214,6 +218,52 @@ async fn what_makes_no_game_changes_nothing(pool: PgPool) {
         assert!(here.add(folder.path()).await.is_err());
     }
     assert_eq!(here.kept(), 0);
+}
+
+/// Bytes as a gzip file.
+fn gz(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    to.write_all(bytes).unwrap();
+    to.finish().unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_packed_by_its_engine_arrives_unpacked(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    let folder = game("Blocks", "1", "<p>one");
+    std::fs::write(folder.path().join("a.wasm.gz"), gz(&[7; 5000])).unwrap();
+    let added = here.add(folder.path()).await.unwrap();
+    let blocks = here.games(&bob).await.remove(0);
+    assert!(blocks.size > 5000, "its size is what's unpacked");
+    let bytes = here.fetch(&bob, &blocks).await.bytes().await.unwrap();
+    assert_eq!(digest(&bytes), added.digest);
+    let package = Package::read(bytes.to_vec(), &RULES).unwrap();
+    assert_eq!(package.file("a.wasm.gz"), Some(&[7; 5000][..]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_export_leaves_nothing_and_the_version_before_stays(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Blocks", "1", "<p>one").path())
+        .await
+        .unwrap();
+    let before = here.games(&bob).await;
+    let bomb = gz(&vec![0; usize::try_from(RULES.max_bytes).unwrap() + 1]);
+    let cut_off = &gz(b"game")[..12];
+    for (name, bytes) in [
+        ("a.data.gz", &bomb[..]),
+        ("a.js.gz", cut_off),
+        ("a.js.br", b"x"),
+    ] {
+        let folder = game("Blocks", "2", "<p>two");
+        std::fs::write(folder.path().join(name), bytes).unwrap();
+        assert!(here.add(folder.path()).await.is_err(), "{name}");
+        assert_eq!(here.games(&bob).await, before, "{name}");
+        assert_eq!(here.kept(), 1, "{name}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

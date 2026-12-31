@@ -88,7 +88,13 @@ impl Here {
             format!("name = {name:?}\nmaker = \"Ada\"\nversion = \"1\"\nlicence = \"MIT\"\n");
         std::fs::write(dir.path().join(operator::NOTE), note).unwrap();
         std::fs::write(dir.path().join("index.html"), page).unwrap();
-        let added = operator::add(&self.env.pool, &self.store, dir.path()).await;
+        let added = operator::add(
+            &self.env.pool,
+            &self.store,
+            dir.path(),
+            operator::NoUse::Refuse,
+        )
+        .await;
         added.unwrap();
     }
 

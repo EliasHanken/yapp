@@ -7,6 +7,7 @@
 //! on its host's computer, may be there too ([`programs`], [`program_line`]), and knows people
 //! by numbers of its own ([`players`]). A message can ask people to one ([`play_cards`]).
 
+mod exports;
 pub mod http;
 pub mod operator;
 pub mod play_cards;

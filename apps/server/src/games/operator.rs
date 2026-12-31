@@ -34,6 +34,7 @@ use yapp_protocol::games::GameDto;
 use yapp_web_game::package::{self, Packed};
 use yapp_web_game::page::RULES;
 
+use super::exports;
 use super::shipped::short;
 use crate::storage::{ObjectStore, PutLimits};
 
@@ -74,6 +75,15 @@ pub(super) enum Whence {
     Shipped,
 }
 
+/// What to do about files that a web game has no use for, [`NOTE`] aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoUse {
+    /// Refuse the game and name them: it may need them.
+    Refuse,
+    /// Go on without them, as whoever runs the server said.
+    LeaveOut,
+}
+
 /// A game that people can play now.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Added {
@@ -92,8 +102,14 @@ pub struct Added {
 }
 
 /// Approve the game in `folder`. One with the same name and maker gets this version, and what
-/// it kept for people stays; another maker's is refused.
-pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::Result<Added> {
+/// it kept for people stays; another maker's is refused. `no_use`: what to do about files that a
+/// web game has no use for.
+pub async fn add(
+    pool: &PgPool,
+    store: &ObjectStore,
+    folder: &Path,
+    no_use: NoUse,
+) -> anyhow::Result<Added> {
     let note = std::fs::read_to_string(folder.join(NOTE))
         .with_context(|| format!("reading {NOTE} in {}", folder.display()))?;
     let note = Note::parse(&note)?;
@@ -101,8 +117,7 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
         Some(id) => Some(app_of(pool, id).await?),
         None => None,
     };
-    let mut packed = package::pack(folder, &RULES)?;
-    packed.left_out.retain(|file| file != NOTE);
+    let packed = exports::pack(folder, &RULES, no_use)?;
     put(pool, store, note, program, packed, Whence::Folder).await
 }
 
@@ -399,7 +414,7 @@ pub fn describe_removed(name: &str, removed: &Removed) -> String {
 /// What [`add`] did, to print.
 pub fn describe_added(added: &Added) -> String {
     let mut text = format!(
-        "{} {}: {} files, {} KB, {}\n",
+        "{} {}: {} files, {} KB unpacked, {}\n",
         added.name,
         added.version,
         added.files,
