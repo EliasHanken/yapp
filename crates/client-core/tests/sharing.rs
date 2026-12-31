@@ -15,6 +15,7 @@ mod support;
 
 mod company;
 mod only_sound;
+mod switching;
 mod two;
 
 use std::collections::HashMap;
@@ -72,6 +73,10 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
+    fn admit_speaker(&self, _: &yapp_server::media::SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
+    }
+
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
@@ -83,6 +88,7 @@ impl MediaBackend for FakeMediaServer {
             connection: connection(&who),
             who,
             may_send: None,
+            only_sends: None,
             sends: Vec::new(),
         });
         let there = there.collect();
@@ -116,6 +122,9 @@ struct Placed {
     /// Each share started, in order, and those started as a second one.
     shared: Vec<ShareTarget>,
     seconds: Vec<ShareTarget>,
+    /// Each time the share there was to show something else, without this app's own windows or
+    /// not.
+    switched: Vec<(ShareSlot, ShareTarget, bool)>,
     /// Whether each was to be without this app's own windows.
     hidden_from: Vec<bool>,
     /// Times sharing was stopped, and a second share.
@@ -342,6 +351,24 @@ impl Call for FakeCall {
         })
     }
 
+    fn switch_share(
+        &self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        hide_app: bool,
+    ) -> BoxFuture<'static, Result<(), CallError>> {
+        self.with(|c| c.switched.push((slot, target, hide_app)));
+        let refused = self.refuse_shares.load(Ordering::SeqCst);
+        let cancelled = self.cancel_shares.load(Ordering::SeqCst);
+        Box::pin(async move {
+            match (refused, cancelled) {
+                (true, _) => Err(CallError::Share("that window is gone".into())),
+                (_, true) => Err(CallError::ShareCancelled),
+                _ => Ok(()),
+            }
+        })
+    }
+
     fn stop_sharing(&self, slot: ShareSlot) -> BoxFuture<'static, ()> {
         self.with(|c| match slot {
             ShareSlot::First => c.stops += 1,
@@ -350,7 +377,7 @@ impl Call for FakeCall {
         Box::pin(said(&self.stopping))
     }
 
-    fn share_sound(&self, on: bool) {
+    fn share_sound(&self, on: bool, _: u64) {
         self.with(|c| c.sounds.push(on));
     }
 
@@ -816,7 +843,7 @@ async fn a_dropped_call_doesnt_bring_the_sound_of_your_share_back(pool: PgPool) 
     let lounge = voice_channel(&env, &alice).await;
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     let asked = || async { engine.sounds() == [true] };
     assert!(eventually(T, asked).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
@@ -1357,6 +1384,55 @@ async fn a_share_begun_while_you_were_offline_isnt_the_one_you_opened(pool: PgPo
     );
 }
 
+/// Alice stops, and shares something else at once, while the server hears late that she
+/// stopped. Until it does, Bob's app takes whatever she shares for what he opened: so the new
+/// one waits, and he neither sees nor hears it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_next_share_waits_until_the_last_is_over_for_everybody(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+
+    let stop = "DELETE /v1/voice/share";
+    proxy.hold_requests(Some(stop));
+    let again = async {
+        alice.stop_screen_share().await;
+        alice.share_screen(WINDOW).await.unwrap();
+    };
+    let meanwhile = async {
+        assert!(eventually(T, || async { proxy.asked_for(stop) == 1 }).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(on_bob.watches(0, a), "he can't know yet");
+        let (stops, shares) = on_alice.with(0, |c| (c.stops, c.shared.len()));
+        assert_eq!((stops, shares), (1, 1), "stopped, and nothing new so far");
+        proxy.hold_requests(None);
+    };
+    tokio::join!(again, meanwhile);
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(
+        eventually(T, closed).await,
+        "the new one waits to be opened"
+    );
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    assert!(!on_bob.watches(0, a));
+    let heard = on_bob.with(0, |c| c.volumes.len());
+    assert_eq!(heard, 1, "only the one he opened");
+}
+
 /// The call can go on while YAPP's server is out of reach: what you close then closes then.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_you_close_while_offline_closes_at_once(pool: PgPool) {
@@ -1810,24 +1886,24 @@ async fn the_sound_of_your_share_goes_along_only_once_you_turn_it_on_for_that_sh
         })
     };
     join(&alice, lounge).await;
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     alice.share_screen(WINDOW).await.unwrap();
     assert!(is(ShareSoundState::Off).await, "asked for before the share");
     assert!(engine.sounds().is_empty());
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await, "not said to be on yet");
     assert_eq!(engine.sounds(), [true]);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::NotAllowed));
     assert!(is(ShareSoundState::NotAllowed).await);
-    alice.send_share_sound(false);
+    alice.send_share_sound(false, 0);
     assert!(is(ShareSoundState::Off).await);
     assert_eq!(engine.sounds(), [true, false]);
     assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW), "only that");
 
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     assert!(is(ShareSoundState::Starting).await);
     engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
     assert!(is(ShareSoundState::On).await);
@@ -1856,7 +1932,7 @@ async fn a_share_that_can_have_no_sound_is_never_asked_for_any(pool: PgPool) {
     join(&alice, lounge).await;
     alice.share_screen(WINDOW).await.unwrap();
     assert_eq!(alice.your_share_sound(), None);
-    alice.send_share_sound(true);
+    alice.send_share_sound(true, 0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(alice.your_share_sound(), None);
     assert!(engine.sounds().is_empty());

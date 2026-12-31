@@ -1,0 +1,14 @@
+{
+  "rooms": [
+    {
+      "allowed": true,
+      "bot_can_enter": true,
+      "channel_id": "01900000-0000-7000-8000-000000000003"
+    }
+  ],
+  "token_holder_gone": {
+    "display_name": "Ada",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "ada"
+  }
+}

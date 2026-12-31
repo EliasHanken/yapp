@@ -11,6 +11,7 @@
 //!
 //! On a server without it none of it shows, and "Your mentions" stays where it was.
 
+mod answering;
 mod beside;
 mod board;
 mod page;
@@ -21,7 +22,8 @@ pub(crate) mod tests;
 mod words;
 
 pub(crate) use page::{
-    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
+    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PLACE_BESIDE_FROM,
+    PreviousRow, TopRow,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -31,15 +33,17 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, IntoElement as _,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
-use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow, InboxUndo};
+use yapp_client_core::cache::DirectView;
+use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlaceKind, InboxRow, InboxUndo};
 use yapp_domain::{ChannelId, MessageId, WorkspaceId};
 use yapp_protocol::http::MessageDto;
+use yapp_protocol::inbox::InboxKind;
 
 use crate::docs::DocsPage;
 use crate::escape::topmost;
 use crate::keys;
 use crate::search::{Reply, Target};
-use crate::shell::{ModalKind, Shell};
+use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::way_back::back_to;
 
@@ -64,10 +68,31 @@ pub(crate) struct Activity {
     listed: HashSet<(ChannelId, MessageId)>,
 }
 
+impl Activity {
+    /// As if it counted so many things that aren't messages, and nothing else.
+    #[cfg(test)]
+    pub(crate) fn pretend_number(&mut self, number: u32) {
+        self.number = number;
+        self.counts = Some(Counts {
+            messages: HashMap::new(),
+            others: number,
+            leaves_some: false,
+        });
+    }
+
+    /// How many new messages in `channel` mention you or reply to you, as far as the list says.
+    pub(crate) fn for_you_in(&self, channel: ChannelId) -> u32 {
+        let messages = self.counts.as_ref().map(|c| &c.messages);
+        (messages.and_then(|m| m.get(&channel))).map_or(0, |n| *n)
+    }
+}
+
 /// What the number says already, for telling what it doesn't.
 struct Counts {
-    /// How many messages of each channel it counts, one by one.
+    /// How many messages of each channel it counts because they mention you or reply to you.
     messages: HashMap<ChannelId, u32>,
+    /// What it counts besides those and the conversations.
+    others: u32,
     /// Something is new in the list without being counted: sent silently, or in a thread
     /// somebody else began.
     leaves_some: bool,
@@ -76,19 +101,38 @@ struct Counts {
 impl Counts {
     fn of(inbox: &Inbox) -> Counts {
         let mut messages = HashMap::new();
-        for row in inbox.new.iter().filter(|row| row.count > 0) {
-            if let InboxAbout::Message(item) = &row.about
-                && item.message.seq.is_some()
-            {
-                *messages.entry(item.message.channel_id).or_default() += 1;
+        let mut others = 0;
+        for row in &inbox.new {
+            match &row.about {
+                InboxAbout::Message(item)
+                    if row.count > 0
+                        && item.message.seq.is_some()
+                        && matches!(item.kind, InboxKind::Mention | InboxKind::Reply) =>
+                {
+                    *messages.entry(item.message.channel_id).or_default() += 1;
+                }
+                // Counted by its messages.
+                InboxAbout::Conversation { .. } => {}
+                // Said in the group too, whose messages count.
+                InboxAbout::Thread {
+                    in_channel: true, ..
+                } if in_conversation(row) => {}
+                _ => others += row.count,
             }
         }
         let mut new = inbox.new.iter().chain(&inbox.also_new);
         Counts {
             messages,
+            others,
             leaves_some: new.any(|row| row.count == 0),
         }
     }
+}
+
+/// Whether `row` is in a conversation, not in a community's channel.
+fn in_conversation(row: &InboxRow) -> bool {
+    let kind = row.place.as_ref().map(|place| &place.kind);
+    matches!(kind, Some(InboxPlaceKind::Conversation(_)))
 }
 
 /// The For you page, and the shell's ear on it.
@@ -161,15 +205,45 @@ impl Shell {
             .map(|open| &open.page)
     }
 
-    /// Whether messages, requests, threads or reminders wait for you beyond what the number
-    /// says; none while there's no list to go by. A conversation with one person is a row of
-    /// it, a group only where you're mentioned.
-    pub(crate) fn more_than_the_number(&self) -> Option<bool> {
-        let counts = self.activity.counts.as_ref()?;
-        let counted = |group| counts.messages.get(group).copied().unwrap_or(0);
-        let groups = self.directs.iter().filter(|d| d.others.len() != 1);
-        let mut unread = groups.filter(|d| !d.muted && d.unread > counted(&d.id));
-        Some(counts.leaves_some || unread.next().is_some())
+    /// The same, also while the list is beside what you opened from it.
+    pub(crate) fn activity_list(&self) -> Option<&Entity<ActivityPage>> {
+        self.activity.open.as_ref().map(|open| &open.page)
+    }
+
+    /// The number on Home: the messages that wait in your conversations, one by one, and what
+    /// else For you counts: mentions, replies, requests and what's due. Without For you it's
+    /// those messages and the requests.
+    pub(crate) fn waiting_for_you(&self) -> u32 {
+        let waits = || self.directs.iter().filter(|d| self.waits_in(d));
+        let messages: u32 = waits().map(|d| d.waiting).sum();
+        let others = match &self.activity.counts {
+            Some(counts) => {
+                // A mention in one of those is among its messages.
+                let counted: HashSet<ChannelId> = waits().map(|d| d.id).collect();
+                let named = counts.messages.iter();
+                let named = named.filter(|(channel, _)| !counted.contains(channel));
+                counts.others + named.map(|(_, n)| n).sum::<u32>()
+            }
+            // On its way. Anything said now would jump as it comes.
+            None if self.client.server_has_inbox() => return self.activity.number,
+            None => {
+                let requests = self.requests_waiting() + self.friend_requests_waiting();
+                u32::try_from(requests).unwrap_or(u32::MAX)
+            }
+        };
+        messages.saturating_add(others)
+    }
+
+    /// Whether `direct` has new messages that were to reach you: not in one you muted, only
+    /// silent ones, or only from people you blocked.
+    pub(crate) fn waits_in(&self, direct: &DirectView) -> bool {
+        direct.waiting > 0 && !direct.muted
+    }
+
+    /// Whether something is new in the list without being in the number; none while there's no
+    /// list to go by.
+    pub(crate) fn list_leaves_some(&self) -> Option<bool> {
+        self.activity.counts.as_ref().map(|c| c.leaves_some)
     }
 
     /// Put the For you page away.
@@ -188,12 +262,18 @@ impl Shell {
             return;
         };
         self.activity.number = inbox.number();
-        self.activity.counts = Some(Counts::of(&inbox));
+        let counts = Counts::of(&inbox);
+        let counted_before = self.activity.counts.take().map(|c| c.messages);
+        let counted_before = counted_before.unwrap_or_default();
         let listed = listed_messages(&inbox);
         let before = std::mem::replace(&mut self.activity.listed, listed);
-        let changed: HashSet<ChannelId> = (before.symmetric_difference(&self.activity.listed))
+        let mut changed: HashSet<ChannelId> = (before.symmetric_difference(&self.activity.listed))
             .map(|(channel, _)| *channel)
             .collect();
+        // A reply you've read is listed still, and no longer counted.
+        let channels = counted_before.keys().chain(counts.messages.keys());
+        changed.extend(channels.filter(|c| counted_before.get(c) != counts.messages.get(c)));
+        self.activity.counts = Some(counts);
         for channel in changed {
             self.refresh_unread(channel);
         }
@@ -278,9 +358,7 @@ impl Shell {
     /// Back to where you opened this from: the list of requests, or For you, where you
     /// left it. First out of what's open over it.
     pub(crate) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_is(ModalKind::Settings) && self.confirming.is_none() {
-            self.leave_modal(window, cx);
-        } else if self.window_covered() {
+        if self.window_covered() {
             cx.propagate();
         } else if let Some(over) = topmost(|l| self.is_open(l, cx)).filter(|l| l.is_over_the_page())
         {
@@ -308,6 +386,12 @@ impl Shell {
             ActivityEvent::Finish(rows) => self.finish_in_activity(rows.clone(), cx),
             ActivityEvent::CatchUp => self.catch_up(window, cx),
             ActivityEvent::Join(room) => self.join_voice(*room, cx),
+            ActivityEvent::Answer(from, action) => {
+                self.answer_from_for_you(*action, from.clone(), cx)
+            }
+            ActivityEvent::PersonMenu(user, at) => {
+                self.open_person_menu_at(user.clone(), *at, window, cx)
+            }
             ActivityEvent::Say(words) => self.show_toast(*words, None, cx),
         }
     }

@@ -247,7 +247,9 @@ impl RunPanel {
                 group
                     .reports
                     .iter()
-                    .map(|r| helper_text(report_line(r), &t)),
+                    .enumerate()
+                    // Two may say the same.
+                    .map(|(i, r)| helper_text(report_line(r), &t).id(("report-line", i))),
             )
             .when(!about_it.is_empty() || !about_them.is_empty(), |d| {
                 let buttons = div()

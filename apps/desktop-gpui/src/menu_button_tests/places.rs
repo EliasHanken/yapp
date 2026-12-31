@@ -3,6 +3,7 @@
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::call::YourCamera;
+use yapp_client_core::play_cards::testing::a_card;
 use yapp_domain::{
     ChannelMedium, ClientMessageId, PollChoice, PollOptionId, Role, ScheduledMessageId, SectionId,
 };
@@ -58,8 +59,14 @@ fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
         event: Some(Box::new(event.clone())),
         ..message(channel, 3, &me, "Event: Games")
     };
+    let asks = MessageDto {
+        play: Some(Box::new(a_card("Chess", Some(2)))),
+        ..message(channel, 4, &me, "Wants to play Chess.")
+    };
     let cache = o.cache.clone();
-    (o.rt.block_on(cache.apply_messages(vec![poll, gathering]))).expect("kept");
+    (o.rt
+        .block_on(cache.apply_messages(vec![poll, gathering, asks])))
+    .expect("kept");
     let waiting = ScheduledMessageDto {
         id: ScheduledMessageId::new(),
         channel_id: channel,
@@ -98,6 +105,7 @@ fn message_of(o: &mut Opened<'_>, nth: usize) -> String {
 fn in_a_channel(cx: &mut TestAppContext) {
     let (mut o, section) = general(cx);
     let (poll, event) = (message_of(&mut o, 1), message_of(&mut o, 2));
+    let card = message_of(&mut o, 3);
     let mut wrong = Vec::new();
     for button in [
         "workspace-name".to_owned(),
@@ -110,6 +118,7 @@ fn in_a_channel(cx: &mut TestAppContext) {
         "send-options".into(),
         format!("poll-more-{poll}"),
         format!("event-more-{event}"),
+        format!("play-more-{card}"),
     ] {
         let at = middle_of(o.cx, &button);
         wrong.extend(problem_with(o.cx, at).map(|why| format!("{button}: {why}")));

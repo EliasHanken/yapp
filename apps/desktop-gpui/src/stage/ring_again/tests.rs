@@ -53,6 +53,7 @@ fn nobody_came(cx: &mut TestAppContext) -> Call<'_> {
             others,
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];
@@ -75,9 +76,14 @@ impl Call<'_> {
 
     /// The server says that `user` is rung, or was at `at`.
     fn rung(&mut self, user: UserId, at: Instant) {
+        self.rung_to_rest(user, at, REST_UNANSWERED[0]);
+    }
+
+    /// And that they are left in peace for `rest` after it.
+    fn rung_to_rest(&mut self, user: UserId, at: Instant, rest: Duration) {
         let id = self.id;
         self.o.shell(|s, _, cx| {
-            s.client.pretend_rung_again(id, user, at);
+            s.client.pretend_rung_again(id, user, at, rest);
             cx.notify();
         });
     }
@@ -238,6 +244,25 @@ fn someone_left_in_peace_cant_be_rung_and_it_says_why(cx: &mut TestAppContext) {
     call.o.tab_to("Ring Mira again");
     call.o.press("enter");
     assert_eq!(call.asked(), []);
+}
+
+#[gpui::test]
+fn it_waits_as_long_as_the_server_said_and_says_about_how_long(cx: &mut TestAppContext) {
+    let mut call = nobody_came(cx);
+    let mira = call.mira.id;
+    let ago = RING_FOR + Duration::from_secs(1);
+    let rung = Instant::now().checked_sub(ago).expect("up for longer");
+    for (rest, when) in
+        REST_UNANSWERED
+            .into_iter()
+            .zip(["in a moment", "in a minute", "in a few minutes"])
+    {
+        call.rung_to_rest(mira, rung, rest);
+        let button = call.button().expect("a button");
+        assert!(button.disabled, "{when}");
+        let why = format!("You can ring Mira again {when}");
+        assert_eq!(button.description, Some(why));
+    }
 }
 
 #[gpui::test]

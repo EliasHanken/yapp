@@ -40,6 +40,22 @@ pub fn mentions(text: &str, username: &str) -> bool {
     mentioned(text).any(|name| name.eq_ignore_ascii_case(username))
 }
 
+/// `text`, in which nobody is mentioned but `username`: the other names stay, without their `@`.
+pub fn mentioning_only(text: &str, username: &str) -> String {
+    let mut quiet = String::with_capacity(text.len());
+    let mut from = 0;
+    for (span, name) in mention_spans(text) {
+        if name.eq_ignore_ascii_case(username) {
+            continue;
+        }
+        // All that's before it: what's left of `@@ann` would be a mention again.
+        quiet.push_str(text[from..span.start].trim_end_matches('@'));
+        from = span.start + 1;
+    }
+    quiet.push_str(&text[from..]);
+    quiet
+}
+
 /// The most names [`mentioned_names`] returns: a message naming more people than this
 /// follows only the first ones into a thread.
 pub const MAX_MENTIONED: usize = 50;
@@ -107,6 +123,22 @@ mod tests {
         let names = mentioned_names(&many);
         assert_eq!(names.len(), MAX_MENTIONED);
         assert_eq!(names[0], "u0");
+    }
+
+    #[test]
+    fn only_one_person_stays_mentioned() {
+        let quiet = |text| mentioning_only(text, "mira");
+        assert_eq!(quiet("@Mira told @tom, @here."), "@Mira told tom, here.");
+        assert_eq!(quiet("@@@tom and @@mira"), "tom and @@mira");
+        assert_eq!(quiet("me@x.org @a@tom é @ann"), "me@x.org a@tom é ann");
+        assert_eq!(quiet("```\n@tom\n```"), "```\n@tom\n```", "code is code");
+        for text in ["@@tom", "@ @@tom@@ann @", "@tom@ann@", "\u{200b}@tom"] {
+            assert_eq!(
+                mentioned_names(&quiet(text)),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -105,8 +105,11 @@ impl Shell {
             MenuPlace::Window
             | MenuPlace::Author(..)
             | MenuPlace::ThreadAuthor
-            | MenuPlace::Stage(_) => self.channel,
-            MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => self.client.voice_channel_of(user),
+            | MenuPlace::Stage(_)
+            | MenuPlace::SmallFace(_) => self.channel,
+            MenuPlace::VoiceList(_) | MenuPlace::CallBox(_) | MenuPlace::Listening(_) => {
+                self.client.voice_channel_of(user)
+            }
             MenuPlace::Conversation(_) => None,
         }?;
         let name = self.channel_in_words(channel)?;

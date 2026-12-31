@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{ACTIONS, AROUND, Column, ROW, Room};
+use super::{ACTIONS, AROUND, Column, ROW, Room, TWO_LINES};
 use crate::theme::Theme;
 
 /// Around a row, so what can be done with it shows with the pointer anywhere on it.
@@ -57,6 +57,7 @@ pub(crate) struct ListRow {
     name: AnyElement,
     beside: Vec<AnyElement>,
     path: Option<AnyElement>,
+    under: Option<AnyElement>,
     cells: Vec<Div>,
     actions: Option<AnyElement>,
     always: Option<AnyElement>,
@@ -76,6 +77,7 @@ impl ListRow {
             name: name.into_any_element(),
             beside: Vec::new(),
             path: None,
+            under: None,
             cells: Vec::new(),
             actions: None,
             always: None,
@@ -109,6 +111,12 @@ impl ListRow {
     /// Quiet words after the name, such as where it is. They're cut before the name is.
     pub(crate) fn path(mut self, path: impl IntoElement) -> Self {
         self.path = Some(path.into_any_element());
+        self
+    }
+
+    /// Quiet words on a line of their own under the name. The row is [`TWO_LINES`] high then.
+    pub(crate) fn under(mut self, words: impl IntoElement) -> Self {
+        self.under = Some(words.into_any_element());
         self
     }
 
@@ -171,6 +179,15 @@ impl ListRow {
             path.style().flex_shrink = Some(PATH_FIRST);
             path
         });
+        let high = if self.under.is_some() { TWO_LINES } else { ROW };
+        let under = self.under.map(|words| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(words)
+        });
         let named = div()
             .flex_1()
             .min_w_0()
@@ -185,11 +202,18 @@ impl ListRow {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .child(name)
-                    .children(self.beside)
-                    .children(path),
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(2))
+                            .child(name)
+                            .children(self.beside)
+                            .children(path),
+                    )
+                    .children(under),
             );
         // In a narrow list there's no place for it: it lies over the end of the row.
         let over = room == Room::Narrow;
@@ -222,7 +246,7 @@ impl ListRow {
             .relative()
             .flex_none()
             .w_full()
-            .h(px(ROW))
+            .h(px(high))
             .px(px(AROUND - 1.0))
             .rounded(px(t.radius.sm))
             .border_1()

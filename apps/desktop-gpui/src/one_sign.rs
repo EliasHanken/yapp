@@ -1,8 +1,10 @@
-//! One calm sign for everything of yours that others see: a line at the top of the main area,
-//! wherever you are in the app. It says what goes out and into which call, who watches, turns
-//! your share's sound on and off, and stops one thing or all. A sound you share without a
-//! picture is in the same line, with why the others hear nothing of it, if they don't. What there is to know besides is
-//! behind its info button, with a Stop for each; a right-click on the line opens the same.
+//! One calm sign for everything of yours that others see: a slim line at the top of the main
+//! area, wherever you are in the app but where your own tiles say it already (`in_sight.rs`).
+//! It says what goes out and into which call, how many watch, and what may not be as you think:
+//! that others see YAPP, or don't hear your sound. Its icons turn your share's sound on and
+//! off, switch what it shows, and stop it; with several they ask which. The rest is behind ⋯,
+//! with who watches and a Stop for each; a right-click on the line opens the same, and a press
+//! on what it names goes to the call.
 //! While only a picture is in the window (`watch_and_talk/over_picture.rs`), the sign is small
 //! and lies in its corner.
 //!
@@ -11,29 +13,40 @@
 //!
 //! First as plain decisions ([`Sign`]), then the views.
 
+use std::collections::HashSet;
+
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{
     AppInShare, OnlySound, ScreenShare, ShareId, ShareTarget, SoundOf, YourTerminal,
 };
-use yapp_protocol::share::ShareSlot;
+use yapp_protocol::share::{ShareKind, ShareSlot};
 
 use crate::aside::words::listed;
 use crate::icons::{Icon, icon};
+use crate::keys;
 use crate::only_sound::{SOUND_RECORDING_SETTINGS, Trouble, the_sound_of};
 use crate::screen_lock::TellsOfLocks;
-use crate::share::ANOTHER;
+use crate::share::{SWITCH, SWITCH_ICON};
 use crate::share_sound::{SECOND_IS_SILENT, SoundSwitch, without_sound};
 use crate::shell::Shell;
+use crate::stage::{Brings, TileId};
 use crate::terminals::UNNOTICED;
 use crate::theme::Theme;
-use crate::ui::button::danger_button;
+use crate::ui::button::secondary_button;
+use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::tooltip::Tooltip;
 use crate::watchers::Watchers;
+use crate::watching::what_it_is;
+
+mod in_sight;
+
+pub(crate) use in_sight::{InSight, LEAST, says_it_all};
 
 /// Something of yours that others can see or hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,15 +63,19 @@ pub(crate) struct YourScreen<'a> {
     pub share: &'a ScreenShare,
     /// What you picked in the app's own picker; the system's doesn't say.
     pub title: Option<&'a str>,
+    /// What it is ([`crate::watching::kind_of_yours`]), as on its tile.
+    pub kind: Option<ShareKind>,
     pub sound: Option<&'a SoundOf>,
-    /// Whether a share can have a sound on this device: then a whole screen always has.
-    pub sounds: bool,
     /// Who watches it, where that's known.
     pub watched_by: Option<Watchers>,
     /// Whether the app can close the system's picker (macOS: no).
     pub picker_closes: bool,
     /// Whether others can see YAPP in it, where there's something to say of that.
     pub app: Option<AppInShare>,
+    /// Whether it could show something else now.
+    pub may_switch: bool,
+    /// What it's about to show instead.
+    pub switching: Option<ShareTarget>,
 }
 
 /// Whether others can see YAPP in what you share. The first of these that goes for one of
@@ -80,8 +97,13 @@ impl YappSeen {
         }
     }
 
+    /// Whether it may not be as you think, and is said where you look.
+    pub(crate) fn warns(self) -> bool {
+        self != YappSeen::No
+    }
+
     /// In the line, whole at any width: cut, one could be taken for another.
-    fn short(self) -> &'static str {
+    pub(crate) fn short(self) -> &'static str {
         match self {
             YappSeen::Yes => "YAPP visible",
             YappSeen::Maybe => "YAPP may be visible",
@@ -90,7 +112,7 @@ impl YappSeen {
     }
 
     /// In the menu and for a screen reader, with what that covers.
-    fn whole(self) -> &'static str {
+    pub(crate) fn whole(self) -> &'static str {
         match self {
             YappSeen::Yes => {
                 "Others can see YAPP in what you share, with the chats and names in it."
@@ -122,7 +144,11 @@ impl YourSound<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
     of: Yours,
+    /// Of a screen or window: which it is.
+    kind: Option<ShareKind>,
     stage: Stage,
+    /// What is on its way in its place, in a sentence.
+    next: Option<&'static str>,
     /// The word on the button that ends it, if you can now.
     ends: Option<&'static str>,
 }
@@ -134,8 +160,45 @@ enum Stage {
         name: Option<String>,
         taken_by: Option<Watchers>,
     },
-    /// Not yet, or not any more, in a sentence.
+    /// Not yet, in a sentence.
     Between(String),
+    /// Not for long any more, in a sentence.
+    Ending(String),
+}
+
+/// How far one thing is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum At {
+    Coming,
+    Out,
+    Ending,
+}
+
+impl Stage {
+    fn at(&self) -> At {
+        match self {
+            Stage::Out { .. } => At::Out,
+            Stage::Between(_) => At::Coming,
+            Stage::Ending(_) => At::Ending,
+        }
+    }
+}
+
+/// How many watch or listen, each counted once, and whether there may be more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HowMany {
+    pub known: usize,
+    pub maybe_more: bool,
+}
+
+impl HowMany {
+    fn words(self) -> String {
+        match (self.known, self.maybe_more) {
+            (0, true) => "?".to_owned(),
+            (known, true) => format!("{known}+"),
+            (known, false) => known.to_string(),
+        }
+    }
 }
 
 /// What ends one thing.
@@ -144,11 +207,29 @@ pub(crate) struct End {
     pub of: Yours,
     /// In a menu, where there's one for each.
     pub words: String,
+    /// What it's called, if that's known and it's out.
+    pub name: Option<String>,
+}
+
+/// A share that could show something else now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Switchable {
+    pub slot: ShareSlot,
+    /// In a menu; beside another it says which.
+    pub words: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sign {
     pub line: String,
+    /// What the line names: the one thing that's out, or how many. `None` while nothing is.
+    pub title: Option<String>,
+    /// What is on its way in or out, in sentences.
+    pub between: Option<String>,
+    /// Everything of yours, and how far each is.
+    pub parts: Vec<(Yours, At)>,
+    /// How many watch and listen, where that's known.
+    pub how_many: Option<HowMany>,
     /// Who watches and listens, where that's known.
     pub watching: Option<String>,
     /// Who may hear your sound unasked, in few words.
@@ -166,18 +247,18 @@ pub(crate) struct Sign {
     /// The words on its button, which ends all of [`Sign::ends`].
     pub stop: Option<&'static str>,
     pub ends: Vec<End>,
+    pub switches: Vec<Switchable>,
 }
 
 impl YourScreen<'_> {
     /// A window by its title, a screen by its name; from the system's picker, the app whose
-    /// sound could go along, and only a whole screen has the computer's.
+    /// sound could go along. `None`: only what it is, is known.
     fn name(&self) -> Option<String> {
-        match (self.share.target()?, self.title, self.sound) {
-            (ShareTarget::Window(_), Some(title), _) => Some(format!("“{title}”")),
-            (ShareTarget::Screen(_), Some(title), _) => Some(title.to_owned()),
-            (_, _, Some(SoundOf::App(Some(app)))) => Some(app.clone()),
-            (_, _, Some(SoundOf::Computer)) => Some("your screen".to_owned()),
-            _ if self.sounds => Some("a window".to_owned()),
+        self.share.target()?;
+        match (self.kind, self.title, self.sound) {
+            (Some(ShareKind::Window), Some(title), _) => Some(format!("“{title}”")),
+            (_, Some(title), _) => Some(title.to_owned()),
+            (_, None, Some(SoundOf::App(Some(app)))) => Some(app.clone()),
             _ => None,
         }
     }
@@ -215,14 +296,80 @@ impl YourScreen<'_> {
                 };
                 (between(words), Some("Cancel"))
             }
-            ScreenShare::Stopping => (between("Stopping your share…".to_owned()), None),
+            ScreenShare::Stopping => (Stage::Ending("Stopping your share…".to_owned()), None),
             ScreenShare::Off | ScreenShare::Stopped(_) => return None,
         };
+        let next = self.switching.map(words_of_switch);
         Some(Part {
             of: Yours::Screen(self.slot),
+            kind: self.kind,
             stage,
+            next,
             ends,
         })
+    }
+}
+
+/// That `to` is on its way in place of what a share shows.
+fn words_of_switch(to: ShareTarget) -> &'static str {
+    match to {
+        ShareTarget::SystemPicker => {
+            "Choose what to show instead in the system's picker, or cancel it there"
+        }
+        _ => "Switching to another screen or window…",
+    }
+}
+
+/// Something a tile of yours says besides its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// It may not be as you think.
+    pub warns: bool,
+    pub short: &'static str,
+    /// For a screen reader, and under the pointer.
+    pub whole: String,
+}
+
+impl Said {
+    pub(crate) fn render(&self, t: &Theme) -> AnyElement {
+        let whole = SharedString::from(self.whole.clone());
+        div()
+            .id(self.short)
+            .debug_selector(|| "said-on-tile".into())
+            .role(Role::Status)
+            .aria_label(whole.clone())
+            .flex_none()
+            .text_color(match self.warns {
+                true => t.colors.warning,
+                false => t.colors.muted,
+            })
+            .child(self.short)
+            .tooltip(Tooltip::builder(whole, *t))
+            .into_any_element()
+    }
+}
+
+/// A row for each of your `screens` that could show something else. With two, by their names
+/// where those tell them apart.
+fn switches(screens: &[YourScreen<'_>]) -> Vec<Switchable> {
+    let may: Vec<_> = screens.iter().filter(|screen| screen.may_switch).collect();
+    let row = |screen: &YourScreen<'_>, words| Switchable {
+        slot: screen.slot,
+        words,
+    };
+    match may[..] {
+        [one, two] => {
+            let names = one.name().zip(two.name()).filter(|(one, two)| one != two);
+            let words = match names {
+                Some((one, two)) => [format!("Switch {one}…"), format!("Switch {two}…")],
+                None => ["Switch the first share…", "Switch the second share…"].map(str::to_owned),
+            };
+            let [first, second] = words;
+            vec![row(one, first), row(two, second)]
+        }
+        _ => (may.iter())
+            .map(|screen| row(screen, SWITCH.to_owned()))
+            .collect(),
     }
 }
 
@@ -244,12 +391,14 @@ fn terminal_part(yours: &YourTerminal, watched_by: Watchers) -> Option<Part> {
         }
         YourTerminal::Stopping => {
             let words = "Clearing your terminal from their screens…".to_owned();
-            (Stage::Between(words), None)
+            (Stage::Ending(words), None)
         }
     };
     Some(Part {
         of: Yours::Terminal,
+        kind: None,
         stage,
+        next: None,
         ends,
     })
 }
@@ -272,7 +421,9 @@ impl YourSound<'_> {
         };
         Some(Part {
             of: Yours::Sound,
+            kind: None,
             stage,
+            next: None,
             ends: Some(ends),
         })
     }
@@ -280,12 +431,29 @@ impl YourSound<'_> {
 
 impl Part {
     /// "your terminal", as opposed to what else you share.
-    fn yours(&self) -> &'static str {
-        match self.of {
-            Yours::Screen(ShareSlot::First) => "your screen",
-            Yours::Screen(ShareSlot::Second) => "your second screen",
-            Yours::Terminal => "your terminal",
-            Yours::Sound => "a program's sound",
+    fn yours(&self) -> String {
+        match (self.of, self.kind) {
+            (Yours::Screen(slot), Some(ShareKind::Screen | ShareKind::Window)) => {
+                format!("your {}", what_it_is(self.kind, slot))
+            }
+            // The system's picker doesn't say which.
+            (Yours::Screen(ShareSlot::First), _) => "your screen or window".to_owned(),
+            (Yours::Screen(ShareSlot::Second), _) => "your second screen or window".to_owned(),
+            (Yours::Terminal, _) => "your terminal".to_owned(),
+            (Yours::Sound, _) => "a program's sound".to_owned(),
+        }
+    }
+
+    /// What the line calls it alone.
+    fn title(&self) -> String {
+        match (&self.stage, self.of) {
+            (
+                Stage::Out {
+                    name: Some(name), ..
+                },
+                Yours::Screen(_) | Yours::Sound,
+            ) => capital(name.trim_matches(['“', '”'])),
+            _ => capital(&self.yours()),
         }
     }
 
@@ -293,7 +461,9 @@ impl Part {
     fn end(&self) -> Option<End> {
         self.ends?;
         let words = match (&self.stage, self.of) {
-            (Stage::Between(_), _) => format!("Don't share {}", self.yours()),
+            (Stage::Between(_) | Stage::Ending(_), _) => {
+                format!("Don't share {}", self.yours())
+            }
             (
                 Stage::Out {
                     name: Some(name), ..
@@ -302,8 +472,23 @@ impl Part {
             ) => format!("Stop sharing {name}"),
             (Stage::Out { .. }, _) => format!("Stop sharing {}", self.yours()),
         };
-        Some(End { of: self.of, words })
+        let name = match &self.stage {
+            Stage::Out { name, .. } => name.clone(),
+            Stage::Between(_) | Stage::Ending(_) => None,
+        };
+        Some(End {
+            of: self.of,
+            words,
+            name,
+        })
     }
+}
+
+/// `words` from a capital on.
+fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters.as_str().chars()).collect()
 }
 
 /// The sign for all you share in `place`; `None` while others see nothing of yours and
@@ -325,13 +510,14 @@ pub(crate) fn sign(
     let (mut may_hear, mut briefly) = (None, Vec::new());
     let mut between = Vec::new();
     for part in &parts {
+        between.extend(part.next.map(str::to_owned));
         match &part.stage {
             Stage::Out { name, taken_by } => {
-                names.push(name.clone().unwrap_or_else(|| part.yours().to_owned()));
+                names.push(name.clone().unwrap_or_else(|| part.yours()));
                 let Some(by) = taken_by else {
                     continue;
                 };
-                let words = by.words(several.then(|| part.yours()));
+                let words = by.words(several.then(|| part.yours()).as_deref());
                 match by.may_hear_it() {
                     Some(they) => {
                         may_hear = Some(they);
@@ -341,12 +527,20 @@ pub(crate) fn sign(
                 }
                 watching.push(words);
             }
-            Stage::Between(words) => between.push(words.clone()),
+            Stage::Between(words) | Stage::Ending(words) => between.push(words.clone()),
         }
     }
+    let is_out = |part: &&Part| part.stage.at() == At::Out;
+    let title = match names.len() {
+        0 => None,
+        1 => parts.iter().find(is_out).map(Part::title),
+        several => Some(format!("{several} shares")),
+    };
+    let switches = switches(screens);
     let out = !names.is_empty();
     let sharing = out.then(|| format!("Sharing {} in {place}", listed(&names)));
-    let line = sharing.into_iter().chain(between).collect::<Vec<_>>();
+    let line = sharing.into_iter().chain(between.clone());
+    let line = line.collect::<Vec<_>>();
     let ends: Vec<End> = parts.iter().filter_map(Part::end).collect();
     let stop = match &ends[..] {
         [] => None,
@@ -360,6 +554,12 @@ pub(crate) fn sign(
     Some(Sign {
         of,
         line: line.join(". "),
+        title,
+        between: (!between.is_empty()).then(|| between.join(". ")),
+        parts: (parts.iter())
+            .map(|part| (part.of, part.stage.at()))
+            .collect(),
+        how_many: None,
         watching: (!watching.is_empty()).then(|| watching.join(" ")),
         may_hear,
         briefly: (!briefly.is_empty()).then(|| briefly.join(" ")),
@@ -369,6 +569,7 @@ pub(crate) fn sign(
         out,
         stop,
         ends,
+        switches,
     })
 }
 
@@ -379,8 +580,21 @@ pub(crate) enum SignAction {
     Sound(bool),
     /// Where the system says who may record sound.
     Settings,
+    Switch(ShareSlot),
     ShareAnother,
     Stop(Yours),
+    StopAll,
+}
+
+/// Which of the line's menus is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignMenuOf {
+    /// All there is to know and do.
+    All,
+    /// Which of two shares to switch.
+    Switch,
+    /// Which of several things to stop, or all.
+    Stop,
 }
 
 /// What there is to know about what you share, in the menu, in this order.
@@ -413,26 +627,32 @@ impl Shell {
         let sound = self.client.your_share_sound();
         let support = self.client.share_support();
         let me = self.client.user_id();
+        let target = |slot| self.client.your_share(slot).target();
+        let kind = |slot| self.your_kind(slot, target(slot)?);
         let first = YourScreen {
             slot: ShareSlot::First,
             share: &self.client.your_share(ShareSlot::First),
-            title: self.your_share.title.as_deref(),
+            title: target(ShareSlot::First).and_then(|of| self.your_share.name_of(of)),
+            kind: kind(ShareSlot::First),
             sound: sound.as_ref().map(|sound| &sound.of),
-            sounds: support.system_audio,
             picker_closes: support.picker_closes,
             app: self.client.app_in_share(ShareSlot::First),
+            may_switch: self.may_switch(ShareSlot::First),
+            switching: self.client.switching_share(ShareSlot::First),
             watched_by: self.share_watched_by(me.into()),
         };
         let second = YourScreen {
             slot: ShareSlot::Second,
             share: &self.client.your_share(ShareSlot::Second),
-            title: self.your_second_share.title.as_deref(),
+            title: target(ShareSlot::Second).and_then(|of| self.your_second_share.name_of(of)),
+            kind: kind(ShareSlot::Second),
             // It has none, so nothing is known by it.
             sound: None,
-            sounds: false,
             picker_closes: support.picker_closes,
             watched_by: self.share_watched_by(ShareId::new(me, ShareSlot::Second)),
             app: self.client.app_in_share(ShareSlot::Second),
+            may_switch: self.may_switch(ShareSlot::Second),
+            switching: self.client.switching_share(ShareSlot::Second),
         };
         let alone = YourSound {
             sound: &self.client.only_sound(),
@@ -446,10 +666,59 @@ impl Shell {
             &alone,
             place.as_deref().unwrap_or("your call"),
         )
+        .map(|sign| Sign {
+            how_many: self.how_many_take(&sign),
+            ..sign
+        })
+    }
+
+    /// How many watch or listen to what's out of `sign`; `None` where nothing is known of it.
+    fn how_many_take(&self, sign: &Sign) -> Option<HowMany> {
+        let me = self.client.user_id();
+        let out = sign.parts.iter().filter(|(_, at)| *at == At::Out);
+        let mut who = HashSet::new();
+        let (mut known, mut maybe_more) = (false, false);
+        for (of, _) in out {
+            let (watchers, by) = match of {
+                Yours::Screen(slot) => {
+                    let share = ShareId::new(me, *slot);
+                    (
+                        self.client.share_watchers(share),
+                        self.share_watched_by(share),
+                    )
+                }
+                Yours::Terminal => match self.client.your_terminal() {
+                    YourTerminal::On { watchers } => (Some(watchers), None),
+                    _ => (None, None),
+                },
+                Yours::Sound => {
+                    let mut sounds = self.client.only_sounds().into_iter();
+                    let sound = sounds.find(|sound| sound.user_id == me);
+                    (sound.map(|sound| sound.listeners), self.heard_by(me))
+                }
+            };
+            known |= watchers.is_some();
+            who.extend(watchers.into_iter().flatten());
+            maybe_more |= by.is_some_and(|by| by.may_be_more());
+        }
+        known.then_some(HowMany {
+            known: who.len(),
+            maybe_more,
+        })
+    }
+
+    /// Whether others can see YAPP in your share in `slot`, where there's something to say of
+    /// that.
+    pub(crate) fn yapp_seen_in(&self, slot: ShareSlot) -> Option<YappSeen> {
+        let ScreenShare::On(target) = self.client.your_share(slot) else {
+            return None;
+        };
+        let app = self.client.app_in_share(slot)?;
+        Some(YappSeen::of(app, target, std::env::consts::OS))
     }
 
     /// End `what` of yours, or call it off.
-    fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
+    pub(crate) fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
         match what {
             Yours::Screen(slot) => self.stop_share(slot, cx),
             Yours::Terminal => {
@@ -470,128 +739,302 @@ impl Shell {
     /// At the top of the main area, wherever you are.
     pub(crate) fn render_your_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sign = self.your_sign()?;
-        let t = self.theme;
-        let c = t.colors;
+        let c = self.theme.colors;
         let sound = self.your_sound_switch();
-        let glyph = match sign.of {
-            Yours::Screen(_) => Icon::Share,
-            Yours::Terminal => Icon::Terminal,
-            Yours::Sound => Icon::Sounds,
-        };
-        let line = SharedString::from(sign.line.clone());
-        let words = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Theme::space(2))
-            .child(
-                div()
-                    // Gives way before what may not be as you think: who hears it.
-                    .min_w(px(60.0))
-                    .flex_shrink(1e4)
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(line.clone()),
-            )
-            .children(sign.trouble.map(|trouble| {
-                div()
-                    .id("sharing-trouble")
-                    .debug_selector(|| "sharing-trouble".into())
-                    .role(Role::Status)
-                    .aria_label(trouble.short())
-                    .min_w_0()
-                    .flex_shrink(1e2)
-                    .truncate()
-                    .text_color(c.warning)
-                    .child(trouble.short())
-            }))
-            .children(sign.yapp.map(|seen| {
-                div()
-                    .id("sharing-yapp")
-                    .debug_selector(|| "sharing-yapp".into())
-                    .role(Role::Status)
-                    .aria_label(seen.whole())
-                    .flex_none()
-                    .text_color(match seen {
-                        YappSeen::Yes | YappSeen::Maybe => c.warning,
-                        YappSeen::No => c.soft,
-                    })
-                    .child(seen.short())
-            }))
-            .children(sign.may_hear.clone().map(|they| {
-                div()
-                    .debug_selector(|| "may-hear-it".into())
-                    .min_w_0()
-                    .truncate()
-                    .text_color(c.warning)
-                    .child(they)
-            }))
-            // Gives way to the rest: its menu says it whole.
-            .children(sign.briefly.clone().map(|watching| {
-                div()
-                    .min_w_0()
-                    .flex_shrink(1e6)
-                    .truncate()
-                    .text_color(c.soft)
-                    .child(watching)
-            }));
-        let stop = sign.stop.map(|words| {
-            danger_button("sharing-stop", words, &t)
-                .debug_selector(|| "sharing-stop".into())
-                .flex_none()
-                .py(px(3.0))
-                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx)))
-        });
         let bar = div()
             .id("sharing-bar")
             .debug_selector(|| "sharing-bar".into())
             .role(Role::Region)
-            .aria_label(line)
+            .aria_label(SharedString::from(sign.line.clone()))
             .when_some(sign.watching.clone(), |d, w| d.aria_description(w))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, press, window, cx| {
                     cx.stop_propagation();
-                    this.sign_menu.right_clicked((), press, window, cx);
+                    this.sign_menu
+                        .right_clicked(SignMenuOf::All, press, window, cx);
                     cx.notify();
                 }),
             )
             .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                this.sign_menu.keyed((), window, cx);
+                this.sign_menu.keyed(SignMenuOf::All, window, cx);
                 cx.notify();
             }))
             .flex_none()
+            .h(px(LINE_HIGH))
             .flex()
             .items_center()
             .gap(Theme::space(2))
             .px(Theme::space(4))
-            .py(px(6.0))
             .border_b_1()
             .border_color(c.line)
-            .bg(c.accent_pill)
-            .text_size(px(t.size.small))
-            .child(icon(glyph, 16.0, c.accent))
-            .child(words)
+            .text_size(px(self.theme.size.small))
+            .child(self.render_sign_words(&sign, cx))
             .children(
                 sound
                     .as_ref()
                     .map(|s| self.render_sound_switch("sharing-sound", s, cx)),
             )
-            .child(self.render_sign_info(&sign, sound.as_ref(), cx))
-            .children(stop);
+            .children(self.render_switch(&sign, cx))
+            .child(self.render_sign_more(&sign, sound.as_ref(), cx))
+            .children(self.render_stop(&sign, cx));
         Some(bar.into_any_element())
     }
 
-    /// The info button, and the menu it opens.
-    fn render_sign_info(
+    /// What the line says, from the left: what's out and where, how many watch, what may not
+    /// be as you think, and what's on its way.
+    fn render_sign_words(&self, sign: &Sign, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let c = t.colors;
+        let glyph = match (sign.of, sign.out) {
+            (Yours::Screen(_), true) => Icon::Sharing,
+            (Yours::Screen(_), false) => Icon::Share,
+            (Yours::Terminal, true) => Icon::TerminalShared,
+            (Yours::Terminal, false) => Icon::Terminal,
+            (Yours::Sound, _) => Icon::Sounds,
+        };
+        let ink = if sign.out { c.accent } else { c.muted };
+        let title = (sign.title.clone()).map(|title| self.render_sign_title(title, sign, cx));
+        let many = sign.how_many.map(|many| {
+            let glyph = match sign.of {
+                Yours::Sound => Icon::Listening,
+                _ => Icon::Show,
+            };
+            let who = sign.watching.clone().unwrap_or_default();
+            div()
+                .id("sharing-with")
+                .debug_selector(|| "sharing-with".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .text_color(c.muted)
+                .child(icon(glyph, 14.0, c.muted))
+                .child(many.words())
+                .tooltip(Tooltip::builder(who, t))
+        });
+        // What may not be as you think: in few words, and whole under the pointer.
+        let warning = |id: &'static str, short: String, whole: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Status)
+                .aria_label(SharedString::from(whole.clone()))
+                .text_color(c.warning)
+                .child(short)
+                .tooltip(Tooltip::builder(whole, t))
+        };
+        let trouble = sign.trouble.map(|trouble| {
+            let whole = trouble.short().to_owned();
+            let short = trouble.brief().to_owned();
+            warning("sharing-trouble", short, whole).flex_none()
+        });
+        let yapp = sign.yapp.filter(|seen| seen.warns()).map(|seen| {
+            let (short, whole) = (seen.short().to_owned(), seen.whole().to_owned());
+            warning("sharing-yapp", short, whole).flex_none()
+        });
+        let may_hear = sign.may_hear.clone().map(|they| {
+            let whole = sign.watching.clone().unwrap_or_else(|| they.clone());
+            warning("may-hear-it", they, whole).min_w_0().truncate()
+        });
+        let between = sign.between.clone().map(|words| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(if sign.out { c.muted } else { c.text })
+                .child(words)
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .child(
+                div()
+                    .min_w(px(TITLE_LEAST))
+                    // Gives way before what may not be as you think.
+                    .flex_shrink(1e4)
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .when(title.is_none(), |d| d.min_w_0().flex_none())
+                    .child(icon(glyph, 16.0, ink).flex_none())
+                    .children(title),
+            )
+            .children(many)
+            .children(trouble)
+            .children(yapp)
+            .children(may_hear)
+            .children(between)
+    }
+
+    /// "Sharing Notes in lounge": a press on it goes to the call, where that isn't open.
+    fn render_sign_title(
+        &self,
+        title: String,
+        sign: &Sign,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let call = self.client.my_voice_channel();
+        let call = call.map(|call| self.call_name(call));
+        // Rather the name alone than all of it cut.
+        let wide = self.room_of_the_page() >= ROOM_FOR_ALL;
+        let place = call.clone().filter(|_| wide);
+        let one = sign.parts.iter().filter(|(_, at)| *at == At::Out).count() == 1;
+        let quiet = |words: SharedString| div().flex_none().text_color(c.muted).child(words);
+        let named = div()
+            .id("sharing-what")
+            .debug_selector(|| "sharing-what".into())
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            // "3 shares" says that already.
+            .children((wide && one).then(|| quiet("Sharing".into())))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.text)
+                    .child(title),
+            )
+            .children(place.map(|place| {
+                quiet(format!("in {place}").into())
+                    .flex_shrink(1e3)
+                    .min_w_0()
+                    .truncate()
+            }));
+        let back = call.filter(|_| !self.call_in_view());
+        let Some(call) = back else {
+            return named.tooltip(Tooltip::builder(sign.line.clone(), t));
+        };
+        let back = format!("Back to the call in {call}");
+        named
+            .role(Role::Button)
+            .aria_label(SharedString::from(back.clone()))
+            .map(reachable)
+            .px(Theme::space(1))
+            .mx(-Theme::space(1))
+            .h(px(t.layout.icon_button))
+            .rounded(px(t.radius.sm))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .tooltip(Tooltip::builder(format!("{}. {back}.", sign.line), t))
+            .on_click(cx.listener(|this, _, window, cx| this.back_to_call(window, cx)))
+    }
+
+    /// What ends it: one thing at once, and of several it asks which. What only starts is
+    /// called off, in a word.
+    fn render_stop(&self, sign: &Sign, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let words = sign.stop?;
+        if !sign.out {
+            let cancel = secondary_button("sharing-stop", words, &t)
+                .debug_selector(|| "sharing-stop".into())
+                .flex_none()
+                .py(px(3.0))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx)));
+            return Some(cancel.into_any_element());
+        }
+        let several = sign.ends.len() > 1;
+        let button = match several {
+            true => IconButton::new("sharing-stop", Icon::StopSharing, "Stop sharing…"),
+            false => IconButton::new("sharing-stop", Icon::StopSharing, words),
+        };
+        let button = match &sign.ends[..] {
+            [only] if matches!(only.of, Yours::Screen(_)) => button.shortcut(keys::SHARE.shown()),
+            _ => button,
+        };
+        let button = button.tint(t.colors.danger).build(&t).on_click(cx.listener(
+            move |this, click: &ClickEvent, window, cx| {
+                match several {
+                    true => {
+                        let which = SignMenuOf::Stop;
+                        this.sign_menu.button_clicked(which, click, window, cx)
+                    }
+                    false => this.stop_all_yours(cx),
+                }
+                cx.notify();
+            },
+        ));
+        let open = several && self.sign_menu.target() == Some(&SignMenuOf::Stop);
+        let menu = open.then(|| {
+            let menu = Menu::new("sharing-stop-menu", "Stop which?");
+            let menu = sign.ends.iter().map(stop_row).fold(menu, Menu::item);
+            let all = MenuItem::new(SignAction::StopAll, words);
+            let menu = menu.separator().item(all.icon(Icon::StopSharing).danger());
+            self.render_menu_of_sign(menu, cx)
+        });
+        let button = div().relative().flex_none().child(button);
+        Some(button.children(menu.flatten()).into_any_element())
+    }
+
+    /// Ask which of your two shares is to show something else: under the line's button, or
+    /// where the line would be.
+    pub(crate) fn ask_which_to_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_menu.keyed(SignMenuOf::Switch, window, cx);
+        cx.notify();
+    }
+
+    fn render_which_to_switch(
+        &self,
+        sign: &Sign,
+        edge: Edge,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let rows = sign.switches.iter().map(switch_row);
+        let menu = Menu::new("sharing-switch-menu", "Switch which?");
+        self.render_menu_of_sign_along(edge, rows.fold(menu, Menu::item), cx)
+    }
+
+    /// Show something else in your share, where one could. With two it asks which.
+    fn render_switch(&self, sign: &Sign, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let only = match &sign.switches[..] {
+            [] => return None,
+            [one] => Some(one.slot),
+            _ => None,
+        };
+        let open = self.sign_menu.target() == Some(&SignMenuOf::Switch);
+        let menu = (open && only.is_none())
+            .then(|| self.render_which_to_switch(sign, Edge::Right, cx))
+            .flatten();
+        let label = match only {
+            Some(_) => SWITCH,
+            None => "Switch one of your shares to another screen or window…",
+        };
+        let button = IconButton::new("sharing-switch", SWITCH_ICON, label)
+            .hint("Show another screen or window. Who watches goes on watching.")
+            .shortcut(keys::SWITCH_SHARE.shown())
+            .build(&self.theme)
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                match only {
+                    Some(slot) => this.switch_share(slot, window, cx),
+                    None => {
+                        let which = SignMenuOf::Switch;
+                        this.sign_menu.button_clicked(which, click, window, cx)
+                    }
+                }
+                cx.notify();
+            }));
+        let button = div().relative().flex_none().child(button);
+        Some(button.children(menu).into_any_element())
+    }
+
+    /// ⋯, and the menu it opens.
+    fn render_sign_more(
         &self,
         sign: &Sign,
         sound: Option<&SoundSwitch>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = self.theme;
-        let open = self.sign_menu.target().is_some();
+        let open = self.sign_menu.target() == Some(&SignMenuOf::All);
         let menu = open
             .then(|| self.render_sign_menu(sign, sound, cx))
             .flatten();
@@ -599,10 +1042,11 @@ impl Shell {
             .relative()
             .flex_none()
             .child(
-                IconButton::new("sharing-info", Icon::Info, "About what you share")
-                    .build(&t)
+                IconButton::new("sharing-more", Icon::More, "More about what you share")
+                    .build(&self.theme)
                     .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
-                        this.sign_menu.button_clicked((), click, window, cx);
+                        this.sign_menu
+                            .button_clicked(SignMenuOf::All, click, window, cx);
                         cx.notify();
                     })),
             )
@@ -610,13 +1054,9 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_sign_menu(
-        &self,
-        sign: &Sign,
-        sound: Option<&SoundSwitch>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let muted = self.theme.colors.muted;
+    /// What your shares go without: the first its sound, the second any, and a terminal the
+    /// news that this computer is locked.
+    fn without(&self, cx: &App) -> [Option<&'static str>; 3] {
         let share = self.client.screen_share();
         let possible = self.client.share_support().system_audio;
         let its_sound = self.client.your_share_sound();
@@ -628,8 +1068,78 @@ impl Shell {
             ScreenShare::On(_)
         );
         let silent = (possible && second).then_some(SECOND_IS_SILENT);
+        [without, silent, unnoticed]
+    }
+
+    /// What there is to know about `tile`, if it's something you share: in its menu, as in the
+    /// line's.
+    pub(crate) fn notes_on(&self, tile: &Brings, cx: &App) -> Vec<String> {
+        if !tile.yours {
+            return Vec::new();
+        }
+        let [without, silent, unnoticed] = self.without(cx);
+        let (seen, without) = match tile.id {
+            TileId::Share(share) if share.slot.is_second() => {
+                (self.yapp_seen_in(share.slot), silent)
+            }
+            TileId::Share(share) => (self.yapp_seen_in(share.slot), without),
+            TileId::Terminal(_) => (None, unnoticed),
+            TileId::Person(_) | TileId::Game(_) => return Vec::new(),
+        };
+        // The tile says "Your window", and this which.
+        let what = match tile.id {
+            TileId::Share(share) => self.your_sign().and_then(|sign| {
+                let of = Yours::Screen(share.slot);
+                let end = sign.ends.into_iter().find(|end| end.of == of)?;
+                end.name.map(|name| format!("Sharing {name}."))
+            }),
+            _ => None,
+        };
+        let by = tile.watched_by.as_ref().map(|by| by.words(None));
+        let sound = tile.sound.as_ref().and_then(|sound| sound.note.clone());
+        (what.into_iter())
+            .chain(seen.map(|seen| seen.whole().to_owned()))
+            .chain(by)
+            .chain(sound)
+            .chain(without.map(str::to_owned))
+            .collect()
+    }
+
+    /// What your share in `slot` says besides its name on its tile, as the line would: what may
+    /// not be as you think, and that it's about to show something else.
+    pub(crate) fn said_on_tile(&self, slot: ShareSlot, sound: Option<&SoundSwitch>) -> Vec<Said> {
+        let yapp = self.yapp_seen_in(slot).filter(|seen| seen.warns());
+        let yapp = yapp.map(|seen| Said {
+            warns: true,
+            short: seen.short(),
+            whole: seen.whole().to_owned(),
+        });
+        let trouble = sound.and_then(SoundSwitch::trouble);
+        let trouble = trouble.map(|(short, whole)| Said {
+            warns: true,
+            short,
+            whole,
+        });
+        let next = self.client.switching_share(slot).map(|to| Said {
+            warns: false,
+            short: match to {
+                ShareTarget::SystemPicker => "Pick what to show instead",
+                _ => "Switching…",
+            },
+            whole: words_of_switch(to).to_owned(),
+        });
+        yapp.into_iter().chain(trouble).chain(next).collect()
+    }
+
+    fn render_sign_menu(
+        &self,
+        sign: &Sign,
+        sound: Option<&SoundSwitch>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let muted = self.theme.colors.muted;
+        let notes = notes(sign, sound, self.without(cx));
         let mut menu = Menu::new("sharing-menu", sign.line.clone()).width(MENU_WIDE);
-        let notes = notes(sign, sound, [without, silent, unnoticed]);
         for note in &notes {
             menu = menu.note(note.clone(), muted);
         }
@@ -646,15 +1156,36 @@ impl Shell {
             let row = MenuItem::new(SignAction::Settings, "Open System Settings…");
             menu = menu.item(row.icon(Icon::Settings)).separator();
         }
-        if self.may_share_another() {
-            let row = MenuItem::new(SignAction::ShareAnother, ANOTHER);
-            menu = menu.item(row.icon(Icon::Share)).separator();
+        for share in &sign.switches {
+            menu = menu.item(switch_row(share));
         }
-        for End { of, words } in &sign.ends {
-            let row = MenuItem::new(SignAction::Stop(*of), words.clone());
-            menu = menu.item(row.icon(Icon::StopSharing).danger());
+        let another = self.another_share();
+        if let Some(another) = another {
+            menu = menu.item(another.row(SignAction::ShareAnother));
         }
-        self.sign_menu.render(
+        if another.is_some() || !sign.switches.is_empty() {
+            menu = menu.separator();
+        }
+        menu = sign.ends.iter().map(stop_row).fold(menu, Menu::item);
+        self.render_menu_of_sign(menu, cx)
+    }
+
+    fn render_menu_of_sign(
+        &self,
+        menu: Menu<SignAction>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_menu_of_sign_along(Edge::Right, menu, cx)
+    }
+
+    fn render_menu_of_sign_along(
+        &self,
+        edge: Edge,
+        menu: Menu<SignAction>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.sign_menu.render_along(
+            edge,
             menu,
             |this: &mut Self| &mut this.sign_menu,
             |this, event, window, cx| {
@@ -662,8 +1193,12 @@ impl Shell {
                 match event {
                     MenuEvent::Chose(SignAction::Sound(on)) => this.turn_share_sound(on, cx),
                     MenuEvent::Chose(SignAction::Settings) => cx.open_url(SOUND_RECORDING_SETTINGS),
+                    MenuEvent::Chose(SignAction::Switch(slot)) => {
+                        this.switch_share(slot, window, cx)
+                    }
                     MenuEvent::Chose(SignAction::ShareAnother) => this.share_another(window, cx),
                     MenuEvent::Chose(SignAction::Stop(what)) => this.end_yours(what, cx),
+                    MenuEvent::Chose(SignAction::StopAll) => this.stop_all_yours(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -675,8 +1210,14 @@ impl Shell {
 
     /// Before each draw: the menu closes with the line it's of.
     pub(crate) fn settle_sign_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign_menu.target().is_some() && (self.picture_alone() || self.your_sign().is_none())
-        {
+        let gone = match (self.sign_menu.target(), self.your_sign()) {
+            (None, _) => false,
+            (_, None) => true,
+            (Some(SignMenuOf::Switch), Some(sign)) => sign.switches.len() < 2,
+            (Some(SignMenuOf::Stop), Some(sign)) => sign.ends.len() < 2,
+            (Some(SignMenuOf::All), _) => false,
+        };
+        if gone || (self.sign_menu.target().is_some() && self.picture_alone()) {
             self.sign_menu.dismiss();
         }
         self.sign_menu.settle(window, cx);
@@ -719,13 +1260,34 @@ impl Shell {
     }
 }
 
+/// How high the line is: as the headers beside and under it.
+const LINE_HIGH: f32 = crate::theme::LAYOUT.header_height;
+/// What the line's name keeps, with its icon.
+const TITLE_LEAST: f32 = 72.0;
+/// The page's width from which the line has all its words.
+const ROOM_FOR_ALL: f32 = 520.0;
+
 /// Room for the notes, which are sentences.
 const MENU_WIDE: f32 = 300.0;
 
-pub(crate) type SignMenu = ContextMenu<()>;
+/// The row of a share that could show something else.
+fn switch_row(share: &Switchable) -> MenuItem<SignAction> {
+    MenuItem::new(SignAction::Switch(share.slot), share.words.clone()).icon(SWITCH_ICON)
+}
+
+/// The row that stops one thing.
+fn stop_row(End { of, words, .. }: &End) -> MenuItem<SignAction> {
+    let row = MenuItem::new(SignAction::Stop(*of), words.clone());
+    row.icon(Icon::StopSharing).danger()
+}
+
+pub(crate) type SignMenu = ContextMenu<SignMenuOf>;
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
+
+#[cfg(test)]
+mod in_sight_tests;
 
 #[cfg(test)]
 mod tests {
@@ -733,6 +1295,7 @@ mod tests {
     use yapp_client_core::call::{ProgramSound, ShareStop, TerminalStop};
 
     use super::*;
+    use crate::watching::kind_of_yours;
 
     const WINDOW: ShareTarget = ShareTarget::Window(7);
     const PICKED: ShareTarget = ShareTarget::SystemPicker;
@@ -747,10 +1310,12 @@ mod tests {
             share,
             title: None,
             sound: None,
-            sounds: false,
+            kind: share.target().and_then(ShareTarget::kind),
             picker_closes: true,
             watched_by: None,
             app: None,
+            may_switch: false,
+            switching: None,
         }
     }
 
@@ -775,6 +1340,7 @@ mod tests {
             let share = ScreenShare::On(target);
             let of = YourScreen {
                 title,
+                kind: kind_of_yours(target, sound.as_ref(), false),
                 sound: sound.as_ref(),
                 ..screen(&share)
             };
@@ -797,16 +1363,51 @@ mod tests {
         );
         assert_eq!(
             line(PICKED, None, None),
-            "Sharing your screen in lounge",
+            "Sharing your screen or window in lounge",
             "the system's picker doesn't say what was picked"
         );
         let share = ScreenShare::On(PICKED);
         let silent = YourScreen {
-            sounds: true,
+            kind: kind_of_yours(PICKED, None, true),
             ..screen(&share)
         };
         let silent = only(silent).expect("a sign").line;
-        assert_eq!(silent, "Sharing a window in lounge", "a screen has a sound");
+        assert_eq!(
+            silent, "Sharing your window in lounge",
+            "a screen has a sound"
+        );
+    }
+
+    #[test]
+    fn two_to_switch_are_told_apart_by_name_or_by_their_order() {
+        let (window, picked) = (ScreenShare::On(WINDOW), ScreenShare::On(PICKED));
+        let rows = |first: Option<&str>, second: Option<&str>| {
+            let of = |slot, share, title| YourScreen {
+                slot,
+                title,
+                may_switch: true,
+                ..screen(share)
+            };
+            let both = [
+                of(ShareSlot::First, &window, first),
+                of(ShareSlot::Second, &window, second),
+            ];
+            switches(&both)
+                .into_iter()
+                .map(|row| row.words)
+                .collect::<Vec<_>>()
+        };
+        let named = ["Switch “Notes”…", "Switch “Budget”…"];
+        assert_eq!(rows(Some("Notes"), Some("Budget")), named);
+        let in_order = ["Switch the first share…", "Switch the second share…"];
+        assert_eq!(rows(Some("Notes"), Some("Notes")), in_order, "alike");
+        assert_eq!(rows(None, None), in_order);
+        assert_eq!(rows(Some("Notes"), None), in_order);
+        let alone = YourScreen {
+            may_switch: true,
+            ..screen(&picked)
+        };
+        assert_eq!(switches(&[alone])[0].words, "Switch what you share…");
     }
 
     #[test]
@@ -908,7 +1509,7 @@ mod tests {
         .expect("a sign");
         assert_eq!(
             both.watching.as_deref(),
-            Some("Ada is watching your screen. Nobody's watching your terminal yet.")
+            Some("Ada is watching your window. Nobody's watching your terminal yet.")
         );
         let terminal = sign(
             &[screen(&ScreenShare::Off)],
@@ -948,11 +1549,11 @@ mod tests {
         .expect("a sign");
         assert_eq!(
             both.line,
-            "Sharing “Notes” and your second screen in lounge"
+            "Sharing “Notes” and your second screen or window in lounge"
         );
         assert_eq!(
             both.watching.as_deref(),
-            Some("Ada is watching your screen. Bo is watching your second screen.")
+            Some("Ada is watching your window. Bo is watching your second screen or window.")
         );
         assert_eq!(both.stop, Some("Stop both"));
         let ends: Vec<_> = (both.ends.iter())
@@ -964,7 +1565,7 @@ mod tests {
                 (Yours::Screen(ShareSlot::First), "Stop sharing “Notes”"),
                 (
                     Yours::Screen(ShareSlot::Second),
-                    "Stop sharing your second screen"
+                    "Stop sharing your second screen or window"
                 ),
             ]
         );
@@ -1140,7 +1741,7 @@ mod tests {
         assert_eq!(beside.stop, Some("Stop both"));
         assert_eq!(
             words(&beside),
-            ["Don't share your screen", "Stop sharing your terminal"]
+            ["Don't share your window", "Stop sharing your terminal"]
         );
     }
 }

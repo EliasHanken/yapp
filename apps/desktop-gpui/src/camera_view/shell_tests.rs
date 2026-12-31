@@ -14,7 +14,7 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
     CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OnlySoundSupport,
     OpenCamera, PersonVolumes, Picture, PretendCall, PreviewRequest, ProgramSound, SelfView,
-    ShareFrame, ShareFrames, SharePicking, ShareSupport, YourCamera,
+    ShareFrame, ShareFrames, SharePicking, ShareSource, ShareSupport, ShareTarget, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, Level, Role, Standing, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -97,6 +97,20 @@ impl CallEngine for OneCamera {
             support.picking = SharePicking::List;
         }
         support
+    }
+
+    fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
+        let source = |target, title: &str| ShareSource {
+            target,
+            title: title.into(),
+        };
+        let all = vec![
+            source(ShareTarget::Screen(1), "Screen 1"),
+            source(ShareTarget::Screen(2), "Screen 2"),
+            source(ShareTarget::Window(7), "Notes"),
+        ];
+        let there = if self.shares { all } else { Vec::new() };
+        Box::pin(async { Ok(there) })
     }
 
     fn only_sound_support(&self) -> OnlySoundSupport {
@@ -245,6 +259,7 @@ fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> I
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     client.pretend_in_call(room, cameras.iter().map(seat).collect(), yours);
     let camera = OneCamera::default();
@@ -794,6 +809,7 @@ impl InCall<'_> {
                     terminal: None,
                     aside: None,
                     second_share: None,
+                    asking: None,
                 };
                 client.pretend_in_call(seat.channel_id, vec![seat], client.camera());
                 self.act(|s, _, cx| s.camera_dialog_follows_call(cx));

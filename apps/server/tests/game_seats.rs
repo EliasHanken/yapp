@@ -522,6 +522,7 @@ fn a_channel_holds_only_so_many() {
         id: GameId::from_uuid(Uuid::from_u128(n)),
         name: GameLabel::parse("2048").unwrap(),
         kind: GameKind::Web,
+        places: None,
     };
     let mut open = Vec::new();
     let mut sits = || {
@@ -559,6 +560,7 @@ fn requests_that_pass_each_other_count_in_the_order_they_were_made() {
         id: GameId::from_uuid(Uuid::from_u128(1)),
         name: GameLabel::parse("2048").unwrap(),
         kind: GameKind::Web,
+        places: None,
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
     let mut conns = Vec::new();
@@ -616,6 +618,7 @@ fn a_device_that_was_just_signed_out_doesnt_sit_down() {
         id: GameId::from_uuid(Uuid::from_u128(1)),
         name: GameLabel::parse("2048").unwrap(),
         kind: GameKind::Web,
+        places: None,
     };
     let refused = hub.sit_at_game(user, session, channel, game, hub.game_turn());
     assert_eq!(refused, Err(GameSeatRefused::NotConnected));
@@ -658,6 +661,7 @@ fn shows_games(
         wants_inbox: false,
         wants_voice_host: false,
         wants_soundboard: false,
+        wants_thrown: false,
         wants_terminals: false,
         wants_company: false,
         wants_asides: false,
@@ -904,6 +908,7 @@ async fn getting_up_from_a_game_is_from_that_game_whichever_request_it_was(pool:
         id: t.game,
         name: GameLabel::parse("2048").unwrap(),
         kind: GameKind::Web,
+        places: None,
     };
     let (user, session) = (UserId::new(), SessionId::new());
     let (tx, _rx) = tokio::sync::mpsc::channel(200);
@@ -939,6 +944,7 @@ async fn looking_again_at_many_asks_the_database_as_often_as_at_one(pool: PgPool
         id: t.game,
         name: GameLabel::parse("2048").unwrap(),
         kind: GameKind::Web,
+        places: None,
     };
     let mut people = Vec::new();
     let mut open = Vec::new();

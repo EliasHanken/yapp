@@ -218,6 +218,9 @@ releases page for now (*to decide: a site of our own*).
 network: the build, the bundle, the size gate, an ad hoc signature under the same
 hardened runtime and entitlements with `codesign --verify`, and the DMG. It prints the
 notarizing, stapling and Gatekeeper commands instead of running them.
+The build makes a small Swift library too (`scripts/speech-macos.sh`), for which it takes the macOS
+26 SDK, Xcode 26 or later. The app opens it on macOS 26 and later, and `--check` refuses an app that's
+linked with it, as that wouldn't start on macOS 11.
 `packaging/check.sh` runs that dry run with a stand-in binary on every
 `scripts/check.sh`, and checks that a too-big app is refused.
 

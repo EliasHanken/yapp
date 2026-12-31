@@ -20,7 +20,7 @@ use crate::confirm::{Confirmation, asks};
 use crate::errors;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::paged::{self, Fills, Frame, Paged, SaveChanges, Shown, TabGroup};
+use crate::paged::{self, Frame, Paged, SaveChanges, Shown, TabGroup};
 use crate::profile_editor::ProfileEditor;
 use crate::remote::Remote;
 use crate::shell::{CloseTopmost, input_colors};
@@ -29,6 +29,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::list::{People, Room};
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::outcome;
 use crate::ui::section_label::section_label;
 
@@ -303,8 +304,8 @@ pub struct SettingsPanel {
     undo_send_result: Option<String>,
     /// The window: which page is shown, and the field that finds a setting.
     frame: Frame<SettingsTab>,
-    /// The rest of the window, whose page they have the place of.
-    around: Fills,
+    /// Your call, which goes on at the foot of their list.
+    call: Option<AnyView>,
     profile: Entity<ProfileEditor>,
     /// The apps you made; `None` unless the server has the Developer page.
     developer: Option<Entity<developer::DeveloperPage>>,
@@ -518,7 +519,7 @@ impl SettingsPanel {
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
             frame,
-            around: Fills::default(),
+            call: None,
             profile,
             developer,
             ai_tools: Some(ai_tools),
@@ -1028,7 +1029,13 @@ pub(crate) fn section(t: &Theme, title: &'static str) -> gpui::Stateful<gpui::Di
 }
 
 /// A quiet line under a control saying what it does or what to know about it.
-pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
+#[track_caller]
+pub(crate) fn helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    note(text, t).text_size(px(t.size.small))
+}
+
+/// The same, only drawn: inside something whose own name says it already.
+pub(crate) fn drawn_helper_text(text: impl Into<SharedString>, t: &Theme) -> gpui::Div {
     div()
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
@@ -1242,8 +1249,8 @@ impl Paged for SettingsPanel {
         find::offered(&self.client, tab, name, cx)
     }
 
-    fn fills(&self) -> Option<&Fills> {
-        Some(&self.around)
+    fn call(&self) -> Option<AnyView> {
+        self.call.clone()
     }
 
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -1307,15 +1314,10 @@ impl Paged for SettingsPanel {
 }
 
 impl SettingsPanel {
-    /// What's around them: the place they lead back to, and your call.
-    pub(crate) fn leads_back(&mut self, to: SharedString, call: AnyView, cx: &mut Context<Self>) {
-        if self.around.back_to != to || self.around.call.is_none() {
-            self.around = Fills {
-                back_to: to,
-                call: Some(call),
-            };
-            cx.notify();
-        }
+    /// Have `call` at the foot of the list.
+    pub(crate) fn with_call(mut self, call: AnyView) -> Self {
+        self.call = Some(call);
+        self
     }
 
     /// Whether the next key pressed is chosen for something.
@@ -1442,6 +1444,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::form::testing::ClosesWindow;
 
     pub(super) const ALL_TABS: [SettingsTab; 17] = [
         SettingsTab::Profile,
@@ -1477,6 +1480,19 @@ mod tests {
         }
     }
 
+    /// The runtime of [`panel`], and what closes its window before that goes.
+    pub(super) struct Runs {
+        _closes: ClosesWindow,
+        rt: tokio::runtime::Runtime,
+    }
+
+    impl std::ops::Deref for Runs {
+        type Target = tokio::runtime::Runtime;
+        fn deref(&self) -> &Self::Target {
+            &self.rt
+        }
+    }
+
     /// Settings open at `tab` in a window, with an offline client in a workspace with two
     /// voice rooms, and the runtime its jobs run on (never driven: nothing reaches a server).
     pub(super) fn panel(
@@ -1485,7 +1501,7 @@ mod tests {
     ) -> (
         Entity<SettingsPanel>,
         &mut VisualTestContext,
-        tokio::runtime::Runtime,
+        Runs,
         ClientHandle,
     ) {
         cx.update(crate::keys::bind_keys);
@@ -1517,7 +1533,20 @@ mod tests {
         });
         cx.update(|_, cx| view.update(cx, |p, cx| p.select_tab(tab, cx)));
         cx.run_until_parked();
-        (view, cx, rt, client)
+        let _closes = ClosesWindow::of(cx);
+        (view, cx, Runs { _closes, rt }, client)
+    }
+
+    /// What each page is for, and what its settings do, isn't only drawn: and a sentence a
+    /// control says already isn't there a second time.
+    #[gpui::test]
+    fn a_screen_reader_finds_what_a_page_explains_once(cx: &mut TestAppContext) {
+        for tab in ALL_TABS {
+            let (_view, cx, _rt, _client) = panel(cx, tab);
+            let tree = a11y_tree::tree(cx);
+            assert!(tree.has("Note", tab.description()), "{tab:?}");
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
     }
 
     fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {
@@ -2330,7 +2359,8 @@ mod tests {
         cx.simulate_resize(room);
         cx.run_until_parked();
         let drawn = cx.debug_bounds("settings").expect("drawn").size;
-        assert_eq!(drawn, room, "they fill it");
+        let around = px(32.0);
+        assert_eq!(drawn, size(room.width - around, room.height - around));
     }
 
     #[test]

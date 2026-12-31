@@ -14,8 +14,9 @@ use gpui::{
     StyleRefinement, Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::YourCamera;
 
+use crate::call_bar::Button;
+use crate::call_menu::MenuFrom;
 use crate::icons::Icon;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
@@ -32,8 +33,6 @@ actions!(yapp_sidebar, [ToggleSidebar]);
 
 /// The narrowest window with room for it beside the page, which then has 468.
 pub(crate) const BESIDE_FROM: f32 = 760.0;
-/// The lowest window with room for your call under the settings' list, which then has 217.
-const CALL_UNDER_LIST_FROM: f32 = 480.0;
 /// How wide the button's place is, left of a page that has a header of its own.
 const BUTTONS_PLACE: f32 = 36.0;
 
@@ -116,14 +115,6 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
-        // The settings' list is there instead, also with the sidebar hidden.
-        if self.settings_page().is_some() {
-            return match self.sidebar_fits() {
-                // In a low window the list needs the room your call would have.
-                true if self.window_is.height >= CALL_UNDER_LIST_FROM => Sits::Beside,
-                _ => Sits::Away,
-            };
-        }
         match (&self.sidebar.over, self.sidebar_fits()) {
             (_, true) if !self.left_at.sidebar_hidden => Sits::Beside,
             (Some(_), _) => Sits::Over,
@@ -161,10 +152,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // From a low window's settings it's beside the page again.
-        if self.sidebar_is() == Sits::Beside {
-            return;
-        }
         self.close_menus();
         self.sidebar.over = Some(Over {
             since: time(),
@@ -207,14 +194,16 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
-        if chose || own_place || self.picture_alone() {
+        if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
         let now = self.sidebar_is();
-        if now == Sits::Away || self.picture_alone() {
+        let away = now == Sits::Away || self.picture_alone();
+        // The settings have it too.
+        if away && self.settings_popup().is_none() {
             self.chip_out_of_sight(cx);
+            self.ask_chip_out_of_sight(cx);
         }
         let was = std::mem::replace(&mut self.sidebar.was, now);
         if now != Sits::Away {
@@ -252,7 +241,7 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        if self.profile_card.opened_by(Opener::YourName) {
+        if self.profile_card.opened_by(Opener::ProfileBar) {
             self.card_gives_way(window, cx);
         }
         // They give their keys back to what they hung from, which goes now.
@@ -339,7 +328,7 @@ impl Shell {
     }
 
     /// Whether something waits that only the sidebar says: in a community a new version, and in
-    /// your place what its rows have a dot for. What else is new there is on your picture.
+    /// your place what its rows have a dot for. What else is new there is on Home.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
         match self.in_your_place() {
             true => self.waits_without_number(cx),
@@ -475,6 +464,7 @@ impl Shell {
         // What else the box has a line for. It can't be seen here, so it's in what's said.
         let mut more: Vec<String> = not_told.into_iter().map(str::to_owned).collect();
         more.extend(aside.iter().flat_map(|aside| aside.says.clone()));
+        more.extend(self.ask_in_words());
         let more = SharedString::from(more.join(". "));
         let said = match more.is_empty() {
             true => SharedString::from(line.said(&name)),
@@ -512,9 +502,7 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.leave_settings_then(window, cx, move |this, window, cx| {
-                            this.lay_sidebar_over(keys, window, cx)
-                        })
+                        this.lay_sidebar_over(keys, window, cx)
                     }
                     false => this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                         this.select_channel(channel, cx)
@@ -533,12 +521,17 @@ impl Shell {
         // What the box says in words, "Talking".
         let talks =
             here && self.client.voice_input() == VoiceInput::PushToTalk && self.client.mic_open();
-        let microphone = self
-            .render_microphone("rail-call", cx)
-            .when(talks, |b| b.border_color(c.success));
-        let camera = (self.client.camera() != YourCamera::Off)
-            .then(|| self.render_voice_bar_camera(cx))
-            .flatten();
+        let buttons = [Button::Microphone, Button::Camera].into_iter();
+        let buttons = buttons.filter(|button| self.is_in_rail(*button));
+        let buttons = buttons.filter_map(|button| {
+            let from = MenuFrom::Rail(button);
+            let talks = talks && button == Button::Microphone;
+            let el = self.render_quick(from, cx)?;
+            let el = el.when(talks, |b| b.border_color(c.success));
+            let menu = self.render_call_menu(from, &[], cx);
+            Some(div().relative().child(el).children(menu))
+        });
+        let buttons: Vec<_> = buttons.collect();
         let leave = self.render_leave_voice("rail-call-leave", cx);
         Some(
             div()
@@ -562,8 +555,7 @@ impl Shell {
                 .bg(c.panel)
                 .children(announced)
                 .child(room)
-                .child(microphone)
-                .children(camera)
+                .children(buttons)
                 .child(leave)
                 .into_any_element(),
         )

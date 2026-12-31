@@ -71,6 +71,8 @@ pub async fn sit(
         state.hub.end_held_games(&[taken]);
         return Err(e);
     }
+    drop(conn);
+    super::play_cards::sat_down(state, channel, seat.table).await;
     Ok(seat)
 }
 
@@ -183,7 +185,7 @@ pub fn device_gone(
 }
 
 /// `user` may sit at a game in `channel` now ([`each_may_sit`]).
-async fn ensure_may_sit(
+pub(super) async fn ensure_may_sit(
     conn: &mut PgConnection,
     user: UserId,
     channel: ChannelId,
@@ -268,21 +270,21 @@ impl Place {
 
 /// The game `id` to play in `channel`, as the server's own list has it for an app that
 /// `knows_programs` or doesn't.
-async fn game(
+pub(super) async fn game(
     conn: &mut PgConnection,
     id: GameId,
     channel: ChannelId,
     knows_programs: bool,
 ) -> Result<SeatGameDto, AppError> {
-    const SQL: &str = "SELECT g.name, a.id FROM games g \
+    const SQL: &str = "SELECT g.name, g.places, a.id FROM games g \
          LEFT JOIN apps a ON a.id = g.app_id AND a.official \
          WHERE g.id = $1 AND ($2 OR g.app_id IS NULL)";
-    let game: Option<(String, Option<Uuid>)> = sqlx::query_as(SQL)
+    let game: Option<(String, Option<i16>, Option<Uuid>)> = sqlx::query_as(SQL)
         .bind(id.as_uuid())
         .bind(knows_programs)
         .fetch_optional(&mut *conn)
         .await?;
-    let (name, official) = game.ok_or(AppError::NotFound)?;
+    let (name, places, official) = game.ok_or(AppError::NotFound)?;
     if let Some(app) = official
         && !shipped::is_added(conn, app, channel).await?
     {
@@ -294,10 +296,11 @@ async fn game(
         id,
         name,
         kind: GameKind::Web,
+        places: super::read_places(places)?,
     })
 }
 
-fn refused(why: GameSeatRefused) -> AppError {
+pub(super) fn refused(why: GameSeatRefused) -> AppError {
     match why {
         GameSeatRefused::NotConnected => {
             AppError::InvalidRequest("connect to the gateway before you play with others".into())

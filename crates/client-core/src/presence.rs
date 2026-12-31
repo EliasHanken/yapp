@@ -65,6 +65,7 @@ impl ClientHandle {
             .await?;
         self.shared.presence.set_mine(presence);
         let _ = self.shared.events.send(ClientEvent::PresenceChanged);
+        crate::doing::presence_chosen(&self.shared);
         Ok(())
     }
 }

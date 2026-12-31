@@ -38,7 +38,7 @@ impl Render for NoPreview {
 }
 
 pub(super) struct MicMeter {
-    theme: Theme,
+    pub(super) theme: Theme,
     /// The levels drawn.
     shown: Levels,
     sensitivity: Entity<Sensitivity>,
@@ -63,6 +63,12 @@ impl MicMeter {
             focus: cx.focus_handle().tab_stop(true),
             _observe: observe,
         }
+    }
+
+    /// Draw in `theme` from now on.
+    pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
     }
 
     /// Show `levels`; redrawn only if that looks different.

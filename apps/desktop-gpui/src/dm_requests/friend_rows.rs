@@ -15,6 +15,7 @@ use yapp_protocol::http::UserDto;
 use super::page::{RequestsEvent, RequestsPage};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
+use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::report_sheet::ReportSubject;
 use crate::theme::Theme;
@@ -33,12 +34,20 @@ pub(crate) enum FriendAnswer {
 }
 
 impl FriendAnswer {
+    /// The same as everywhere else a request is answered.
+    fn action(self) -> Option<FriendAction> {
+        match self {
+            FriendAnswer::Accept => Some(FriendAction::Accept),
+            FriendAnswer::Decline => Some(FriendAction::Decline),
+            FriendAnswer::Block => None,
+        }
+    }
+
     /// What didn't happen, before the reason.
     fn failed(self, name: &str) -> String {
-        match self {
-            FriendAnswer::Accept => format!("Couldn't accept {name}'s request"),
-            FriendAnswer::Decline => format!("Couldn't decline {name}'s request"),
-            FriendAnswer::Block => format!("Couldn't block {name}"),
+        match self.action() {
+            Some(action) => action.failed(name),
+            None => format!("Couldn't block {name}"),
         }
     }
 }
@@ -108,15 +117,17 @@ impl RequestsPage {
         }
         self.friend_answering = Some((from.id, answer));
         self.error = None;
-        let client = self.client.clone();
         let id = from.id;
-        let job = self.rt.spawn(async move {
-            match answer {
-                FriendAnswer::Accept => client.accept_friend_request(id).await,
-                FriendAnswer::Decline => client.decline_friend_request(id).await,
-                FriendAnswer::Block => client.block(id).await,
+        let job = match answer.action() {
+            Some(action) => {
+                let answered = action.run(&self.client, id);
+                (self.rt).spawn(async move { answered.await.map(|_| ()) })
             }
-        });
+            None => {
+                let client = self.client.clone();
+                self.rt.spawn(async move { client.block(id).await })
+            }
+        };
         // It's told how that went even if it's been left meanwhile.
         let page = cx.entity();
         cx.spawn_in(window, async move |_, cx| {
@@ -149,6 +160,9 @@ impl RequestsPage {
                 self.failed(format!("{}: {why}", answer.failed(shown_name(from))), cx);
             }
             Ok(()) => {
+                if let Some(action) = answer.action() {
+                    cx.emit(RequestsEvent::Answered(from.clone(), action));
+                }
                 self.refresh(cx);
                 if self.focus.contains_focused(window, cx) {
                     window.focus(&self.focus, cx);
@@ -233,9 +247,7 @@ impl RequestsPage {
         let accept = {
             let from = user.clone();
             button::primary_button(id("accept"), "Accept", !waiting, &t)
-                .aria_label(SharedString::from(format!(
-                    "Accept {name}'s friend request"
-                )))
+                .aria_label(SharedString::from(FriendAction::Accept.spoken(&name)))
                 .debug_selector(move || format!("friend-request-accept-{ix}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.answer_friend(from.clone(), FriendAnswer::Accept, window, cx)
@@ -244,9 +256,7 @@ impl RequestsPage {
         let decline = {
             let from = user.clone();
             button::secondary_button(id("decline"), "Decline", &t)
-                .aria_label(SharedString::from(format!(
-                    "Decline {name}'s friend request"
-                )))
+                .aria_label(SharedString::from(FriendAction::Decline.spoken(&name)))
                 .debug_selector(move || format!("friend-request-decline-{ix}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.answer_friend(from.clone(), FriendAnswer::Decline, window, cx)

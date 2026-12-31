@@ -82,13 +82,23 @@ impl Trouble {
         }
     }
 
-    /// Beside the line that you share.
+    /// In a sentence, for the pointer and a screen reader.
     pub(crate) fn short(self) -> &'static str {
         match self {
             Trouble::CantSpeak => "Its sound isn't sent while you can't speak here.",
             Trouble::OutputOff => "The others hear nothing now: this computer's sound is off.",
             Trouble::OnlyByYou => "Your Mac is muted, but others can still hear it.",
             Trouble::NothingComes => "The others may hear nothing of it.",
+        }
+    }
+
+    /// In the slim line, in few words: [`Self::short`] is under the pointer.
+    pub(crate) fn brief(self) -> &'static str {
+        match self {
+            Trouble::CantSpeak => "Its sound isn't sent",
+            Trouble::OutputOff => "The others hear nothing",
+            Trouble::OnlyByYou => "Others can still hear it",
+            Trouble::NothingComes => "The others may hear nothing",
         }
     }
 
@@ -105,6 +115,11 @@ impl Trouble {
             Trouble::OnlyByYou => {
                 "Your Mac is muted or turned all the way down, but others can still hear the program. \
                  Only Stop ends it."
+            }
+            Trouble::NothingComes if cfg!(target_os = "windows") => {
+                "The others may hear nothing of it. Windows gives YAPP only silence, as it can with \
+                 a wireless headset: try another output in Windows' sound settings. It may also \
+                 just play nothing now."
             }
             Trouble::NothingComes => {
                 "The others may hear nothing of it. YAPP may not be allowed to record sound: \

@@ -59,6 +59,7 @@ fn in_call(cx: &mut TestAppContext, how: Option<How>) -> Call<'_> {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         s.client.pretend_online();
         s.client.pretend_server_has_terminals(true);

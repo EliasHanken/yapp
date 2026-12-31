@@ -117,6 +117,7 @@ fn an_enlarged_camera_stops_it_unless_the_chat_is_beside(cx: &mut TestAppContext
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     (o.client).pretend_in_call(o.channel, vec![seat], YourCamera::On);
     o.record();

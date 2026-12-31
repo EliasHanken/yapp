@@ -16,6 +16,8 @@
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
 //! - [`games`]: a game's own program, at the tables where people play it.
+//! - [`voice`]: what a bot that plays sound in voice rooms hears and asks. It plays with
+//!   `yapp-bot-voice`.
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
 //!   rotation, a five-minute replay window).
 //! - [`types`]: the event and widget types, from `yapp-protocol`.
@@ -44,6 +46,7 @@ pub mod message;
 pub mod panel;
 pub mod secret;
 pub mod tls;
+pub mod voice;
 pub mod webhook;
 
 pub use api::{Client, Page};
@@ -55,6 +58,7 @@ pub use later::WENT_WRONG;
 pub use message::Message;
 pub use panel::{Chart, Line, LinesWriter, LiveLines, Panel, PanelPage, Point, Row, Sheet};
 pub use secret::{BotToken, WebhookSecret};
+pub use voice::{HearsVoice, VoiceNews};
 pub use webhook::{WebhookRequest, WebhookVerifier};
 
 /// The wire types a bot handles, from `yapp-protocol` (not copies, so they can't drift).
@@ -63,9 +67,14 @@ pub mod types {
         AppId, ChannelId, ClientMessageId, DeliveryId, DocChange, DocEditId, DocId, InstallationId,
         InteractionId, MessageId, UserId, WorkspaceId,
     };
-    pub use yapp_protocol::agents::{AgentDocDto, AgentDocResponse, ChangeDocRequest};
+    pub use yapp_protocol::agents::{
+        AgentDocDto, AgentDocResponse, AgentReadersDto, ChangeDocRequest, MAX_AGENT_PICTURE_BYTES,
+        MakePageRequest,
+    };
     pub use yapp_protocol::apps::BotSelfDto;
     pub use yapp_protocol::bot::{BotAuthorDto, BotHistoryResponse, BotMemberDto, BotMessageDto};
+    pub use yapp_protocol::bot_voice::{BotVoiceRoomDto, PlaceEnded, PlaceResponse, SpeakPass};
+    pub use yapp_protocol::docs::{DocPictureDto, picture_address};
     pub use yapp_protocol::events::{
         AppInstalledData, AppUninstalledData, EVENT_VERSION, Event, EventEnvelope,
         MemberJoinedData, MessageDeletedData, MessageEventData, ReactionAddedData,
@@ -79,6 +88,6 @@ pub mod types {
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
-    pub use yapp_protocol::version::BOT_FORWARDED;
+    pub use yapp_protocol::version::{AGENTS_PAGES, AGENTS_READERS, BOT_FORWARDED};
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

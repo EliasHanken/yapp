@@ -37,8 +37,9 @@ Raw output: [raw/mac-m5pro/2026-12-21-camera-effects-bench.txt](raw/mac-m5pro/20
 
 The time in the stage is what the effect adds to the picture's delay: converting the
 frame to I420, handing the mask thread its small input when one is due, compositing with
-the newest mask, and copying the result into the encoder's buffer. A frame never waits for
-its mask. The CPU figures include the mask thread (10 masks × ~21 ms ≈ 21% of a core),
+the newest mask, and copying the result into the encoder's buffer. A frame doesn't wait
+for its mask here. (Since 2026-12-30 it may on macOS 12 and later, for Apple's outline, 20 ms
+at the longest: `docs/research/camera-edges.md`. These numbers are our model's.) The CPU figures include the mask thread (10 masks × ~21 ms ≈ 21% of a core),
 compositing at 30 fps and the test camera's own painting.
 
 ## What these numbers can't tell

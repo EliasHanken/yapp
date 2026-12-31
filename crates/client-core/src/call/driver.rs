@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::{MediaSource, ShareSlot, StartShareRequest};
@@ -33,8 +33,8 @@ use super::listening::Listening;
 use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
-    BoxFuture, Call, CallCommand, CallContact, CallControls, CallEngine, CallError, CallEvent,
-    CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
+    Asks, BoxFuture, Call, CallCommand, CallContact, CallControls, CallEngine, CallError,
+    CallEvent, CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
     HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
     ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker,
@@ -70,6 +70,8 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(2);
 const SHARE_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Stopping one stops capture and takes the track out of the call.
 const SHARE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a stopped share waits for the server to take it back, before the next may start.
+const TAKE_BACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long starting a share of `target` may take.
 fn start_timeout(target: ShareTarget) -> Duration {
@@ -109,6 +111,8 @@ struct Live {
     speaking: Speaking,
     /// Your shares in it, by [`ShareSlot::index`].
     shares: [LiveShare; 2],
+    /// How often the first came to show something else since it started.
+    switched: u64,
     /// Which shares it receives, and how loud each one's sound was last to play.
     watching: HashMap<ShareId, ShareVolume>,
     /// The sound it plays that someone shares without a picture, and how loud.
@@ -137,6 +141,32 @@ enum LiveShare {
         shows_this_app: Option<bool>,
     },
     On(ShareTarget),
+    /// On, and about to show something else. The engine's word that it does
+    /// ([`CallEvent::ShareSwitched`]) comes among its other events, not with `done`.
+    Switching {
+        from: ShareTarget,
+        /// `None` once it's done well, and only that word is missing.
+        done: Option<BoxFuture<'static, Result<(), CallError>>>,
+        reply: oneshot::Sender<Result<(), ShareError>>,
+    },
+}
+
+impl LiveShare {
+    /// What others see in it.
+    fn shows(&self) -> Option<ShareTarget> {
+        match self {
+            LiveShare::On(target) | LiveShare::Switching { from: target, .. } => Some(*target),
+            LiveShare::Off | LiveShare::Starting { .. } => None,
+        }
+    }
+
+    /// Whether something is on its way there, perhaps with the system's picker open.
+    fn is_on_its_way(&self) -> bool {
+        matches!(
+            self,
+            LiveShare::Starting { .. } | LiveShare::Switching { .. }
+        )
+    }
 }
 
 struct Switching {
@@ -154,6 +184,8 @@ enum FromCall {
     HoldOver,
     /// Starting the share there ended, either way.
     ShareStarted(ShareSlot, Result<ShareStarted, CallError>),
+    /// Showing something else in the share there is done, or didn't work.
+    ShareSwitched(ShareSlot, Result<(), CallError>),
     /// The person said yes or no to the system's question about the camera.
     CameraAllowed(Result<(), CallError>),
     /// The server answered that your camera is on.
@@ -255,9 +287,26 @@ struct TellingShare {
     announcer: Announcer<Claim>,
     /// It being told, with its answer to come.
     announcing: Option<BoxFuture<'static, Answer>>,
+    /// [`Announcer::may_be_shown`], for whoever waits until it isn't.
+    shown: watch::Sender<bool>,
 }
 
 impl TellingShare {
+    /// The server took it back, or that takes too long.
+    fn taken_back(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut shown = self.shown.subscribe();
+        async move {
+            let gone = shown.wait_for(|shown| !shown);
+            if tokio::time::timeout(TAKE_BACK_TIMEOUT, gone).await.is_err() {
+                tracing::warn!("the server still shows a share that was stopped");
+            }
+        }
+    }
+
+    fn note_shown(&self) {
+        self.shown.send_replace(self.announcer.may_be_shown());
+    }
+
     /// The next answer about any of `both`, and which that was about.
     async fn answered(both: &mut [TellingShare; 2]) -> (ShareSlot, Answer) {
         let [first, second] = both;
@@ -350,19 +399,23 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
-                    let shut = self.aside.begins_shut(sh);
+                    let asks = &sh.calls.asks;
+                    let shut = self.aside.begins_shut(sh) || asks.takes_your_voice();
                     // Leaving or moving while connecting gives the connect up (dropping
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = stay_ends(&mut self.wake, sh, stay) => continue,
+                        // Your voice could be out before the call is told: begun anew it's shut.
+                        () = asks.held(), if !shut => continue,
                         attempt = connect(sh, self.engine.as_ref(), (room, stay), shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
                             sh.calls.set_up_in(Some(live.room));
                             terminals::line_is(sh, live.call.packets());
+                            sh.calls.asks.voice_is(live.call.own_voice());
                             self.live = Some(live);
                             self.retry.reset();
                             set_state(sh, CallState::Connected);
@@ -429,6 +482,7 @@ impl Driver {
                     let telling = &mut self.telling_shares[slot.index()];
                     telling.announcing = None;
                     let outcome = telling.announcer.answered(answer, Instant::now());
+                    telling.note_shown();
                     if let Outcome::Stop(_) = outcome {
                         self.stop_share(slot, ShareStop::NotAllowed);
                     }
@@ -530,6 +584,10 @@ impl Driver {
                             self.share_started(slot, result);
                             return Next::Continue;
                         }
+                        FromCall::ShareSwitched(slot, result) => {
+                            self.share_switch_ended(slot, result);
+                            return Next::Continue;
+                        }
                         FromCall::CameraAllowed(result) => {
                             self.camera_allowed(result);
                             return Next::Continue;
@@ -622,6 +680,12 @@ impl Driver {
                         Some(CallEvent::ShareShowsThisApp(slot, shows)) => {
                             self.share_shows_us(slot, shows);
                         }
+                        Some(CallEvent::ShareSwitched(slot, target, started)) => {
+                            self.share_switched(slot, target, started);
+                        }
+                        Some(CallEvent::CameraFinding(finding)) => {
+                            self.sh.calls.lock().camera_finding = Some(finding);
+                        }
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
                             // turned off is no news.
@@ -687,7 +751,11 @@ impl Driver {
                 self.stop_share(slot, ShareStop::You);
                 let _ = reply.send(());
             }
-            CallCommand::ShareSound(on) => {
+            CallCommand::ShareSound(on, switches) => {
+                if on && switches != self.sh.calls.lock().yours(ShareSlot::First).switches {
+                    // Meant for the sound of what was shared before.
+                    return;
+                }
                 if on {
                     // One person has one sound.
                     self.stop_only_sound(ShareStop::You, ShareError::Stopped);
@@ -748,13 +816,18 @@ impl Driver {
             let _ = reply.send(Err(ShareError::NotInCall));
             return;
         };
-        let ShareAsk { slot, target, .. } = ask;
+        let ShareAsk {
+            slot, target, asks, ..
+        } = ask;
         let stopping = self.sh.calls.share(slot) == ScreenShare::Stopping;
         // Also while the other one starts: that may have the system's picker open.
         let mut both = live.shares.iter();
-        if stopping || both.any(|share| matches!(share, LiveShare::Starting { .. })) {
+        if stopping || both.any(LiveShare::is_on_its_way) {
             let _ = reply.send(Err(ShareError::Busy));
             return;
+        }
+        if asks == Asks::Switch {
+            return self.switch_share(slot, target, reply);
         }
         let starting = live
             .call
@@ -775,12 +848,94 @@ impl Driver {
         set_share(&self.sh, slot, ScreenShare::Starting(target));
     }
 
+    /// Show `target` in the share in `slot`, which goes on until then. Never starts one:
+    /// it may have ended by itself while you picked.
+    fn switch_share(
+        &mut self,
+        slot: ShareSlot,
+        target: ShareTarget,
+        reply: oneshot::Sender<Result<(), ShareError>>,
+    ) {
+        let live = self.live.as_mut();
+        let on = live.and_then(|live| {
+            let from = live.shares[slot.index()].shows()?;
+            Some((live, from))
+        });
+        let Some((live, from)) = on else {
+            let _ = reply.send(Err(ShareError::Stopped));
+            return;
+        };
+        let hide_app = app_in_shares::chosen(&self.sh);
+        let switching = live.call.switch_share(slot, target, hide_app);
+        let done = async move {
+            tokio::time::timeout(start_timeout(target), switching)
+                .await
+                .unwrap_or_else(|_| Err(CallError::Share("it took too long".into())))
+        };
+        live.shares[slot.index()] = LiveShare::Switching {
+            from,
+            done: Some(Box::pin(done)),
+            reply,
+        };
+        self.sh.calls.set_switching(slot, Some(target));
+        let _ = self.sh.events.send(ClientEvent::ShareChanged);
+    }
+
+    /// The share in `slot` shows `target` now, also if that was given up a moment ago.
+    fn share_switched(&mut self, slot: ShareSlot, target: ShareTarget, started: ShareStarted) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let share = &mut live.shares[slot.index()];
+        if share.shows().is_none() {
+            return;
+        }
+        let before = std::mem::replace(share, LiveShare::On(target));
+        if slot == ShareSlot::First {
+            live.switched += 1;
+        }
+        (self.sh.calls).set_share(slot, ScreenShare::On(target), started);
+        let _ = self.sh.events.send(ClientEvent::ShareChanged);
+        if let LiveShare::Switching { reply, .. } = before {
+            let _ = reply.send(Ok(()));
+        }
+    }
+
+    fn share_switch_ended(&mut self, slot: ShareSlot, result: Result<(), CallError>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let share = &mut live.shares[slot.index()];
+        let LiveShare::Switching { from, done, .. } = share else {
+            return;
+        };
+        let why = match result {
+            Ok(()) => {
+                *done = None;
+                return;
+            }
+            Err(CallError::ShareCancelled) => ShareError::Cancelled,
+            Err(e) => {
+                tracing::warn!(error = %e, "couldn't share something else");
+                ShareError::Failed(e.to_string())
+            }
+        };
+        // What was shared goes on.
+        let on = LiveShare::On(*from);
+        let LiveShare::Switching { reply, .. } = std::mem::replace(share, on) else {
+            return;
+        };
+        self.sh.calls.set_switching(slot, None);
+        let _ = self.sh.events.send(ClientEvent::ShareChanged);
+        let _ = reply.send(Err(why));
+    }
+
     /// What your share in `slot` captures includes this app's windows now, or no longer does.
     fn share_shows_us(&mut self, slot: ShareSlot, shows: bool) {
         let live = self.live.as_mut();
         match live.map(|live| &mut live.shares[slot.index()]) {
             Some(LiveShare::Starting { shows_this_app, .. }) => *shows_this_app = Some(shows),
-            Some(LiveShare::On(_)) => {
+            Some(LiveShare::On(_) | LiveShare::Switching { .. }) => {
                 if self.sh.calls.set_share_shows_us(slot, shows) {
                     let _ = self.sh.events.send(ClientEvent::ShareChanged);
                 }
@@ -806,6 +961,9 @@ impl Driver {
             Ok(mut started) => {
                 started.shows_this_app = shows_this_app.unwrap_or(started.shows_this_app);
                 live.shares[slot.index()] = LiveShare::On(target);
+                if slot == ShareSlot::First {
+                    live.switched = 0;
+                }
                 if (self.sh.calls).set_share(slot, ScreenShare::On(target), started) {
                     let _ = self.sh.events.send(ClientEvent::ShareChanged);
                 }
@@ -822,7 +980,7 @@ impl Driver {
                 // Whatever it got as far as goes.
                 let stopping = live.call.stop_sharing(slot);
                 let failed = ShareStop::Failed(why.clone());
-                close_share(&self.sh, slot, stopping, failed, || {
+                close_share(&self.sh, slot, stopping, async {}, failed, || {
                     let _ = reply.send(Err(ShareError::Failed(why)));
                 });
             }
@@ -831,18 +989,30 @@ impl Driver {
 
     /// Stop your share in `slot`, if there is one, for `why`. Doesn't wait for it
     /// ([`close_share`] follows that): mute, your camera and the rest go on meanwhile.
+    ///
+    /// It's over once the server took it back too: until then whoever watches it would see
+    /// and hear the next one as this one, without having opened it. Not while the server is
+    /// out of reach, which may last as long as the call.
     fn stop_share(&mut self, slot: ShareSlot, why: ShareStop) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
         match std::mem::replace(&mut live.shares[slot.index()], LiveShare::Off) {
             LiveShare::Off => return,
-            LiveShare::Starting { reply, .. } => {
+            LiveShare::Starting { reply, .. } | LiveShare::Switching { reply, .. } => {
                 let _ = reply.send(Err(ShareError::Stopped));
             }
             LiveShare::On(_) => {}
         }
-        close_share(&self.sh, slot, live.call.stop_sharing(slot), why, || {});
+        let taken_back =
+            (self.sh.voice.seats_known()).then(|| self.telling_shares[slot.index()].taken_back());
+        let taken_back = async move {
+            if let Some(taken_back) = taken_back {
+                taken_back.await;
+            }
+        };
+        let stopping = live.call.stop_sharing(slot);
+        close_share(&self.sh, slot, stopping, taken_back, why, || {});
     }
 
     /// Send the sound of your first share too, or stop that, if there is one with a sound.
@@ -860,7 +1030,7 @@ impl Driver {
                 false => ShareSoundState::Off,
             },
         );
-        live.call.share_sound(on);
+        live.call.share_sound(on, live.switched);
     }
 
     /// Receive the shares you watch, and no others: forget those no longer there to
@@ -1013,9 +1183,9 @@ impl Driver {
     fn announce_share(&mut self, slot: ShareSlot) {
         let sh = &self.sh;
         let live = self.live.as_ref();
-        let want = match live.map(|live| &live.shares[slot.index()]) {
-            Some(LiveShare::On(target)) => Claim::Sharing(target.kind()),
-            _ => Claim::NotSharing,
+        let want = match live.and_then(|live| live.shares[slot.index()].shows()) {
+            Some(target) => Claim::Sharing(target.kind()),
+            None => Claim::NotSharing,
         };
         // Only the device holding the seat knows what the server shows of its share.
         let server = (sh.voice.here().is_some() && sh.voice.seats_known()).then(|| {
@@ -1025,7 +1195,9 @@ impl Driver {
             }
         });
         let telling = &mut self.telling_shares[slot.index()];
-        let Some(claim) = telling.announcer.next(want, server, Instant::now()) else {
+        let claim = telling.announcer.next(want, server, Instant::now());
+        telling.note_shown();
+        let Some(claim) = claim else {
             return;
         };
         let sh = self.sh.clone();
@@ -1112,6 +1284,7 @@ fn close_share(
     sh: &Arc<Shared>,
     slot: ShareSlot,
     stopping: BoxFuture<'static, ()>,
+    taken_back: impl Future<Output = ()> + Send + 'static,
     why: ShareStop,
     then: impl FnOnce() + Send + 'static,
 ) {
@@ -1119,10 +1292,9 @@ fn close_share(
     let sh = sh.clone();
     // Detached: it ends with the share.
     drop(crate::spawning::spawn(async move {
-        if tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping)
-            .await
-            .is_err()
-        {
+        let stopping = tokio::time::timeout(SHARE_STOP_TIMEOUT, stopping);
+        let (stopped, ()) = tokio::join!(stopping, taken_back);
+        if stopped.is_err() {
             tracing::warn!("stopping the share took too long");
         }
         set_share(&sh, slot, ScreenShare::Stopped(why));
@@ -1206,6 +1378,7 @@ async fn connect(
                 heard: Vec::new(),
                 speaking: Speaking::default(),
                 shares: [LiveShare::Off, LiveShare::Off],
+                switched: 0,
                 watching: HashMap::new(),
                 listening: None,
                 previewing: [None; 2],
@@ -1281,6 +1454,7 @@ fn restart_failed(sh: &Shared, kind: DeviceKind, why: Option<String>) {
 /// Hang `live` up; the shares in it stop for `why`.
 async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
     sh.calls.set_up_in(None);
+    sh.calls.asks.voice_is(None);
     // First: one on the speakers isn't the call's to end, and one still being read would
     // be sent there once the call is over.
     crate::soundboard::stop(sh);
@@ -1289,7 +1463,7 @@ async fn hang_up(sh: &Arc<Shared>, live: Option<Live>, why: ShareStop) {
         camera::leave(sh, &mut live, &why);
         let shared = live.shares.map(|share| match share {
             LiveShare::Off => false,
-            LiveShare::Starting { reply, .. } => {
+            LiveShare::Starting { reply, .. } | LiveShare::Switching { reply, .. } => {
                 let _ = reply.send(Err(ShareError::Stopped));
                 true
             }
@@ -1358,8 +1532,14 @@ async fn from_call(live: Option<&mut Live>) -> FromCall {
     let share_started = async {
         // One at a time ([`Driver::start_share`]).
         for (slot, share) in ShareSlot::BOTH.into_iter().zip(shares) {
-            if let LiveShare::Starting { done, .. } = share {
-                return FromCall::ShareStarted(slot, done.as_mut().await);
+            match share {
+                LiveShare::Starting { done, .. } => {
+                    return FromCall::ShareStarted(slot, done.as_mut().await);
+                }
+                LiveShare::Switching {
+                    done: Some(done), ..
+                } => return FromCall::ShareSwitched(slot, done.as_mut().await),
+                _ => {}
             }
         }
         std::future::pending().await
@@ -1504,9 +1684,11 @@ fn follow_volumes(sh: &Shared, live: &mut Live) {
 }
 
 /// Whether others can hear you in `live`: you're sending (not muted, nor push-to-talk let
-/// go), and your microphone is in the call.
+/// go, nor asking a bot aloud), and your microphone is in the call.
 fn heard(sh: &Shared, live: &Live) -> bool {
-    live.controls.send && sh.calls.microphone() == MicrophoneState::InTheCall
+    live.controls.send
+        && !sh.calls.asks.takes_your_voice()
+        && sh.calls.microphone() == MicrophoneState::InTheCall
 }
 
 /// Whoever can't be heard now goes dark at once, without the hold: you when not

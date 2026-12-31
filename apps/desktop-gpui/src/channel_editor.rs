@@ -62,6 +62,9 @@ pub const SLOW_MODES: [(u32, &str); 9] = [
     (21600, "6 h"),
 ];
 
+/// How many slow modes are side by side: all of them, and one set elsewhere, in two rows.
+const SLOW_MODES_ACROSS: u16 = 5;
+
 /// The slow modes to offer when the channel's is `current`: [`SLOW_MODES`], plus
 /// `current` in its place if another app set one not among them.
 pub fn slow_mode_choices(current: u32) -> Vec<(u32, String)> {
@@ -347,11 +350,13 @@ impl ChannelEditor {
         let (had, picked) = self.slow_mode?;
         let t = self.theme;
         let strip = segmented("slow-mode", "Slow mode", &t)
-            .flex_wrap()
+            .grid()
+            .grid_cols(SLOW_MODES_ACROSS)
             .children(slow_mode_choices(had).into_iter().enumerate().map(
                 |(i, (seconds, label))| {
                     segment(("slow-mode", i), label, seconds == picked, &t)
-                        .min_w(px(56.0))
+                        .debug_selector(move || format!("slow-mode-{i}"))
+                        .px(Theme::space(1))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some((_, picked)) = this.slow_mode.as_mut() {
                                 *picked = seconds;
@@ -484,6 +489,18 @@ mod tests {
         &mut VisualTestContext,
         (tokio::runtime::Runtime, tempfile::TempDir),
     ) {
+        open_with(cx, None)
+    }
+
+    /// The dialog for #general, whose slow mode you may set if it's given.
+    fn open_with(
+        cx: &mut TestAppContext,
+        slow_mode: Option<u32>,
+    ) -> (
+        Entity<ChannelEditor>,
+        &mut VisualTestContext,
+        (tokio::runtime::Runtime, tempfile::TempDir),
+    ) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
         let target = ChannelTarget {
@@ -492,7 +509,7 @@ mod tests {
             topic: String::new(),
             renames: true,
             room: false,
-            slow_mode: None,
+            slow_mode,
             access: None,
             focus_topic: false,
         };
@@ -532,6 +549,32 @@ mod tests {
         assert_eq!(stops[0], topic, "Tab goes from the name to the topic");
         assert_eq!(stops[4], name, "and wraps back to the name");
         assert_eq!(distinct(&stops), 5);
+    }
+
+    #[gpui::test]
+    fn the_slow_modes_are_as_wide_as_each_other_and_line_up(cx: &mut TestAppContext) {
+        // 45 s is one more than we offer, set by another app.
+        for current in [0, 45] {
+            let (_view, cx, _kept) = open_with(cx, Some(current));
+            let at: Vec<_> = (0..slow_mode_choices(current).len())
+                .map(|i| {
+                    let name: &'static str = format!("slow-mode-{i}").leak();
+                    cx.debug_bounds(name).expect(name)
+                })
+                .collect();
+            let across = at.iter().filter(|b| b.top() == at[0].top()).count();
+            assert_eq!(at.len().div_ceil(across), 2, "two rows");
+            for (i, b) in at.iter().enumerate() {
+                let above = at[i % across];
+                // Edges are drawn on whole pixels, so a width can be half a point off.
+                let wider = (b.size.width - at[0].size.width).abs();
+                assert!(
+                    wider < px(1.0),
+                    "choice {i} is {wider} off the first's width"
+                );
+                assert_eq!(b.left(), above.left(), "choice {i} is right under another");
+            }
+        }
     }
 
     #[test]

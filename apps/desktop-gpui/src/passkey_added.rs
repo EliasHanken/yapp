@@ -41,7 +41,7 @@ fn was_this_you(added: &[PasskeyDto], now: OffsetDateTime, tz: &TimeZone) -> Ask
 }
 
 /// "today", "yesterday", "2 days ago" or "on 22 Dec 2026".
-fn since(at: OffsetDateTime, now: OffsetDateTime, tz: &TimeZone) -> String {
+pub(crate) fn since(at: OffsetDateTime, now: OffsetDateTime, tz: &TimeZone) -> String {
     let date = |at: OffsetDateTime| {
         let at = jiff::Timestamp::from_second(at.unix_timestamp()).ok()?;
         Some(at.to_zoned(tz.clone()).date())
@@ -58,14 +58,21 @@ fn since(at: OffsetDateTime, now: OffsetDateTime, tz: &TimeZone) -> String {
 }
 
 impl Shell {
-    /// Ask, if one was added elsewhere, this window can be seen and no other question is
-    /// open: then it waits for that one, and until you no longer try out a role, as their
-    /// page removes none meanwhile.
-    pub(crate) fn ask_about_added_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ask about what may let somebody else into the account, a recovery code first, if this
+    /// window can be seen and no other question is open: then it waits for that one, and
+    /// until you no longer try out a role, as Settings changes neither meanwhile.
+    pub(crate) fn ask_was_this_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seen = self.window_active && self.confirming.is_none();
         if !seen || self.client.is_trying_out() {
             return;
         }
+        self.ask_about_recovery_code(window, cx);
+        if self.confirming.is_none() {
+            self.ask_about_added_passkey(window, cx);
+        }
+    }
+
+    fn ask_about_added_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let added = self.client.take_passkeys_added();
         if added.is_empty() {
             return;
@@ -145,18 +152,18 @@ mod tests {
         cx.update(|window, cx| {
             shell.update(cx, |s, cx| {
                 s.window_active = false;
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
                 assert!(s.confirming.is_none(), "nobody would see it");
                 s.window_active = true;
                 let other = Confirmation::new(another(), cx, |_: &mut Shell, _, _| {});
                 s.ask(other, window, cx);
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
                 s.answered(Answer::No, window, cx);
                 assert!(s.confirming.is_none());
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
                 assert!(s.confirming.is_some(), "it waited for the other question");
                 s.answered(Answer::Yes, window, cx);
-                s.ask_about_added_passkey(window, cx);
+                s.ask_was_this_you(window, cx);
                 assert!(s.confirming.is_none(), "once");
             })
         });

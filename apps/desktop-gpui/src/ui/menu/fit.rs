@@ -6,7 +6,7 @@ use gpui::{App, Pixels, SharedString, WindowTextSystem};
 use super::owner::Action;
 use super::{Entry, Menu, MenuItem, row, slider};
 use crate::theme::Theme;
-use crate::ui::shortcut;
+use crate::ui::{shortcut, switch};
 use crate::ui_font::{ui_font, width_of};
 
 /// The widest words make a menu; longer ones (a long channel name in them) are cut.
@@ -32,7 +32,11 @@ impl Ruler<'_> {
         let hint = keys.as_ref().or(item.hint.as_ref());
         let after = [
             hint.map(|h| self.words(h, size.caption)),
-            (item.checked == Some(true)).then_some(row::CHECK),
+            match (item.switch, item.checked) {
+                (true, _) => Some(switch::WIDTH),
+                (false, Some(true)) => Some(row::CHECK),
+                (false, _) => None,
+            },
             item.submenu.is_some().then_some(row::CHEVRON),
         ];
         let after = after.into_iter().flatten();
@@ -63,6 +67,14 @@ impl Menu<Action> {
                 Entry::Slider(one) => {
                     let words = |words: &SharedString, size| ruler.words(words, size);
                     widest = widest.max(slider::width(one, words, ruler.t));
+                }
+                Entry::Title(text, keys) => {
+                    let keys = keys.as_ref().map_or(Pixels::ZERO, |keys| {
+                        row::BETWEEN + ruler.words(keys, ruler.t.size.caption)
+                    });
+                    // In bold, which takes a little more.
+                    let text = ruler.words(text, ruler.t.size.body) * 1.1;
+                    widest = widest.max(row::AROUND + text + keys);
                 }
                 _ => {}
             }

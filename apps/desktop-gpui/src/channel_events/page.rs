@@ -30,6 +30,7 @@ use super::next_look::NextLook;
 use super::words;
 use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::errors;
 use crate::icons::Icon;
 use crate::keys;
@@ -123,6 +124,8 @@ pub(crate) struct EventsPage {
     back: FocusHandle,
     scroll: ScrollHandle,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     next_look: NextLook,
 }
 
@@ -144,6 +147,7 @@ impl EventsPage {
     ) -> Self {
         EventsPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -586,6 +590,9 @@ impl EventsPage {
                     false => "When someone plans one in a channel you read, it’s here.",
                 };
                 empty_state(Icon::Calendar, "Nothing coming up", Some(how.into()), &t)
+                    .id("events-empty")
+                    .role(Role::Status)
+                    .aria_label("Nothing coming up")
                     .into_any_element()
             }
             Some(all) => {
@@ -796,6 +803,16 @@ impl EventsPage {
     }
 }
 
+impl EventsPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for EventsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (self.theme, self.theme.colors);
@@ -868,7 +885,7 @@ impl Render for EventsPage {
                 }),
             )
             .child(header)
-            .child(body)
+            .child(beside_call(self.beside_call, body))
     }
 }
 

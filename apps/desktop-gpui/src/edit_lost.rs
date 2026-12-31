@@ -309,7 +309,8 @@ impl Shell {
         ];
         let wrote = format!("You had written: “{}”", excerpt(&lost.text()));
         let note = lost.note(Some(wrote)).into();
-        Some(notice::render(t, "lost-edit", note, None, actions))
+        let notice = notice::render(t, "lost-edit", note, None, actions);
+        Some(self.reached_from_dialogs(vec![notice]))
     }
 
     /// YAPP is about to close: what still waits to be copied goes into the drafts of where it

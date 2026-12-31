@@ -20,6 +20,7 @@ use yapp_domain::{ChannelId, ProfileImageId, UserId, WorkspaceId};
 use yapp_protocol::bot::BotMemberDto;
 use yapp_protocol::interactions::{ChannelRefDto, OptionInputDto, OptionValue, OptionValueDto};
 
+use crate::apps::live::known_to;
 use crate::authz::readable_predicate;
 use crate::error::AppError;
 
@@ -86,7 +87,7 @@ pub async fn resolve(
                 at: time_of(typed, used.now, offset).map_err(|e| said(option, e))?,
             },
             OptionKind::Person => OptionValue::Person {
-                user: member(conn, used.workspace, person_name(typed))
+                user: member(conn, used, person_name(typed))
                     .await?
                     .ok_or_else(|| said(option, OptionError::NoSuchPerson))?,
             },
@@ -157,19 +158,21 @@ fn json_number(n: f64) -> Option<serde_json::Number> {
     serde_json::Number::from_f64(n)
 }
 
-/// The member of `workspace` called `username`.
+/// The member of the workspace called `username`, if the person may know of them.
 async fn member(
     conn: &mut PgConnection,
-    workspace: WorkspaceId,
+    used: &Used,
     username: &str,
 ) -> Result<Option<BotMemberDto>, AppError> {
-    let row: Option<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(
+    let row: Option<(Uuid, String, String, Option<Uuid>, bool)> = sqlx::query_as(concat!(
         "SELECT u.id, u.username, u.display_name, u.avatar_id, u.kind = 'bot' \
          FROM users u JOIN memberships m ON m.user_id = u.id \
-         WHERE m.workspace_id = $1 AND lower(u.username) = lower($2)",
-    )
-    .bind(workspace.as_uuid())
+         WHERE m.workspace_id = $1 AND lower(u.username) = lower($2) AND ",
+        known_to!("u.id", "$3"),
+    ))
+    .bind(used.workspace.as_uuid())
     .bind(username)
+    .bind(used.person.as_uuid())
     .fetch_optional(conn)
     .await?;
     Ok(

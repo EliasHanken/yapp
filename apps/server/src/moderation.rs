@@ -119,6 +119,8 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AgentLetIn => "agent_let_in",
         AuditAction::AgentTakenOut => "agent_taken_out",
         AuditAction::DocCommentDeleted => "doc_comment_deleted",
+        AuditAction::AppVoiceAllowed => "app_voice_allowed",
+        AuditAction::AppVoiceStopped => "app_voice_stopped",
         AuditAction::Unknown => "unknown",
     }
 }
@@ -582,7 +584,8 @@ pub async fn audit_log(
          AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
            OR l.target_user_id IS DISTINCT FROM $9) \
          AND (($10 AND (l.action NOT IN ('voice_moved', 'voice_disconnected', 'channel_moved', \
-               'channel_access_changed', 'channel_closed', 'channel_repository_changed') \
+               'channel_access_changed', 'channel_closed', 'channel_repository_changed', \
+               'app_voice_allowed', 'app_voice_stopped') \
              OR (l.action = 'channel_closed' AND EXISTS (SELECT 1 FROM memberships m \
                WHERE m.workspace_id = l.workspace_id AND m.user_id = $9 \
                  AND m.created_at <= l.created_at))) \

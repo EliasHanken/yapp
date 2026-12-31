@@ -2,6 +2,7 @@
 //! messages: the sidebar's row, finishing and Undo, opening a row and coming Back, and
 //! what each place shows with and without For you on the server.
 
+mod answering;
 mod beside;
 
 use std::rc::Rc;
@@ -250,7 +251,13 @@ impl Opened<'_> {
     /// Wait until design's red count is `count`: what you read is written first.
     fn wait_until_red(&mut self, count: u32) {
         let (shell, design) = (self.shell.clone(), self.design);
-        let is = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| red(s, design)) == count;
+        let is = |cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| {
+                // Client-core says so in the app; a client without a server doesn't.
+                s.activity_changed(cx);
+                red(s, design) == count
+            })
+        };
         assert!(run_jobs_until(&self.rt, self.cx, is), "not {count}");
     }
 
@@ -263,13 +270,15 @@ impl Opened<'_> {
         a11y_tree::tree(self.cx)
     }
 
-    /// How much your picture says waits for you.
+    /// How much Home says waits for you.
     fn waiting(&mut self) -> u32 {
         let tree = self.tree();
         let mut names = tree.nodes.iter().filter_map(|n| n.label.as_deref());
-        let named = names.find(|name| name.starts_with("Your place, "));
-        let said = named.expect("your picture").rsplit(", ").next();
-        let number = said.and_then(|said| said.strip_suffix(" waiting for you"));
+        let number = names.find_map(|name| {
+            let said = name.strip_prefix("Home, ")?.split(", ");
+            said.filter_map(|said| said.strip_suffix(" waiting for you"))
+                .next()
+        });
         number.map_or(0, |n| n.parse().expect("a number"))
     }
 
@@ -328,14 +337,15 @@ fn without_activity_on_the_server_all_is_as_it_was(cx: &mut TestAppContext) {
     (o.cx).update(|window, cx| shell.update(cx, |s, cx| s.open_activity(window, cx)));
     assert!(!o.read(|s| s.page_open()), "nothing to open");
     assert_eq!(o.red(), 2);
-    assert!(o.has("Workspace Acme, open, 2 mentioning you"));
+    assert!(o.has("Workspace Acme, open, 2 for you"));
 }
 
 #[gpui::test]
-fn a_tile_has_its_plain_dot_where_activity_has_the_number(cx: &mut TestAppContext) {
+fn a_mention_counts_on_home_and_on_its_community(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    assert!(o.has("Workspace Acme, open, unread"));
-    assert_eq!(o.red(), 2, "the channel has its red number");
+    assert_eq!(o.waiting(), 4);
+    assert!(o.has("Workspace Acme, open, 2 for you"));
+    assert_eq!(o.red(), 2);
 }
 
 #[gpui::test]
@@ -645,7 +655,7 @@ fn opening_one_thats_not_here_yet_reads_nothing_meanwhile(cx: &mut TestAppContex
     o.press("down down enter");
     o.wait();
     assert_eq!(o.channel(), Some(o.design));
-    assert_eq!(o.red(), 2, "the two that are here");
+    assert_eq!(o.red(), 3, "also the one that only the list has");
 }
 
 #[gpui::test]

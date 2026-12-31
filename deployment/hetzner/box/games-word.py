@@ -11,8 +11,9 @@ which systems are turned off (ADR-0021, "When a system gets games").
     box/games-word.py turn                  what the timer does (yapp-games-word.timer, hourly)
 
 GitHub attacks the game's window every day (.github/workflows/game-window-views.yml) and leaves
-how it went in the names of its artifacts, which anybody can list. Only runs by the clock on
-`main` count, always with what `main` was then. This server asks for them, without an account.
+how it went in the names of its artifacts, which anybody can list. Only runs on `main` count, by
+the clock or started by hand, always with what `main` was then. Every one of them does, so nobody
+can start runs until one fits. This server asks for them, without an account.
 GitHub knows nothing of this server, and holds no secret of it.
 
 One rule for all that can happen to a run before this server has read it: GitHub numbers them one
@@ -37,12 +38,17 @@ from typing import NamedTuple
 
 # By its number: a name can be given to another repository.
 REPOSITORY = 1494488421
-API = f"https://api.github.com/repositories/{REPOSITORY}/actions"
+API = f"https://api.github.com/repositories/{REPOSITORY}"
 WORKFLOW = "game-window-views.yml"
 SYSTEMS = ("macos", "windows")
 
-# How much is enough, and for how long walls count that nobody attacks any more.
-ENOUGH, OVER, FRESH = 20, 2 * 86400, 7 * 86400
+# How many clean ones are enough, and from how many runs: one run is one moment.
+ENOUGH, RUNS = 20, 2
+# After one that wasn't clean it takes at least this long: or a fault that comes now and then
+# would only have to be tried again until twenty fit.
+AFTER = 2 * 86400
+# For how long walls count that nobody attacks any more.
+FRESH = 7 * 86400
 KEPT = 180 * 86400
 # What people have or get next. Dev and Canary only warn: what comes of them can still change.
 COUNTS = ("image", "stable", "beta")
@@ -53,7 +59,8 @@ NAME = re.compile(
 # The jobs of a run that have to leave a result, by their names.
 JOB = re.compile(r"(?P<view>image|stable|beta) on (?P<place>[a-z0-9.-]{1,40})(?: \([a-z0-9.-]{1,40}\))?")
 MOST_AT_ONCE = 10
-# GitHub answers a stranger 60 times an hour. A page has 100 runs, and one to read takes two.
+# GitHub answers a stranger 60 times an hour. A page has 100 runs, and one to read takes two, or
+# three if it was started by hand.
 ASKED_AT_MOST, PAGES = 50, 20
 # Without any results of its own it begins with these.
 PAGES_AT_FIRST = 3
@@ -91,22 +98,26 @@ def is_gap(one):
 def held(results, now, explained=()):
     """For each number of the walls, the web views they have held in."""
     counted = sorted((r for r in results if (is_gap(r) or r["view"] in COUNTS) and r["run"] not in explained), key=lambda r: r["at"])
-    newest, streaks = {}, {}
+    newest, streaks, unclean = {}, {}, {}
+    gone = float("-inf")
     for one in counted:
         if is_gap(one):
             # Nobody knows of which web view or which walls: so of all.
             streaks.clear()
+            gone = one["at"]
             continue
         walls, version = one["walls"], int(one["version"].split(".")[0])
         newest[walls] = one["at"]
-        clean, since, _ = streaks.get((walls, version), (0, one["at"], 0))
         if one["clean"] == one["of"]:
-            streaks[walls, version] = (clean + one["of"], since if clean else one["at"], one["at"])
+            clean, runs, _ = streaks.get((walls, version), (0, frozenset(), 0))
+            streaks[walls, version] = (clean + one["of"], runs | {one["run"]}, one["at"])
         else:
-            streaks[walls, version] = (0, one["at"], one["at"])
+            streaks.pop((walls, version), None)
+            unclean[walls, version] = one["at"]
     found = {}
-    for (walls, version), (clean, since, last) in sorted(streaks.items()):
-        if clean >= ENOUGH and last - since >= OVER and now - newest[walls] <= FRESH:
+    for (walls, version), (clean, runs, last) in sorted(streaks.items()):
+        waited = last - max(gone, unclean.get((walls, version), gone)) >= AFTER
+        if clean >= ENOUGH and len(runs) >= RUNS and waited and now - newest[walls] <= FRESH:
             found.setdefault(str(walls), []).append(version)
     return found
 
@@ -186,9 +197,36 @@ def when(text):
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
 
 
+def by_a_person(run):
+    return run["event"] == "workflow_dispatch"
+
+
+def is_evidence(run):
+    """By the clock, or started by hand on `main`. One of a branch or a pull request says nothing."""
+    return run["event"] == "schedule" or by_a_person(run) and run["head_branch"] == "main"
+
+
 def is_ours(run):
     return (run["head_branch"] == "main" and run["path"] == f".github/workflows/{WORKFLOW}"
             and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY)
+
+
+def is_new(state, run):
+    """Whether it was started, or started again, since it was last read."""
+    return state["again"].get(run["id"], 0) < run["run_attempt"]
+
+
+def was_main(run, ask):
+    """Whether a run is about what `main` was as it was started. The clock always takes that. By
+    hand somebody can start a tag as well, and one named "main" looks just like the branch in
+    the list of runs, with any workflow in it. The commit doesn't."""
+    newest = ask(f"/commits?sha=refs/heads/main&until={run['created_at']}&per_page=1")
+    return [commit["sha"] for commit in newest] == [run["head_sha"]]
+
+
+def cost(run):
+    """How often GitHub is asked for one run."""
+    return 3 if by_a_person(run) else 2
 
 
 def whole(answer, what):
@@ -202,10 +240,13 @@ def whole(answer, what):
 
 def take_in(state, run, ask):
     """One run that ended: its results, and those that should be there and aren't."""
-    artifacts = whole(ask(f"/runs/{int(run['id'])}/artifacts?per_page=100"), "artifacts")
+    if by_a_person(run) and not was_main(run, ask):
+        state["again"][run["id"]] = run["run_attempt"]
+        return gap(state, run["id"], when(run["updated_at"]), "it isn't about what main was then")
+    artifacts = whole(ask(f"/actions/runs/{int(run['id'])}/artifacts?per_page=100"), "artifacts")
     # Every time a job ran, also before the run was started again. One that wasn't started again
     # may be listed twice then, with the same time.
-    jobs = whole(ask(f"/runs/{int(run['id'])}/jobs?filter=all&per_page=100"), "jobs")
+    jobs = whole(ask(f"/actions/runs/{int(run['id'])}/jobs?filter=all&per_page=100"), "jobs")
     state["again"][run["id"]] = run["run_attempt"]
     if artifacts is None or jobs is None:
         return gap(state, run["id"], when(run["updated_at"]), "it was started again too often to read")
@@ -226,8 +267,11 @@ def take_in(state, run, ask):
 
 
 def gap(state, run, at, why):
-    if any(is_gap(one) and one["run"] == run for one in state["results"]):
+    """One for each run, at the last time something of it was missing: a run can be started again."""
+    before = [one for one in state["results"] if is_gap(one) and one["run"] == run]
+    if any(one["at"] >= at for one in before):
         return
+    state["results"] = [one for one in state["results"] if one not in before]
     state["results"].append({"run": run, "at": at, "missing": why})
     print(f"run {run} counts as not clean: {why}. Read its log on GitHub, if there is one, before anything else.", file=sys.stderr)
 
@@ -236,7 +280,7 @@ def list_runs(state, ask):
     """The runs by number, as far back as something isn't accounted for. None if that's too far."""
     there, back_to = {}, min([state["upto"] + 1, *state["open"]])
     for page in range(1, (PAGES if state["upto"] else PAGES_AT_FIRST) + 1):
-        runs = ask(f"/workflows/{WORKFLOW}/runs?per_page=100&page={page}")["workflow_runs"]
+        runs = ask(f"/actions/workflows/{WORKFLOW}/runs?per_page=100&page={page}")["workflow_runs"]
         there.update((run["run_number"], run) for run in runs)
         if len(runs) < 100 or min(there) <= back_to:
             return there, page
@@ -251,31 +295,38 @@ def look(state, ask, now):
         raise ValueError("more runs than can be read")
     if not there:
         return
+    # Read already and started again: from then on it has to end, like a new one.
+    for number, run in there.items():
+        if number <= state["upto"] and is_evidence(run) and is_ours(run) and run["status"] != "completed" and is_new(state, run):
+            state["open"].setdefault(number, "runs")
     first = state["upto"] + 1 if state["upto"] else min(there)
     numbers = sorted({*state["open"], *range(first, max(there) + 1)})
-    reads = [n for n in numbers if n in there and there[n]["event"] == "schedule" and there[n]["status"] == "completed"]
+    reads = [n for n in numbers if n in there and is_evidence(there[n]) and there[n]["status"] == "completed"]
     state["behind"] = state["behind"] or len(reads) > BEHIND
-    may_read = (ASKED_AT_MOST - pages) // 2
+    may_ask = ASKED_AT_MOST - pages
     for number in numbers:
         run, before = there.get(number), state["open"].get(number)
         why = None
         if run is None:
             # The list can lag, so it has to be gone twice.
-            if before == "gone":
-                after = min((n for n in there if n > number), default=None)
+            if before in ("gone", "deleted"):
+                # One that was seen running went just now, whatever is next to it.
+                after = min((n for n in there if n > number), default=None) if before == "gone" else None
                 gap(state, number, when(there[after]["updated_at"]) if after else int(now), "the whole run is gone")
             else:
-                why = "gone"
-        elif run["event"] != "schedule":
+                why = "deleted" if before == "runs" else "gone"
+        elif not is_evidence(run):
             pass
         elif not is_ours(run):
             gap(state, run["id"], when(run["updated_at"]), "it isn't one of main's")
         elif run["status"] != "completed":
             why = "runs"
-            if now - when(run["created_at"]) > LONGEST:
-                gap(state, run["id"], int(now), "it doesn't end")
-        elif may_read:
-            may_read -= 1
+            # This time, if it was started again.
+            until = when(run["run_started_at"]) + LONGEST
+            if now > until:
+                gap(state, run["id"], until, "it doesn't end")
+        elif may_ask >= cost(run):
+            may_ask -= cost(run)
             take_in(state, run, ask)
         else:
             # The rest the next time, from here on.
@@ -288,9 +339,8 @@ def look(state, ask, now):
         state["upto"] = max(state["upto"], number)
     # Started again after it was read, or new under an old number: that only adds to what is known.
     for run in there.values():
-        if (run["event"] == "schedule" and is_ours(run) and run["status"] == "completed"
-                and state["again"].get(run["id"], 0) < run["run_attempt"] and may_read):
-            may_read -= 1
+        if (is_evidence(run) and is_ours(run) and run["status"] == "completed" and is_new(state, run) and may_ask >= cost(run)):
+            may_ask -= cost(run)
             take_in(state, run, ask)
     state["behind"] = False
 

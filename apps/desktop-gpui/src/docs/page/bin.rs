@@ -26,7 +26,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::thread_summary::ago;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::drawn_empty_state;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::follow;
 use crate::ui::list::Room;
@@ -310,6 +310,11 @@ impl DocsPage {
         }
     }
 
+    /// Whether its rows have their buttons beside the words in a window `less` wide.
+    pub(super) fn bin_is_as_roomy(less: gpui::Pixels) -> bool {
+        less >= px(BESIDE_FROM)
+    }
+
     /// The bin under its header.
     pub(super) fn render_bin(
         &self,
@@ -365,7 +370,12 @@ impl DocsPage {
                 .aria_label(SharedString::from(format!("{title}. {hint}")))
                 .size_full()
                 .flex()
-                .child(empty_state(Icon::Delete, title, Some(hint.into()), &t))
+                .child(drawn_empty_state(
+                    Icon::Delete,
+                    title,
+                    Some(hint.into()),
+                    &t,
+                ))
                 .into_any_element();
         };
         let trouble = bin.old.as_ref().map(|why| {
@@ -500,7 +510,7 @@ impl DocsPage {
             false => ("Page", Icon::File),
         };
         let says = format!("{title}. {kind}. {who}. {to}. {until}");
-        let narrow = window.viewport_size().width < px(BESIDE_FROM);
+        let narrow = self.wide(window) < px(BESIDE_FROM);
         let last = match narrow {
             true => vec![to, until],
             false => vec![format!("{to} · {until}")],

@@ -8,6 +8,7 @@ use yapp_client_core::call::{
 use yapp_protocol::share::ShareSlot;
 
 use crate::a11y_tree::tree;
+use crate::share::SWITCH;
 use crate::share::shell_tests::{can_share, catch_up, share_is};
 use crate::shell_fixture::Opened;
 use crate::stage::TileId;
@@ -109,7 +110,7 @@ fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
     right_click_the_tile(&mut o);
     assert_eq!(
         menu_items(&mut o),
-        ["Show", "Bigger", "Move the tile", "Stop sharing"]
+        ["Show", "Bigger", "Move the tile", SWITCH, "Stop sharing"]
     );
     o.cx.simulate_keystrokes("escape");
     o.cx.run_until_parked();
@@ -132,7 +133,7 @@ fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     assert_eq!(
         menu_items(&mut o),
-        ["Show", "Bigger", "Move the tile", "Stop sharing"]
+        ["Show", "Bigger", "Move the tile", SWITCH, "Stop sharing"]
     );
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
@@ -204,7 +205,9 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
         "Bigger",
         "Move the tile",
         "Hide for me",
+        SWITCH,
         "Stop sharing",
+        "Pop out",
     ];
     assert_eq!(menu_items(&mut o), small);
     o.cx.simulate_keystrokes("escape");
@@ -218,7 +221,16 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
 
     let at = o.cx.debug_bounds("large-picture").expect("it's large");
     (o.cx).simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
-    let large = |only| ["Back to the call", only, "Hide for me", "Stop sharing"];
+    let large = |only| {
+        [
+            "Back to the call",
+            only,
+            "Hide for me",
+            SWITCH,
+            "Stop sharing",
+            "Pop out",
+        ]
+    };
     assert_eq!(menu_items(&mut o), large("Only the picture"));
     o.cx.simulate_keystrokes("home down enter");
     o.cx.run_until_parked();
@@ -287,7 +299,7 @@ fn the_keys_stay_at_hand_when_your_share_is_hidden_or_shrinks(cx: &mut TestAppCo
     o.press("enter");
     o.cx.simulate_keystrokes("shift-f10");
     o.cx.run_until_parked();
-    o.cx.simulate_keystrokes("end up enter");
+    o.cx.simulate_keystrokes("end up up enter");
     assert_eq!(on(&mut o), grey);
 }
 
@@ -297,14 +309,17 @@ fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContex
     share_is(&mut o, ScreenShare::On(SCREEN));
     to_your_tile(&mut o);
     let mut after = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         o.cx.simulate_keystrokes("tab");
         let tree = tree(o.cx);
         let mut nodes = tree.nodes.iter();
         let on = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
         after.extend(on.and_then(|n| n.label.clone()));
     }
-    assert_eq!(after, ["Enlarge", "Hide for me", "Stop sharing", "More"]);
+    assert_eq!(
+        after,
+        ["Enlarge", SWITCH, "Hide for me", "Stop sharing", "More"]
+    );
     o.press("enter");
     o.cx.run_until_parked();
     assert_eq!(
@@ -314,7 +329,9 @@ fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContex
             "Bigger",
             "Move the tile",
             "Hide for me",
-            "Stop sharing"
+            SWITCH,
+            "Stop sharing",
+            "Pop out",
         ]
     );
     o.cx.simulate_keystrokes("escape shift-tab");

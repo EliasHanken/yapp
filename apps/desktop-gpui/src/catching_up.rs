@@ -213,6 +213,12 @@ impl Shell {
             .detach();
     }
 
+    /// Whether that bar lies along the top of the open channel's messages.
+    pub(crate) fn new_bar_shows(&self) -> bool {
+        let shown = self.catching_up_in().is_some();
+        shown && matches!(self.catching_up.news(), Some(News::Above))
+    }
+
     /// "42 new since yesterday 18:02 · Go to the first · Mark as read", along the top.
     fn render_bar(&mut self, channel: ChannelId, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -232,6 +238,7 @@ impl Shell {
             .child(
                 div()
                     .id("new-messages-bar")
+                    .debug_selector(|| "new-messages-bar".into())
                     .role(Role::Status)
                     .aria_label(says.clone())
                     .occlude()

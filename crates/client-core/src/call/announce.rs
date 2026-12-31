@@ -195,6 +195,12 @@ impl<C: Claimed> Announcer<C> {
         self.retry_at = None;
     }
 
+    /// Whether the server may show something of ours: it was told so, or is being told.
+    pub(crate) fn may_be_shown(&self) -> bool {
+        let said = [self.told, self.sending];
+        said.into_iter().flatten().any(Claimed::is_on)
+    }
+
     /// When [`Self::next`] may have something new to say without anything else
     /// changing.
     pub(crate) fn wake_at(&self) -> Option<Instant> {
@@ -271,6 +277,22 @@ mod tests {
         assert_eq!(a.next(OFF, Some(WINDOW), t0), Some(OFF));
         a.answered(Answer::Done, t0);
         assert_eq!(a.next(OFF, Some(OFF), t0 + s(1)), None);
+    }
+
+    #[test]
+    fn a_share_may_be_shown_until_the_server_took_it_back() {
+        let (mut a, t0) = (Announcer::default(), Instant::now());
+        assert!(!a.may_be_shown());
+        a.next(WINDOW, Some(OFF), t0);
+        assert!(a.may_be_shown(), "on its way");
+        a.answered(Answer::Done, t0);
+        a.next(OFF, Some(WINDOW), t0 + s(1));
+        assert!(a.may_be_shown(), "being taken back");
+        a.answered(Answer::Failed { retry_after: None }, t0 + s(1));
+        assert!(a.may_be_shown(), "that didn't get through");
+        a.next(OFF, Some(WINDOW), t0 + s(2));
+        a.answered(Answer::Done, t0 + s(2));
+        assert!(!a.may_be_shown());
     }
 
     #[test]

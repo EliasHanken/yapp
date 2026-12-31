@@ -243,7 +243,9 @@ pub async fn people(pool: &PgPool, me: UserId) -> Result<Vec<UserDto>, AppError>
              SELECT 1 FROM memberships m1 JOIN memberships m2 ON m2.workspace_id = m1.workspace_id \
              WHERE m1.user_id = $1 AND m2.user_id = u.id) OR ",
         crate::friends::friends!("$1", "u.id"),
-        ") ORDER BY lower(u.username)"
+        ") AND ",
+        crate::apps::live::known_to!("u.id", "$1"),
+        " ORDER BY lower(u.username)"
     ))
     .bind(me.as_uuid())
     .fetch_all(pool)

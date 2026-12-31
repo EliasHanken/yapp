@@ -110,6 +110,13 @@ impl MicCheck {
         check
     }
 
+    /// Draw in `theme` from now on, the meter too. The microphone stays open.
+    pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.meter.update(cx, |m, cx| m.set_theme(theme, cx));
+        cx.notify();
+    }
+
     fn frame(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let now_heard = self.test.take_levels();
@@ -323,7 +330,14 @@ pub(super) fn stop_for_call(status: &Status, in_call: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::settings::SettingsTab;
+    use crate::settings::tests::panel;
     use NoiseSuppression::*;
 
     fn monitoring(hearing: NoiseSuppression, through: Through) -> Status {
@@ -438,6 +452,44 @@ mod tests {
                 "Testing your system default microphone: the one you picked wasn't found \
                  under its name."
             )
+        );
+    }
+
+    /// The system went from light to dark, say, with the page open.
+    #[gpui::test]
+    fn another_theme_redraws_the_meter_and_button_and_leaves_the_microphone_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::Voice);
+        let open_check = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).voice.check.clone())
+                .expect("the page holds the microphone open")
+        };
+        let check = open_check(cx);
+        let meter = cx.update(|_, cx| check.read(cx).meter.clone());
+        let (check_redrawn, meter_redrawn) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let _seen = cx.update(|_, cx| {
+            let (c, m) = (check_redrawn.clone(), meter_redrawn.clone());
+            [
+                cx.observe(&check, move |_, _| c.set(true)),
+                cx.observe(&meter, move |_, _| m.set(true)),
+            ]
+        });
+
+        let dark = Theme::load(true);
+        assert_ne!(dark.colors.bg, Theme::load(false).colors.bg);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.set_theme(dark, cx)));
+
+        cx.update(|_, cx| {
+            assert_eq!(check.read(cx).theme.colors.bg, dark.colors.bg, "the button");
+            assert_eq!(meter.read(cx).theme.colors.bg, dark.colors.bg, "the meter");
+        });
+        assert!(check_redrawn.get(), "the button is drawn again");
+        assert!(meter_redrawn.get(), "the meter is drawn again");
+        assert_eq!(
+            open_check(cx).entity_id(),
+            check.entity_id(),
+            "the microphone wasn't opened again"
         );
     }
 }

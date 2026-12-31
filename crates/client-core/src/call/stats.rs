@@ -184,6 +184,9 @@ pub struct MeasuredPerson {
     /// The packets of their voice received so far, while there should be some: `None` while
     /// they're muted, or you've silenced them, or it isn't known.
     pub voice: Option<u64>,
+    /// The bytes received so far of all else they send: their camera, their shares, and the
+    /// shares' sound. While more comes, their connection isn't gone, whatever their voice does.
+    pub besides_voice: u64,
     pub reception: Reception,
 }
 
@@ -642,6 +645,7 @@ mod tests {
         let heard = |identity: String, bitrate| MeasuredPerson {
             identity,
             voice: None,
+            besides_voice: 0,
             reception: Reception {
                 bitrate: Some(bitrate),
                 ..Reception::default()

@@ -210,13 +210,13 @@ pub struct Locks {
 
 impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
-    /// No page talks here yet: it has no `yapp`, and web messages stay off.
+    /// What the page says through `yapp` goes to `posted`.
     pub fn new(
         view: &Rc<View>,
         limits: Limits,
         held: &[u32],
         tell: TellWindow,
-        _posted: Posts,
+        posted: Posts,
     ) -> Result<Self, String> {
         let this = Self {
             view: view.clone(),
@@ -229,6 +229,7 @@ impl Locks {
         let runs = this.version().map_err(|e| e.to_string())?;
         held_in(&runs, held).map_err(|(_, why)| why)?;
         this.lock(&tell).map_err(|e| e.to_string())?;
+        this.view.hear(posted)?;
         // A setting can fail to be set without a word.
         let says = this.settings().map_err(|e| e.to_string())?;
         if let Some(name) = settings::other(&says, !limits.has(Wall::Settings)) {

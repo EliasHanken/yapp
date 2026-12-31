@@ -21,14 +21,17 @@ mod calls;
 mod company;
 mod direct;
 mod docs;
+mod doing;
 mod friends;
 mod game_seats;
 mod game_tables;
 mod moves;
+mod places;
 mod rooms;
 mod some;
 mod sounds;
 mod terminals;
+mod thrown;
 mod turns;
 mod typing;
 mod voice;
@@ -59,11 +62,13 @@ pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
 };
-pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_seats::{Asked, GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
+pub use places::{COME_WITHIN, EndedPlace, NoPlace, Placed, SENT_OUT_FOR, Speaker};
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
+pub use thrown::ThrowRefused;
 pub use voice::{
     Arrival, CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges,
     SeatMove, SeatRights, VoiceUpdated,
@@ -177,6 +182,8 @@ struct Conn {
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
     soundboard: bool,
+    /// Negotiated `voice.react.v1`: told the reactions thrown in its call.
+    thrown: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
     /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
@@ -202,7 +209,8 @@ pub enum Audience {
     Moderation,
     /// Only connections that negotiated `reminders.v1`: `reminders.changed`.
     Reminders,
-    /// Only connections that negotiated `account.v1`: `account.export`.
+    /// Only connections that negotiated `account.v1`: `account.export` and
+    /// `recovery.code_made`.
     Account,
     /// Only connections that negotiated `dm_requests.v1`: `dm_requests.changed`.
     DmRequests,
@@ -294,6 +302,7 @@ pub struct Registration {
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
+    pub wants_thrown: bool,
     pub wants_terminals: bool,
     pub wants_company: bool,
     pub wants_asides: bool,
@@ -396,6 +405,8 @@ struct Inner {
     sounds_played: sounds::Played,
     /// Who has a doc open, and who shows a list of docs.
     docs: docs::Docs,
+    /// What people are doing, for their friends.
+    doings: doing::Doings,
 }
 
 impl Inner {
@@ -556,6 +567,8 @@ pub struct Hub {
     access_moves: std::sync::Mutex<Option<mpsc::UnboundedSender<AccessMoved>>>,
     /// Told what's to be told of docs after a while, when someone listens.
     docs_due: std::sync::Mutex<Option<mpsc::UnboundedSender<DocsDue>>>,
+    /// What bots hear of voice rooms.
+    for_bots: places::ForBots,
 }
 
 impl Hub {
@@ -572,6 +585,7 @@ impl Hub {
             call_ends: Default::default(),
             access_moves: Default::default(),
             docs_due: Default::default(),
+            for_bots: Default::default(),
         }
     }
 
@@ -616,6 +630,7 @@ impl Hub {
             wants_inbox,
             wants_voice_host,
             wants_soundboard,
+            wants_thrown,
             wants_terminals,
             wants_company,
             wants_asides,
@@ -649,6 +664,7 @@ impl Hub {
             inbox: wants_inbox,
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
+            thrown: wants_thrown,
             terminals: wants_terminals,
             company: wants_company,
             asides: wants_asides,
@@ -660,6 +676,7 @@ impl Hub {
             live_lines: wants_live_lines,
         };
         let mut out = voice::Outbox::default();
+        let mut dead = Vec::new();
         let mut inner = self.write();
         if inner.recently_revoked.contains_key(&session) {
             kill.kill(KillReason::SessionRevoked);
@@ -687,6 +704,9 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
+        // It starts with nothing, whatever its connection before this one said.
+        inner.end_doing(user, Some(session), &mut dead);
+        inner.hold_doing(user, &mut dead);
         inner.voice_reconnected(user, session, self.request_turn(), &mut out);
         if wants_games_together {
             inner.game_device_back(user, session);
@@ -709,6 +729,7 @@ impl Hub {
         inner.hold_audiences(&mut out);
         drop(inner);
         self.finish_voice(out);
+        self.finish(PublishStats::default(), dead);
     }
 
     /// `conn` was sent who is in voice and who shares.
@@ -728,6 +749,7 @@ impl Hub {
     pub fn unregister(&self, conn: ConnId) {
         let mut out = voice::Outbox::default();
         let mut docs = docs::DocsOut::default();
+        let mut dead = Vec::new();
         let mut inner = self.write();
         if let Some(entry) = inner.conns.remove(&conn) {
             if let Some(conns) = inner.by_user.get_mut(&entry.user) {
@@ -753,6 +775,7 @@ impl Hub {
                 }
             }
             inner.docs_disconnected((entry.user, entry.session), &mut docs);
+            inner.doing_disconnected(conn, (entry.user, entry.session), &mut dead);
             // A device that can't be told who watches its terminal doesn't share one, and
             // one that can't be told it's over doesn't watch.
             inner.hold_company(&mut out);
@@ -760,6 +783,7 @@ impl Hub {
         drop(inner);
         self.finish_voice(out);
         self.finish_docs(docs);
+        self.finish(PublishStats::default(), dead);
     }
 
     /// Encode `frame` once and offer it to every connection subscribed to `channel`.
@@ -855,12 +879,17 @@ impl Hub {
 
     /// `user` chose `chosen` (change counter `rev`). Kept while they are connected;
     /// ignored if a newer choice is already held. A device that connects later reads
-    /// the stored choice itself.
+    /// the stored choice itself. What they do ends here if friends may no longer see it.
     pub fn set_presence(&self, user: UserId, chosen: Chosen, rev: i64) {
-        let mut inner = self.write();
-        if inner.by_user.contains_key(&user) {
-            inner.choose(user, chosen, rev);
+        let mut dead = Vec::new();
+        {
+            let mut inner = self.write();
+            if inner.by_user.contains_key(&user) {
+                inner.choose(user, chosen, rev);
+                inner.hold_doing(user, &mut dead);
+            }
         }
+        self.finish(PublishStats::default(), dead);
     }
 
     /// Record whether `session`'s person has left it alone (only while it's connected:
@@ -1026,6 +1055,7 @@ impl Hub {
     pub fn revoke_session(&self, session: SessionId) {
         let now = Instant::now();
         let mut docs = docs::DocsOut::default();
+        let mut dead = Vec::new();
         {
             let mut inner = self.write();
             inner
@@ -1038,8 +1068,10 @@ impl Hub {
                 }
             }
             inner.docs_signed_out(session, &mut docs);
+            inner.doing_signed_out(session, &mut dead);
         }
         self.finish_docs(docs);
+        self.finish(PublishStats::default(), dead);
         // A signed-out device leaves voice, and a game, now: not after the grace period.
         self.unseat_session(session);
         self.end_games_of(session);

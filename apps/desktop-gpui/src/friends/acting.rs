@@ -4,7 +4,11 @@
 //! the Add friend dialog would say it, so a request you sent never reads as more than
 //! "sent".
 
-use yapp_client_core::friends::FriendState;
+use std::future::Future;
+
+use yapp_client_core::friends::{FriendState, REQUEST_GONE};
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::UserId;
 use yapp_protocol::friends::FriendRequestOutcome;
 use yapp_protocol::http::UserDto;
 
@@ -88,6 +92,59 @@ impl FriendAction {
         }
     }
 
+    /// Ask client-core to do it about `user`; every place that offers it goes through here. The
+    /// lists are read again before it's done. What came of a request you sent, for
+    /// [`Self::done`].
+    pub(crate) fn run(
+        self,
+        client: &ClientHandle,
+        user: UserId,
+    ) -> impl Future<Output = Result<Option<FriendRequestOutcome>, ClientError>> + Send + use<>
+    {
+        let client = client.clone();
+        // Cancel goes by the request's own id, as last heard.
+        let request = match client.friend_state(user) {
+            FriendState::Asked(request) => Some(request),
+            _ => None,
+        };
+        async move {
+            match (self, request) {
+                (FriendAction::Add, _) => client.send_friend_request_to(user).await.map(Some),
+                (FriendAction::Cancel, Some(request)) => {
+                    client.cancel_friend_request(request).await.map(|_| None)
+                }
+                // Gone meanwhile (accepted, or cancelled on another device).
+                (FriendAction::Cancel, None) => Ok(None),
+                (FriendAction::Accept, _) => client.accept_friend_request(user).await.map(|_| None),
+                (FriendAction::Decline, _) => {
+                    client.decline_friend_request(user).await.map(|_| None)
+                }
+                (FriendAction::Remove, _) => client.remove_friend(user).await.map(|_| None),
+            }
+        }
+    }
+
+    /// What For you is told of `done` about `name`: `Ok`, their request is over and what became
+    /// of it; `Err`, it waits still, and why. `None`: this answers no request.
+    pub(crate) fn told(
+        self,
+        name: &str,
+        done: &Result<Option<FriendRequestOutcome>, ClientError>,
+        client: &ClientHandle,
+    ) -> Option<Result<String, String>> {
+        let tried = match self {
+            FriendAction::Accept => "Couldn't accept",
+            FriendAction::Decline => "Couldn't decline",
+            FriendAction::Add | FriendAction::Cancel | FriendAction::Remove => return None,
+        };
+        Some(match done {
+            Ok(_) => Ok(self.done(name, None)),
+            Err(ClientError::Refused(why)) if why == REQUEST_GONE => Ok(why.clone()),
+            // The line has their name already.
+            Err(e) => Err(format!("{tried}: {}", super::why(e, client))),
+        })
+    }
+
     /// What didn't happen, before the reason.
     pub fn failed(self, name: &str) -> String {
         match self {
@@ -166,44 +223,51 @@ impl Shell {
         user: UserDto,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let client = self.client.clone();
+        self.act_on_friend(action, user, false, cx)
+    }
+
+    /// The same for the answer you pressed on a line of For you, which says how it went; if
+    /// you've left it meanwhile, a toast does.
+    pub(crate) fn answer_from_for_you(
+        &mut self,
+        action: FriendAction,
+        user: UserDto,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.act_on_friend(action, user, true, cx);
+    }
+
+    fn act_on_friend(
+        &mut self,
+        action: FriendAction,
+        user: UserDto,
+        on_its_line: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
         let id = user.id;
         if !self.friend_acting.insert((id, action)) {
             return false;
         }
-        // Cancel goes by the request's own id, as last heard.
-        let request = match client.friend_state(id) {
-            FriendState::Asked(request) => Some(request),
-            _ => None,
-        };
-        let job = self.rt.spawn(async move {
-            match action {
-                FriendAction::Add => client.send_friend_request_to(id).await.map(Some),
-                FriendAction::Cancel => match request {
-                    Some(request) => client.cancel_friend_request(request).await.map(|_| None),
-                    // Gone meanwhile (accepted, or cancelled on another device).
-                    None => Ok(None),
-                },
-                FriendAction::Accept => client.accept_friend_request(id).await.map(|_| None),
-                FriendAction::Decline => client.decline_friend_request(id).await.map(|_| None),
-                FriendAction::Remove => client.remove_friend(id).await.map(|_| None),
-            }
-        });
+        let job = self.rt.spawn(action.run(&self.client, id));
         cx.spawn(async move |this, cx| {
             let done = match job.await {
                 Ok(done) => done,
-                Err(e) => Err(yapp_client_core::ClientError::Network(e.to_string())),
+                Err(e) => Err(ClientError::Network(e.to_string())),
             };
             let _ = this.update(cx, |this, cx| {
                 this.friend_acting.remove(&(id, action));
                 let name = shown_name(&user);
+                let told = action.told(name, &done, &this.client);
+                let told = told.is_some_and(|came| this.friend_answered(id, came, cx));
                 let said = match done {
                     Ok(outcome) => action.done(name, outcome),
-                    Err(yapp_client_core::ClientError::Refused(why)) => action.refused(name, &why),
+                    Err(ClientError::Refused(why)) => action.refused(name, &why),
                     Err(e) => format!("{}: {}", action.failed(name), super::why(&e, &this.client)),
                 };
                 this.friends_changed(cx);
-                this.show_toast(said, None, cx);
+                if !(told && on_its_line) {
+                    this.show_toast(said, None, cx);
+                }
             });
         })
         .detach();

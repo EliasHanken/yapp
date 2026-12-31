@@ -84,6 +84,16 @@ impl Words {
         }
     }
 
+    /// Of `from`'s friend request once it's over: `said` is what became of it.
+    pub(super) fn of_answered(from: &UserDto, said: String) -> Words {
+        Words {
+            face: Face::Person(from.clone()),
+            title: format!("{} wanted to be friends", shown_name(from)).into(),
+            place: None,
+            text: said.into(),
+        }
+    }
+
     /// The place on a line of its own: "# design, Acme".
     pub(super) fn place_alone(&self) -> Option<SharedString> {
         let place = self.place.as_ref()?;

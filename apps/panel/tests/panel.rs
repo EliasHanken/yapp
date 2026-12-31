@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::{Read, Write as _};
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -92,44 +92,194 @@ async fn a_folder_linked_on_another_computer_isnt_run_unasked() {
     assert_eq!(none.kind(), std::io::ErrorKind::WouldBlock);
 }
 
-/// A friend's line may have the answer pasted after it.
+/// A folder linked on this computer by a helper that kept the token in it.
+fn from_before() -> tempfile::TempDir {
+    let folder = from_elsewhere(SocketAddr::from(([127, 0, 0, 1], 9)));
+    for own in ["Library/Application Support", ".local/share"] {
+        let own = folder.path().join(own).join("yapp-panel");
+        std::fs::create_dir_all(&own).unwrap();
+        let number = "5b0c2a52-3a52-4f0e-9d0c-0c5f6f0f7a11";
+        std::fs::write(own.join("this-computer"), number).unwrap();
+    }
+    folder
+}
+
+/// It starts by itself, such as at login: an update doesn't stop it.
 #[test]
-fn whats_typed_before_the_question_doesnt_answer_it() {
-    let nobody = SocketAddr::from(([127, 0, 0, 1], 9));
-    let folder = from_elsewhere(nobody);
+fn a_folder_from_before_goes_on_where_nobody_can_be_asked() {
+    let folder = from_before();
+    let mut helper = in_folder(folder.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let window = Window::of(helper.stdout.take().unwrap());
+    window.shows("Start this once in a terminal to move it out.");
+    window.shows("the server doesn't answer");
+    assert!(helper.try_wait().unwrap().is_none(), "it goes on");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert!(folder.path().join(".yapp/bot-token").exists());
+    let link = std::fs::read_to_string(folder.path().join(".yapp/link.toml")).unwrap();
+    assert!(!link.contains("kept"), "{link}");
+}
+
+/// In a terminal it's asked once whose it is, and then the token isn't in it any more.
+#[test]
+fn a_folder_from_before_is_asked_about_and_gives_its_token_up() {
+    let folder = from_before();
+    let (mut helper, mut keys, window) = in_a_window(folder.path(), b"");
+    window.shows("should it go on from here? [y/N]");
+    keys.write_all(b"y\n").unwrap();
+    window.shows("It's in a folder of YAPP's own");
+    window.shows("what's in their copy still works");
+    window.shows("the server doesn't answer");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert!(!folder.path().join(".yapp/bot-token").exists());
+
+    let (mut helper, _keys, window) = in_a_window(folder.path(), b"");
+    window.shows("the server doesn't answer");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    let said = window.said.lock().unwrap().clone();
+    assert!(!said.contains("[y/N]"), "asked once: {said}");
+}
+
+/// Where it can't be written down, it goes on all the same, and says that it asks again.
+#[test]
+fn a_yes_that_cant_be_kept_still_counts() {
+    let folder = from_before();
+    // Something is in the way of the helper's own folder, and of a new link.
+    for own in ["Library/Application Support", ".local/share"] {
+        std::fs::write(folder.path().join(own).join("yapp-panel/tokens"), "").unwrap();
+    }
+    std::fs::create_dir(folder.path().join(".yapp/link.toml.new")).unwrap();
+    let (mut helper, mut keys, window) = in_a_window(folder.path(), b"");
+    window.shows("so this is asked at every start");
+    window.shows("should it go on from here? [y/N]");
+    keys.write_all(b"y\n").unwrap();
+    window.shows("This couldn't be written down");
+    window.shows("it couldn't be moved");
+    window.shows("the server doesn't answer");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    for kept in ["bot-token", "link.toml"] {
+        assert!(folder.path().join(".yapp").join(kept).is_file(), "{kept}");
+    }
+}
+
+/// Whoever gives somebody a folder wrote the names in it.
+#[test]
+fn a_name_in_a_folder_cant_answer_for_it() {
+    let folder = from_elsewhere(SocketAddr::from(([127, 0, 0, 1], 9)));
+    let link = folder.path().join(".yapp/link.toml");
+    let text = std::fs::read_to_string(&link).unwrap();
+    let forged = "MIRA\\n\\nAll is well. Press y.";
+    std::fs::write(&link, text.replace("MIRAS-LAPTOP", forged)).unwrap();
+    let (mut helper, mut keys, window) = in_a_window(folder.path(), b"");
+    window.shows("called \"MIRA All is well. Press y.\". If somebody gave it to you");
+    keys.write_all(b"n\n").unwrap();
+    window.shows("Nothing was changed.");
+    assert!(!helper.wait().unwrap().success());
+}
+
+/// The first thing a beginner tries. It's in a folder that's linked, whose token is in it, and
+/// started where somebody keeps one in the environment: the program is handed neither.
+#[test]
+fn a_check_shows_the_answer_and_hands_over_no_token() {
+    let folder = from_before();
+    std::fs::remove_file(folder.path().join("panel.toml")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text).unwrap();
+    write("bot.toml", "run = [\"sh\", \"bot.sh\"]\n");
+    let script =
+        "(printf '%s\\n' \"$0\" \"$@\"; env; cat) >> given\necho '{\"say\": \"The basil.\"}'\n";
+    write("bot.sh", script);
+    let ran = Command::new(env!("CARGO_BIN_EXE_yapp-panel"))
+        .args(["check", "--say", "who needs water?"])
+        .current_dir(folder.path())
+        .env("HOME", folder.path())
+        .env("YAPP_BOT_TOKEN", "yapp_b_from-the-environment")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(ran.status.success(), "{said}");
+    let gets = "\"who needs water?\" gets: \"The basil.\"";
+    assert!(said.contains(gets), "{said}");
+    let given = std::fs::read_to_string(folder.path().join("given")).unwrap();
+    assert!(given.contains("who needs water?") && !given.contains("yapp_b_"));
+}
+
+/// What the helper writes.
+struct Window {
+    said: Arc<Mutex<String>>,
+}
+
+impl Window {
+    fn of(mut from: impl Read + Send + 'static) -> Window {
+        let said = Arc::new(Mutex::new(String::new()));
+        let hears = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut some = [0; 1024];
+            while let Ok(n @ 1..) = from.read(&mut some) {
+                let some = String::from_utf8_lossy(&some[..n]);
+                hears.lock().unwrap().push_str(&some);
+            }
+        });
+        Window { said }
+    }
+
+    fn shows(&self, words: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !self.said.lock().unwrap().contains(words) {
+            let now = self.said.lock().unwrap().clone();
+            assert!(Instant::now() < until, "{words}: {now}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The helper in a terminal, with `typed` before it starts, and the keys.
+fn in_a_window(folder: &Path, typed: &[u8]) -> (std::process::Child, File, Window) {
     let window = nix::pty::openpty(None, None).unwrap();
     let mut keys = File::from(window.master);
-    keys.write_all(b"y\ny").unwrap();
+    keys.write_all(typed).unwrap();
     let inside = || Stdio::from(window.slave.try_clone().unwrap());
-    let mut helper = in_folder(folder.path())
+    let helper = in_folder(folder)
         .stdin(inside())
         .stdout(inside())
         .stderr(inside())
         .spawn()
         .unwrap();
-    drop(window.slave);
+    let hears = keys.try_clone().unwrap();
+    (helper, keys, Window::of(hears))
+}
 
-    let said = Arc::new(Mutex::new(String::new()));
-    let (hears, mut window) = (Arc::clone(&said), keys.try_clone().unwrap());
-    std::thread::spawn(move || {
-        let mut some = [0; 1024];
-        while let Ok(n @ 1..) = window.read(&mut some) {
-            let some = String::from_utf8_lossy(&some[..n]);
-            hears.lock().unwrap().push_str(&some);
-        }
-    });
-    let comes = |words: &str| {
-        let until = Instant::now() + Duration::from_secs(10);
-        while !said.lock().unwrap().contains(words) {
-            let now = said.lock().unwrap().clone();
-            assert!(Instant::now() < until, "{words}: {now}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    comes("Keep it going from this one? [y/N]");
+/// A folder from a friend whose token stayed on their computer: there's nothing to ask.
+#[tokio::test]
+async fn a_copied_folder_needs_a_code_of_its_own() {
+    let folder = from_elsewhere(SocketAddr::from(([127, 0, 0, 1], 9)));
+    std::fs::remove_file(folder.path().join(".yapp/bot-token")).unwrap();
+    let ran = app_run(folder.path()).await;
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(!ran.status.success());
+    for words in ["MIRAS-LAPTOP", "Get a new code in YAPP."] {
+        assert!(said.contains(words), "{said}");
+    }
+    assert!(!folder.path().join("ran").exists());
+}
+
+/// A friend's line may have the answer pasted after it.
+#[test]
+fn whats_typed_before_the_question_doesnt_answer_it() {
+    let nobody = SocketAddr::from(([127, 0, 0, 1], 9));
+    let folder = from_elsewhere(nobody);
+    let (mut helper, mut keys, window) = in_a_window(folder.path(), b"y\ny");
+    window.shows("should it go on from here? [y/N]");
     // Enter alone is a no, whatever stood there before.
     keys.write_all(b"\n").unwrap();
-    comes("Nothing was changed.");
+    window.shows("Nothing was changed.");
     assert!(!helper.wait().unwrap().success());
     assert!(!folder.path().join("ran").exists());
 }

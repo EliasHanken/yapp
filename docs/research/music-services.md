@@ -51,8 +51,11 @@ were][sp-blog].
 
 ## YouTube and YouTube Music
 
-Read 2026-12-28. The [policies][yt-policy] are dated 6 November 2026, the [rules for the
-player][yt-rmf] 3 December 2026.
+Read 2026-12-28, the dates again on 2026-12-30. They're from the foot of each page: the
+[policies][yt-policy] say "Last updated 2026-11-06 UTC", the [rules for the player][yt-rmf] "Last
+updated 2026-12-03 UTC". What changed on those days isn't said. [YouTube's own list of
+changes][yt-history] names 23 January 2025 as the last one to the policies, and 7 July 2025 to the
+rules for the player.
 
 - **Control:** yes for YouTube. The [embedded player][yt-player] can be started, paused and moved to
   a second. It has to run in a web view, which YAPP has for games on Mac and Windows, not yet on
@@ -165,8 +168,11 @@ own. Each friend gets an account on it.
 
 - **Control:** yes, all of it. YAPP would fetch the song and play it itself, so it decides when it
   starts and can turn it down while people talk. [Navidrome][nd-api] speaks the Subsonic interface,
-  which other servers and players use too, with a key for each user and a way to start in the middle
-  of a song. [Jellyfin][jf-api] has a documented interface of its own.
+  which other servers and players use too, with a key for each user. To start in the middle of a
+  song, YAPP can name the second only when Navidrome converts the song. When it sends the original
+  file, it [ignores that and starts at the beginning][nd-stream]. YAPP can then ask for a part of
+  the file, and has to find the right place in it itself. [Jellyfin][jf-api] has a documented
+  interface of its own.
 - **In step:** Navidrome lists nothing for it, so YAPP would do it. Jellyfin has SyncPlay, which
   [its front page][jf-home] shows for films and [its web player][jf-audio] has for music too. An
   [open report][jf-bug] from July 2026 says that it doesn't work in version 12.0.
@@ -242,6 +248,7 @@ lawyer. Terms change: Spotify's did this month.
 [sp-jam]: https://support.spotify.com/us/article/jam/
 [yt-policy]: https://developers.google.com/youtube/terms/developer-policies
 [yt-terms]: https://www.youtube.com/static?template=terms&hl=en&gl=NO
+[yt-history]: https://developers.google.com/youtube/terms/revision-history
 [yt-guide]: https://developers.google.com/youtube/terms/developer-policies-guide
 [yt-rmf]: https://developers.google.com/youtube/terms/required-minimum-functionality
 [yt-player]: https://developers.google.com/youtube/iframe_api_reference
@@ -265,6 +272,7 @@ lawyer. Terms change: Spotify's did this month.
 [am-req]: https://developer.amazon.com/docs/music/requ_AM-Program-Requirements.html
 [am-api]: https://developer.amazon.com/docs/music/API_web_overview.html
 [nd-api]: https://www.navidrome.org/docs/developers/subsonic-api/
+[nd-stream]: https://www.navidrome.org/docs/developers/subsonic-api/#streaming
 [nd-code]: https://github.com/navidrome/navidrome
 [jf-api]: https://api.jellyfin.org/
 [jf-home]: https://jellyfin.org/

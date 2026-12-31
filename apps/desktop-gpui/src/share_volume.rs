@@ -22,6 +22,7 @@ pub(crate) const QUIETER: &str = "Quieter while people talk";
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
+    least: 0,
     most: 100,
     step: 5,
     usual: 70,

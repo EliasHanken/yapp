@@ -75,16 +75,22 @@ pub struct Packed {
 
 /// Pack the game in `folder`. The same files make the same package.
 pub fn pack(folder: &Path, rules: &Rules) -> Result<Packed, Error> {
+    look(folder, rules)?.pack(rules, |name| fs::File::open(folder.join(name)))
+}
+
+/// What is in `folder`, by name. None of it is read.
+pub fn look(folder: &Path, rules: &Rules) -> Result<Found, Error> {
     let mut found = Found::default();
     find(folder, "", rules, &mut found)?;
     let Found {
-        mut files,
-        mut left_out,
-    } = found;
-    files.sort_unstable();
-    left_out.sort_unstable();
-    let open = |name: &str| fs::File::open(folder.join(name));
-    write(files, left_out, open, rules)
+        files,
+        passed_over,
+        no_use,
+    } = &mut found;
+    for names in [files, passed_over, no_use] {
+        names.sort_unstable();
+    }
+    Ok(found)
 }
 
 /// Pack the game whose `files` are held here, by name: the same package as [`pack`] makes of a
@@ -150,10 +156,30 @@ fn write<R: io::Read>(
     })
 }
 
-#[derive(Default)]
-struct Found {
-    files: Vec<String>,
-    left_out: Vec<String>,
+/// The files of a folder, by their names from its top and in order: see [`look`].
+#[derive(Debug, Default)]
+pub struct Found {
+    /// What the game is made of.
+    pub files: Vec<String>,
+    /// Hidden files and links, which never belong to a game.
+    pub passed_over: Vec<String>,
+    /// What [`Rules::takes`] doesn't.
+    pub no_use: Vec<String>,
+}
+
+impl Found {
+    /// Pack [`Found::files`], each with what `open` gives for its name. That may be more than the
+    /// file's own bytes, as where it unpacks them: what is read counts, and reading stops at the
+    /// limit.
+    pub fn pack<R: io::Read>(
+        self,
+        rules: &Rules,
+        open: impl Fn(&str) -> io::Result<R>,
+    ) -> Result<Packed, Error> {
+        let mut left_out = [self.passed_over, self.no_use].concat();
+        left_out.sort_unstable();
+        write(self.files, left_out, open, rules)
+    }
 }
 
 /// The files in `folder` and in the folders in it, by their names from the top, `above`.
@@ -165,8 +191,12 @@ fn find(folder: &Path, above: &str, rules: &Rules, found: &mut Found) -> Result<
         // Of the entry itself: a link isn't followed, wherever it leads.
         let kind = entry.file_type()?;
         let hidden = part.as_encoded_bytes().starts_with(b".");
-        if hidden || !(kind.is_dir() || kind.is_file() && (rules.takes)(&name)) {
-            found.left_out.push(name);
+        if hidden || kind.is_symlink() {
+            found.passed_over.push(name);
+            continue;
+        }
+        if !(kind.is_dir() || kind.is_file() && (rules.takes)(&name)) {
+            found.no_use.push(name);
             continue;
         }
         if !is_name(&name) {
