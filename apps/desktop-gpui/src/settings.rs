@@ -1444,6 +1444,7 @@ mod tests {
 
     use super::*;
     use crate::a11y_tree;
+    use crate::form::testing::ClosesWindow;
 
     pub(super) const ALL_TABS: [SettingsTab; 17] = [
         SettingsTab::Profile,
@@ -1479,6 +1480,19 @@ mod tests {
         }
     }
 
+    /// The runtime of [`panel`], and what closes its window before that goes.
+    pub(super) struct Runs {
+        _closes: ClosesWindow,
+        rt: tokio::runtime::Runtime,
+    }
+
+    impl std::ops::Deref for Runs {
+        type Target = tokio::runtime::Runtime;
+        fn deref(&self) -> &Self::Target {
+            &self.rt
+        }
+    }
+
     /// Settings open at `tab` in a window, with an offline client in a workspace with two
     /// voice rooms, and the runtime its jobs run on (never driven: nothing reaches a server).
     pub(super) fn panel(
@@ -1487,7 +1501,7 @@ mod tests {
     ) -> (
         Entity<SettingsPanel>,
         &mut VisualTestContext,
-        tokio::runtime::Runtime,
+        Runs,
         ClientHandle,
     ) {
         cx.update(crate::keys::bind_keys);
@@ -1519,7 +1533,8 @@ mod tests {
         });
         cx.update(|_, cx| view.update(cx, |p, cx| p.select_tab(tab, cx)));
         cx.run_until_parked();
-        (view, cx, rt, client)
+        let _closes = ClosesWindow::of(cx);
+        (view, cx, Runs { _closes, rt }, client)
     }
 
     /// What each page is for, and what its settings do, isn't only drawn: and a sentence a

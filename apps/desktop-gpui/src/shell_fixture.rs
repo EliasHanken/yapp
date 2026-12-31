@@ -16,7 +16,9 @@ use yapp_domain::{
 use yapp_protocol::channel_access::{ChannelAccessDto, LimitDto};
 use yapp_protocol::http::{ChannelDto, MessageDto, UserDto, WorkspaceDto};
 
-use crate::form::testing::{Asked, offline_client_with, run_jobs, run_jobs_until, serve};
+use crate::form::testing::{
+    Asked, ClosesWindow, offline_client_with, run_jobs, run_jobs_until, serve,
+};
 use crate::shell::Shell;
 
 /// Narrower than a window may be: the page has 268 of it. That's less than any gets now, and
@@ -26,6 +28,8 @@ pub(crate) const TIGHT: f32 = crate::NARROWEST_WINDOW - 236.0;
 /// An open shell; keep it all for the length of the test.
 pub(crate) struct Opened<'a> {
     pub shell: Entity<Shell>,
+    /// After the shell and before the runtime its client runs on.
+    _closes: ClosesWindow,
     pub cx: &'a mut VisualTestContext,
     pub rt: tokio::runtime::Runtime,
     pub cache: Cache,
@@ -260,6 +264,7 @@ fn window_of(
     cx.run_until_parked();
     Opened {
         shell,
+        _closes: ClosesWindow::of(cx),
         cx,
         rt,
         cache,
@@ -390,4 +395,13 @@ pub(crate) fn not_for_you(what: ChannelUse) -> ChannelAccessDto {
         }],
         ..ChannelAccessDto::default()
     }
+}
+
+#[gpui::test]
+fn what_a_test_opened_goes_with_it(cx: &mut TestAppContext) {
+    let app = open(cx, vec![], vec![]);
+    let shell = app.shell.downgrade();
+    drop(app);
+    assert!(shell.upgrade().is_none(), "something still holds the shell");
+    assert!(cx.windows().is_empty());
 }
