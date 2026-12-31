@@ -114,8 +114,8 @@ pub const BACK_SIGNING_IN: Key = Key::new(
     || Box::new(GoBack),
 );
 
-/// Before the workspaces' numbers, as your picture is over their icons.
-pub const YOUR_PLACE: Key = Key::new(&["mod-0"], "Your place", SHELL, || {
+/// Before the workspaces' numbers, as Home is over their icons.
+pub const YOUR_PLACE: Key = Key::new(&["mod-0"], "Home", SHELL, || {
     Box::new(your_place::OpenYourPlace)
 });
 /// Its nth key opens the nth workspace.

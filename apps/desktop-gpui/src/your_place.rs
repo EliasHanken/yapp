@@ -1,5 +1,5 @@
-//! Your place (docs/plans/2026-12-29-for-you.md): what's yours and no community's, behind your
-//! picture at the top of the rail. It has a sidebar of its own, with what waits for you, your
+//! Home (docs/plans/2026-12-29-for-you.md), your place: what's yours and no community's, behind
+//! the house at the top of the rail. It has a sidebar of its own, with what waits for you, your
 //! friends and your messages. A community's sidebar has only what's the community's.
 //!
 //! You're in it from when you open it, or a conversation does, until a channel or a page of a
@@ -28,14 +28,10 @@ use crate::activity::FOR_YOU;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::person_menu::MenuPlace;
-use crate::profile_card::Opener;
-use crate::rail::{AROUND, ringed};
+use crate::rail::{AROUND, dot_on_corner, number_on_corner, ringed};
 use crate::shell::Shell;
-use crate::status;
 use crate::theme::Theme;
-use crate::ui::avatar::Badge;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::Scrolls as _;
@@ -43,6 +39,7 @@ use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::badge;
+use crate::workspace_icon::corner;
 
 actions!(yapp_your_place, [OpenYourPlace]);
 
@@ -54,11 +51,11 @@ pub(crate) fn search_says() -> String {
     format!("Search ({})", shortcut::spoken(keys::SEARCH.shown()))
 }
 
-/// Your status on your picture in the rail, which has the number too.
-const SMALL: Badge = Badge {
-    dot: 10.0,
-    ring: 2.0,
-};
+/// What it's called wherever people see it, and its icon.
+pub(crate) const HOME: &str = "Home";
+pub(crate) const HOME_ICON: Icon = Icon::Home;
+/// The icon's size on the rail.
+const ON_THE_RAIL: f32 = 20.0;
 
 pub(crate) struct YourPlace {
     /// It has the sidebar.
@@ -312,19 +309,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether something waits in your place that the number on your picture doesn't say: a
-    /// group's messages, a friend who waves, a new version, and without For you's list also
-    /// what that would count.
+    /// Whether something waits in your place that the number on Home doesn't say: a friend who
+    /// waves, a new version, and what For you lists without counting. Without For you also
+    /// threads and reminders.
     pub(crate) fn waits_without_number(&self, cx: &App) -> bool {
         let friends = &self.friend_lists.friends;
         let waves = |f: &FriendDto| self.client.wave_with(f.user.id) == Wave::Theirs;
         let uncounted = || {
-            self.directs.iter().any(|d| d.unread > 0 && !d.muted)
-                || self.requests_waiting() + self.friend_requests_waiting() > 0
-                || (self.offers_follows() && self.followed.threads_with_unread() > 0)
+            (self.offers_follows() && self.followed.threads_with_unread() > 0)
                 || (self.offers_reminders() && self.reminders_due() > 0)
         };
-        self.more_than_the_number().unwrap_or_else(uncounted)
+        self.list_leaves_some().unwrap_or_else(uncounted)
             || (self.friends_shown && friends.iter().any(waves))
             || crate::updates::dot(cx)
     }
@@ -360,83 +355,52 @@ impl Shell {
 
 /// How it's drawn.
 impl Shell {
-    /// Your picture at the top of the rail, with how much waits for you: the way to your place.
-    pub(crate) fn render_your_picture(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Home at the top of the rail, with how much waits for you: the way to your place.
+    pub(crate) fn render_home_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let size = t.layout.rail_tile;
-        let me = self.client.user();
-        let shown = self.shown_status();
-        let number = match self.client.server_has_inbox() {
-            true => self.activity.number,
-            false => 0,
-        };
-        let mut words = vec![status::label(shown).to_lowercase()];
+        let open = self.yours.open;
+        let number = self.waiting_for_you();
         let more = self.waits_without_number(cx);
+        let mut words = Vec::new();
         words.extend((number > 0).then(|| format!("{number} waiting for you")));
         words.extend(more.then(|| "something new".to_owned()));
-        let name = format!("{}, {}", me.display_name, words.join(", "));
-        let picture = self.render_avatar(&me, size, cx);
-        let picture = status::with_badge(picture, size, shown, SMALL, c.rail, &t);
-        let count = badge(number).map(|number| {
-            pill::count(number, pill::Count::Mentions, &t)
-                .debug_selector(|| "your-number".into())
-                .min_w(px(20.0))
-                .px(px(4.0))
-                .line_height(px(16.0))
-                .border_2()
-                .border_color(c.rail)
-                .absolute()
-                // Over the corner, as far out as the rail goes: not over your face.
-                .top(px(-5.0))
-                .right(px(-7.0))
-        });
-        let dot = more.then(|| {
-            div()
-                .debug_selector(|| "your-dot".into())
-                .absolute()
-                .top(px(-3.0))
-                .right(px(-3.0))
-                .p(px(2.0))
-                .rounded_full()
-                .bg(c.rail)
-                .child(crate::updates::quiet_dot(&t))
-        });
-        let picture = ringed(div().id("your-picture"), size, self.yours.open, &t)
-            .debug_selector(|| "your-picture".into())
+        let waits = Some(words.join(", ")).filter(|words| !words.is_empty());
+        let mark = match badge(number) {
+            Some(number) => {
+                Some(number_on_corner(number, &t).debug_selector(|| "home-number".into()))
+            }
+            None => more.then(|| dot_on_corner(&t).debug_selector(|| "home-dot".into())),
+        };
+        let tint = if open { c.text } else { c.soft };
+        let tile = div()
+            .size(px(size))
+            .rounded(px(corner(size)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(c.selected)
+            .child(icon(HOME_ICON, ON_THE_RAIL, tint));
+        let button = ringed(div().id("home"), size, open, &t)
+            .debug_selector(|| "home".into())
             .role(Role::Button)
-            .aria_label(said("Your place", self.yours.open, Some(name)))
+            .aria_label(said(HOME, open, waits))
             .track_focus(&self.rail.yours)
-            .tooltip(Tooltip::with_keys(
-                "Your place",
-                Some(keys::YOUR_PLACE.shown()),
-                t,
-            ))
+            .tooltip(Tooltip::with_keys(HOME, Some(keys::YOUR_PLACE.shown()), t))
             .on_click(cx.listener(|this, _, window, cx| this.open_your_place(window, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, press: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let pressed = Some(press.position);
-                    this.toggle_your_card(Opener::YourPicture, pressed, window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                this.toggle_your_card(Opener::YourPicture, None, window, cx);
-            }))
-            .child(picture);
+            .child(tile);
         // Beside it, or the ring would go over the number.
         div()
             .flex_none()
             .relative()
-            .child(picture)
-            .children(count)
-            .children(dot)
+            .child(button)
+            .children(mark)
             .into_any_element()
     }
 
-    /// The line between your picture and the communities.
-    pub(crate) fn render_line_under_your_picture(&self) -> AnyElement {
+    /// The line between Home and the communities.
+    pub(crate) fn render_line_under_home(&self) -> AnyElement {
         let t = self.theme;
         div()
             .flex_none()
@@ -469,19 +433,22 @@ impl Shell {
             .gap(Theme::space(1))
             .child(
                 div()
+                    .id("home-title")
+                    .role(Role::Heading)
+                    .aria_label(HOME)
                     .flex_1()
                     .min_w_0()
                     .px(Theme::space(2))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Your place"),
+                    .child(HOME),
             )
             .child(self.render_sidebar_button(cx));
         div()
             .id("your-place")
             .debug_selector(|| "your-place".into())
             .role(Role::Navigation)
-            .aria_label("Your place")
+            .aria_label(HOME)
             .flex_none()
             .w(px(t.layout.sidebar_width))
             .h_full()
@@ -629,7 +596,7 @@ impl Shell {
         let (open, number) = (self.in_for_you(), self.activity.number);
         let mut row = (self.your_row("for-you", Icon::Bell, FOR_YOU, open)).strong(number > 0);
         if let Some(number) = badge(number) {
-            row = row.end(pill::count(number, pill::Count::Mentions, &t));
+            row = row.end(pill::count(number, pill::Count::ForYou, &t));
         }
         let new = (number > 0).then(|| format!("{number} new"));
         row.build(&t)
@@ -640,12 +607,14 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Your friends as one row, with how many are online, and a dot while one waves at you.
+    /// Your friends as one row, with how many are online, a dot while one waves at you, and the number
+    /// of requests.
     fn render_your_friends(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         // The requests are its last tab.
         let open = self.friends_open() || self.requests_open();
         let requests = self.friend_requests_waiting() + self.requests_waiting();
+        let number = badge(u32::try_from(requests).unwrap_or(u32::MAX));
         let status =
             |friend: &FriendDto| crate::friends::is_online(self.client.status_of(friend.user.id));
         let online = self
@@ -656,12 +625,16 @@ impl Shell {
             .count();
         let waves = |friend: &&FriendDto| self.client.wave_with(friend.user.id) == Wave::Theirs;
         let waves = self.friend_lists.friends.iter().find(waves);
-        let mut row = self.your_row("your-friends", Icon::Members, "Friends", open);
-        if waves.is_some() || requests > 0 {
+        let mut row = (self.your_row("your-friends", Icon::Members, "Friends", open))
+            .strong(number.is_some());
+        if waves.is_some() {
             row = row.after_label(crate::updates::quiet_dot(&t));
         }
         if online > 0 {
             row = row.end(self.at_the_end(format!("{online} online")));
+        }
+        if let Some(number) = number {
+            row = row.end(pill::count(number, pill::Count::ForYou, &t));
         }
         let connected = self.client.connection() == ConnectionState::Online;
         let mut says = match online {

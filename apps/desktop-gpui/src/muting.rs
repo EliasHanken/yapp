@@ -218,6 +218,7 @@ mod tests {
             others: Vec::new(),
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: true,
             muted_until: Some(soon),
         };

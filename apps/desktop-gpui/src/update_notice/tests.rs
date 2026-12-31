@@ -174,7 +174,7 @@ fn put_away_by_keyboard_it_stays_away_and_the_keys_keep_their_place(cx: &mut Tes
     assert!(!o.shows_notice());
     assert!(
         o.shell(|s, _, cx| s.waits_without_number(cx)),
-        "the dot on your picture"
+        "the dot on Home"
     );
     o.press("enter");
     assert!(

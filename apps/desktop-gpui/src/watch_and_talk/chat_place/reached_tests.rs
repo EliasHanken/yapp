@@ -456,6 +456,7 @@ fn a_conversation_you_open_is_there(cx: &mut TestAppContext) {
                     others: vec![friend],
                     latest_seq: Seq::ZERO,
                     unread: 0,
+                    waiting: 0,
                     muted: false,
                     muted_until: None,
                 }],

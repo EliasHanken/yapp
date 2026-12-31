@@ -235,7 +235,7 @@ impl Board {
         let s = &mut self.sources;
         let mut others: HashMap<ChannelId, Vec<_>> = HashMap::new();
         let mut conversations = HashMap::new();
-        for direct in sh.cache.directs(sh.user.id)? {
+        for direct in sh.cache.directs(sh.user.id, |_| false)? {
             others.insert(direct.id, direct.others.clone());
             if let [_] = direct.others[..] {
                 conversations.insert(direct.id, Conversation::new(sh, direct)?);

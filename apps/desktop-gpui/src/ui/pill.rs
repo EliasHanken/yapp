@@ -11,8 +11,8 @@ use crate::theme::Theme;
 pub enum Count {
     /// New messages.
     Unread,
-    /// Messages that mention you.
-    Mentions,
+    /// What is for you: a mention, a reply, a message, a request.
+    ForYou,
 }
 
 /// A filled count, such as unread messages on a channel.
@@ -27,7 +27,7 @@ pub fn count(text: impl Into<SharedString>, kind: Count, t: &Theme) -> Div {
         .rounded_full()
         .bg(match kind {
             Count::Unread => c.accent_strong,
-            Count::Mentions => c.danger_strong,
+            Count::ForYou => c.danger_strong,
         })
         .text_color(c.on_strong)
         .text_size(px(t.size.caption))

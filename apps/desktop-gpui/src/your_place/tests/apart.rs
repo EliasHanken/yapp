@@ -1,5 +1,5 @@
 //! A community's sidebar has only what's the community's: where the rest went, that you're
-//! told so once, and what your picture says of it.
+//! told so once, and what Home says of it.
 
 use yapp_client_core::IncomingCall;
 use yapp_domain::UserId;
@@ -48,8 +48,8 @@ fn a_communitys_sidebar_has_nothing_of_yours(cx: &mut TestAppContext) {
         assert!(!here.iter().any(|b| b.starts_with(gone)), "{gone}");
     }
     // All of them are one press away.
-    click(&mut o, "your-picture");
-    let there = a11y_tree::tree(o.cx).buttons_in("Your place");
+    click(&mut o, "home");
+    let there = a11y_tree::tree(o.cx).buttons_in("Home");
     for row in [
         "For you",
         "Friends",
@@ -226,7 +226,7 @@ fn youre_told_once_where_they_went(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| s.focus_composer(window, cx));
     as_in_the_app(&mut o, &dir);
     assert!(drawn(&mut o, "your-place-hint"));
-    let says = "Your friends and messages are here. ";
+    let says = "Your friends and messages are in Home. ";
     let tree = a11y_tree::tree(o.cx);
     let said = tree.with_role("Status").into_iter();
     let mut said = said.filter_map(|n| n.label.clone());
@@ -301,13 +301,13 @@ fn who_went_there_first_isnt_told(cx: &mut TestAppContext) {
 
 /// The number is what For you has. What else waits there is a dot, or nobody would know.
 #[gpui::test]
-fn your_picture_has_a_dot_for_what_has_no_number(cx: &mut TestAppContext) {
+fn home_has_a_dot_for_what_has_no_number(cx: &mut TestAppContext) {
     let people = names(["Mira"]);
     let (mut o, _) = home(cx, &people);
     let new = |o: &mut Opened<'_>| {
-        let named = buttons(o).into_iter().find(|b| b.starts_with("Your place"));
-        let dot = drawn(o, "your-dot");
-        assert_eq!(dot, named.expect("your picture").contains("something new"));
+        let named = buttons(o).into_iter().find(|b| b.starts_with("Home"));
+        let dot = drawn(o, "home-dot");
+        assert_eq!(dot, named.expect("Home").contains("something new"));
         dot
     };
     assert!(!new(&mut o));
@@ -324,21 +324,21 @@ fn your_picture_has_a_dot_for_what_has_no_number(cx: &mut TestAppContext) {
     assert!(new(&mut o), "Mira waves");
 }
 
-/// Two conversations are the number's; a group beside them isn't, and must not go unseen.
+/// For you lists the two conversations and not the group, which is red in Home all the same.
 #[gpui::test]
-fn your_picture_has_a_dot_beside_the_number_for_what_it_leaves_out(cx: &mut TestAppContext) {
+fn a_group_counts_on_home_with_the_conversations(cx: &mut TestAppContext) {
     let people = names(["Mira", "Ola"]);
     let (mut o, there) = home(cx, &people);
     writes(&mut o, there[0], &people[0], Duration::minutes(1));
     writes(&mut o, there[1], &people[1], Duration::minutes(2));
     in_the_list(&mut o, 2);
-    let picture = |o: &mut Opened<'_>| {
-        let named = buttons(o).into_iter().find(|b| b.starts_with("Your place"));
-        named.expect("your picture")
+    let on_home = |o: &mut Opened<'_>| {
+        let named = buttons(o).into_iter().find(|b| b.starts_with("Home"));
+        named.expect("Home")
     };
-    let says = picture(&mut o);
+    let says = on_home(&mut o);
     assert!(says.ends_with("2 waiting for you"), "{says}");
-    assert!(drawn(&mut o, "your-number") && !drawn(&mut o, "your-dot"));
+    assert!(drawn(&mut o, "home-number") && !drawn(&mut o, "home-dot"));
     let group = |unread, muted| {
         move |s: &mut Shell, _: &mut gpui::Window, cx: &mut gpui::Context<Shell>| {
             let mut group = s.directs[0].clone();
@@ -351,22 +351,22 @@ fn your_picture_has_a_dot_beside_the_number_for_what_it_leaves_out(cx: &mut Test
         }
     };
     o.shell(group(3, true));
-    assert!(!drawn(&mut o, "your-dot"), "muted");
+    let says = on_home(&mut o);
+    assert!(says.ends_with("2 waiting for you"), "muted: {says}");
     o.shell(group(3, false));
-    let says = picture(&mut o);
-    assert!(says.ends_with("2 waiting for you, something new"), "{says}");
-    assert!(drawn(&mut o, "your-number") && drawn(&mut o, "your-dot"));
+    let says = on_home(&mut o);
+    assert!(says.ends_with("3 waiting for you"), "{says}");
 }
 
 #[gpui::test]
-fn your_picture_has_a_dot_for_a_waiting_update(cx: &mut TestAppContext) {
+fn home_has_a_dot_for_a_waiting_update(cx: &mut TestAppContext) {
     use updates::testing::{ready, say, start};
     cx.update(start);
     let (mut o, _) = home(cx, &[]);
-    assert!(!drawn(&mut o, "your-dot"));
+    assert!(!drawn(&mut o, "home-dot"));
     o.cx.update(|_, cx| say(ready("1.4.0"), cx));
     o.cx.run_until_parked();
-    assert!(drawn(&mut o, "your-dot"));
+    assert!(drawn(&mut o, "home-dot"));
 }
 
 /// An older server and nobody yet: Settings and New message are only there.

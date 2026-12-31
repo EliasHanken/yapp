@@ -270,14 +270,14 @@ fn under_all_a_friend_in_a_room_says_which(cx: &mut TestAppContext) {
     assert_eq!(people, ["Mira (@mira), Offline", "Tom (@tom), In lounge"]);
 }
 
-/// On your picture, on the Friends row, and on her row of the page.
+/// On Home, on the Friends row, and on her row of the page.
 #[gpui::test]
 fn a_wave_waits_until_its_answered(cx: &mut TestAppContext) {
     let (mut o, _, [mira, ..]) = open(cx);
     o.shell(|s, _, cx| s.close_pages(cx));
     waves(&mut o, mira.id);
     assert_eq!(toast(&mut o).as_deref(), Some("Mira waves at you"));
-    assert!(o.cx.debug_bounds("your-dot").is_some());
+    assert!(o.cx.debug_bounds("home-dot").is_some());
     o.shell(|s, window, cx| s.toggle_search(window, cx));
     o.shell(|s, window, cx| s.toggle_search(window, cx));
     // From her menu, wherever that opens. Nothing is connected here, so it says why not, and
@@ -294,7 +294,7 @@ fn a_wave_waits_until_its_answered(cx: &mut TestAppContext) {
     };
     assert!(o.until(said), "{:?}", toast(&mut o));
     o.cx.run_until_parked();
-    assert!(o.cx.debug_bounds("your-dot").is_some());
+    assert!(o.cx.debug_bounds("home-dot").is_some());
 }
 
 #[gpui::test]

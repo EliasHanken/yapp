@@ -16,6 +16,7 @@ use yapp_protocol::reminders::ReminderDto;
 use super::rows::{Inbox, InboxAbout, InboxPlace, InboxRow};
 use crate::cache::{DirectView, MessageView, ThreadNews, UnreadNews};
 use crate::channel_events::{blocked, is_over};
+use crate::dm_requests::asks;
 
 /// Requests shown one by one; more are one row.
 const MAX_REQUEST_ROWS: usize = 3;
@@ -350,9 +351,7 @@ impl Sources {
         };
         let mut rows: Vec<InboxRow> = Vec::new();
         for r in &self.message_requests {
-            let others = || r.members.iter().filter(|m| Some(m.id) != self.me);
-            let from = (others().find(|m| m.id == r.latest.author_id)).or_else(|| others().next());
-            let Some(from) = from.filter(|u| !self.blocked.contains(&u.id)) else {
+            let Some(from) = asks(r, self.me).filter(|u| !self.blocked.contains(&u.id)) else {
                 continue;
             };
             let about = InboxAbout::MessageRequest {
@@ -526,6 +525,7 @@ mod tests {
                 others: vec![self.bob.clone()],
                 latest_seq: seq(9),
                 unread,
+                waiting: unread,
                 muted: false,
                 muted_until: None,
             };

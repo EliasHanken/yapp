@@ -340,7 +340,7 @@ impl Shell {
     }
 
     /// Whether something waits that only the sidebar says: in a community a new version, and in
-    /// your place what its rows have a dot for. What else is new there is on your picture.
+    /// your place what its rows have a dot for. What else is new there is on Home.
     fn new_in_the_sidebar(&self, cx: &App) -> bool {
         match self.in_your_place() {
             true => self.waits_without_number(cx),

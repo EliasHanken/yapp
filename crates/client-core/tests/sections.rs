@@ -270,7 +270,7 @@ async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
         let work = held.section("Work", &[0]);
         let cache = Cache::open(&path).unwrap_or_else(|e| panic!("from {version}: {e}"));
         let arranges = |cache: &Cache| {
-            let me = cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
+            let me = cache.workspaces(UserId::new(), "me", |_| false).unwrap()[0].standing;
             me.may(Power::ManageChannels)
         };
         assert_eq!(arranges(&cache), version == 37, "from {version}");

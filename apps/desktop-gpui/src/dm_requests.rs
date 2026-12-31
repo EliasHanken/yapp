@@ -158,7 +158,7 @@ pub(crate) fn requests_row(
             ))
             .selected(open)
             .strong(true)
-            .end(pill::count(count, pill::Count::Unread, t))
+            .end(pill::count(count, pill::Count::ForYou, t))
             .build(t)
             .role(Role::Button)
             .aria_label(SharedString::from(named(

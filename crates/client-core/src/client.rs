@@ -1213,7 +1213,9 @@ impl ClientHandle {
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceView>> {
         let me = &self.shared.user;
-        let mut all = self.shared.cache.workspaces(me.id, &me.username)?;
+        let blocked = self.shared.blocks.all();
+        let mut all =
+            (self.shared.cache).workspaces(me.id, &me.username, |user| blocked.contains(&user))?;
         let access = &self.shared.access;
         self.shared.api.trying_out().show_in(&mut all, access);
         Ok(all)
@@ -1717,12 +1719,18 @@ impl ClientHandle {
     }
 
     /// How many of `channel`'s unread messages mention you, less those you finished in
-    /// Activity: its red count.
+    /// Activity or read in their thread, and those of people you blocked: its red count.
     pub fn unread_mentions(&self, channel: ChannelId) -> Result<u32> {
-        let me = &self.shared.user;
-        self.shared
-            .cache
-            .unread_mentions(channel, me.id, &me.username)
+        let (me, blocked) = (&self.shared.user, self.shared.blocks.all());
+        (self.shared.cache)
+            .unread_mentions(channel, me.id, &me.username, |user| blocked.contains(&user))
+    }
+
+    /// How many of the conversation `channel`'s unread messages were to reach you
+    /// ([`DirectView::waiting`](crate::cache::DirectView::waiting)).
+    pub fn waiting(&self, channel: ChannelId) -> Result<u32> {
+        let blocked = self.shared.blocks.all();
+        (self.shared.cache).waiting(channel, self.shared.user.id, |user| blocked.contains(&user))
     }
 
     /// Where you have read `channel` up to: later messages from others are new.
@@ -2124,7 +2132,8 @@ impl ClientHandle {
 
     /// Your direct-message conversations, newest first.
     pub fn directs(&self) -> Result<Vec<DirectView>> {
-        self.shared.cache.directs(self.shared.user.id)
+        let blocked = self.shared.blocks.all();
+        (self.shared.cache).directs(self.shared.user.id, |user| blocked.contains(&user))
     }
 
     /// Your conversations, who talked last first, as far as this device holds their messages:

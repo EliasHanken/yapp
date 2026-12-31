@@ -453,7 +453,7 @@ async fn channel_counts_and_search_leave_thread_replies_out() {
         .apply_messages(vec![root.clone(), reply(&root, 1, &f.bob, "hey @me zebra")])
         .await
         .unwrap();
-    let ws = &f.cache.workspaces(f.me.id, "me").unwrap()[0];
+    let ws = &f.cache.workspaces(f.me.id, "me", |_| false).unwrap()[0];
     let y = ws.channels.iter().find(|c| c.id == f.y).unwrap();
     assert_eq!(
         (y.unread, y.mentions),
