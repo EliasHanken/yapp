@@ -298,10 +298,13 @@ fn part(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{
+        Context, FocusHandle, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext,
+        size,
+    };
 
     use super::*;
-    use crate::a11y_tree;
+    use crate::{a11y_tree, form};
 
     #[test]
     fn the_middle_names_go_first_and_from_the_top() {
@@ -340,8 +343,9 @@ mod tests {
         assert_eq!(hidden(&[], 100.0, 30.0, 50.0), 0..0);
     }
 
-    /// A header with a button at its right end.
+    /// A header with a button at its right end. Tab goes round in it.
     struct Header {
+        scope: FocusHandle,
         names: Vec<&'static str>,
         here: &'static str,
         went: Vec<String>,
@@ -364,7 +368,7 @@ mod tests {
                 (!gone.is_empty()).then(|| dots("dots", gone.join(" / "), &t).into_any_element())
             };
             let back = back_button("back", "Docs", Some("escape".into()), &t);
-            div()
+            form::trap_focus(div().id("header"), &self.scope)
                 .w_full()
                 .flex()
                 .items_center()
@@ -390,10 +394,15 @@ mod tests {
     ) -> (gpui::Entity<Header>, &'a mut VisualTestContext) {
         cx.update(crate::keys::bind_keys);
         let names = names.to_vec();
-        let (header, cx) = cx.add_window_view(|_, _| Header {
-            names,
-            here,
-            went: Vec::new(),
+        let (header, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.focus_handle();
+            window.focus(&scope, cx);
+            Header {
+                scope,
+                names,
+                here,
+                went: Vec::new(),
+            }
         });
         cx.simulate_resize(size(px(wide), px(100.0)));
         cx.run_until_parked();

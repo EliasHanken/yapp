@@ -1,8 +1,8 @@
 //! The Events page: what's coming in every channel you read, the soonest first. ↑ ↓ Home
 //! End move, Enter opens one. G says you're going (or takes it back), I that you're
 //! interested, and J joins its voice channel once people gather, also in the one that's
-//! open. An open event is a page inside this one ("‹ Events › Board games"), with everyone
-//! who's going; Escape, the back key and its first half lead back to the row.
+//! open. An open event is a page inside this one ("[‹] Events / Board games"), with everyone
+//! who's going; Escape, the back key and what's before its name lead back to the row.
 //!
 //! The page decides nothing: what's pressed goes to the shell ([`super`]).
 
