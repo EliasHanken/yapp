@@ -12985,6 +12985,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs 7.0.0",
+ "nix 0.31.4",
  "serde",
  "serde_json",
  "sqlx",

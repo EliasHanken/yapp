@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::io::{stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,7 +12,7 @@ use yapp_agent::folder::Around;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
-use yapp_agent::{check, claude};
+use yapp_agent::{alone, check, claude};
 use yapp_agent::{look, mcp, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
@@ -41,6 +43,14 @@ enum Todo {
         /// A command it may run without asking, such as "cargo test *". Can be given again.
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
+    },
+    /// For `run` and `check`: becomes this program, away from the terminal.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Alone {
+        program: OsString,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
     },
     /// Let two agents of yours on this computer ask each other, in the channel they both speak in.
     /// Close their consoles first.
@@ -160,6 +170,8 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             }
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
+        #[cfg(unix)]
+        Todo::Alone { program, args } => alone::becomes(&program, &args)?,
         #[cfg(unix)]
         Todo::Check => return check::run(&Own::of_all()?, &mut stdout()).await,
         Todo::Look { folder } => {

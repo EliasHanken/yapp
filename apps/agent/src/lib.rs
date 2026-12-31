@@ -15,6 +15,8 @@
 //!
 //! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
 
+pub mod acp;
+pub mod alone;
 pub mod board;
 pub mod channel;
 // The walls it tries aren't there on Windows itself.

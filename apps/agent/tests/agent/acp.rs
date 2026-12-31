@@ -1,0 +1,380 @@
+//! Our side of the Agent Client Protocol, with a made-up AI tool.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::time::{Instant, timeout};
+use yapp_agent::acp::{Ai, End, How, Kind, Question, Session, Step, Task, TaskHow, Tells};
+use yapp_agent::alone::Alone;
+
+use crate::made_up_ai::{MODE, MadeUp};
+use crate::made_up_console::OURS;
+
+struct Env {
+    _dir: tempfile::TempDir,
+    ai: MadeUp,
+}
+
+impl Env {
+    fn new() -> Env {
+        let dir = tempfile::tempdir().unwrap();
+        let ai = MadeUp::new(dir.path());
+        Env { _dir: dir, ai }
+    }
+
+    async fn start(&self) -> anyhow::Result<Ai> {
+        Ai::start(Alone::new(Path::new(OURS), self.ai.program())).await
+    }
+
+    async fn open(&self, before: Option<&str>) -> (Ai, String, bool) {
+        let mut ai = self.start().await.unwrap();
+        let (id, goes_on) = ai.open(&session(before)).await.unwrap();
+        (ai, id, goes_on)
+    }
+}
+
+fn session(before: Option<&str>) -> Session<'_> {
+    Session {
+        folder: Path::new("/shop"),
+        server: json!({ "name": "yapp", "command": "/yapp-agent", "args": [], "env": [] }),
+        meta: json!({ "walls": true }),
+        mode: MODE,
+        before,
+    }
+}
+
+async fn next(ai: &mut Ai) -> anyhow::Result<Tells> {
+    let next = timeout(Duration::from_secs(20), ai.next()).await;
+    next.expect("it told nothing")
+}
+
+/// All it tells in one turn.
+async fn turn(ai: &mut Ai, turn: &str) -> Vec<Tells> {
+    ai.prompt(turn).unwrap();
+    let mut told = Vec::new();
+    loop {
+        told.push(next(ai).await.unwrap());
+        if matches!(told.last(), Some(Tells::Ended(_))) {
+            return told;
+        }
+    }
+}
+
+async fn question(ai: &mut Ai) -> Question {
+    loop {
+        if let Tells::Asks(question) = next(ai).await.unwrap() {
+            return question;
+        }
+    }
+}
+
+fn is_there(process: &Value) -> bool {
+    let listed = std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &process.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(listed.stdout).unwrap();
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[tokio::test]
+async fn a_turn_tells_its_plan_and_its_steps() {
+    let env = Env::new();
+    env.ai.plays(&[json!([
+        { "plan": [["Look", "completed"], ["Build", "in_progress"], ["Test", "pending"]] },
+        { "update": { "sessionUpdate": "tool_call", "toolCallId": "1", "title": "Read lib.rs",
+            "kind": "read", "status": "pending", "locations": [{ "path": "/shop/lib.rs" }] } },
+        { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "1",
+            "status": "completed" } },
+        { "update": { "sessionUpdate": "something_new" } },
+        { "helper": { "id": "h", "state": "running" } },
+        { "helper": { "id": "h", "state": "idle" } },
+        { "say": "There." },
+    ])]);
+    let (mut ai, _, goes_on) = env.open(None).await;
+    assert!(!goes_on);
+    let task = |title: &str, how| Task {
+        title: title.into(),
+        how,
+    };
+    let step = |kind, file: Option<&str>, how| {
+        Tells::Step(Step {
+            id: "1".into(),
+            kind,
+            file: file.map(str::to_owned),
+            how: Some(how),
+        })
+    };
+    assert_eq!(
+        turn(&mut ai, "Build it").await,
+        [
+            Tells::Plan(vec![
+                task("Look", TaskHow::Done),
+                task("Build", TaskHow::Now),
+                task("Test", TaskHow::Open),
+            ]),
+            step(Some(Kind::Read), Some("/shop/lib.rs"), How::Open),
+            step(None, None, How::Done),
+            Tells::Helper("h".into(), true),
+            Tells::Helper("h".into(), false),
+            Tells::Said("There.".into()),
+            Tells::Ended(End::Done),
+        ]
+    );
+    let begun = &env.ai.asked("session/new")[0];
+    assert_eq!(begun["cwd"], "/shop");
+    assert_eq!(begun["mcpServers"][0]["name"], "yapp");
+    assert_eq!(begun["_meta"], json!({ "walls": true }));
+    assert_eq!(
+        env.ai.asked("session/prompt")[0]["prompt"],
+        json!([{ "type": "text", "text": "Build it" }])
+    );
+    ai.end().await;
+}
+
+/// They'd run in our process, outside the sandbox.
+#[tokio::test]
+async fn files_and_terminal_are_refused() {
+    let env = Env::new();
+    let wants = [
+        "fs/read_text_file",
+        "fs/write_text_file",
+        "terminal/create",
+        "elicitation/create",
+    ];
+    env.ai
+        .plays(&[json!(wants.map(|want| json!({ "want": want })))]);
+    let (mut ai, ..) = env.open(None).await;
+    assert_eq!(turn(&mut ai, "x").await, [Tells::Ended(End::Done)]);
+    assert_eq!(env.ai.notes("answer"), [-32601; 4]);
+    let hello = &env.ai.asked("initialize")[0]["clientCapabilities"];
+    assert_eq!(
+        hello["fs"],
+        json!({ "readTextFile": false, "writeTextFile": false })
+    );
+    assert_eq!(hello["terminal"], false);
+    ai.end().await;
+}
+
+#[tokio::test]
+async fn a_yes_is_for_once_and_a_no_is_a_no() {
+    let env = Env::new();
+    let call =
+        json!({ "toolCallId": "1", "kind": "execute", "rawInput": { "command": "make it" } });
+    env.ai.plays(&[json!([
+        { "ask": { "call": call } },
+        { "ask": { "call": call } },
+        // The command stood in the step, and the title is no command.
+        { "ask": { "call": { "toolCallId": "1", "title": "other" } } },
+        { "ask": { "call": { "toolCallId": "2", "title": "`rm x`", "kind": "execute" } } },
+        { "ask": { "call": call, "session": "somebody-else" } },
+    ])]);
+    let (mut ai, ..) = env.open(None).await;
+    // One it asks with a step before, so the command is known by then.
+    ai.prompt("x").unwrap();
+    let first = question(&mut ai).await;
+    assert_eq!(
+        (first.kind, first.command.as_deref()),
+        (Kind::Run, Some("make it"))
+    );
+    ai.may(&first.id, true).unwrap();
+    // A second answer to the same one goes nowhere.
+    ai.may(&first.id, true).unwrap();
+    let second = question(&mut ai).await;
+    ai.may(&second.id, false).unwrap();
+    let third = question(&mut ai).await;
+    assert_eq!(third.command, None);
+    ai.may(&third.id, false).unwrap();
+    let fourth = question(&mut ai).await;
+    assert_eq!((fourth.kind, fourth.command), (Kind::Run, None));
+    ai.may(&fourth.id, false).unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    let picked = |option: &str| json!({ "outcome": "selected", "optionId": option });
+    let no = picked("no");
+    assert_eq!(
+        env.ai.notes("answer"),
+        [picked("yes"), no.clone(), no.clone(), no, json!(-32601)]
+    );
+    ai.end().await;
+}
+
+#[tokio::test]
+async fn cancelled_its_questions_are_a_no_and_the_turn_ends() {
+    let env = Env::new();
+    let call = json!({ "toolCallId": "1", "kind": "execute", "rawInput": { "command": "x" } });
+    env.ai
+        .plays(&[json!([{ "ask": { "call": call } }, { "work": "" }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    let asked = question(&mut ai).await;
+    ai.cancel().unwrap();
+    // Too late.
+    ai.may(&asked.id, true).unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Cancelled));
+    assert_eq!(env.ai.notes("answer"), [json!({ "outcome": "cancelled" })]);
+    ai.end().await;
+}
+
+/// Also what left its group, and when it doesn't listen any more.
+#[tokio::test]
+async fn it_ends_with_all_it_started() {
+    let env = Env::new();
+    env.ai
+        .plays(&[json!([{ "child": true }, { "hang": true }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    let begun = Instant::now();
+    while env.ai.notes("child").is_empty() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let child = env.ai.notes("child").remove(0);
+    assert!(is_there(&child));
+    ai.cancel().unwrap();
+    let asked = Instant::now();
+    ai.end().await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(!is_there(&child));
+}
+
+#[tokio::test]
+async fn a_session_goes_on_after_a_restart() {
+    for can in [
+        json!({ "loadSession": true }),
+        json!({ "sessionCapabilities": { "resume": {} } }),
+    ] {
+        let env = Env::new();
+        env.ai.can(&can, false);
+        let (ai, first, _) = env.open(None).await;
+        ai.end().await;
+        let (mut ai, again, goes_on) = env.open(Some(&first)).await;
+        assert_eq!((&again, goes_on), (&first, true));
+        // The walls go along each time, and what's told again isn't new.
+        let how = if can["loadSession"] == true {
+            "load"
+        } else {
+            "resume"
+        };
+        let opened = &env.ai.asked(&format!("session/{how}"))[0];
+        assert_eq!(opened["_meta"], json!({ "walls": true }));
+        assert_eq!(opened["mcpServers"][0]["name"], "yapp");
+        let told = turn(&mut ai, "x").await;
+        assert_eq!(told, [Tells::Said("Done.".into()), Tells::Ended(End::Done)]);
+        ai.end().await;
+        // One that's gone begins anew.
+        let (ai, new, goes_on) = env.open(Some("gone")).await;
+        assert!(!goes_on && new != "gone");
+        ai.end().await;
+    }
+    // Nor is a tool asked for what it can't.
+    let env = Env::new();
+    env.ai.can(&json!({}), false);
+    let (ai, _, goes_on) = env.open(Some("before")).await;
+    assert!(!goes_on && env.ai.asked("session/load").is_empty());
+    ai.end().await;
+}
+
+/// It takes the first one from its person's own settings, and that could be one that asks nobody.
+#[tokio::test]
+async fn it_begins_in_the_mode_it_was_told() {
+    let env = Env::new();
+    env.ai.begins_in("acceptEdits");
+    let (ai, id, _) = env.open(None).await;
+    let set = env.ai.asked("session/set_mode");
+    assert_eq!(set, [json!({ "sessionId": id, "modeId": MODE })]);
+    ai.end().await;
+}
+
+#[tokio::test]
+async fn a_word_in_the_middle_goes_in_where_the_tool_can() {
+    let env = Env::new();
+    assert!(!env.start().await.unwrap().can.steer);
+    env.ai.can(&json!({}), true);
+    env.ai.plays(&[json!([{ "work": "until a word" }])]);
+    let (mut ai, ..) = env.open(None).await;
+    assert!(ai.can.steer);
+    ai.prompt("x").unwrap();
+    ai.steer("and y").unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Steered(true));
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    ai.end().await;
+}
+
+#[tokio::test]
+async fn one_that_dies_or_speaks_nonsense_is_an_error() {
+    let env = Env::new();
+    env.ai.plays(&[
+        json!([{ "raw": "{broken" }, { "raw": "[1]" }, { "raw": "" }, { "say": "Still here." }]),
+        json!(vec![json!({ "raw": "nonsense" }); 30]),
+    ]);
+    let (mut ai, ..) = env.open(None).await;
+    let told = turn(&mut ai, "x").await;
+    assert_eq!(told[0], Tells::Said("Still here.".into()));
+    ai.prompt("x").unwrap();
+    let why = next(&mut ai).await.unwrap_err().to_string();
+    assert!(why.contains("doesn't speak"), "{why}");
+    ai.end().await;
+
+    env.ai.plays(&[json!([{ "die": true }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    let why = next(&mut ai).await.unwrap_err().to_string();
+    assert!(why.contains("ended"), "{why}");
+    ai.end().await;
+
+    env.ai.says_hello(&json!({ "protocolVersion": 2 }));
+    assert!(env.start().await.is_err());
+}
+
+/// It waits for us, however much it has to tell, and a Stop gets by.
+#[tokio::test]
+async fn a_flood_fills_nothing() {
+    let env = Env::new();
+    env.ai.plays(&[json!([{ "flood": 200_000 }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    for _ in 0..1000 {
+        assert!(matches!(next(&mut ai).await.unwrap(), Tells::Step(_)));
+    }
+    let asked = Instant::now();
+    ai.cancel().unwrap();
+    ai.end().await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// In its person's terminal a command could type a yes to its own question.
+#[tokio::test]
+async fn it_has_no_part_in_the_terminal() {
+    let env = Env::new();
+    env.ai.plays(&[json!([{ "session": true }])]);
+    let (mut ai, ..) = env.open(None).await;
+    turn(&mut ai, "go").await;
+    let its = env.ai.notes("session").remove(0);
+    let ours = nix::unistd::getsid(None).unwrap().as_raw();
+    assert_eq!(its["terminal"], false);
+    assert!(its["session"] != ours, "{its}");
+    // One of its own, by which all of it is ended.
+    assert_eq!(its["session"], its["id"]);
+}
+
+/// Something that's started right when it's asked to end is ended too.
+#[tokio::test]
+async fn what_began_while_it_ended_is_gone_too() {
+    let env = Env::new();
+    env.ai.plays(&[json!([{ "late": true }])]);
+    let (mut ai, ..) = env.open(None).await;
+    turn(&mut ai, "go").await;
+    ai.end().await;
+    let late = env.ai.late();
+    let there = nix::sys::signal::kill(nix::unistd::Pid::from_raw(late), None);
+    assert!(there.is_err(), "{late} still runs");
+}

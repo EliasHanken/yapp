@@ -28,6 +28,10 @@ url = { version = "2", features = ["serde"] }
 # The secret of each start.
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+# Starts an AI tool away from the terminal, and ends it with all it started. A safe wrapper, so there's no `unsafe` here.
+nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+
 [dev-dependencies]
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 # The server itself (AGPL), for `setup` against the real one.
