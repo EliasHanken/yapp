@@ -15,6 +15,7 @@ fn seat(user_id: UserId, channel_id: ChannelId, self_mute: bool, self_deaf: bool
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 

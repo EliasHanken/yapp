@@ -21,6 +21,7 @@ mod app_scopes;
 mod app_widgets;
 mod appearance;
 mod aside;
+mod ask;
 #[cfg(test)]
 mod at_once_tests;
 mod attachments;

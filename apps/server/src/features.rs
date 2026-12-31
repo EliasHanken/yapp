@@ -12,8 +12,8 @@ use yapp_protocol::version::{
     EVENTS, FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TABLE,
     GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES,
     ROOMS, SECTIONS, SHARE_SECOND, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM, WELCOME,
-    WELCOME_TO_DO, header_names,
+    VOICE_ASK, VOICE_COMPANY, VOICE_HOST, VOICE_LISTEN, VOICE_PING, VOICE_REACT, VOICE_RECLAIM,
+    WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,6 +83,8 @@ pub struct ClientFeatures {
     pub terminals: bool,
     /// `voice.aside.v1`: it may talk aside to people in a call, and be talked to.
     pub asides: bool,
+    /// `voice.ask.v1`: it may say that its person speaks to a bot in a call.
+    pub ask: bool,
     /// `voice.company.v1`: it says whose screen share it watches in a call.
     pub company: bool,
     /// `voice.listen.v1`: it may share only sound in a call, and listen to it.
@@ -146,6 +148,7 @@ impl ClientFeatures {
             live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
+            ask: named(VOICE_ASK),
             company: named(VOICE_COMPANY),
             listening: named(VOICE_LISTEN),
             second_share: named(SHARE_SECOND),

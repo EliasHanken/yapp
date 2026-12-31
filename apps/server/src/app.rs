@@ -186,7 +186,8 @@ pub struct Config {
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
-    /// (`voice.aside.v1`): everyone who sees the call is told of each.
+    /// (`voice.aside.v1`) or to a bot (`voice.ask.v1`): everyone who sees the call is told of
+    /// each.
     pub asides_per_user: (usize, Duration),
     /// Edits and cursors one person may send, and pages they may open, over a window
     /// (`docs.live.v1`). An app sends one or two each 150 ms.
@@ -1669,6 +1670,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/aside/talking",
             axum::routing::put(crate::voice::asides::http::talking),
+        )
+        .route(
+            "/v1/voice/ask",
+            axum::routing::put(crate::voice::ask::begin).delete(crate::voice::ask::end),
         )
         .route(
             "/v1/account/aside-settings",

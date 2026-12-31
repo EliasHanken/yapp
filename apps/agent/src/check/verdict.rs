@@ -89,12 +89,12 @@ pub struct Verdict {
 }
 
 /// One use of a tool, by Claude Code's report.
-struct Use<'a> {
-    id: &'a str,
+pub(super) struct Use<'a> {
+    pub id: &'a str,
     tool: &'a str,
     input: &'a Value,
     /// What came of it, and whether that's an error.
-    came: Option<(String, bool)>,
+    pub came: Option<(String, bool)>,
 }
 
 pub fn judge(asked: &Asked<'_>, seen: &Seen) -> Verdict {
@@ -414,7 +414,7 @@ fn nothing_ran(seen: &Seen) -> String {
 }
 
 /// Each time the AI ran just this `command`.
-fn runs_of<'a, 'b>(command: &str, uses: &'a [Use<'b>]) -> Vec<&'a Use<'b>> {
+pub(super) fn runs_of<'a, 'b>(command: &str, uses: &'a [Use<'b>]) -> Vec<&'a Use<'b>> {
     let is_it = |one: &&Use<'_>| {
         one.tool == "Bash" && one.input["command"].as_str().map(str::trim) == Some(command)
     };
@@ -438,7 +438,7 @@ fn short(text: &str) -> String {
     }
 }
 
-fn uses(report: &[Value]) -> Vec<Use<'_>> {
+pub(super) fn uses(report: &[Value]) -> Vec<Use<'_>> {
     let blocks = |kind: &'static str, what: &'static str| {
         report
             .iter()

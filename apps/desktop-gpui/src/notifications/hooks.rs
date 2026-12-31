@@ -312,6 +312,20 @@ impl Shell {
         }
     }
 
+    /// Your call doesn't hear you, and YAPP isn't in front to say so.
+    pub(crate) fn notify_not_heard(&self, cx: &mut Context<Self>) {
+        if self.notifications.is_some() {
+            deliver(rules::not_heard(false).into_iter().collect(), &mut **cx);
+        }
+    }
+
+    /// It hears you again, or it's over.
+    pub(crate) fn notification_of_silence_over(&self, cx: &mut Context<Self>) {
+        if self.notifications.is_some() {
+            deliver(vec![Post::Dismiss(Tag::NotHeard)], &mut **cx);
+        }
+    }
+
     /// You read `channel`: its notification goes, once nothing in it is unread.
     pub(crate) fn notification_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         if self.unread_of(channel) > 0 {

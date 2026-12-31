@@ -66,6 +66,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// Makes text of speech on this computer ([`crate::speech`]). Without one, asking a bot aloud
+    /// says that it isn't there.
+    pub speech: Option<crate::speech::Speech>,
     /// What this app tells a server it speaks: [`app_features`]. A test names more, to try
     /// what's still switched off.
     pub features: Vec<&'static str>,
@@ -84,6 +87,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            speech: None,
             features: app_features(),
             alone: AloneTimes::default(),
         }
@@ -359,6 +363,11 @@ pub enum ClientEvent {
     /// Whom you talk aside to changed, or how that stands ([`ClientHandle::talking_aside`]),
     /// or whom you can't hear ([`ClientHandle::unheard`]).
     AsideChanged,
+    /// What you ask a bot aloud changed ([`ClientHandle::asking`]), or whether you could
+    /// ([`ClientHandle::speech_readiness`]), or your choices about it.
+    AskChanged,
+    /// What you asked aloud is over. [`ClientHandle::asking`] says so already.
+    AskEnded(crate::ask::AskEnd),
     /// Sharing your terminal got further, or who watches it changed
     /// ([`ClientHandle::your_terminal`]).
     TerminalChanged,
@@ -972,6 +981,10 @@ impl ClientHandle {
             saved.recovery_codes_unsaved,
             std::sync::atomic::Ordering::Relaxed,
         );
+        if let Some(speech) = config.speech.clone() {
+            let language = crate::ask::language(&shared.cache);
+            shared.calls.asks.set_speech(speech, language.as_deref());
+        }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
             tasks.push(crate::spawning::spawn(crate::call::ready::when_calm(

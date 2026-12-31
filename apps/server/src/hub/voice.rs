@@ -66,6 +66,10 @@ pub(super) struct Seat {
     /// Whom the person talks aside to, and whether they do now, as the owning device told us.
     pub(super) aside: Option<AsideDto>,
     pub(super) aside_turns: AsideTurns,
+    /// The bot the person speaks to, as the owning device told us ([`Hub::ask`]).
+    asking: Option<UserId>,
+    /// The turn it last said so in: one from before changes nothing.
+    ask_turn: u64,
     /// What the person may send here, and the turn it was read in ([`Hub::rights_turn`]);
     /// `None` until first read, just after sitting down.
     rights: Option<(u64, MediaRights)>,
@@ -110,6 +114,7 @@ impl Seat {
             terminal: self.terminal.filter(|t| t.confirmed).map(|t| t.share),
             aside: self.aside,
             second_share: self.sharing[ShareSlot::Second.index()],
+            asking: self.asking,
         }
     }
 
@@ -133,6 +138,7 @@ impl Seat {
         self.camera &= self.may(|r| r.camera);
         self.terminal = self.terminal.filter(|_| self.may(|r| r.share_terminal));
         self.aside = self.aside.filter(|_| self.may(|r| r.speak));
+        self.asking = self.asking.filter(|_| self.may(|r| r.speak));
         if let Some(aside) = &mut self.aside {
             aside.talking &= !self.self_deaf;
         }
@@ -611,6 +617,8 @@ impl Inner {
         seat.share_turns = [turn; 2];
         seat.aside = None;
         seat.aside_turns = AsideTurns::since(turn);
+        seat.asking = None;
+        seat.ask_turn = turn;
         let (now, channel) = (seat.state(user), seat.channel);
         if now != before {
             out.tell(self, channel, &ServerFrame::VoiceJoined(now));
@@ -674,6 +682,8 @@ impl Hub {
                 terminal: None,
                 aside: None,
                 aside_turns: AsideTurns::since(since),
+                asking: None,
+                ask_turn: since,
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
                 taken_back: (held.filter(|s| s.channel == channel)).is_some_and(|s| s.taken_back),
@@ -844,6 +854,8 @@ impl Hub {
                 terminal: None,
                 aside: None,
                 aside_turns: AsideTurns::since(since),
+                asking: None,
+                ask_turn: since,
                 rights: Some((to_do.turn, to_do.rights)),
                 taken_back: false,
                 rtt_ms: None,
@@ -1015,6 +1027,28 @@ impl Hub {
         };
         self.finish_voice(out);
         changed
+    }
+
+    /// `user`'s device `session`, in `channel`, speaks to the bot `to` from now on, or to none any
+    /// more, as it said in `turn` (`voice.ask.v1`). False if it holds no seat there, may not
+    /// speak, or something said later stands.
+    pub fn ask(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        turn: u64,
+        to: Option<UserId>,
+    ) -> bool {
+        self.change_seat(user, session, |_, seat| {
+            let may = to.is_none() || seat.may(|r| r.speak);
+            if seat.channel != channel || turn < seat.ask_turn || !may {
+                return false;
+            }
+            seat.asking = to;
+            seat.ask_turn = turn;
+            true
+        })
     }
 
     /// Keep `rtt_ms` (clamped by the caller) as the round trip of `user`'s seat, reported

@@ -327,6 +327,8 @@ pub struct Shell {
     pub(crate) call_bar: crate::call_controls::CallBar,
     /// Talking aside in your call (`aside.rs`).
     pub(crate) aside: crate::aside::Asides,
+    /// Asking a bot aloud there (`ask.rs`).
+    pub(crate) ask: crate::ask::Asks,
     /// The modifiers last heard of while a key to talk was held.
     pub(crate) modifiers_heard: gpui::Modifiers,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
@@ -682,6 +684,7 @@ impl Shell {
                     this.tell_your_game(window, cx);
                     this.let_go_of_talk_key();
                     this.let_go_of_aside();
+                    this.ask_put_away(cx);
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -707,6 +710,7 @@ impl Shell {
                 // A key that comes up from here on isn't seen.
                 this.let_go_of_talk_key();
                 this.let_go_of_aside();
+                this.ask_put_away(cx);
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -844,6 +848,7 @@ impl Shell {
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
+            ask: crate::ask::Asks::new(window, cx),
             modifiers_heard: Default::default(),
             stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -1017,6 +1022,7 @@ impl Shell {
         cx.on_release(|shell, cx| {
             shell.let_go_of_talk_key();
             shell.let_go_of_aside();
+            shell.drop_ask();
             shell.look_banners.let_go(cx)
         })
         .detach();
@@ -1157,6 +1163,7 @@ impl Shell {
         self.follow_connecting(cx);
         if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
             self.follow_aside_call(cx);
+            self.follow_ask_call(cx);
             self.restart_may_wait(cx);
         }
         match &ev {
@@ -1462,6 +1469,12 @@ impl Shell {
             }
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
+            // Your bar and the card read it while rendering.
+            Some(ClientEvent::AskChanged) => {
+                self.mind_unseen(self.window_active, cx);
+                cx.notify();
+            }
+            Some(ClientEvent::AskEnded(end)) => self.ask_ended(&end, cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { share }) => {
                 return self.share_frame_came(share, cx);
@@ -1508,6 +1521,7 @@ impl Shell {
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 self.ahead.changed(None);
+                self.look_for_the_first_to_ask(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(None, cx);
@@ -1762,6 +1776,7 @@ impl Shell {
         self.call_bar.menu.dismiss();
         self.status_menu.dismiss();
         self.aside.menu.dismiss();
+        self.ask.menu.dismiss();
     }
 
     /// Put away what belongs to the channel being left.
@@ -3699,6 +3714,7 @@ impl Render for Shell {
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
         self.settle_aside(window, cx);
+        self.settle_ask(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
@@ -3720,6 +3736,7 @@ impl Render for Shell {
             }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
                 this.aside_key_up(ev, cx);
+                this.ask_key_up(ev, cx);
                 this.talk_key_up(ev, cx);
             }))
             .on_modifiers_changed(
@@ -4219,6 +4236,8 @@ impl Render for Shell {
             .children(self.render_call_notices(cx))
             // Never with a dialog open, so Tab needs no way to it from one.
             .children(self.render_call_question(cx))
+            // Over all of it: it goes by itself once you could read it.
+            .children(self.render_ask_card(window, cx))
             .child(self.watch_first_clicks(cx))
     }
 }

@@ -606,6 +606,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }
     }
 
@@ -852,6 +853,7 @@ mod tests {
         let (me, ada) = (UserId::new(), UserId::new());
         let both = VoiceStateDto {
             second_share: seat(ada, Some(Some(ShareKind::Window))).sharing,
+            asking: None,
             ..seat(ada, Some(Some(ShareKind::Screen)))
         };
         let second = ShareId::new(ada, ShareSlot::Second);

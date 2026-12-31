@@ -152,6 +152,7 @@ pub(crate) fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 

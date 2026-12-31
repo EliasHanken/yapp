@@ -106,6 +106,8 @@ pub struct Question {
     pub kind: Kind,
     /// The whole command, if it's about one and the tool said it.
     pub command: Option<String>,
+    /// What the AI says that the command is for.
+    pub what_for: Option<String>,
     /// The file, as the tool said it.
     pub file: Option<String>,
 }
@@ -472,6 +474,7 @@ impl Ai {
             step: step.id,
             kind,
             command,
+            what_for: read::what_for(&params["toolCall"]),
             file: step.file,
         })))
     }

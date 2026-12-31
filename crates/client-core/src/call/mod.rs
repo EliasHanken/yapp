@@ -49,6 +49,7 @@ mod noise;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
+mod own_voice;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
@@ -114,6 +115,7 @@ pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
+pub use own_voice::{OwnVoice, TakenVoice, Withheld};
 use person_volume::Choices;
 pub(crate) use person_volume::heard_at;
 pub use person_volume::{PersonVolume, PersonVolumes};
@@ -379,6 +381,12 @@ pub trait Call: Send {
     /// what's told by `talk_aside` may come a moment later. That always comes, and holds.
     fn shuts_the_room(&self) -> ShutsTheRoom {
         Arc::new(|| {})
+    }
+
+    /// The way to your own voice in this call, for something on this computer that isn't the call
+    /// ([`OwnVoice`]). `None` where the engine can't (the default).
+    fn own_voice(&self) -> Option<Arc<dyn OwnVoice>> {
+        None
     }
 
     /// Those who talk aside to you now, by the media server's names for them: hear what they
@@ -770,6 +778,8 @@ pub(crate) struct Calls {
     pub(crate) aside_key: aside::Key,
     /// What the key does by itself, before the driver hears of it.
     pub(crate) at_once: aside::AtOnce,
+    /// Asking a bot aloud.
+    pub(crate) asks: crate::ask::Asks,
 }
 
 /// What the app asks of the driver.

@@ -19,7 +19,8 @@ pub(super) enum Step {
     /// share of your own and its sound, with your terminal shared, with some whose connection isn't good, with the last of them
     /// talking aside to the one before, with the first one's tile popped out, folded,
     /// with you about to talk aside to the first two, with a screen of the first one, and
-    /// with two who watch that or yours, and with a sound alone that the first one or you share.
+    /// with two who watch that or yours, with a sound alone that the first one or you share, and
+    /// with an agent that the first one asks, and you do, or just did.
     Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
@@ -86,6 +87,14 @@ pub(super) struct MadeUpCall {
     pub chip: bool,
     /// And you hold it without a key.
     pub held: bool,
+    /// There's an agent to ask, and the first one asks it.
+    pub agent: bool,
+    /// You ask it too.
+    pub asking: bool,
+    /// What you asked is about to go.
+    pub asked: bool,
+    /// You threw it away and didn't let go: the call hears nothing.
+    pub silent: bool,
     /// Nobody else is there: the app leaves it soon.
     pub alone: bool,
     /// Whoever shares a screen shares a window beside it.
@@ -244,7 +253,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, agent, asking, asked, silent, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -262,6 +271,10 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         folded: false,
         chip: false,
         held: false,
+        agent: false,
+        asking: false,
+        asked: false,
+        silent: false,
         alone: false,
         second: false,
         picking: false,
@@ -292,6 +305,10 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "folded" => call.folded = true,
             "chip" => call.chip = true,
             "held" => (call.chip, call.held) = (true, true),
+            "agent" => call.agent = true,
+            "asking" => (call.agent, call.asking) = (true, true),
+            "asked" => (call.agent, call.asked) = (true, true),
+            "silent" => (call.agent, call.silent) = (true, true),
             "alone" => call.alone = true,
             "second" => call.second = true,
             "picking" => call.picking = true,

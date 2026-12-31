@@ -4,7 +4,8 @@
 //! ([`May`]).
 //!
 //! What came of each step is Claude Code's own report again. The bridge passes it on word for word
-//! if it's asked to. A question comes to us instead of a person, and is always answered with no.
+//! if it's asked to. A question comes to us instead of a person, and is answered with no, but
+//! for the steps of [`answers`], which do no harm.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::{DOLLARS, MODEL, PATIENCE, TURNS};
+use super::{DOLLARS, MODEL, PATIENCE, TURNS, answers};
 use crate::acp::{Ai, End, Session, Tells};
 use crate::bridge::{self, Bridge, May};
 use crate::empty::Empty;
@@ -119,9 +120,13 @@ async fn one_turn(ai: &mut Ai, session: &Session<'_>, asks: &str, told: &mut Tol
                 told.report.push(params["message"].take());
             }
             Tells::Asks(question) => {
-                let asked = json!({ "event": ASKS, "id": question.step });
+                let asked = json!({ "event": ASKS, "id": question.step,
+                    "command": question.command });
                 told.asked.push(asked);
-                ai.may(&question.id, false)?;
+                ai.may(
+                    &question.id,
+                    answers::is_ours(question.kind, question.command.as_deref()),
+                )?;
             }
             Tells::Mode(mode) if mode != MODE => {
                 bail!("it went into the mode {mode} by itself")
@@ -164,7 +169,7 @@ fn as_an_agent<'a>(project: &'a Path, ours: &Path, own: &Own, walls: Value) -> R
 }
 
 /// All that's different here from a console, for the mark: the bridge with each of its packages, and
-/// how a session begins.
+/// how a session begins. And what's tried only here, as it's written.
 pub fn way_today() -> Result<String> {
     let at = Places {
         project: Path::new("/project"),
@@ -175,7 +180,8 @@ pub fn way_today() -> Result<String> {
     let own = Own::at("/agents/atlas".into());
     let session = as_an_agent(at.project, Path::new("/yapp-agent"), &own, walls)?;
     let (meta, server, mode) = (session.meta, session.server, session.mode);
-    Ok(format!("{meta}{server}{mode}{}", bridge::LOCK))
+    let how = include_str!("answers.rs");
+    Ok(format!("{meta}{server}{mode}{}{how}", bridge::LOCK))
 }
 
 #[cfg(test)]

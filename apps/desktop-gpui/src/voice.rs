@@ -517,6 +517,7 @@ impl Shell {
                     .child(person.display_name),
             )
             .children(self.aside_sign("list", state, 13.0))
+            .children(self.ask_sign("list", state, 13.0))
             .when(state.shares_a_screen(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
@@ -784,6 +785,7 @@ impl Shell {
                 .child(more)
                 .children(live)
                 .children(self.render_aside(place, cx))
+                .children(here.then(|| self.render_ask(place, cx)).flatten())
                 .children(sharers)
                 .child(self.render_box_buttons(place, last, cx)),
         )
@@ -1029,6 +1031,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1240,6 +1243,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

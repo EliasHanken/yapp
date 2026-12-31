@@ -102,7 +102,7 @@ Show people by their id, in `person`, `people` or `on`, and not by writing their
 - Never ask the person to paste a password, a token or a key to you. If the program needs one, it reads it from a file in its folder, and you tell the person how to make that file.
 - Never make a button that promises more than the program does. If it only writes something down, it says so.
 - Never touch the folder `.yapp`. It belongs to the helper.
-- If the helper asks whether to keep a panel going that was linked on another computer, never answer it yourself. Ask the person whose folder it is, and let them answer.
+- If the helper asks whether a folder is the person's own, never answer it yourself. Ask them, and let them answer.
 
 ## A whole example
 

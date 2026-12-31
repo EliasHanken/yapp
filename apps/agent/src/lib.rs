@@ -23,6 +23,7 @@
 
 pub mod acp;
 pub mod alone;
+pub mod at_home;
 pub mod board;
 pub mod bridge;
 pub mod channel;
@@ -31,6 +32,7 @@ pub mod channel;
 pub mod check;
 pub mod checked;
 pub mod claude;
+pub mod command;
 pub mod config;
 pub mod connect;
 pub mod draw;

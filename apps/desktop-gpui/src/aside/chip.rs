@@ -49,7 +49,7 @@ pub(crate) struct AsideInWords {
 }
 
 /// While the next key pressed becomes the one to hold.
-const PRESS_A_KEY: &str = "Press a key: an F-key, Space or A to Z (Escape cancels). An F-key is \
+pub(crate) const PRESS_A_KEY: &str = "Press a key: an F-key, Space or A to Z (Escape cancels). An F-key is \
      the sure choice: an input method can take a letter while you write.";
 
 impl Shell {
@@ -422,7 +422,7 @@ fn in_one_place(what: Div) -> Div {
 }
 
 /// A line that's read out when it changes, and wraps: in a narrow bar it's still all there.
-fn status(
+pub(crate) fn status(
     id: impl Into<gpui::ElementId>,
     says: String,
     color: gpui::Hsla,

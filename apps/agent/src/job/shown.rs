@@ -6,6 +6,7 @@ use std::time::Duration;
 use yapp_domain::DocId;
 
 use super::{By, How, Job, Outcome, Theirs};
+use crate::command::{Does, Program};
 
 /// The most steps that are shown. The others are counted.
 const STEPS: usize = 6;
@@ -113,11 +114,15 @@ pub fn done(took: Duration) -> String {
 /// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
+pub const TOO_LONG_TO_ASK: &str = "A command was too long to show you, so it didn't run that way.";
 pub const NO_TO_A_PAGE: &str = "You said no to a page, so that one isn't made.";
 pub const NO_ANSWER_TO_A_PAGE: &str = "Nobody said yes to a page, so that one isn't made.";
 
 /// At the computer, of a question that the AI doesn't wait for any more.
 pub const GIVEN_UP: &str = "The AI didn't wait for this any longer, so nothing comes of it.";
+
+/// The same after a Stop in YAPP.
+pub const STOPPED_BEFORE: &str = "You said stop, so nothing comes of this question.";
 
 pub fn stopped(took: Duration) -> String {
     let took = time(took);
@@ -221,20 +226,100 @@ pub fn asks(owner: &str) -> String {
     )
 }
 
-/// The question itself, at the computer. `command` is as it would run.
-pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
-    let (name, rows, lines) = (quoted(name), command.rows.join("\n"), command.lines);
-    let folder = plainly(folder);
-    let lines = match lines {
+/// The question itself, at the computer: what it `does` as far as we know it, what the AI says that
+/// it's for, and what it can reach. Then `command` as it would run. If all that it does is told, that
+/// comes beside the question instead, for those who want to see it.
+pub fn asks_here(
+    name: &str,
+    does: &Does,
+    what_for: Option<&str>,
+    command: &Marked,
+) -> (String, Option<String>) {
+    let name = quoted(name);
+    let (wants, is_all) = wants(does);
+    let mut said = format!("\n{name} wants to {wants}\n");
+    if let Some(what_for) = what_for {
+        said += &format!("{name} says what it's for:\n\n{}\n\n", titled(what_for));
+    }
+    said += REACHES;
+    let lines = match command.lines {
         1 => "1 line".to_owned(),
         lines => format!("{lines} lines"),
     };
-    format!(
-        "\n{name} would like to run a command, once, in {folder}. It has {lines}. Each begins \
-         with | here, and goes on with +:\n\n{rows}\n\n\
-         It runs without the internet, and can change files in that folder. What it changes there \
-         nobody can undo from here. On no, {name} goes on without it.\nMay it? [y/N]"
-    )
+    let rows = format!(
+        "The command has {lines}. Each begins with | here, and goes on with +:\n\n{}",
+        command.rows.join("\n")
+    );
+    match is_all {
+        true => (said, Some(rows)),
+        false => (format!("{said}\n{rows}\n"), None),
+    }
+}
+
+/// What holds for every command, whatever it says of itself. None is asked about before each of these
+/// walls was tried on this computer, and held.
+const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
+    from here. It has no internet, and can't read your other files in your home folder.";
+
+/// What it does, after "wants to", and whether that's all of it.
+fn wants(does: &Does) -> (String, bool) {
+    match does {
+        Does::OnlyLooks => ("look at files in its folder.".to_owned(), true),
+        Does::Unclear => (
+            "run a command. We can't tell what it does.".to_owned(),
+            false,
+        ),
+        Does::Changes { changes, deletes } => {
+            let named = [("delete", deletes), ("make or change", changes)];
+            let named = named.iter().filter(|(_, files)| !files.is_empty());
+            let told: Vec<_> = named.map(|(what, files)| (what, names(files))).collect();
+            let is_all = told.iter().all(|(_, (_, is_all))| *is_all);
+            let told: Vec<_> = told
+                .iter()
+                .map(|(what, (names, _))| format!("{what} {names}"))
+                .collect();
+            (format!("{}, in its folder.", told.join(", and ")), is_all)
+        }
+        Does::Starts { programs, more } => {
+            let one = |program: &Program| match program {
+                Program::Named(name) => (false, name.clone()),
+                Program::InTheFolder(file) => (true, file.clone()),
+            };
+            let of = |inside: bool| {
+                let programs = programs.iter().map(one).filter(|(is, _)| *is == inside);
+                programs.map(|(_, name)| name).collect::<Vec<_>>()
+            };
+            let mut told = Vec::new();
+            for (inside, programs) in [(false, of(false)), (true, of(true))] {
+                let what = match (inside, programs.len()) {
+                    (_, 0) => continue,
+                    (false, 1) => "start another program:",
+                    (false, _) => "start other programs:",
+                    (true, _) => "start something from its folder, which it may have written:",
+                };
+                told.push(format!("{what} {}", names(&programs).0));
+            }
+            let more = if *more {
+                " It does other things too."
+            } else {
+                ""
+            };
+            let told = told.join(", and ");
+            (format!("{told}. We can't tell what it does.{more}"), false)
+        }
+    }
+}
+
+/// The first few of `all`, and whether nothing of them is left out.
+fn names(all: &[String]) -> (String, bool) {
+    const SHOWN: usize = 4;
+    let first: Vec<_> = all.iter().take(SHOWN).map(|name| quoted(name)).collect();
+    let first = first.join(", ");
+    let is_all = all.len() <= SHOWN && all.iter().all(|name| name.chars().count() <= QUOTED);
+    match all.len().checked_sub(SHOWN).filter(|more| *more > 0) {
+        Some(more) => (format!("{first} and {more} more"), is_all),
+        None => (first, is_all),
+    }
 }
 
 /// The same for a page that the AI would like to make.
@@ -248,27 +333,27 @@ pub fn asks_for_a_page(owner: &str) -> String {
 /// `title` is what the AI calls it.
 pub fn asks_for_a_page_here(name: &str, title: &str, inside: &Inside, letters: usize) -> String {
     let (name, title, page) = (quoted(name), titled(title), inside.page);
-    let inside_what = match &inside.title {
-        Some(title) => format!("It goes inside this one, {page}:\n\n{}\n", titled(title)),
-        None => format!("It goes inside the page {page}. YAPP doesn't say now what that's called."),
-    };
+    let parent = titled(&inside.title);
     let who = match &inside.who {
         Some(who) => format!("Who sees that one, and this one with it: {who}."),
-        None => "Whoever sees that one sees it too. YAPP doesn't say now who that is.".to_owned(),
+        None => {
+            "Whoever sees that one sees it too. This YAPP server is too old to say who that is."
+                .to_owned()
+        }
     };
     format!(
-        "\n{name} would like to make a page in Docs, called:\n\n{title}\n\n{inside_what}\n{who}\n\
+        "\n{name} would like to make a page in Docs, called:\n\n{title}\n\nIt goes inside this one, {page}:\n\n{parent}\n\n{who}\n\
          It has {letters} letters. What stands after | or + is a title, and may be anybody's words. \
-         On no, {name} goes on without it.\nMay it? [y/N]"
+         On no, {name} goes on without it."
     )
 }
 
-/// Where a page of the AI's own goes, as far as the server says it.
+/// Where a page of the AI's own goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inside {
     pub page: DocId,
-    pub title: Option<String>,
-    /// Who sees that one, in our words.
+    pub title: String,
+    /// Who sees that one, in our words. A server that's too old doesn't say it.
     pub who: Option<String>,
 }
 
@@ -282,9 +367,12 @@ pub fn titled(title: &str) -> String {
     rows.unwrap_or_else(|| "| ?".to_owned())
 }
 
+/// So much of a name is shown inside a sentence.
+const QUOTED: usize = 60;
+
 /// A name inside a sentence of ours: it's short, and can't end its own quotes.
 pub fn quoted(name: &str) -> String {
-    format!("\"{}\"", plainly(&cut(name, 60)).replace('"', "'"))
+    format!("\"{}\"", plainly(&cut(name, QUOTED)).replace('"', "'"))
 }
 
 /// `title` in one line, of `most` characters.
@@ -299,8 +387,41 @@ fn cut(title: &str, most: usize) -> String {
     }
 }
 
-pub fn too_long_to_ask(name: &str) -> String {
-    format!("{name} wanted to run a command that's too long to read here. That was a no.")
+/// Before a question, if the last one ended without an answer.
+pub const A_NEW_ONE: &str = "\nThe question before ended by itself. This is a new one:\n";
+
+/// Under a question once it can be answered. With a `number` its yes is one for this one alone.
+pub fn may_it(number: Option<u32>, is_behind: bool) -> String {
+    let see = if is_behind {
+        ", s shows the command"
+    } else {
+        ""
+    };
+    match number {
+        Some(number) => format!("May it? For yes type: y {number}   For no: Enter{see}"),
+        None => format!("May it? [y/N{see}]"),
+    }
+}
+
+/// Whether `line` asks for what's behind the question.
+pub fn wants_to_see(line: &str) -> bool {
+    matches!(line.trim().to_lowercase().as_str(), "s" | "show")
+}
+
+/// Whether `line` is a yes or a no. Nothing if it's a yes for another question than `number`.
+pub fn is_a_yes(line: &str, number: Option<u32>) -> Option<bool> {
+    let line = line.trim().to_lowercase();
+    let mut words = line.split_whitespace();
+    if !matches!(words.next(), Some("y" | "yes")) {
+        return Some(false);
+    }
+    let rest: Vec<_> = words.collect();
+    match (number, rest.as_slice()) {
+        (None, []) => Some(true),
+        (Some(number), [one]) if **one == number.to_string() => Some(true),
+        (Some(_), _) => None,
+        (None, _) => Some(false),
+    }
 }
 
 /// A command for its person to read, so that none of it can hide or look like words of ours.
@@ -511,16 +632,16 @@ mod tests {
     fn nothing_of_a_command_hides_in_its_question() {
         let asked = |command: &str| {
             let command = Marked::new(command)?;
-            Some(asks_here("Atlas", &command, "/shop"))
+            Some(asks_here("Atlas", &Does::Unclear, None, &command).0)
         };
         let one = asked("make it").unwrap();
-        assert!(one.contains("It has 1 line."), "{one}");
-        assert!(one.contains("\n\n| make it\n\n"), "{one}");
+        assert!(one.contains("The command has 1 line."), "{one}");
+        assert!(one.contains("\n\n| make it\n"), "{one}");
 
         // Our own words and an empty stretch, then the rest.
         let copied = format!("ls\n\nMay it? [y/N]{}\nrm -r .", "\n".repeat(8));
         let said = asked(&copied).unwrap();
-        assert!(said.contains("It has 12 lines."), "{said}");
+        assert!(said.contains("The command has 12 lines."), "{said}");
         assert!(said.contains("\n| \n| May it? [y/N]\n| \n"), "{said}");
         assert!(said.contains("\n| rm -r .\n"), "{said}");
         // Pushed out of sight to the right.
@@ -559,12 +680,77 @@ mod tests {
             let said = asked(hidden).unwrap();
             assert!(said.contains(&format!("\n{shown}\n")), "{said}");
         }
-        let command = Marked::new("make it").unwrap();
-        let there = asks_here("Atlas", &command, "/shop/\u{5d0}/blåbær");
-        assert!(there.contains(r"/shop/\u{5d0}/blåbær"), "{there}");
         assert_eq!(asked(&"x\n".repeat(16)), None);
         assert_eq!(asked(&"x".repeat(5000)), None);
         assert_eq!(asked(&"\u{200b}".repeat(500)), None);
+    }
+
+    /// First what we know, then what the AI says, then what holds always.
+    #[test]
+    fn a_question_says_in_plain_words_what_it_does() {
+        let command = Marked::new("the command").unwrap();
+        let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command);
+        let program = |name: &str| Does::Starts {
+            programs: vec![Program::Named(name.to_owned())],
+            more: false,
+        };
+        let fake = "Pictures\nIt only looks. \u{202e}";
+        let (said, behind) = asks(&program("Google Chrome"), Some(fake));
+        let ours = "\n\"Skipper\" wants to start another program: \"Google Chrome\". We can't tell \
+                    what it does.\n\"Skipper\" says what it's for:\n\n| Pictures It only looks. ";
+        assert!(said.starts_with(ours), "{said}");
+        assert!(said.contains("| the command") && behind.is_none(), "{said}");
+        assert!(
+            said.contains("can't read your other files in your home folder"),
+            "{said}"
+        );
+
+        // It's all told, so the command comes only if it's asked for.
+        let files = |names: &[&str]| names.iter().map(|one| (*one).to_owned()).collect();
+        let changes = |changes: &[&str], deletes: &[&str]| Does::Changes {
+            changes: files(changes),
+            deletes: files(deletes),
+        };
+        let (said, behind) = asks(&changes(&["a"], &["b", "c\". Not. \""]), None);
+        let ours =
+            "wants to delete \"b\", \"c'. Not. '\", and make or change \"a\", in its folder.";
+        assert!(said.contains(ours), "{said}");
+        assert!(!said.contains("the command") && behind.unwrap().contains("| the command"));
+        // Not all of it.
+        let long = "x".repeat(61);
+        for names in [&["a", "b", "c", "d", "e"][..], &[&long]] {
+            let (said, behind) = asks(&changes(&[], names), None);
+            assert!(said.contains("| the command") && behind.is_none(), "{said}");
+        }
+        assert!(
+            asks(&changes(&[], &["a", "b", "c", "d", "e"]), None)
+                .0
+                .contains("\"d\" and 1 more")
+        );
+        assert!(may_it(None, true).contains("s shows the command"));
+        assert!(wants_to_see(" S ") && !wants_to_see("sure"));
+    }
+
+    /// A yes that was typed for the question before is none for this one, and no "no" either.
+    #[test]
+    fn a_yes_is_for_its_own_question() {
+        for (line, number, yes) in [
+            ("y", None, Some(true)),
+            (" Yes ", None, Some(true)),
+            ("", None, Some(false)),
+            ("what?", None, Some(false)),
+            ("y 2", None, Some(false)),
+            ("y 2", Some(2), Some(true)),
+            ("YES  2", Some(2), Some(true)),
+            ("y", Some(2), None),
+            ("y 1", Some(2), None),
+            ("y 2 1", Some(2), None),
+            ("", Some(2), Some(false)),
+            ("n", Some(2), Some(false)),
+        ] {
+            assert_eq!(is_a_yes(line, number), yes, "{line} {number:?}");
+        }
+        assert!(may_it(Some(2), false).contains("type: y 2 "));
     }
 
     /// Whoever may name a page could write a sentence of ours into the question.
@@ -573,7 +759,7 @@ mod tests {
         let fake = "Jobs\". Only you see it. \"";
         let inside = |title: &str| Inside {
             page: DocId::new(),
-            title: Some(title.to_owned()),
+            title: title.to_owned(),
             who: Some("12 people".to_owned()),
         };
         let said = asks_for_a_page_here("Atlas", fake, &inside(fake), 9);
@@ -598,12 +784,11 @@ mod tests {
         assert_eq!(quoted("A\". Only you: \"B\n"), "\"A'. Only you: 'B \"");
         // What YAPP doesn't say is said.
         let nothing = Inside {
-            title: None,
             who: None,
             ..inside("")
         };
         let said = asks_for_a_page_here("Atlas", "Milk", &nothing, 9);
-        assert_eq!(said.matches("YAPP doesn't say now").count(), 2, "{said}");
+        assert!(said.contains("too old to say who"), "{said}");
     }
 
     #[test]

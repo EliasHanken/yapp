@@ -47,6 +47,8 @@ pub struct State {
     pub broken: Option<&'static str>,
     /// How much longer storage takes.
     pub slow: Duration,
+    /// How much longer it takes to say whether a card is there.
+    pub slow_looks: Duration,
     /// Changes of a card don't get through.
     pub no_edits: bool,
     /// The next post arrives, but the answer to it is lost.
@@ -224,6 +226,8 @@ impl Server for Fake {
     }
 
     async fn is_there(&self, channel: ChannelId, message: MessageId) -> Result<bool> {
+        let slow = self.state().slow_looks;
+        tokio::time::sleep(slow).await;
         self.travel().await?;
         let mut state = self.state();
         if state.no_edits {

@@ -50,10 +50,17 @@ async fn one_line_connects_an_agent(pool: PgPool) {
     let owner_key = Fingerprint::of("test", b"alice");
     let shop = env.home.shop();
     let (well, said) = env
-        .connect(&format!("{code}-{owner_key}"), &shop, "y\n")
+        .connect(&format!("{code}-{owner_key}"), &shop, "m\ny\n")
         .await;
     assert!(well, "{said}");
-    let (shown, after) = said.split_once("Go on?").unwrap();
+    let (first, _) = said.split_once("Go on?").unwrap();
+    assert!(first.lines().count() < 12, "{said}");
+    // Its walls weren't tried yet.
+    assert!(!first.contains("other files"), "{said}");
+    // Elsewhere the system can have some of its own.
+    let shut = "as they lie in your home folder: node, npm.";
+    assert!(first.contains(shut) || !cfg!(target_os = "macos"), "{said}");
+    let (shown, after) = said.rsplit_once("Go on?").unwrap();
     let key = owner_key.to_string();
     for part in [
         "Forge",
@@ -223,6 +230,9 @@ async fn connected_anew_it_trusts_no_more_than_before(pool: PgPool) {
     let (_, said) = env
         .connect(&format!("{}-{two}", env.code().await), &shop, "n\n")
         .await;
-    assert!(said.contains("another key than the last time"), "{said}");
+    assert!(
+        said.contains("another key of yours than the last time"),
+        "{said}"
+    );
     assert_eq!(Trust::read(&own).unwrap(), trust);
 }

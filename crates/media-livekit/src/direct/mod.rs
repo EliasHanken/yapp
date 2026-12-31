@@ -126,6 +126,8 @@ struct State {
     /// You talk aside: it has a track of its own in the room, for those you chose, and
     /// nobody else is to hear it.
     aside: bool,
+    /// Your voice is for nobody in the call.
+    withheld: bool,
     /// The call is over.
     stopped: bool,
     /// The room is connecting again: who isn't in it now may still be.
@@ -180,6 +182,7 @@ impl Direct {
                 may_speak: true,
                 in_the_room: true,
                 aside: false,
+                withheld: false,
                 stopped: false,
                 reconnecting: false,
                 outages: 0,
@@ -221,6 +224,13 @@ impl Direct {
     pub(crate) fn aside(&self, aside: bool) {
         let mut state = self.lock();
         state.aside = aside;
+        self.carry_out_sending(&mut state);
+    }
+
+    /// While your voice is for nobody in the call nothing of you goes out directly either.
+    pub(crate) fn withheld(&self, withheld: bool) {
+        let mut state = self.lock();
+        state.withheld = withheld;
         self.carry_out_sending(&mut state);
     }
 
@@ -715,7 +725,8 @@ impl State {
 
     /// Whether your voice goes out.
     fn sends(&self) -> bool {
-        self.sending && self.may_speak && self.in_the_room && !self.aside && !self.stopped
+        let elsewhere = self.aside || self.withheld;
+        self.sending && self.may_speak && self.in_the_room && !elsewhere && !self.stopped
     }
 
     /// Nothing of you goes to whom it `concerns` any more, for good.

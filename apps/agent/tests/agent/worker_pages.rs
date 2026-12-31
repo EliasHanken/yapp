@@ -192,10 +192,15 @@ async fn a_page_of_its_own_needs_a_yes(pool: PgPool) {
             &json!({ "page": jobs, "title": title, "text": "Milk" }),
         )
     };
-    work.ai
-        .plays(&[json!([page("Shopping"), page("More shopping")])]);
+    // Where YAPP doesn't say what the page is that it goes into, nobody is asked.
+    let nowhere = uuid::Uuid::now_v7().to_string();
+    work.ai.plays(&[json!([
+        makes("use", &nowhere, "Nowhere"),
+        page("Shopping"),
+        page("More shopping")
+    ])]);
     let order = work.write("@forge write me a list").await;
-    let says = work.says_here("| Shopping").await;
+    let says = work.asks_here("| Shopping").await;
     let inside = says
         .split_once(&format!("It goes inside this one, {jobs}:"))
         .unwrap()
@@ -211,7 +216,7 @@ async fn a_page_of_its_own_needs_a_yes(pool: PgPool) {
     assert!(!said.iter().any(|one| one.contains("Shopping")), "{said:?}");
     assert!(called(&pool, "Shopping").await.is_empty());
     work.types("y");
-    work.says_here("| More shopping").await;
+    work.asks_here("| More shopping").await;
     // Its person hears of each one, however soon.
     let twice = |answers: &[String]| {
         let asks = answers.iter().filter(|one| one.contains("I need a yes"));
@@ -225,7 +230,10 @@ async fn a_page_of_its_own_needs_a_yes(pool: PgPool) {
     assert!(!said.iter().any(|one| one.contains("Done")), "{said:?}");
     assert_eq!(called(&pool, "Shopping").await.len(), 1);
     assert!(called(&pool, "More shopping").await.is_empty());
-    assert!(told(&work)[1].contains("said no"));
+    let told = told(&work);
+    assert!(told[0].contains("wasn't asked about this page"), "{told:?}");
+    assert!(!says.contains("Nowhere"), "{says}");
+    assert!(told[2].contains("said no"), "{told:?}");
 }
 
 fn makes(verb: &str, jobs: &str, title: &str) -> Value {
@@ -246,10 +254,10 @@ async fn one_question_at_a_time(pool: PgPool) {
         { "say": "Both." },
     ])]);
     let order = work.write("@forge two pages").await;
-    work.says_here("| First").await;
+    work.asks_here("| First").await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     work.types("y");
-    work.says_here("| Second").await;
+    work.asks_here("| Second").await;
     work.types("y");
     let over = |answers: &[String]| answers.iter().any(|one| one == "Both.");
     work.until(&pool, &order, over).await;
@@ -276,15 +284,15 @@ async fn a_yes_counts_for_those_who_saw_it_then(pool: PgPool) {
         { "say": "Over." },
     ])]);
     let order = work.write("@forge three pages").await;
-    let says = work.says_here("| First").await;
+    let says = work.asks_here("| First").await;
     assert!(says.contains("is for some only"), "{says}");
     work.env.is_seen_by(&elsewhere, true, &[]).await;
     work.types("y");
     // Asked again it's one to everybody. Then fewer are no others.
-    let says = work.says_here("| Second").await;
+    let says = work.asks_here("| Second").await;
     assert!(says.contains(": everybody in the community, "), "{says}");
     work.types("y");
-    work.says_here("| Third").await;
+    work.asks_here("| Third").await;
     work.env.is_seen_by(&elsewhere, false, &[]).await;
     work.types("y");
     let over = |answers: &[String]| answers.iter().any(|one| one == "Over.");
@@ -305,8 +313,9 @@ async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
         makes("begins", &jobs, "Late"),
         { "wait": 4000 },
         { "gives_up": null },
-        { "wait": 4000 },
-        finish("No page."),
+        { "wait": 2000 },
+        makes("use", &jobs, "Next"),
+        finish("One page."),
     ]);
     let alone = json!([begin(), makes("use", &jobs, "Alone"), finish("No page.")]);
     let command = json!({ "ask": { "call": { "toolCallId": "one", "kind": "execute",
@@ -325,8 +334,15 @@ async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
     let no_page = "Nobody said yes to a page";
     let order = work.write("@forge a page").await;
     work.says_here("| Late").await;
-    work.says_here("didn't wait for this any longer").await;
+    // The yes to the one before is none to this one, and doesn't end it either.
+    let says = work.asks_here("| Next").await;
+    assert!(says.contains("didn't wait for this any longer"), "{says}");
+    assert!(says.contains("This is a new one:"), "{says}");
+    assert!(says.contains("For yes type: y 2"), "{says}");
     work.types("y");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(called(&pool, "Next").await.is_empty());
+    work.types("y 2");
     work.until(&pool, &order, ends(no_page)).await;
     work.nobody_is_here();
     let order = work.write("@forge another page").await;
@@ -337,6 +353,7 @@ async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
     for title in ["Late", "Alone"] {
         assert!(called(&pool, title).await.is_empty(), "{title}");
     }
+    assert_eq!(called(&pool, "Next").await.len(), 1);
 }
 
 /// The page takes the result after the job is over: the channel says so then.
@@ -355,7 +372,7 @@ async fn a_result_that_comes_late_is_told(pool: PgPool) {
     let done = |answers: &[String], page: &str| {
         answers[0].starts_with("Done in") && answers[0].ends_with(page)
     };
-    let not_yet = "The result isn't in `The shop` in Docs yet.";
+    let not_yet = "The result may not be in `The shop` in Docs.";
     work.until(&pool, &order, |answers| done(answers, not_yet))
         .await;
     held.rollback().await.unwrap();

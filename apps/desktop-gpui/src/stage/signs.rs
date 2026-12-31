@@ -20,6 +20,8 @@ pub(crate) enum Sign {
     Volume,
     /// Talking aside, to you or others.
     Aside,
+    /// Speaking to a bot, and not to the call.
+    Asking,
     /// Showing a screen or a terminal.
     Sharing(Icon),
     /// Sharing the sound of a program.
@@ -33,7 +35,7 @@ impl Sign {
     fn goes(self) -> u8 {
         match self {
             // Who talks aside is never kept from anyone.
-            Sign::ComingIn | Sign::Declined | Sign::NoAnswer | Sign::Aside => 0,
+            Sign::ComingIn | Sign::Declined | Sign::NoAnswer | Sign::Aside | Sign::Asking => 0,
             Sign::Cut(_) => 1,
             Sign::Connection(ConnectionSign::Weak) => 3,
             Sign::Connection(_) => 2,

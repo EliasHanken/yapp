@@ -523,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::BOTS_VOICE),
+        Some(&yapp_protocol::version::VOICE_ASK),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1651,6 +1651,7 @@ fn voice_types() {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     check(
         "join_voice_response",
@@ -1764,6 +1765,7 @@ fn share_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check(
@@ -1801,6 +1803,7 @@ fn camera_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check(
@@ -1852,6 +1855,7 @@ fn a_camera_that_is_off_is_left_out() {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1965,6 +1969,7 @@ fn voice_host_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -2028,6 +2033,7 @@ fn terminal_types() {
         terminal: Some(share),
         aside: None,
         second_share: None,
+        asking: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -5593,6 +5599,34 @@ fn golden_channel_events() {
     assert_eq!(day.to_string(), "2027-01-08");
 }
 
+// Asking a bot aloud (`voice.ask.v1`).
+
+#[test]
+fn ask_types() {
+    use yapp_protocol::ask::AskRequest;
+    let (kim, atlas) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    check("ask_request", &AskRequest { to: atlas });
+    let state = |asking| VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+        aside: None,
+        second_share: None,
+        asking,
+    };
+    check(
+        "frame_voice_joined_asking",
+        &ServerFrame::VoiceJoined(state(Some(atlas))),
+    );
+    let nobody = serde_json::to_string(&state(None)).unwrap();
+    assert!(!nobody.contains("asking"), "left out when not: {nobody}");
+}
+
 // Side talk (`voice.aside.v1`).
 
 #[test]
@@ -5630,6 +5664,7 @@ fn aside_types() {
         terminal: None,
         aside,
         second_share: None,
+        asking: None,
     };
     check(
         "frame_voice_joined_aside",
