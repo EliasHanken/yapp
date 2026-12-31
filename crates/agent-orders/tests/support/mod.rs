@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, ClientMessageId, MessageId, UserId, WorkspaceId};
 
 pub const TEXT: &str = "Fix the login page, please. Ærlig talt: 5 €";
 pub const QUESTION: &str = "Shall I run the tests too?";
+pub const ASIDE: &str = "Only the owner can give me orders.";
 pub const ISSUED: u64 = 1_800_000_120;
 pub const CERTIFICATE_ISSUED: u64 = 1_800_000_000;
 
@@ -96,6 +97,18 @@ pub fn question_draft() -> SaidDraft {
         files: vec![],
         issued: time(1_800_000_060),
     }
+}
+
+/// What the agent says to another member after its question.
+pub fn aside_draft() -> SaidDraft {
+    let mut aside = SaidDraft {
+        kind: SaidKind::Aside,
+        text: TextHash::of(ASIDE),
+        issued: time(1_800_000_090),
+        ..question_draft()
+    };
+    aside.at.message = ClientMessageId::from_uuid(id(0xbb));
+    aside
 }
 
 pub fn question_hash() -> SaidHash {

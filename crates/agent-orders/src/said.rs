@@ -21,16 +21,37 @@ pub enum Yes {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaidKind {
+    /// Something for the owner. The owner's next order depends on having seen it.
     Message,
+    /// A question that waits for the owner's yes.
     Question(Yes),
+    /// Something said beside the talk with the owner: that an order was refused or is missing,
+    /// or an answer to somebody else. It doesn't count as the last thing said, so others can't
+    /// make the owner's orders wrong by getting the agent to answer them. It has no hash, so
+    /// nothing can name it as seen or say yes to it. So it must ask the owner nothing.
+    Aside,
 }
 
 impl SaidKind {
+    /// Does it count as the last thing the agent said?
+    pub const fn counts(self) -> bool {
+        match self {
+            SaidKind::Message | SaidKind::Question(_) => true,
+            SaidKind::Aside => false,
+        }
+    }
+
+    /// What `signed`, of this kind, is named by, if it's something that can be named.
+    pub(crate) fn hash_of(self, signed: &[u8]) -> Option<SaidHash> {
+        self.counts().then(|| SaidHash::of(signed))
+    }
+
     const fn code(self) -> u8 {
         match self {
             SaidKind::Message => 1,
             SaidKind::Question(Yes::Small) => 2,
             SaidKind::Question(Yes::Big) => 3,
+            SaidKind::Aside => 4,
         }
     }
 
@@ -39,6 +60,7 @@ impl SaidKind {
             1 => Ok(SaidKind::Message),
             2 => Ok(SaidKind::Question(Yes::Small)),
             3 => Ok(SaidKind::Question(Yes::Big)),
+            4 => Ok(SaidKind::Aside),
             _ => Err(Malformed::UnknownKind),
         }
     }
@@ -50,8 +72,8 @@ pub struct SaidDraft {
     /// The agent itself, and where it says this.
     pub at: Where,
     pub kind: SaidKind,
-    /// Of the whole text as it's sent, formatting signs and all. A question's answers to pick from belong in it too:
-    /// what isn't in the text or the files isn't signed, and the app mustn't draw it as part
+    /// Of the whole text as it's sent, formatting signs and all. A question's answers to pick
+    /// from belong in it too: what isn't in the text or the files isn't signed, and the app mustn't draw it as part
     /// of what the agent said.
     pub text: TextHash,
     /// Of each [`crate::File`], in the order they're shown in.
@@ -60,9 +82,10 @@ pub struct SaidDraft {
 }
 
 impl SaidDraft {
-    /// Signs it, and gives the hash that an order will name it by. Refused with too many files,
-    /// or if `at` names another key than this one.
-    pub fn sign(&self, key: &AgentKey) -> Result<(SignedSaid, SaidHash), Malformed> {
+    /// Signs it, and gives the hash that an order will name it by, or `None` for an aside, which
+    /// no order can name. Save it with [`crate::LastSaid::after`]. Refused with too many files, or
+    /// if `at` names another key than this one.
+    pub fn sign(&self, key: &AgentKey) -> Result<(SignedSaid, Option<SaidHash>), Malformed> {
         if self.at.agent_key != key.public().fingerprint() {
             return Err(Malformed::AnotherKey);
         }
@@ -73,7 +96,7 @@ impl SaidDraft {
         to.list(self.files.iter().map(|file| file.as_bytes().as_slice()))?;
         to.time(self.issued);
         let signed = to.done();
-        let (signature, hash) = (key.sign(&signed), SaidHash::of(&signed));
+        let (signature, hash) = (key.sign(&signed), self.kind.hash_of(&signed));
         Ok((SignedSaid::put_together(signed, &signature)?, hash))
     }
 }

@@ -25,7 +25,11 @@ fn a_question_gives_the_hash_that_a_yes_names() {
 
 #[test]
 fn a_message_and_a_big_question_say_what_they_are() {
-    for kind in [SaidKind::Message, SaidKind::Question(Yes::Big)] {
+    for kind in [
+        SaidKind::Message,
+        SaidKind::Question(Yes::Big),
+        SaidKind::Aside,
+    ] {
         let said = SaidDraft {
             kind,
             ..question_draft()
@@ -58,7 +62,7 @@ fn a_question_with_a_file_covers_what_is_in_it_and_its_name() {
     let (key, at) = (agent_key().public(), question_place());
     let check = |files: &[File]| SaidCheck { key: &key, at: &at }.check(&question, QUESTION, files);
     assert_eq!(check(&asked).unwrap().hash(), hash);
-    assert_ne!(hash, question_hash());
+    assert_ne!(hash, Some(question_hash()));
     for shown in [
         vec![],
         vec![file("change.diff", "two lines")],
@@ -114,8 +118,135 @@ fn an_unknown_kind_and_bytes_left_over_are_refused() {
     };
     // The kind comes after the type and the place.
     assert_eq!(
-        read(|signed| signed[18 + 16 + 32 + 32 + 16 + 16 + 17 + 16] = 4),
+        read(|signed| signed[18 + 16 + 32 + 32 + 16 + 16 + 17 + 16] = 5),
         Malformed::UnknownKind
     );
     assert_eq!(read(|signed| signed.push(0)), Malformed::LeftOver);
+}
+
+/// As the app checks the example aside.
+fn check_aside(said: &SignedSaid) -> Result<CheckedSaid, Refusal> {
+    let (key, at) = (agent_key().public(), aside_draft().at);
+    SaidCheck { key: &key, at: &at }.check(said, ASIDE, &[])
+}
+
+/// What hash the aside's bytes would have, if it had one.
+fn hash_of_the_aside() -> SaidHash {
+    let whole = example("aside");
+    let hash = ContentHash::of(without_signature(&whole));
+    SaidHash::from_bytes(*hash.as_bytes())
+}
+
+#[test]
+fn an_answer_to_somebody_else_doesnt_make_the_owners_order_wrong() {
+    // The agent asks, then another member writes to it and it answers them.
+    let (question, asked) = question_draft().sign(&agent_key()).unwrap();
+    let (aside, answered) = aside_draft().sign(&agent_key()).unwrap();
+    let agent_said = LastSaid::Nothing.after(asked).after(answered);
+
+    // The owner's app shows both.
+    let question = check(&question, QUESTION).unwrap();
+    let aside = check_aside(&aside).unwrap();
+    assert!(question.kind().counts() && !aside.kind().counts());
+    let on_screen = LastSaid::Nothing.after(question.hash()).after(aside.hash());
+    assert_eq!(on_screen, LastSaid::Said(question_hash()));
+
+    let desk = Desk {
+        last_said: agent_said,
+        ..Desk::default()
+    };
+    assert_eq!(desk.takes(&draft()).text(), TEXT);
+
+    // The same words as a message that counts would have made it wrong.
+    let counting = SaidDraft {
+        kind: SaidKind::Message,
+        ..aside_draft()
+    };
+    let (_, said) = counting.sign(&agent_key()).unwrap();
+    let desk = Desk {
+        last_said: agent_said.after(said),
+        ..Desk::default()
+    };
+    assert_eq!(desk.refuses(&draft()), Refusal::SawSomethingElse);
+}
+
+#[test]
+fn an_aside_doesnt_end_not_knowing() {
+    let (_, aside) = aside_draft().sign(&agent_key()).unwrap();
+    assert_eq!(LastSaid::Unknown.after(aside), LastSaid::Unknown);
+    let (_, question) = question_draft().sign(&agent_key()).unwrap();
+    assert_eq!(
+        LastSaid::Unknown.after(question),
+        LastSaid::Said(question_hash())
+    );
+}
+
+#[test]
+fn an_aside_and_something_that_counts_cant_be_turned_into_each_other() {
+    const KIND: usize = 18 + 16 + 32 + 32 + 16 + 16 + 17 + 16;
+    let with_kind = |name: &str, code: u8| {
+        let mut whole = example(name);
+        whole[KIND] = code;
+        SignedSaid::from_bytes(&whole).unwrap()
+    };
+    assert!(check_aside(&with_kind("aside", 4)).is_ok());
+    for code in [1, 2, 3] {
+        assert_eq!(
+            check_aside(&with_kind("aside", code)),
+            Err(Refusal::Signature)
+        );
+    }
+    assert_eq!(
+        check(&with_kind("question", 4), QUESTION),
+        Err(Refusal::Signature)
+    );
+}
+
+#[test]
+fn an_aside_is_no_question_to_say_yes_to() {
+    let yes = OrderDraft {
+        what: What::YesSmall {
+            question: hash_of_the_aside(),
+        },
+        ..draft()
+    };
+    assert_eq!(Desk::default().refuses(&yes), Refusal::NoOpenQuestion);
+    let while_another_is_open = Desk {
+        question: Some(OpenQuestion {
+            hash: question_hash(),
+            needs: Yes::Small,
+        }),
+        ..Desk::default()
+    };
+    assert_eq!(
+        while_another_is_open.refuses(&yes),
+        Refusal::AnotherQuestion
+    );
+    // Nor can an order say that it was the last thing seen.
+    let seen = OrderDraft {
+        seen: Some(hash_of_the_aside()),
+        ..draft()
+    };
+    assert_eq!(Desk::default().refuses(&seen), Refusal::SawSomethingElse);
+}
+
+#[test]
+fn the_agents_own_words_arent_work_handed_in_to_it() {
+    let aside = WholeMessage {
+        author: place().agent,
+        text: ASIDE.to_owned(),
+        files: vec![],
+        ..handed_in()
+    };
+    let take_over = OrderDraft {
+        what: What::TakeOver {
+            original: aside.hash_as_handed_in().unwrap(),
+        },
+        ..draft()
+    };
+    let desk = Desk {
+        handed_in: Some(aside),
+        ..Desk::default()
+    };
+    assert_eq!(desk.refuses(&take_over), Refusal::OwnWordsHandedIn);
 }

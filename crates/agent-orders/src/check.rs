@@ -68,6 +68,8 @@ pub enum Refusal {
         "the work handed in isn't what the owner took over: its message, author, text or files"
     )]
     AnotherOriginal,
+    #[error("the agent's own words can't be handed in to it")]
+    OwnWordsHandedIn,
     #[error("no question is open")]
     NoOpenQuestion,
     #[error("it answers another question")]
@@ -110,16 +112,25 @@ impl From<MemoryError> for Refusal {
     }
 }
 
-/// The last thing the agent said in a place.
+/// The last thing the agent said in a place that counts: a message or a question, never an
+/// [aside](SaidKind::Aside).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LastSaid {
     /// This computer knows that the agent said nothing there yet.
     Nothing,
     Said(SaidHash),
     /// This computer doesn't know, or not any more. Every order is refused until the agent has
-    /// said something there again. Never put [`Nothing`](LastSaid::Nothing) for this: a server
+    /// said something there again that counts, such as that it lost track. Never put [`Nothing`](LastSaid::Nothing) for this: a server
     /// that shows the owner an empty thread would have them agree.
     Unknown,
+}
+
+impl LastSaid {
+    /// What it is after the agent said one thing more, whose hash is `said`: from signing it on
+    /// the agent's computer, from checking it in the app. An aside has none and changes nothing.
+    pub fn after(self, said: Option<SaidHash>) -> LastSaid {
+        said.map_or(self, LastSaid::Said)
+    }
 }
 
 /// The question the agent waits with. It has the hash from when it signed the question.
@@ -141,7 +152,7 @@ pub struct OrderCheck<'a> {
     /// it delivered the order. That's only its word, and safe only because the agent then
     /// works and answers in [`CheckedOrder::at`] and nowhere else.
     pub at: &'a Where,
-    /// The last message or question this agent signed in the same place: the server, workspace,
+    /// The last message or question this agent signed, asides left out, in the same place: the server, workspace,
     /// channel and thread of `at`, or the channel itself without a thread. The message in `at`
     /// is the owner's and doesn't count. From this computer's own disk, saved when it was signed;
     /// never from the channel's history, which the server shows.
@@ -256,6 +267,14 @@ impl OrderCheck<'_> {
     fn check_what(&self, what: &What) -> Result<Option<&WholeMessage>, Refusal> {
         match what {
             What::Order | What::Steer => Ok(None),
+            // Its own words, an aside above all, aren't work that somebody gave it.
+            What::TakeOver { .. }
+                if self
+                    .handed_in
+                    .is_some_and(|ours| ours.author == self.at.agent) =>
+            {
+                Err(Refusal::OwnWordsHandedIn)
+            }
             What::TakeOver { original } => self
                 .handed_in
                 .filter(|ours| ours.hash_as_handed_in() == Ok(*original))
@@ -417,7 +436,7 @@ impl SaidCheck<'_> {
         same_place(&body.at, self.at)?;
         same_content(body.text, &body.files, text, files)?;
         Ok(CheckedSaid {
-            hash: SaidHash::of(signed),
+            hash: body.kind.hash_of(signed),
             kind: body.kind,
             issued: body.issued,
         })
@@ -427,14 +446,16 @@ impl SaidCheck<'_> {
 /// Something the agent really said. Only [`SaidCheck::check`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedSaid {
-    hash: SaidHash,
+    hash: Option<SaidHash>,
     kind: SaidKind,
     issued: Time,
 }
 
 impl CheckedSaid {
-    /// What an order names it by, as the last thing seen or as the question it answers.
-    pub fn hash(&self) -> SaidHash {
+    /// What an order names it by, as the last thing seen or as the question it answers. `None`
+    /// for an aside: the app shows it, and what the owner saw last stays what it was
+    /// ([`LastSaid::after`]).
+    pub fn hash(&self) -> Option<SaidHash> {
         self.hash
     }
 

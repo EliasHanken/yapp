@@ -43,7 +43,11 @@ fn the_certificate_is_written_as_the_example() {
 fn the_question_is_written_as_the_example() {
     let (question, hash) = question_draft().sign(&agent_key()).unwrap();
     assert_eq!(question.as_bytes(), example("question"));
-    assert_eq!(hash, question_hash());
+    assert_eq!(hash, Some(question_hash()));
+
+    let (aside, hash) = aside_draft().sign(&agent_key()).unwrap();
+    assert_eq!(aside.as_bytes(), example("aside"));
+    assert_eq!(hash, None);
 }
 
 #[test]

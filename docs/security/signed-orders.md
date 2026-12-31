@@ -88,12 +88,27 @@ is a byte 0, or a byte 1 and the value. A list is one byte with how many, then e
 |---|---|
 | `yapp/agent-said/1` and a zero byte | 18 |
 | Place | 129 or 145 |
-| 1 a message, 2 a question that a day key may say yes to, 3 a question that the owner proves anew for | 1 |
+| 1 a message, 2 a question that a day key may say yes to, 3 a question that the owner proves anew for, 4 an aside | 1 |
 | Hash of the text's UTF-8 bytes | 32 |
 | Hash of each file with its name, in the order shown | list of 32, at most 10 |
 | Issued | 8 |
 
-An order names it by the SHA-256 of these signed bytes, without the signature.
+An order names it by the SHA-256 of these signed bytes, without the signature. That goes for 1 to
+3, which **count as the last thing said**. An aside has no such hash, so no order can name it.
+
+| It counts | It's an aside |
+|---|---|
+| What the agent tells the owner: an answer, news of the work, a result, that it lost track | That an order was refused, or that one is missing |
+| Every question that waits for the owner's yes | An answer to anybody who isn't the owner |
+
+Without asides, anybody could spoil the owner's next order by getting the agent to answer them, and
+each refusal would bring the next. The kind is signed, so a server can't turn one into the other.
+An aside is never a question to say yes to. The agent's own words, asides or not, are never work
+handed in to it either.
+
+The app shows an aside, perhaps a little quieter, but never leaves it out. As the order doesn't say
+whether the owner saw it, an aside must not ask the owner anything or offer them something. An owner
+who wants to come back to one answers that message, and the order then covers it.
 
 **A file** is named by the SHA-256 of these. The name decides what a system does with a file, so
 it's covered too. It has to be written as the server keeps names (`clean_file_name`: no folders,
@@ -199,9 +214,9 @@ On the agent's computer, in this order. The first that fails is the answer, and 
 9. **The message it answers** is the one that was signed, with nothing changed. An answer where
    the order says none is refused, and so is none where the order says one.
 10. **What the owner saw** is the last thing the agent said in this thread, or in the channel
-    outside of threads. If the agent's computer doesn't know that any more, it refuses.
+    outside of threads. Asides don't count. If the agent's computer doesn't know that any more, it refuses.
 11. **What it's about:** all of the work handed in (message, author, text and files), or the
-    question that's open now. A question that the owner proves anew for takes no `yes_small`.
+    question that's open now. The agent's own words can't be handed in. A question that the owner proves anew for takes no `yes_small`.
 12. **It wasn't used before, and no newer one was taken.** That's saved before the order is given
     out, and only an order that passed all the rest uses up its number.
 
@@ -311,12 +326,13 @@ pass then. A refused order doesn't use up its number, so keep the hash of its by
 those bytes from then on.
 
 **What counts as the last thing said** is the last message or question that the agent signed in
-that place, saved when it was signed. A word that an order was refused, and answers to other
-people, don't count: else each refusal would make the owner's next order wrong too. The app has
-to leave them out in the same way. Version 1 has no kind that tells it so; that's still open.
+that place, saved when it was signed. Asides don't count, on both sides (`LastSaid::after`).
+`yapp-agent` decides which of the two something is, by whom it answers and what it's about. The AI
+doesn't: a text it read could talk it into hiding a thing from what the owner's order covers.
 
 **If that's lost, say "unknown"** and never "nothing". A server that shows the owner an empty
-thread would have both sides agree.
+thread would have both sides agree. The agent then says in a message that counts that it lost track, and
+the owner's next order can name that one.
 
 **`yapp-agent` decides which yes a question needs,** by what is asked. The AI doesn't: a text it
 read could talk it into calling a big thing small.
