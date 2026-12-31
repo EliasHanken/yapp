@@ -17,8 +17,8 @@ use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Scope};
 use yapp_domain::{AppId, InstallationId, Power, UserId, WorkspaceId};
 use yapp_protocol::apps::{
-    Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest, InstallationDto,
-    PendingUpgradeDto,
+    AppActionDto, Approval, DeliveryDto, DeveloperInstallationDto, InstallAppRequest,
+    InstallationDto, PendingUpgradeDto,
 };
 use yapp_protocol::http::AuditAction;
 
@@ -44,12 +44,13 @@ macro_rules! installations_where {
             "a.killed_at IS NOT NULL AS killed, a.paused_at IS NOT NULL AS paused, a.official, ",
             "v.version, v.manifest, v.scopes, ",
             "l.version AS latest_version, l.scopes AS latest_scopes, l.id <> v.id AS pending, ",
+            "CASE WHEN l.id <> v.id THEN l.manifest END AS latest_manifest, ",
             "u.id AS bot_id, u.username AS bot_username, u.display_name AS bot_display_name, ",
             "u.avatar_id AS bot_avatar, i.trying, i.last_delivery_at, i.last_delivery_error, ",
             "CASE WHEN a.made THEN a.developer_id END AS made_by ",
             "FROM app_installations i JOIN apps a ON a.id = i.app_id ",
             "JOIN app_versions v ON v.id = i.version_id JOIN users u ON u.id = i.bot_id ",
-            "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes FROM app_versions lv ",
+            "CROSS JOIN LATERAL (SELECT lv.id, lv.version, lv.scopes, lv.manifest FROM app_versions lv ",
             "WHERE lv.app_id = i.app_id ORDER BY lv.ordinal DESC LIMIT 1) l WHERE ",
             $where
         )
@@ -283,15 +284,15 @@ pub(crate) async fn set_token(
 }
 
 /// A new version of `app` was uploaded: move each installation not on it yet to it if it asks for
-/// nothing that installation hasn't approved, or record that it waits for approval.
+/// nothing that installation hasn't approved ([`rules::upgrade`]), or record that it waits for approval.
 pub(crate) async fn offer_version(
     db: &mut PgConnection,
     app: AppId,
     version: Uuid,
     manifest: &Manifest,
 ) -> Result<(), AppError> {
-    let installed: Vec<(Uuid, Uuid, Uuid, Vec<String>)> = sqlx::query_as(
-        "SELECT i.id, i.workspace_id, i.bot_id, v.scopes FROM app_installations i \
+    let installed: Vec<(Uuid, Uuid, Uuid, Vec<String>, String)> = sqlx::query_as(
+        "SELECT i.id, i.workspace_id, i.bot_id, v.scopes, v.manifest FROM app_installations i \
          JOIN app_versions v ON v.id = i.version_id \
          WHERE i.app_id = $1 AND i.version_id <> $2 FOR UPDATE OF i",
     )
@@ -304,9 +305,13 @@ pub(crate) async fn offer_version(
         &manifest.version().to_string(),
         manifest.scopes(),
     );
-    for (installation, workspace, bot, approved) in installed {
+    for (installation, workspace, bot, scopes, approved) in installed {
         let (workspace, bot) = (WorkspaceId::from_uuid(workspace), UserId::from_uuid(bot));
-        let action = match rules::upgrade(&rules::scopes_from(&approved), manifest.scopes()) {
+        let approved = shown(&approved);
+        let actions = approved
+            .as_ref()
+            .map_or(&[][..], |approved| approved.actions());
+        let action = match rules::upgrade(&rules::scopes_from(&scopes), actions, manifest) {
             Upgrade::Automatic => {
                 move_to(
                     db,
@@ -723,6 +728,18 @@ pub(super) async fn installation_dto(
     row.into_dto()
 }
 
+/// What a stored manifest's app asks people a yes for: nothing, if this server can't read it.
+fn actions_of(manifest: &str) -> Vec<AppActionDto> {
+    let Ok(manifest) = shown(manifest) else {
+        return Vec::new();
+    };
+    let actions = manifest.actions().iter().map(|action| AppActionDto {
+        id: action.id.clone(),
+        title: action.title.clone(),
+    });
+    actions.collect()
+}
+
 #[derive(FromRow)]
 struct InstallationRow {
     id: Uuid,
@@ -738,6 +755,8 @@ struct InstallationRow {
     scopes: Vec<String>,
     latest_version: String,
     latest_scopes: Vec<String>,
+    /// Of a version that waits.
+    latest_manifest: Option<String>,
     pending: bool,
     bot_id: Uuid,
     bot_username: String,
@@ -777,6 +796,7 @@ impl InstallationRow {
             pending_upgrade: self.pending.then_some(PendingUpgradeDto {
                 version: self.latest_version,
                 scopes: self.latest_scopes,
+                actions: self.latest_manifest.map_or(Vec::new(), |m| actions_of(&m)),
             }),
             installed_at: self.created_at,
             last_delivery: self.last_delivery_at.map(|at| DeliveryDto {

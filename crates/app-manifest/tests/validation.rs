@@ -185,7 +185,7 @@ events = ["message.created", "message.exploded"]
 }
 
 #[test]
-fn events_commands_and_widgets_need_their_scopes() {
+fn events_commands_widgets_and_actions_need_their_scopes() {
     let errs = errors(&minimal_with(
         r#"events = ["app.installed", "message.created", "workspace.member.joined"]
 [[commands]]
@@ -195,6 +195,9 @@ description = "y"
 id = "w"
 slot = "channel.details"
 title = "W"
+[[actions]]
+id = "order"
+title = "Send an order"
 "#,
     ));
     assert_eq!(
@@ -204,6 +207,7 @@ title = "W"
             FieldError::new("events[2]", Problem::NeedsScope(Scope::MembersRead)),
             FieldError::new("commands", Problem::NeedsScope(Scope::Commands)),
             FieldError::new("widgets", Problem::NeedsScope(Scope::Widgets)),
+            FieldError::new("actions", Problem::NeedsScope(Scope::Asks)),
         ]
     );
 }
@@ -310,7 +314,7 @@ fn bad_versions_and_host_ranges_are_refused() {
         [FieldError::new(
             "host_api",
             Problem::HostApiUnsupported {
-                host: "1.1.0".into()
+                host: "1.2.0".into()
             }
         )]
     );
@@ -424,6 +428,84 @@ title = "Poll"
     assert_eq!(ids(WidgetSlot::ChannelPanel), ["scores"]);
     assert_eq!(ids(WidgetSlot::ChannelDetails), ["poll"]);
     assert!(m.to_canonical_json().contains(r#""slot":"channel.panel""#));
+}
+
+/// What an admin approves the app to ask a yes for (ADR-0016, 2026-12-28).
+#[test]
+fn an_action_has_an_id_and_a_title_of_its_own() {
+    let with = |actions: &str| {
+        minimal_with(&format!(
+            "host_api = \"^1.2\"\nscopes = [\"asks\", \"messages:write\"]\n{actions}"
+        ))
+        .replacen("host_api = \"^1\"\n", "", 1)
+    };
+    let action =
+        |id: &str, title: &str| format!("[[actions]]\nid = \"{id}\"\ntitle = \"{title}\"\n");
+
+    let both =
+        with(&(action("restart", "Restart a machine") + &action("order", " Send an order ")));
+    let m = Manifest::from_toml(&both).expect("valid");
+    let read: Vec<_> = (m
+        .actions()
+        .iter()
+        .map(|a| (a.id.as_str(), a.title.as_str())))
+    .collect();
+    assert_eq!(
+        read,
+        [("restart", "Restart a machine"), ("order", "Send an order")]
+    );
+    let json = m.to_canonical_json();
+    assert!(json.contains(
+        r#""actions":[{"id":"restart","title":"Restart a machine"},{"id":"order","title":"Send an order"}]"#
+    ));
+    assert_eq!(Manifest::from_json(&json).as_ref(), Ok(&m));
+
+    for (actions, field) in [
+        (
+            action("order", "One") + &action("order", "Two"),
+            "actions[1].id",
+        ),
+        (
+            action("a", "Send it") + &action("b", "send it"),
+            "actions[1].title",
+        ),
+        (action("Order", "Send"), "actions[0].id"),
+        (action("order", ""), "actions[0].title"),
+        (action("order", &"x".repeat(61)), "actions[0].title"),
+        (action("order", "a\u{202e}b"), "actions[0].title"),
+        (
+            action("order", "Send") + "always = true\n",
+            "actions[0].always",
+        ),
+        (
+            (0..26)
+                .map(|n| action(&format!("a{n}"), &format!("T{n}")))
+                .collect(),
+            "actions",
+        ),
+    ] {
+        assert_eq!(fields(&with(&actions)), [field]);
+    }
+}
+
+/// Without the scope, or with a key that may make it stricter, an action read as stored isn't
+/// one: nobody approved that a bot asks for it like this.
+#[test]
+fn a_stored_action_it_cant_read_or_isnt_granted_is_left_out() {
+    let stored = |scopes: &str| {
+        let json = format!(
+            concat!(
+                r#"{{"manifest":1,"id":"com.example.shop","name":"Shop","version":"1.0.0","#,
+                r#""host_api":"^1","scopes":[{}],"actions":[{{"id":"a","title":"A"}},"#,
+                r#"{{"id":"b","title":"B","two_people":true}}]}}"#
+            ),
+            scopes
+        );
+        let (m, _) = Manifest::from_stored_json(&json).expect("reads as stored");
+        m.actions().iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(stored(r#""asks""#), ["a"]);
+    assert!(stored(r#""messages:write""#).is_empty());
 }
 
 #[test]

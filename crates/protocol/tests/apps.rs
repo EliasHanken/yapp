@@ -63,6 +63,7 @@ fn installation() -> InstallationDto {
         pending_upgrade: Some(PendingUpgradeDto {
             version: "2.0.0".into(),
             scopes: vec!["members:read".into(), "messages:read".into()],
+            actions: Vec::new(),
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
@@ -73,6 +74,27 @@ fn installation() -> InstallationDto {
         official: false,
         made_by: None,
     }
+}
+
+/// What the app asks people a yes for goes with the version that waits. Without any it isn't
+/// there, as from a server that doesn't know of it.
+#[test]
+fn a_waiting_version_says_what_it_asks_a_yes_for() {
+    let mut waiting = installation().pending_upgrade.unwrap();
+    assert!(!json!(waiting).as_object().unwrap().contains_key("actions"));
+    waiting.actions = vec![AppActionDto {
+        id: "order".into(),
+        title: "Send an order".into(),
+    }];
+    let wire = json!({
+        "version": "2.0.0", "scopes": ["members:read", "messages:read"],
+        "actions": [{ "id": "order", "title": "Send an order" }],
+    });
+    assert_eq!(json!(waiting), wire);
+    assert_eq!(
+        serde_json::from_value::<PendingUpgradeDto>(wire).unwrap(),
+        waiting
+    );
 }
 
 #[test]

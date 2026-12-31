@@ -39,6 +39,7 @@ pub(super) fn poll() -> InstallationDto {
         pending_upgrade: Some(PendingUpgradeDto {
             version: "1.2.0".into(),
             scopes: vec!["commands".into(), "members:read".into()],
+            actions: Vec::new(),
         }),
         installed_at: datetime!(2026-12-16 10:00:00 UTC),
         last_delivery: Some(DeliveryDto {
