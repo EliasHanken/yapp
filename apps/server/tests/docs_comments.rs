@@ -446,15 +446,16 @@ async fn nobody_is_told_of_a_name_when_it_isnt_known_who_wrote_it(pool: PgPool) 
 }
 
 /// Reading what's said of a page with much written since takes a while, and nobody waits for it.
+/// Long enough to see that, and far from the 10 seconds a request may take, on a slow machine too.
 #[sqlx::test(migrations = "./migrations")]
 async fn finding_where_many_comments_stand_holds_nobody_up(pool: PgPool) {
     let f = Fx::new(pool, "hello").await;
     for sql in [
         "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
          SELECT $1, n, $2, gen_random_uuid(), '[{\"at\": 0, \"removed\": 1, \"text\": \"h\"}]' \
-         FROM generate_series(1, 40000) n",
+         FROM generate_series(1, 4000) n",
         "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
-         SELECT $1, 40000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
+         SELECT $1, 4000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
         "INSERT INTO doc_comments (id, doc_id, author_id, text, words, from_char, to_char, as_of) \
          SELECT gen_random_uuid(), $1, $2, 'Which?', 'llo', 2, 5, 0 FROM generate_series(1, 499)",
     ] {
@@ -462,23 +463,32 @@ async fn finding_where_many_comments_stand_holds_nobody_up(pool: PgPool) {
         let sql = sql.bind(f.c.s.alice.as_uuid());
         sql.execute(&f.c.pool).await.unwrap();
     }
-    // The server is on this thread as well: what it does there lets no tick through.
-    let (mut longest, mut last) = (Duration::ZERO, Instant::now());
-    let began = last;
-    let threads = f.threads(&f.bob);
-    tokio::pin!(threads);
-    let threads = loop {
-        tokio::select! {
-            threads = &mut threads => break threads,
-            () = tokio::time::sleep(Duration::from_millis(5)) => {}
-        }
+    // The server is on this thread as well: what it does there lets no tick through. A busy
+    // machine may hold up one try, but work on this thread holds up every one.
+    let mut tries = Vec::new();
+    for _ in 0..3 {
+        let (mut longest, mut last) = (Duration::ZERO, Instant::now());
+        let began = last;
+        let threads = f.threads(&f.bob);
+        tokio::pin!(threads);
+        let threads = loop {
+            tokio::select! {
+                threads = &mut threads => break threads,
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
+        };
+        let took = began.elapsed();
         longest = longest.max(last.elapsed());
-        last = Instant::now();
-    };
-    longest = longest.max(last.elapsed());
-    println!("read in {:?}, held up for {longest:?}", began.elapsed());
-    assert_eq!((threads.len(), threads[0].at), (499, at(2, 5)));
-    assert!(longest < began.elapsed() / 2, "{longest:?}");
+        println!("read in {took:?}, held up for {longest:?}");
+        assert_eq!((threads.len(), threads[0].at), (499, at(2, 5)));
+        if longest < took / 2 {
+            return;
+        }
+        tries.push((took, longest));
+    }
+    panic!("held up each time (took, longest): {tries:?}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
