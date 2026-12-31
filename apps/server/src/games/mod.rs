@@ -7,6 +7,7 @@
 //! on its host's computer, may be there too ([`programs`], [`program_line`]), and knows people
 //! by numbers of its own ([`players`]). A message can ask people to one ([`play_cards`]).
 
+mod copies;
 mod exports;
 pub mod http;
 pub mod operator;
@@ -20,7 +21,7 @@ pub mod table_line;
 pub mod tables;
 
 use axum::body::Body;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue, header};
 use sqlx::PgPool;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -133,11 +134,13 @@ pub async fn list(pool: &PgPool) -> Result<Vec<GameDto>, AppError> {
     rows.into_iter().map(GameDto::try_from).collect()
 }
 
-/// The package of `game` with this digest, if it's still the one that is offered.
+/// The package of `game` with this digest, if it's still the one that is offered. To an app
+/// that `takes_gzip`, packed with it if there's a copy ([`copies`]).
 async fn package(
     state: &AppState,
     game: GameId,
     digest: &GameDigest,
+    takes_gzip: bool,
 ) -> Result<(HeaderMap, Body), AppError> {
     let row: Option<(Uuid, i64)> =
         sqlx::query_as("SELECT package, size FROM games WHERE id = $1 AND digest = $2")
@@ -146,12 +149,25 @@ async fn package(
             .fetch_optional(&state.pool)
             .await?;
     let (package, size) = row.ok_or(AppError::NotFound)?;
+    let answer = |file, size| {
+        let mut headers = served_file_headers(OCTET_STREAM, size, "attachment")?;
+        // The same address has two answers.
+        headers.insert(
+            header::VARY,
+            HeaderValue::from_name(header::ACCEPT_ENCODING),
+        );
+        Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    };
+    if takes_gzip && let Some((copy, size)) = copies::open(&state.objects, package).await {
+        let (mut headers, body) = answer(copy, size)?;
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        return Ok((headers, body));
+    }
     let file = state
         .objects
         .open(&package.to_string())
         .await
         .map_err(|e| AppError::Internal(e.into()))?
         .ok_or(AppError::NotFound)?;
-    let headers = served_file_headers(OCTET_STREAM, size, "attachment")?;
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    answer(file, size)
 }

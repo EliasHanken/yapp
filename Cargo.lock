@@ -13164,6 +13164,7 @@ dependencies = [
  "bytes",
  "emojis",
  "fastrand",
+ "flate2",
  "futures-util",
  "image",
  "jiff 0.2.46",

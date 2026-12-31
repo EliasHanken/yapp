@@ -509,7 +509,8 @@ out. **Slices 1 and 4 run all of it again.**
      without it (`--leave-out`). Hidden files and links stay out as before.
    - **Also refused:** a file packed twice, a broken or cut-off one, two whose names differ only in `.gz` or in capitals,
      and a Godot game exported with threads.
-5. **Packages travel packed with gzip.** *Not built yet.* Unity's 14.9 MB become 5.1, the demo's 49 become 20 (*worked out* from the files).
+5. **Packages travel packed with gzip.** *Built.* The server keeps a packed copy beside each package
+   and sends that to an app that asks for gzip; older apps, and games without a copy, get the package as it is. Unity's 14.9 MB become 5.1, the demo's 49 become 20 (*worked out* from the files).
    The app stops unpacking at 64 MB and checks the digest on what came out, as it does now.
 
 **The library for `.br`:** `brotli-decompressor` 6.4.2, by Dropbox, in Rust, only unpacks. Licence "BSD-3-Clause/MIT",
