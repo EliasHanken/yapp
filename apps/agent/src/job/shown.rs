@@ -333,7 +333,7 @@ fn starts(programs: &[Program]) -> String {
             }
         }
     }
-    let is_unknown = !other.is_empty() || !inside.is_empty();
+    let unknown = [other.as_slice(), &inside].concat();
     if !other.is_empty() {
         let what = match other.len() {
             1 => "start another program:",
@@ -352,11 +352,14 @@ fn starts(programs: &[Program]) -> String {
     if of_git {
         said += " The project's own settings can make \"git\" do more than that.";
     }
-    if is_unknown {
-        said += match told.len() {
-            1 => " We can't tell what it does.",
-            _ => " We can't tell what the last of these does.",
+    if !unknown.is_empty() {
+        let what = match (unknown.len(), unknown.len() == programs.len()) {
+            (1, true) => "it does".to_owned(),
+            (1, false) => format!("{} does", names(&unknown).0),
+            (_, true) => "these do".to_owned(),
+            (_, false) => format!("{} do", names(&unknown).0),
         };
+        said += &format!(" We can't tell what {what}.");
     }
     said
 }
@@ -368,6 +371,10 @@ fn used_to(to: &Use) -> String {
         Use::Looks => "look at what changed in the project",
         Use::Keeps => "put changes into the project's history on this computer",
         Use::Discards => "throw away changes in the project that may be kept nowhere else",
+        Use::Cleans { ignored: false } => "delete files that \"git\" doesn't keep",
+        Use::Cleans { ignored: true } => {
+            "delete files that \"git\" doesn't keep, also those it was told to leave out, such as .env"
+        }
         Use::Sends { can_replace: false } => "send the project's changes to where its settings say",
         Use::Sends { can_replace: true } => {
             "send the project's changes to where its settings say, where it can replace or delete what's there"
@@ -841,8 +848,23 @@ mod tests {
             (
                 vec![tool("npm", Use::Tests), Program::Named("foo".into())],
                 "and start another program: \"foo\". What runs is up to the project's own files, \
-                 which it may have changed. We can't tell what the last of these does.\n"
+                 which it may have changed. We can't tell what \"foo\" does.\n"
                     .to_owned(),
+            ),
+            (
+                vec![
+                    Program::Named("foo".into()),
+                    Program::InTheFolder("./tool.sh".into()),
+                ],
+                "which it may have written: \"./tool.sh\". We can't tell what these do.\n"
+                    .to_owned(),
+            ),
+            (
+                vec![tool("git", Use::Cleans { ignored: true })],
+                format!(
+                    "wants to delete files that \"git\" doesn't keep, also those it was told to leave \
+                     out, such as .env, with \"git\". {git}"
+                ),
             ),
         ] {
             let (changes, deletes, unclear) = (vec![], vec![], vec![]);

@@ -14,8 +14,18 @@ pub enum Use {
     Keeps,
     /// It throws away changes that may be kept nowhere else.
     Discards,
+    /// It deletes the files that `git` doesn't keep. With `ignored` also those it was told to leave out.
+    Cleans { ignored: bool },
     /// It sends what's here to where the project's settings say.
     Sends { can_replace: bool },
+}
+
+/// What's known of where it runs.
+pub trait Place {
+    /// Whether `file` is in the project.
+    fn has(&self, file: &str) -> bool;
+    /// Whether `git` can take `name` for no folder, wherever it looks: that could bring its own programs.
+    fn is_no_folder(&self, name: &str) -> bool;
 }
 
 /// Options of `git` that only say how it shows what it finds.
@@ -39,9 +49,8 @@ const SHOWS: [&str; 17] = [
     "--porcelain",
 ];
 
-/// Nothing if we don't know it, or not with these `words`. `is_ours` tells whether a file is in the
-/// project.
-pub fn is_for(program: &str, words: &[String], is_ours: impl Fn(&str) -> bool) -> Option<Use> {
+/// Nothing if we don't know it, or not with these `words`.
+pub fn is_for(program: &str, words: &[String], place: &impl Place) -> Option<Use> {
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     let (first, rest) = words.split_first().map_or(("", &[][..]), |(a, b)| (*a, b));
     let has_options = rest.iter().any(|word| word.starts_with('-'));
@@ -53,7 +62,7 @@ pub fn is_for(program: &str, words: &[String], is_ours: impl Fn(&str) -> bool) -
             _ => None,
         },
         ("cargo", "test") if !has_options => Some(Use::Tests),
-        ("node", "--test") if !has_options && rest.iter().all(|file| is_ours(file)) => {
+        ("node", "--test") if !has_options && rest.iter().all(|file| place.has(file)) => {
             Some(Use::Tests)
         }
         // Any other word is the name of a package, from anywhere.
@@ -61,17 +70,17 @@ pub fn is_for(program: &str, words: &[String], is_ours: impl Fn(&str) -> bool) -
         ("pytest", _)
             if words
                 .iter()
-                .all(|file| !file.starts_with('-') && is_ours(file)) =>
+                .all(|file| !file.starts_with('-') && place.has(file)) =>
         {
             Some(Use::Tests)
         }
-        ("git", _) => git(first, rest),
+        ("git", _) => git(first, rest, place),
         _ => None,
     }
 }
 
 /// Every option that it's known with is named here: others can start a program.
-fn git(first: &str, rest: &[&str]) -> Option<Use> {
+fn git(first: &str, rest: &[&str], place: &impl Place) -> Option<Use> {
     let options: Vec<_> = rest.iter().filter(|word| word.starts_with('-')).collect();
     let only = |known: &[&str]| options.iter().all(|option| known.contains(option));
     let has = |some: &[&str]| options.iter().any(|option| some.contains(option));
@@ -88,7 +97,8 @@ fn git(first: &str, rest: &[&str]) -> Option<Use> {
         "reset" => (only(&["--hard"]) && has(&["--hard"])).then_some(Use::Discards),
         "clean" => {
             let all = ["-f", "-d", "-x", "-fd", "-df", "-fx", "-fdx", "-dfx"];
-            (only(&all) && !options.is_empty()).then_some(Use::Discards)
+            let ignored = options.iter().any(|option| option.contains('x'));
+            (only(&all) && !options.is_empty()).then_some(Use::Cleans { ignored })
         }
         "checkout" => (rest.first() == Some(&"--")).then_some(Use::Discards),
         "push" => {
@@ -97,7 +107,8 @@ fn git(first: &str, rest: &[&str]) -> Option<Use> {
             let mut names = rest.iter().filter(|word| !word.starts_with('-'));
             // Where it goes stands in the project's settings. An address could start a program.
             let is_a_name = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
-            let is_named = names.next().is_none_or(|to| to.chars().all(is_a_name));
+            let to = names.next().unwrap_or(&"origin");
+            let is_named = to.chars().all(is_a_name) && place.is_no_folder(to);
             let what: Vec<_> = names.collect();
             let is_known = only(&[plain.as_slice(), &replaces].concat());
             let can_replace = has(&replaces) || what.iter().any(|one| one.contains(['+', ':']));
@@ -111,6 +122,18 @@ fn git(first: &str, rest: &[&str]) -> Option<Use> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Anywhere;
+
+    impl Place for Anywhere {
+        fn has(&self, _: &str) -> bool {
+            true
+        }
+
+        fn is_no_folder(&self, name: &str) -> bool {
+            name != "folder"
+        }
+    }
 
     #[test]
     fn a_tool_is_known_by_its_usual_words_alone() {
@@ -139,7 +162,10 @@ mod tests {
             ("git push --force-with-lease", sends(true)),
             ("git push -d origin old", sends(true)),
             ("git push --tags", sends(false)),
-            ("git clean -fd", Some(Use::Discards)),
+            ("git clean -fd", Some(Use::Cleans { ignored: false })),
+            ("git clean -fdx", Some(Use::Cleans { ignored: true })),
+            ("git clean -f -x", Some(Use::Cleans { ignored: true })),
+            ("git push folder main", None),
             // These start a program, by an option or by the address.
             ("git push --receive-pack=./x origin", None),
             ("git push --receive-pack ./x origin", None),
@@ -194,7 +220,7 @@ mod tests {
             let mut words = command.split(' ').map(str::to_owned);
             let program = words.next().unwrap();
             assert_eq!(
-                is_for(&program, &words.collect::<Vec<_>>(), |_| true),
+                is_for(&program, &words.collect::<Vec<_>>(), &Anywhere),
                 is,
                 "{command}"
             );

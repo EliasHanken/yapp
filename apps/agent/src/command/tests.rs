@@ -575,6 +575,7 @@ fn a_part_that_isnt_clear_takes_nothing_from_the_others() {
         ("node a; cp ideas.txt b", &[], &[], &["node"], &["cp"]),
         // At once, so nobody knows what the name says by then.
         ("cp ideas.txt a | node b", &[], &[], &["node"], &["cp"]),
+        ("rm -rf . | cat a | foo", &[], &[], &["foo"], &["rm", "cat"]),
     ] {
         let does = Does::Partly {
             changes: all(changes),
@@ -764,5 +765,117 @@ fn tests_from_elsewhere_arent_the_projects() {
             panic!("{command}");
         };
         assert_eq!(programs, is, "{command}");
+    }
+}
+
+/// `git` takes a name for a folder if there's one, and runs what lies in it.
+#[test]
+fn a_push_is_known_only_to_what_is_no_folder() {
+    let shop = Shop::new();
+    let push = |command: &str| match shop.does(command) {
+        Does::Partly { programs, .. } => {
+            let is_told = |one: &Program| {
+                matches!(
+                    one,
+                    Program::Tool {
+                        to: Use::Sends { .. },
+                        ..
+                    }
+                )
+            };
+            programs.iter().any(is_told)
+        }
+        _ => false,
+    };
+    for command in [
+        "git push",
+        "git push origin main",
+        "git push origin main 2>&1 | tail -5",
+    ] {
+        assert!(push(command), "{command}");
+    }
+    for command in [
+        "git push sub main",
+        "git push deep main",
+        "git push dangling main",
+        "mkdir origin && git push origin main",
+        "cp -R sub origin; git push",
+        "./tool.sh; git push origin main",
+        "echo x > a; git push origin main",
+        "git push origin main | mkdir origin",
+        "git push origin main | ./tool.sh",
+    ] {
+        assert!(!push(command), "{command}");
+    }
+    for there in ["origin", "origin.git"] {
+        let shop = Shop::new();
+        std::fs::create_dir(shop.folder.join(there)).unwrap();
+        for command in ["git push", "git push origin main"] {
+            let named = vec![Program::Named("git".into())];
+            let does = shop.does(command);
+            assert!(matches!(does, Does::Partly { programs, .. } if programs == named));
+        }
+    }
+}
+
+/// Whatever stands beside it: what changes something never runs unasked.
+#[test]
+fn a_part_that_changes_something_is_never_only_a_look() {
+    let shop = Shop::new();
+    let files = [".", "..", "./", "''", "*", "a", "sub", "ideas.txt"];
+    let writers = [
+        "rm -rf",
+        "rm",
+        "cp ideas.txt",
+        "cp sub/ideas.txt",
+        "cp -R sub",
+        "mv ideas.txt",
+        "mv",
+        "mkdir",
+        "mkdir -p",
+        "touch",
+        "echo x >",
+        "echo x >>",
+        "foo",
+        "./tool.sh",
+        "git push",
+    ];
+    let readers = [
+        "cat",
+        "ls",
+        "head",
+        "wc -l",
+        "grep x",
+        "grep -r x",
+        "cmp ideas.txt",
+        "du",
+        "test -e",
+        "echo",
+    ];
+    let commands = |programs: &[&str]| -> Vec<String> {
+        let each = |program| files.iter().map(move |file| format!("{program} {file}"));
+        programs.iter().flat_map(each).collect()
+    };
+    let (writers, readers) = (commands(&writers), commands(&readers));
+    for writer in &writers {
+        assert_ne!(shop.does(writer), Does::OnlyLooks, "{writer}");
+        for reader in readers
+            .iter()
+            .map(String::as_str)
+            .chain(["ls", "cat", "pwd"])
+        {
+            for by in [" | ", "; ", " && ", " || ", " & "] {
+                for command in [
+                    format!("{writer}{by}{reader}"),
+                    format!("{reader}{by}{writer}"),
+                ] {
+                    assert_ne!(shop.does(&command), Does::OnlyLooks, "{command}");
+                }
+            }
+        }
+        for other in &writers {
+            let command = format!("{writer} | {other}");
+            assert_ne!(shop.does(&command), Does::OnlyLooks, "{command}");
+        }
     }
 }

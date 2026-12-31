@@ -109,6 +109,9 @@ pub fn does(command: &str, here: Here<'_>) -> Does {
     let Some(told) = told else {
         return Does::Unclear;
     };
+    if told.only_looks() {
+        return Does::OnlyLooks;
+    }
     let Teller {
         changes,
         deletes,
@@ -116,11 +119,10 @@ pub fn does(command: &str, here: Here<'_>) -> Does {
         unclear,
         ..
     } = told;
-    let keeps_all = changes.is_empty() && deletes.is_empty();
+    let names_files = !changes.is_empty() || !deletes.is_empty();
     match (programs.is_empty(), unclear.is_empty()) {
-        (true, true) if keeps_all => Does::OnlyLooks,
-        (true, true) => Does::Changes { changes, deletes },
-        (true, false) if keeps_all => Does::Unclear,
+        (true, true) if names_files => Does::Changes { changes, deletes },
+        (true, _) if !names_files => Does::Unclear,
         _ => Does::Partly {
             changes,
             deletes,
@@ -176,8 +178,8 @@ struct Teller<'a> {
     programs: Vec<Program>,
     /// The programs that we know, and what's done with them isn't clear.
     unclear: Vec<String>,
-    /// The others that name files.
-    namers: Vec<String>,
+    /// The others that we know.
+    clear: Vec<String>,
     /// It starts something that can't be named for certain.
     is_hidden: bool,
     /// The shell could be elsewhere after it.
@@ -188,7 +190,11 @@ struct Teller<'a> {
     is_mixed: bool,
     /// What the parts so far do.
     so_far: Beside,
+    /// How many parts there are, how many of them certainly only look, and how many could change
+    /// something.
     runs: usize,
+    looks: usize,
+    changers: usize,
 }
 
 /// What a part of a command does to the others.
@@ -201,6 +207,8 @@ struct Beside {
     leads_away: bool,
     /// Something is gone. That can have been a link that other names go over.
     removes: bool,
+    /// It's certain that it only looks.
+    looks: bool,
 }
 
 impl<'a> Teller<'a> {
@@ -213,11 +221,13 @@ impl<'a> Teller<'a> {
             deletes: Vec::new(),
             programs: Vec::new(),
             unclear: Vec::new(),
-            namers: Vec::new(),
+            clear: Vec::new(),
             is_hidden: false,
             may_move: false,
             so_far: Beside::default(),
             runs: 0,
+            looks: 0,
+            changers: 0,
         }
     }
 
@@ -230,12 +240,16 @@ impl<'a> Teller<'a> {
                     (self.runs <= RUNS).then_some(())?;
                     let words: Vec<_> = words.iter().map(|word| given(word, round)).collect();
                     let mut part = self.one(&words, *fed)?;
+                    let mut looks = part.looks;
                     let program = words.first()?.as_deref()?;
                     for file in into {
                         part.names = true;
+                        looks = false;
                         let file = given(file, round).filter(|file| self.is_inside(file));
                         self.does(program, Effect::Changes, file.map(|file| vec![file]));
                     }
+                    self.looks += usize::from(looks);
+                    self.changers += usize::from(!looks);
                     self.comes_after(part);
                 }
                 Said::Each { name, of, all, .. } => {
@@ -269,15 +283,18 @@ impl<'a> Teller<'a> {
                 names: false,
                 leads_away: true,
                 removes: false,
+                looks: false,
             });
         };
         let leads_away = known.leads_away(rest.as_deref());
         let files = rest.and_then(|rest| self.files(known, &rest, fed));
+        let changes = known.does != Effect::Looks;
         let part = Beside {
-            // The folder itself stays where it is.
+            // For who looks, the folder itself stays where it is.
             names: files
                 .as_ref()
-                .is_none_or(|files| files.iter().any(|file| file != HERE)),
+                .is_none_or(|files| changes || files.iter().any(|file| file != HERE)),
+            looks: files.is_some() && !changes,
             leads_away,
             removes: known.does == Effect::Deletes,
         };
@@ -296,9 +313,7 @@ impl<'a> Teller<'a> {
         for file in files.iter().flatten() {
             note(list, self.here.named(file));
         }
-        if files.iter().flatten().any(|file| file != HERE) {
-            note(&mut self.namers, program.to_owned());
-        }
+        note(&mut self.clear, program.to_owned());
     }
 
     /// In a pipe a part that has names lead elsewhere can come first, wherever it stands. Then nothing
@@ -312,6 +327,7 @@ impl<'a> Teller<'a> {
             names: before.names || part.names,
             leads_away: before.leads_away || part.leads_away,
             removes: before.removes || part.removes,
+            looks: before.looks || part.looks,
         };
     }
 
@@ -320,10 +336,28 @@ impl<'a> Teller<'a> {
         if self.is_mixed {
             self.changes.clear();
             self.deletes.clear();
-            for program in std::mem::take(&mut self.namers) {
+            for program in std::mem::take(&mut self.clear) {
                 note(&mut self.unclear, program);
             }
         }
+        // By the time of a push another part may have put a folder where the name of a remote was.
+        if self.has_a_pipe && self.changers > 1 {
+            for program in &mut self.programs {
+                if let Program::Tool {
+                    name,
+                    to: Use::Sends { .. },
+                } = program
+                {
+                    *program = Program::Named(std::mem::take(name));
+                }
+            }
+        }
+    }
+
+    /// By what's known of every part of it, and not by what's missing.
+    fn only_looks(&self) -> bool {
+        let all = self.runs > 0 && self.looks == self.runs && !self.is_mixed;
+        all && self.programs.is_empty() && self.unclear.is_empty()
     }
 
     fn is_on_the_path(&self, program: &str) -> bool {
@@ -391,8 +425,8 @@ impl<'a> Teller<'a> {
         if !program.contains('/') {
             // Which project it's about is known only by where the shell is.
             let words = words.filter(|_| self.here.at.is_some());
-            let is_ours = |file: &str| self.is_inside(file);
-            if let Some(to) = words.and_then(|words| tools::is_for(program, words, is_ours)) {
+            let told = words.and_then(|words| tools::is_for(program, words, self));
+            if let Some(to) = told {
                 let name = program.to_owned();
                 return Some(Program::Tool { name, to });
             }
@@ -404,6 +438,29 @@ impl<'a> Teller<'a> {
         }
         let app = app(Path::new(program)).unwrap_or(program);
         Some(Program::Named(app.to_owned()))
+    }
+}
+
+impl tools::Place for Teller<'_> {
+    fn has(&self, file: &str) -> bool {
+        self.is_inside(file)
+    }
+
+    fn is_no_folder(&self, name: &str) -> bool {
+        let Some(at) = self.here.at.filter(|_| self.changers == 0) else {
+            return false;
+        };
+        let is_free = |file: PathBuf| match file.symlink_metadata() {
+            Ok(_) => false,
+            Err(why) => why.kind() == ErrorKind::NotFound,
+        };
+        let names = [
+            name.to_owned(),
+            format!("{name}.git"),
+            format!("{name}.bundle"),
+        ];
+        at.ancestors()
+            .all(|place| names.iter().all(|name| is_free(place.join(name))))
     }
 }
 
