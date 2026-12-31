@@ -236,6 +236,7 @@ fn golden_what_people_see() {
                     added_by: Some(person(1)),
                     quiet_since: None,
                     open_sheets: vec!["log".into()],
+                    job: None,
                 },
                 PanelDto {
                     installation_id: installation(),
@@ -248,6 +249,7 @@ fn golden_what_people_see() {
                     added_by: None,
                     quiet_since: Some(datetime!(2026-12-24 20:41 UTC)),
                     open_sheets: Vec::new(),
+                    job: None,
                 },
             ],
         },

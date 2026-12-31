@@ -2076,6 +2076,7 @@ async fn spawn_inner(
     crate::apps::panels::spawn_listener(state.clone());
     crate::apps::speaking::spawn_clock(state.clone());
     crate::apps::panels::spawn_lines_sweeper(state.clone());
+    crate::apps::panels::jobs::spawn_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
