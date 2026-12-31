@@ -1,0 +1,199 @@
+//! The tabs of agents' jobs: the way there from the chat, who may keep one or take it out, and who
+//! says that an agent may.
+
+use gpui::Modifiers;
+use yapp_domain::MessageId;
+use yapp_protocol::agent_tabs::{PanelJobDto, TabAgentDto};
+use yapp_protocol::http::{MessageDto, ReplyRef};
+
+use super::*;
+
+/// A tab of Forge, an agent of `owner`, for the job that `order` began.
+fn job(order: MessageId, owner: UserId) -> PanelDto {
+    PanelDto {
+        bot: UserDto {
+            bot: true,
+            ..person("Forge")
+        },
+        job: Some(PanelJobDto {
+            order,
+            owner,
+            over: true,
+            kept: false,
+            goes_at: Some(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap()),
+        }),
+        ..panel("Dark theme")
+    }
+}
+
+/// #games as a `role`, with the tab of a job of somebody else's agent, or of yours.
+fn with_a_job<'a>(cx: &'a mut TestAppContext, role: Role, yours: bool) -> (Opened<'a>, ChannelId) {
+    let (mut o, channel) = games_as(cx, role, &[]);
+    o.shell(|s, _, cx| {
+        let owner = if yours {
+            s.client.user_id()
+        } else {
+            UserId::new()
+        };
+        s.panels_listed(channel, vec![job(MessageId::new(), owner)], cx);
+        s.left_at.details_open = true;
+        cx.notify();
+    });
+    resize(&mut o, WIDE);
+    (o, channel)
+}
+
+fn arrives(o: &mut Opened<'_>, message: MessageDto) {
+    let channel_id = message.channel_id;
+    let kept = o.cache.apply_messages(vec![message]);
+    o.rt.block_on(kept).expect("kept");
+    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx));
+    o.run_jobs();
+}
+
+/// What the menu of the first tab's page offers, by the keyboard.
+fn menu(o: &mut Opened<'_>) -> Vec<String> {
+    open_nth(o, 0);
+    o.tab_to("More");
+    o.press("enter");
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let items = tree.with_role("MenuItem").into_iter();
+    items.filter_map(|item| item.label.clone()).collect()
+}
+
+#[gpui::test]
+fn the_message_about_a_job_leads_to_its_tab(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = job(order.id, order.author.id);
+    let answer = |n, author: &UserDto, body: &str| MessageDto {
+        reply_to: Some(ReplyRef {
+            id: order.id,
+            seq: order.seq,
+            thread_seq: None,
+        }),
+        ..message(channel, n, author, body)
+    };
+    let says = "I'll add it. 1 of 3 · watch it on the tab **Dark theme**";
+    let of_the_job = answer(2, &tab.bot, says);
+    // Another of the same agent, and somebody who says the same.
+    let another = answer(3, &tab.bot, "Light and Dark are there.");
+    let theirs = answer(4, &person("Tom"), says);
+    for said in [order.clone(), of_the_job, another, theirs] {
+        arrives(&mut o, said);
+    }
+    let open = |o: &mut Opened<'_>| {
+        let tree = a11y_tree::tree(o.cx);
+        let buttons = tree.with_role("Button").into_iter();
+        let named = buttons.filter(|b| b.label.as_deref() == Some("Open the tab Dark theme"));
+        named.count()
+    };
+    assert_eq!(open(&mut o), 0, "there's no tab");
+    o.shell(|s, _, cx| s.panels_listed(channel, vec![tab.clone()], cx));
+    o.cx.run_until_parked();
+    assert_eq!(open(&mut o), 1);
+    let button = o.cx.debug_bounds("open-job-tab").expect("the button");
+    o.cx.simulate_click(button.center(), Modifiers::default());
+    assert!(tabs(&mut o)[1].1, "it's open");
+}
+
+/// The tab and our own line say what the job is called. Its page doesn't say it once more.
+#[gpui::test]
+fn a_jobs_page_begins_with_who_asked_for_it(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, false);
+    for (called, begins_with) in [
+        ("Dark theme", "Mira asked for it"),
+        ("Another name", "Another name"),
+    ] {
+        open_nth(&mut o, 0);
+        let top = PanelRow {
+            title: Some(called.into()),
+            note: Some("Mira asked for it".into()),
+            value: Some("Working".into()),
+            ..PanelRow::new("job")
+        };
+        let rows = WidgetNode::Rows { rows: vec![top] };
+        answers(&mut o, Ok(page(1, vec![rows])));
+        let said = said(&mut o);
+        let begins = |label: &&String| label.contains("Working");
+        let line = said.iter().find(begins).expect("its first line");
+        assert!(line.starts_with(begins_with), "{line}");
+        o.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn its_owner_and_who_manages_the_channel_may_keep_it(cx: &mut TestAppContext) {
+    for (role, yours, may) in [
+        (Role::Owner, false, true),
+        (Role::Member, true, true),
+        (Role::Member, false, false),
+    ] {
+        let (mut o, _) = with_a_job(cx, role, yours);
+        let offered = menu(&mut o);
+        let has = |what: &str| offered.iter().any(|item| item.starts_with(what));
+        assert_eq!((has("Keep"), has("Remove")), (may, may), "{offered:?}");
+    }
+    let (mut o, channel) = with_a_job(cx, Role::Owner, false);
+    assert!(says(&mut o, "A job of Forge. Goes on 15 Jan"));
+    o.shell(|s, _, cx| {
+        let mut kept = s.panels_here()[0].clone();
+        kept.job.as_mut().unwrap().kept = true;
+        s.panels_listed(channel, vec![kept], cx);
+    });
+    o.cx.run_until_parked();
+    assert!(says(&mut o, "A job of Forge. Kept"));
+    assert!(menu(&mut o).iter().any(|item| item == "Don't keep"));
+}
+
+/// Taking the yes back takes the tabs along, so that's asked first.
+#[gpui::test]
+fn who_manages_the_channel_says_which_agents_may(cx: &mut TestAppContext) {
+    let (mut o, channel) = with_a_job(cx, Role::Owner, false);
+    assert!(!says(&mut o, "Tabs from agents"), "an older server");
+    let agent = |o: &mut Opened<'_>, allowed| {
+        o.shell(|s, _, cx| {
+            let tab = s.panels_here()[0].clone();
+            let agent = TabAgentDto {
+                installation_id: tab.installation_id,
+                bot: tab.bot,
+                owner: person("Mira"),
+                allowed,
+            };
+            s.client.pretend_agents_make_tabs(true);
+            s.hold_tab_agents(channel, vec![agent]);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+    };
+    agent(&mut o, true);
+    assert!(says(&mut o, "Tabs from agents"));
+    let switch = |o: &mut Opened<'_>| {
+        let its = o.cx.debug_bounds("tab-agent-Forge").expect("its switch");
+        o.cx.simulate_click(its.center(), Modifiers::default());
+        o.cx.run_until_parked();
+    };
+    switch(&mut o);
+    assert!(says(&mut o, "No more tabs from Forge in #games?"));
+    let ask = a11y_tree::tree(o.cx)
+        .nodes
+        .into_iter()
+        .filter_map(|n| n.description);
+    let ask: Vec<String> = ask.collect();
+    let goes = "Its tab there goes for everyone";
+    assert!(ask.iter().any(|said| said.starts_with(goes)), "{ask:?}");
+    o.cx.simulate_keystrokes("escape");
+    // A yes costs nothing.
+    agent(&mut o, false);
+    switch(&mut o);
+    assert!(o.shell(|s, _, _| s.confirming.is_none()));
+
+    let (mut o, channel) = with_a_job(cx, Role::Member, true);
+    o.shell(|s, _, cx| {
+        s.client.pretend_agents_make_tabs(true);
+        s.hold_tab_agents(channel, Vec::new());
+        cx.notify();
+    });
+    assert!(!says(&mut o, "Tabs from agents"));
+}

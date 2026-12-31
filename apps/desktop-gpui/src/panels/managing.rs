@@ -95,7 +95,9 @@ impl Shell {
 
     /// Whether you may take `panel` out of the open channel.
     pub(crate) fn may_remove_panel(&self, panel: &PanelDto) -> bool {
-        self.tries(panel) || self.channel.is_some_and(|here| self.manages_panels(here))
+        self.tries(panel)
+            || self.is_your_job(panel)
+            || self.channel.is_some_and(|here| self.manages_panels(here))
     }
 
     /// Who sees `panel`, or why nobody does. None: everyone in the channel.
@@ -403,6 +405,7 @@ impl Shell {
                 PanelState::Shown | PanelState::Unknown => SeenBy::Everyone,
             },
             bot_inside: inside,
+            is_job: panel.job.is_some(),
         });
         let out = (inside == Some(BotInside::LetInByYou)).then(|| (panel.bot.id, bot.to_owned()));
         let title = panel.title.clone();
@@ -426,7 +429,7 @@ impl Shell {
     /// private one.
     fn bot_inside(&self, channel: ChannelId, panel: &PanelDto) -> Option<BotInside> {
         let private = (self.channel_summary(channel))?.kind == ChannelKind::Private;
-        if !private || panel.why == Some(PanelGone::BotLeft) {
+        if !private || panel.job.is_some() || panel.why == Some(PanelGone::BotLeft) {
             return None;
         }
         let manages = self.manages_panels(channel);

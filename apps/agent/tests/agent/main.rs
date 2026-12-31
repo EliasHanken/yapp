@@ -14,6 +14,7 @@ mod made_up_console;
 mod made_up_program;
 mod pages;
 mod setup;
+mod tab;
 mod together;
 mod worker;
 mod worker_pages;

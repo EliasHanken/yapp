@@ -13,7 +13,7 @@ use yapp_domain::ChannelId;
 
 use crate::bridge::{self, May, Node};
 use crate::claude::Version;
-use crate::config::{Ai, Config, List};
+use crate::config::{Ai, Before, Config, List};
 use crate::empty::Empty;
 use crate::folder::{self, Around};
 use crate::job::shown::plainly;
@@ -70,8 +70,9 @@ pub async fn run(
 
     let traded = link::trade(&line.server, &line.code, &Computer::name_of_this()).await?;
     let agent = Agent::look(&line, traded.token, channel, folder, here, secrets).await;
-    let agent = agent.context(USED_UP)?;
+    let mut agent = agent.context(USED_UP)?;
     let own = Own::named(agents, &agent.found.agent)?;
+    agent.config.tabs = Before::of(&own).tabs;
     agent.has_its_folder_alone(&own).context(USED_UP)?;
     let before = Trust::before(&own)?;
 
@@ -223,6 +224,7 @@ impl Agent {
                 pause_without_server: config::pause_without_server(),
             }),
             pages_in: None,
+            tabs: true,
             works_with: None,
         };
         setup::can_read(&client, &config).await?;
@@ -294,6 +296,7 @@ impl Agent {
         if own.config().exists() {
             told += &format!("\nThis replaces what's in {}", own.path().display());
         }
+        told.extend(Before::of(own).word.map(|word| format!("\n{word}")));
         told
     }
 
@@ -349,7 +352,7 @@ impl Agent {
         let key = KeyPair::new()?;
         Keep::at(own, self.secrets)?.put(&self.token, &key)?;
         trust.keep(own)?;
-        self.config.keep(own)?;
+        Before::kept_in(own, &self.config).keep(own)?;
         Ok(key.fingerprint())
     }
 }
