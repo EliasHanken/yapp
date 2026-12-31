@@ -283,3 +283,26 @@ CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there
   upstream's), re-apply the `YAPP` lines if still needed, and run
   `cargo test -p yapp-media-livekit --lib noise`. Drop the copy once a crates.io
   release builds here without RUSTSEC findings.
+
+## tract-linalg 0.22.6 (the arithmetic under tract)
+
+- **Upstream**: [sonos/tract](https://github.com/sonos/tract), `linalg/`, as published on
+  crates.io. MIT OR Apache-2.0; both texts are here.
+- **Used through** `[patch.crates-io]` in the root `Cargo.toml`, by everything that runs on
+  tract: DeepFilterNet3 (`crates/media-livekit/src/noise/dfn3.rs`) and the camera's effects.
+- **Why a copy**: on a Mac it uses Apple's AMX unit unless the Mac is virtual. An M6 has none:
+  the first AMX instruction ends the program (SIGILL), as soon as Strong noise suppression runs,
+  which is the default. tract 0.23.0 asks the same question, and there's no setting
+  to turn it off.
+- **What we changed**:
+  - `src/arm64.rs`: `has_amx` says yes only to the chips in `chip_has_amx`, M1 to M5. Every other
+    one uses the NEON routines, which each Apple chip has. `apple_get_syscall` gives an empty
+    name if the system doesn't say, where upstream ends the thread; and both are `pub`, for our
+    tests (`crates/media-livekit/src/noise/tests.rs`).
+  - `Cargo.toml`: upstream's own warnings allowed, and no benches. They, `Cargo.lock` and
+    `Cargo.toml.orig` aren't copied.
+- **Checked** on an M6 (macOS 27.3.1): the tests in `crates/media-livekit/src/noise/` and
+  `camera/effects/` pass, and DeepFilterNet3 takes 0.6 ms for each 10 ms of sound (median;
+  0.9 ms at the 99th percentile).
+- **Updating**: copy the release `tract-onnx` asks for, and re-apply the `YAPP` lines. Drop the
+  copy once upstream asks the Mac what it has.
