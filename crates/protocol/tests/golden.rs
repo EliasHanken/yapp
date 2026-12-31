@@ -523,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_ASK),
+        Some(&yapp_protocol::version::APPS_ANSWER),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -554,6 +554,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
     assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
+    assert_eq!(yapp_protocol::version::APPS_ANSWER, "apps.answer.v1");
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
     assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
@@ -4157,10 +4158,11 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_CARD,
-        GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES,
+        GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
+        app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, APPS_ANSWER]);
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";
