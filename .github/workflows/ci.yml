@@ -61,10 +61,12 @@ jobs:
   changes:
     name: What changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       pull-requests: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      cached: ${{ steps.diff.outputs.cached }}
       files: ${{ steps.diff.outputs.files }}
     steps:
       - id: diff
@@ -87,12 +89,25 @@ jobs:
             --jq '.[] | .filename, (.previous_filename // empty)')
           if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Whether main's caches fit: then the jobs have a short time limit. What the
+          # caches are made from is the list at the top, for a push to main.
+          if printf '%s\n' "$files" \
+            | grep -qE '^(Cargo\.(lock|toml)|rust-toolchain\.toml|\.cargo/|third_party/|scripts/libwebrtc\.|\.github/workflows/ci\.yml|\.github/actions/)'
+          then cached=false; else cached=true; fi
+          echo "cached=$cached" >> "$GITHUB_OUTPUT"
           # The jobs get the list in an environment variable, which can't be long on
           # Windows. Without one they run every test.
           if [ "${#files}" -lt 20000 ]; then
             end="end-$RANDOM$RANDOM$RANDOM"
             printf 'files<<%s\n%s\n%s\n' "$end" "$files" "$end" >> "$GITHUB_OUTPUT"
           fi
+
+  # The time limits only stop a job that hangs or whose machine was lost, which nothing else
+  # may say for an hour (2026-12-31). A pull request whose dependencies are in main's caches
+  # gets the short ones, over the slowest of about 300 good runs in the last days of December
+  # with room to spare: the lints took up to 22 and 13 minutes, the tests on Linux 46 (media),
+  # 25 (server) and 19 (app), and on Windows 41 (server) and 47 (media app). All others may
+  # have to build everything first.
 
   # The checks that need no test built, so that what they find shows in minutes.
   linux-lint:
@@ -101,7 +116,7 @@ jobs:
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 35 || 60 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,7 +161,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"media":60,"server":40,"app":35}')[matrix.parts] || 60 }}
     strategy:
       fail-fast: false # one part's failure doesn't hide another's
       matrix:
@@ -241,9 +256,9 @@ jobs:
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
         if: env.TESTS != ''
-        # They take up to 22 minutes, and 8 pass before them. Below the job's own limit with
-        # those: a job stopped at that leaves no log.
-        timeout-minutes: 40
+        # The slowest took 20 minutes (media), 16 (server) and 7 (app), and 8 pass before
+        # them. Below the job's own limit with those: a job stopped at that leaves no log.
+        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"media":40,"server":27,"app":20}')[matrix.parts] || 40 }}
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
@@ -298,7 +313,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
-    timeout-minutes: 75 # only stops a hung job
+    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 25 || 75 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -324,7 +339,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"server":50,"media app":60}')[matrix.parts] || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -398,7 +413,7 @@ jobs:
         if: env.TESTS != ''
         # They took over 25 on a slow runner, and 17 pass before them. Below the job's own
         # limit with those: a job stopped at that leaves no log.
-        timeout-minutes: 40
+        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && fromJSON('{"server":33,"media app":40}')[matrix.parts] || 40 }}
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
       - name: Run the tests in the documentation
@@ -415,6 +430,7 @@ jobs:
     needs: [changes, linux-lint, linux-tests, windows-lint, windows-tests]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}
     strategy:
       fail-fast: false
