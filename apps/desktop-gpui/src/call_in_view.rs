@@ -1,7 +1,12 @@
-//! Your call while you read something else (issue #1026): the screen you watch lies in the
-//! top right corner of the messages. A press goes back to the call, X puts the picture away
-//! for this call, and a setting for good. It lies over the messages alone, so never on the
-//! message box, a thread or the details, and moves nothing.
+//! Your call while you look at something else (issue #1026): the screen you watch is in the
+//! top right corner of the page. A press goes back to the call, X puts the picture away for
+//! this call, and a setting for good.
+//!
+//! In a channel it lies over the messages alone, so never on the message box, a thread or the
+//! details, and moves nothing. Docs, For you, Events, Friends and message requests have buttons
+//! where it would lie, so what's under their header gives it room at its right ([`Place`]).
+//! Nothing is ever under it, and no row moves up or down when it comes: where one would, the
+//! call's box has the picture.
 //!
 //! It costs a picture, at most fifteen times a second: that draws the video again, and not
 //! the sections beside it (`sections.rs`). None is taken while nobody could see it.
@@ -11,25 +16,28 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EntityId, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ShareFrame, ShareId};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::ShareSlot;
 
+use crate::activity::PLACE_BESIDE_FROM;
+use crate::friends::top::TWO;
 use crate::icons::{Icon, icon};
 use crate::live_call::rounded_off;
 use crate::one_sign::YappSeen;
+use crate::sections::place;
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::ui::focus::keeps_focus;
 use crate::ui::icon_button::IconButton;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// How large it is, and how far from the messages' edges.
 const WIDE: f32 = 320.0;
@@ -49,10 +57,38 @@ const LEAST_MESSAGES: f32 = HIGH + 4.0 * FROM_EDGE + UNDER_BAR;
 const EVERY: Duration = Duration::from_millis(67);
 const EVERY_READ_ALOUD: Duration = Duration::from_millis(500);
 const EVERY_STILL: Duration = Duration::from_secs(5);
+/// How wide the room is that a page gives it: the page has its own edge on the other side. A
+/// window as large as YAPP first opens has this beside For you, Events and the list of docs.
+pub(crate) const ROOM_WIDE: f32 = WIDE + FROM_EDGE + 8.0;
+/// How wide the room is over comments or a chat, and how high.
+pub(crate) const ROOM_ABOVE: f32 = WIDE + 2.0 * FROM_EDGE;
+pub(crate) const ROOM_HIGH: f32 = HIGH + 2.0 * FROM_EDGE;
+/// And what's under it in the room: comments, or a chat.
+const LEAST_UNDER: f32 = 300.0;
 /// How long a press goes to what's under it, after it came by itself.
 const NOT_YET: Duration = Duration::from_millis(500);
 /// What shows with the pointer on it.
 const GROUP: &str = "call-in-view";
+
+/// Where it is, and what makes room for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// On a channel's messages.
+    OverMessages,
+    /// Over the narrow chat beside For you: it would hide most of that, so the chat is lower.
+    AboveChat,
+    /// Beside a page, which is narrower meanwhile.
+    BesidePage,
+    /// In Docs with comments beside the text: over them, and they're lower.
+    AboveComments,
+}
+
+impl Place {
+    /// Whether a page has it, and not a chat.
+    fn is_on_page(self) -> bool {
+        matches!(self, Place::BesidePage | Place::AboveComments)
+    }
+}
 
 /// The picture's place, and what you did with it.
 pub(crate) struct CallInView {
@@ -62,8 +98,14 @@ pub(crate) struct CallInView {
     messages: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the page they're on had room, as of the last draw.
     room: Rc<Cell<bool>>,
-    /// Since when it's there.
-    since: Option<Instant>,
+    /// Where it goes, as of the last draw.
+    place: Option<Place>,
+    /// Since when it's there, and where.
+    since: Option<(Place, Instant)>,
+    /// The page last drawn, and whether it gave the picture room.
+    given: Option<(EntityId, bool)>,
+    /// When what's on that page moved aside, or back, by itself.
+    shifted: Option<Instant>,
     _wakes: Option<Task<()>>,
     /// When it last took a picture, and when it looks for the next.
     pictured: Option<Instant>,
@@ -86,7 +128,10 @@ impl CallInView {
             on: true,
             messages: Rc::default(),
             room: Rc::default(),
+            place: None,
             since: None,
+            given: None,
+            shifted: None,
             _wakes: None,
             pictured: None,
             next: None,
@@ -153,6 +198,30 @@ impl Render for Talker {
     }
 }
 
+/// What's under a page's header, `body`, beside your call's picture while it `gives` it room.
+pub(crate) fn beside_call(gives: bool, body: impl IntoElement) -> Div {
+    let body = div()
+        .debug_selector(|| "beside-call".into())
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .child(body);
+    let room = gives.then(|| div().flex_none().w(px(ROOM_WIDE)));
+    (div().flex_1().min_h_0().w_full().flex())
+        .child(body)
+        .children(room)
+}
+
+/// Draws a page anew after this draw, in which it changed.
+pub(crate) fn redraw_after_this<T: 'static>(cx: &mut Context<T>) {
+    let page = cx.entity().downgrade();
+    cx.defer(move |cx| {
+        let _ = page.update(cx, |_, cx| cx.notify());
+    });
+}
+
 impl Shell {
     /// The share in the corner now, and as which of how many.
     fn share_in_corner(&self) -> Option<(ShareId, usize, usize)> {
@@ -165,21 +234,139 @@ impl Shell {
         // Most of the time you're in no call, or looking at it.
         self.call_elsewhere()?;
         let view = &self.call_in_view;
-        if !view.on || !view.room.get() || self.any_popped_out() || self.others_see_yapp() {
+        if !view.on || self.any_popped_out() || self.others_see_yapp() {
             return None;
         }
-        // Over a channel's messages alone, for now. A dialog lies over it.
-        if self.load_error.is_some()
-            || self.gone.is_some()
+        if view.place? == Place::OverMessages && !view.room.get() {
+            return None;
+        }
+        let shares = self.shares_you_watch();
+        let (share, at) = shown_of(&shares, view.chosen)?;
+        Some((share, at, shares.len()))
+    }
+
+    /// Where it goes on what's open now, if there's room. A dialog lies over it.
+    fn place_for_call(&self, window: &Window, cx: &App) -> Option<Place> {
+        if self.load_error.is_some() {
+            return None;
+        }
+        let under_header = self.window_is.height - self.theme.layout.header_height;
+        let wide = self.room_of_the_page();
+        if let Some(docs) = self.docs_page() {
+            let docs = docs.read(cx);
+            if !docs.has_room_for_call(wide, window) {
+                return None;
+            }
+            if docs.comments_beside(window, cx) {
+                return (under_header >= ROOM_HIGH + LEAST_UNDER).then_some(Place::AboveComments);
+            }
+            return (under_header >= LEAST_PAGE.1).then_some(Place::BesidePage);
+        }
+        // With less than these their rows are laid out anew, some lower than they were.
+        let least = if self.caught_up() {
+            None
+        } else if self.activity_open() || self.events_open() {
+            Some(PLACE_BESIDE_FROM)
+        } else if self.friends_open() || self.requests_open() {
+            Some(TWO)
+        } else {
+            None
+        };
+        if let Some(least) = least {
+            let room = wide >= ROOM_WIDE + least && under_header >= LEAST_PAGE.1;
+            return room.then_some(Place::BesidePage);
+        }
+        if self.page_open() {
+            return None;
+        }
+        if self.gone.is_some()
             || self.channel.is_none()
             || self.chat_put_away()
             || !self.chat_in_sight()
         {
             return None;
         }
-        let shares = self.shares_you_watch();
-        let (share, at) = shown_of(&shares, view.chosen)?;
-        Some((share, at, shares.len()))
+        match self.beside_for_you(wide) {
+            // Its messages keep as much as a small page has.
+            Some(chat) => {
+                let room = chat >= ROOM_ABOVE && under_header >= ROOM_HIGH + LEAST_PAGE.1;
+                room.then_some(Place::AboveChat)
+            }
+            None => Some(Place::OverMessages),
+        }
+    }
+
+    /// The open page (`Shell::kept_page`), with your call beside it.
+    pub(crate) fn place_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let style = StyleRefinement::default().flex_1().size_full().min_h_0();
+        let page = place(&self.sections.page, style, window);
+        let page = self.with_way_to_sidebar(page, cx);
+        let place = self.call_in_view.place.filter(|place| place.is_on_page());
+        let picture = place.and_then(|_| self.render_call_in_view(window, cx));
+        let place = place.filter(|_| picture.is_some());
+        self.give_room(place, cx);
+        let shifted = self.call_in_view.shifted;
+        div()
+            .debug_selector(|| "the-page".into())
+            .relative()
+            .flex_1()
+            .w_full()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when_some(shifted, |d, shifted| {
+                let header = px(self.theme.layout.header_height);
+                let top = Rc::new(Cell::new(Pixels::ZERO));
+                let measured = top.clone();
+                d.on_children_prepainted(move |parts, _, _| {
+                    measured.set(parts.first().map_or(Pixels::ZERO, |page| page.top()));
+                })
+                .capture_any_mouse_down(cx.listener(
+                    move |_, press: &MouseDownEvent, window, cx| {
+                        let now = cx.background_executor().now();
+                        let soon = now.saturating_duration_since(shifted) < NOT_YET;
+                        if soon && press.position.y >= top.get() + header {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
+            .child(page)
+            .children(picture)
+            .into_any_element()
+    }
+
+    /// What's under the open page's header gives your call's picture its room, or has it back.
+    fn give_room(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
+        let beside = place == Some(Place::BesidePage);
+        let page = if let Some(page) = self.events_page().cloned() {
+            page.update(cx, |page, cx| page.make_room_for_call(beside, cx));
+            page.entity_id()
+        } else if let Some(page) = self.docs_page().cloned() {
+            page.update(cx, |page, cx| page.make_room_for_call(place, cx));
+            page.entity_id()
+        } else if let Some(page) = self.requests.as_ref().map(|open| open.page.clone()) {
+            page.update(cx, |page, cx| page.make_room_for_call(beside, cx));
+            page.entity_id()
+        } else if let Some(page) = self.friends.as_ref().map(|open| open.page.clone()) {
+            page.update(cx, |page, cx| page.make_room_for_call(beside, cx));
+            page.entity_id()
+        } else if let Some(page) = self.activity_list().cloned() {
+            page.update(cx, |page, cx| page.make_room_for_call(beside, cx));
+            page.entity_id()
+        } else {
+            return;
+        };
+        let view = &mut self.call_in_view;
+        let was = view.given.replace((page, place.is_some()));
+        // The same page, and a share began or ended.
+        view.shifted = match was {
+            Some((same, had)) if same == page && had == place.is_some() => view.shifted,
+            Some((same, _)) if same == page => Some(cx.background_executor().now()),
+            _ => None,
+        };
     }
 
     /// Whether the corner has a picture of your call: its box has none then.
@@ -231,8 +418,10 @@ impl Shell {
     }
 
     /// Before each draw: what the corner goes by.
-    pub(crate) fn settle_call_in_view(&mut self, window: &Window) {
+    pub(crate) fn settle_call_in_view(&mut self, window: &Window, cx: &App) {
+        let place = (self.client.voice_here()).and_then(|_| self.place_for_call(window, cx));
         let view = &mut self.call_in_view;
+        view.place = place;
         // In no call there's nothing to know, and nothing is read.
         let Some(call) = self.client.voice_here() else {
             view.away_for = None;
@@ -311,8 +500,33 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let picture = self.render_call_in_view(window, cx);
+        let picture = match self.call_in_view.place {
+            // The page over the messages has it.
+            Some(place) if place.is_on_page() => None,
+            _ => self.render_call_in_view(window, cx),
+        };
         let view = &self.call_in_view;
+        if view.place == Some(Place::AboveChat) {
+            let room = picture.map(|picture| {
+                div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(px(ROOM_HIGH))
+                    .border_b_1()
+                    .border_color(self.theme.colors.line)
+                    .child(picture)
+            });
+            return div()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(room)
+                .child(messages)
+                .into_any_element();
+        }
         let (place, room) = (view.messages.clone(), view.room.clone());
         let this = cx.entity().downgrade();
         let window_high = window.viewport_size().height;
@@ -358,7 +572,16 @@ impl Shell {
             return None;
         };
         let now = cx.background_executor().now();
-        let since = *self.call_in_view.since.get_or_insert(now);
+        let place = self.call_in_view.place?;
+        // Somewhere else it came anew.
+        let since = match self.call_in_view.since {
+            Some((there, since)) if there == place => since,
+            _ => {
+                self.call_in_view._wakes = None;
+                self.call_in_view.since = Some((place, now));
+                now
+            }
+        };
         let awake = now.saturating_duration_since(since) >= NOT_YET;
         if !awake && self.call_in_view._wakes.is_none() {
             self.call_in_view._wakes = Some(cx.spawn(async move |this, cx| {
@@ -460,9 +683,10 @@ impl Shell {
             .children(rounded_off(t.radius.lg, c.bg, &t))
             .child(label)
             .children(other);
-        let lower = match self.new_bar_shows() {
-            true => UNDER_BAR,
-            false => 0.0,
+        let lower = match place {
+            Place::OverMessages if self.new_bar_shows() => UNDER_BAR,
+            Place::BesidePage | Place::AboveComments => t.layout.header_height,
+            Place::OverMessages | Place::AboveChat => 0.0,
         };
         let rim = div()
             .absolute()
@@ -490,7 +714,9 @@ impl Shell {
                 match key.keystroke.key.as_str() {
                     "h" => {
                         this.put_call_away(cx);
-                        this.focus_composer(window, cx);
+                        if !this.focus_page(window, cx) {
+                            this.focus_composer(window, cx);
+                        }
                     }
                     key @ ("left" | "right") if many > 1 => this.step_in_corner(key == "right", cx),
                     _ => return,

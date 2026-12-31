@@ -35,6 +35,7 @@ use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
 use super::view::{KEYS, TREE_KEYS};
 use super::{DocsPage, FindDoc, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
+use crate::call_in_view::{ROOM_WIDE, beside_call};
 use crate::docs::{Spot, Whose};
 use crate::icons::{Icon, icon};
 use crate::keys;
@@ -322,7 +323,10 @@ impl DocsPage {
     /// The list with what's over it, as wide as it's given.
     pub(super) fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let drawn = container_query(cx.processor(|this, room: gpui::Size<Pixels>, window, cx| {
-            this.render_overview_in(Room::of(room.width), window, cx)
+            // Its header stays as wide as it is beside your call's picture.
+            let call = if this.beside_page() { ROOM_WIDE } else { 0.0 };
+            let less = Room::of(room.width - px(call));
+            this.render_overview_in(Room::of(room.width), less, window, cx)
         }));
         div()
             .relative()
@@ -335,6 +339,7 @@ impl DocsPage {
     fn render_overview_in(
         &mut self,
         room: Room,
+        less: Room,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -348,8 +353,8 @@ impl DocsPage {
             Shows::Found => (Role::ListBox, format!("Found. {KEYS}")),
         };
         let names =
-            (!is_empty).then(|| column_names("Name", &[HERE, WHO, WHEN, ONLY_FOR], room, &t));
-        let body = self.render_body(room, cx);
+            (!is_empty).then(|| column_names("Name", &[HERE, WHO, WHEN, ONLY_FOR], less, &t));
+        let body = self.render_body(less, cx);
         let list = self.walked(role, label, body, window, cx);
         div()
             .size_full()
@@ -367,9 +372,13 @@ impl DocsPage {
                 this.rename_at_keys(window, cx);
             }))
             .child(self.render_top(room, window, cx))
-            .children(self.render_copies(cx))
-            .children(names.flatten())
-            .child(list)
+            .child(beside_call(
+                self.beside_page(),
+                (div().flex_1().min_h_0().flex().flex_col())
+                    .children(self.render_copies(cx))
+                    .children(names.flatten())
+                    .child(list),
+            ))
             .into_any_element()
     }
 

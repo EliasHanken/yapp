@@ -190,3 +190,70 @@ fn done_beside_what_you_opened_leaves_it_open(cx: &mut TestAppContext) {
     assert_eq!(o.drawn(), (true, true));
     assert_eq!(o.channel(), Some(o.design));
 }
+
+/// Your call's picture has its own place over the chat there: the chat is too narrow to lie on.
+#[gpui::test]
+fn your_call_is_over_the_chat_beside_the_list(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    o.is_wide(WIDE);
+    o.cx.simulate_resize(size(px(WIDE), px(900.0)));
+    o.open_for_you();
+    let room = yapp_domain::ChannelId::new();
+    o.shell(|s, _, cx| crate::call_in_view::tests::watch_someone(s, room, cx));
+    o.settle();
+    let at = |o: &mut Opened<'_>, what: &'static str| o.cx.debug_bounds(what);
+    let list = at(&mut o, "activity-list").expect("the list");
+    let picture = at(&mut o, "call-in-view").expect("beside the list");
+    assert!(picture.left() >= list.right());
+
+    o.press("down enter");
+    assert_eq!(o.drawn(), (true, true));
+    let picture = at(&mut o, "call-in-view").expect("over the chat");
+    let list = at(&mut o, "activity-list").expect("the list");
+    let chat = at(&mut o, "section-Messages").expect("the chat");
+    let gives = at(&mut o, "beside-call").expect("the list");
+    assert_eq!(gives, list, "the list has all of its own width again");
+    assert!(picture.left() >= list.right());
+    assert!(picture.bottom() <= chat.top(), "{picture:?} over {chat:?}");
+}
+
+/// Your call's picture comes or goes by itself, with the pointer on a row: no row is higher
+/// or lower than it was, and a press just then is on nothing else.
+#[gpui::test]
+fn a_press_is_on_nothing_else_when_your_call_moves_the_rows(cx: &mut TestAppContext) {
+    let mut o = open(cx, true);
+    // Wide enough for the picture beside the list, and for a channel there.
+    o.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    o.open_for_you();
+    let room = yapp_domain::ChannelId::new();
+    let at = |o: &mut Opened<'_>, what: &'static str| o.cx.debug_bounds(what).expect(what);
+    let rows = ["activity-row-1", "activity-row-2", "activity-row-3"];
+    let tops = |o: &mut Opened<'_>| rows.map(|row| (at(o, row).top(), at(o, row).size.height));
+    let (before, done) = (tops(&mut o), at(&mut o, "activity-done-3").center());
+    let presses = |o: &mut Opened<'_>, there| {
+        o.cx.simulate_click(there, Modifiers::none());
+        o.settle();
+    };
+
+    o.shell(|s, _, cx| crate::call_in_view::tests::watch_someone(s, room, cx));
+    assert_eq!(tops(&mut o), before);
+    let beside = at(&mut o, "activity-done-3").center();
+    assert!(beside.x < done.x && beside.y == done.y);
+    presses(&mut o, done);
+    assert_eq!(tops(&mut o), before, "nothing is done");
+    assert_eq!(o.drawn(), (true, false), "nothing is opened");
+    o.cx.executor()
+        .advance_clock(crate::call_in_view::tests::WAITS);
+
+    // And back: where the tick was is the row now, which opens what it's about.
+    o.shell(|s, _, cx| crate::call_in_view::tests::share_ends(s, room, cx));
+    assert!(o.cx.debug_bounds("call-in-view").is_none());
+    assert_eq!(tops(&mut o), before);
+    presses(&mut o, beside);
+    assert_eq!(tops(&mut o), before);
+    assert_eq!(o.drawn(), (true, false), "nothing is opened");
+    o.cx.executor()
+        .advance_clock(crate::call_in_view::tests::WAITS);
+    presses(&mut o, beside);
+    assert!(o.drawn().1, "a press after that counts");
+}

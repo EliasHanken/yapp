@@ -259,6 +259,8 @@ pub(crate) struct DocsPage {
     tz: TimeZone,
     /// The community these are the docs of, while you are in it.
     place: Option<Place>,
+    /// Where your call's picture is here, if it is (`call_in_view.rs`).
+    call: Option<crate::call_in_view::Place>,
     /// Those of the open doc.
     pictures: Entity<DocPictures>,
     /// The doc the keys are on in the list.
@@ -349,6 +351,7 @@ impl DocsPage {
             pictures,
             tz: TimeZone::system(),
             place: None,
+            call: None,
             cursor: None,
             went_there: false,
             opened: HashSet::new(),

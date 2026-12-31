@@ -22,7 +22,8 @@ pub(crate) mod tests;
 mod words;
 
 pub(crate) use page::{
-    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PreviousRow, TopRow,
+    ActivityEvent, ActivityPage, BottomRow, LIST_CONTEXT, NextRow, OpenRow, PLACE_BESIDE_FROM,
+    PreviousRow, TopRow,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -202,6 +203,11 @@ impl Shell {
         (self.activity.open.as_ref())
             .filter(|open| open.stand == Stand::Here)
             .map(|open| &open.page)
+    }
+
+    /// The same, also while the list is beside what you opened from it.
+    pub(crate) fn activity_list(&self) -> Option<&Entity<ActivityPage>> {
+        self.activity.open.as_ref().map(|open| &open.page)
     }
 
     /// The number on Home: the messages that wait in your conversations, one by one, and what
