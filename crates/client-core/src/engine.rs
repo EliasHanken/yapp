@@ -72,6 +72,8 @@ pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<ClientEvent>,
     pub(crate) state: watch::Sender<ConnectionState>,
     pub(crate) outbox_wake: Notify,
+    /// Your saved messages and the channels' pinned ones.
+    pub(crate) marks: crate::marks::Marks,
     /// Read marks to send, and the signal that there are some.
     pub(crate) pending_reads: PendingReads,
     pub(crate) reads_wake: Notify,

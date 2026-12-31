@@ -123,7 +123,6 @@ mod going_here;
 #[cfg(test)]
 mod hidden_notes_tests;
 mod icons;
-mod id_set;
 mod idle;
 mod image_viewer;
 mod image_zoom;
@@ -144,6 +143,8 @@ mod local_time;
 mod logs;
 #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
 pub mod look;
+#[cfg(test)]
+mod marks_go_back_tests;
 mod member_roles;
 mod mention_pills;
 mod mentions;
