@@ -139,9 +139,32 @@ pub fn ended(took: Duration) -> String {
     format!("Ended after {}.", time(took))
 }
 
-/// The result, in a message of its own. `name` is the agent's.
-pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
+/// What a result begins with, in the message and on the page. Nothing if what was asked is done.
+/// `needs_you` is what the AI waits for. `no` is what the program knows of what wasn't allowed: it
+/// holds whatever the AI says.
+pub fn begins_with(needs_you: Option<&str>, no: Option<&str>, not_done: bool) -> Option<String> {
+    match (needs_you, no) {
+        (Some(needs), _) => Some(format!("**Needs you:** {needs}")),
+        (None, Some(no)) => Some(format!("{NOT_ALL_DONE} {no}")),
+        (None, None) => not_done.then(|| NOT_ALL_DONE.to_owned()),
+    }
+}
+
+const NOT_ALL_DONE: &str = "**Not all of it is done.**";
+
+/// The result, in a message of its own. `name` is the agent's, and `no` as in [`begins_with`].
+pub fn result(job: &Job, outcome: &Outcome, name: &str, no: Option<&str>) -> String {
+    let needs_you = outcome.needs_you.as_ref().map(Theirs::as_str);
+    let begins = begins_with(needs_you, no, outcome.not_done.is_some());
+    let begins = begins
+        .map(|begins| format!("{begins}\n\n"))
+        .unwrap_or_default();
     let mut lines = Vec::new();
+    if let Some(not_done) = outcome.not_done.as_ref().map(Theirs::as_str) {
+        lines.push(format!("Not done: {not_done}"));
+    } else if let Some(no) = no.filter(|_| needs_you.is_some()) {
+        lines.push(format!("Not done: {no}"));
+    }
     if let Some(place) = &outcome.place {
         lines.push(format!("Where: {}", place.as_str()));
     }
@@ -159,7 +182,7 @@ pub fn result(job: &Job, outcome: &Outcome, name: &str) -> String {
         Some(open) => format!("Not checked: {}", open.as_str()),
         None => format!("{name} says it left nothing open."),
     });
-    format!("{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
+    format!("{begins}{}\n\n{}", outcome.what.as_str(), lines.join("\n"))
 }
 
 /// Under a [`result`] that's cut.
@@ -687,7 +710,7 @@ mod tests {
         job.finishes(&with, &[]).unwrap_err();
         with["not_checked"] = "whether the hotel takes dogs".into();
         job.finishes(&with, &[]).unwrap();
-        let said = |job: &Job| result(job, job.result.as_ref().unwrap(), "Atlas");
+        let said = |job: &Job| result(job, job.result.as_ref().unwrap(), "Atlas", None);
         assert_eq!(
             said(&job),
             "The page is there.\nIt says Checked – all of it\n\n\
@@ -715,6 +738,34 @@ mod tests {
             by: By::Person("Iris".into()),
         });
         assert!(said(&job).contains("\nChecked: all links open, by Iris\n"));
+    }
+
+    /// It isn't past a step by going on to the next.
+    #[test]
+    fn a_step_that_wasnt_allowed_gets_no_tick() {
+        let mut job = trip();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step })).unwrap();
+        at(&mut job, 2);
+        job.is_refused();
+        at(&mut job, 3);
+        let is = [
+            "✓ The trains",
+            "○ Which days fit everybody",
+            "**… Places to stay**",
+            "○ What it costs",
+        ];
+        assert_eq!(steps(&job), is);
+        // Told once more it stays so, and tried once more it counts.
+        let titles: Vec<_> = job
+            .steps
+            .iter()
+            .map(|step| step.title.as_str().to_owned())
+            .collect();
+        job.plans(titles.iter().map(|title| (title.as_str(), How::Past)), &[]);
+        assert_eq!(steps(&job)[1], is[1]);
+        at(&mut job, 2);
+        at(&mut job, 3);
+        assert_eq!(steps(&job)[1], "✓ Which days fit everybody");
     }
 
     #[test]

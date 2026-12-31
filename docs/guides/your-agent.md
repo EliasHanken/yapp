@@ -171,6 +171,9 @@ It says who sees Jobs and how many people that is, and wants a typed yes.
 Open the console again and write `@atlas plan a weekend by the sea`. If that takes more than a few steps, a page
 appears inside Jobs: what you asked, the steps with their ticks, and what's ready, a few seconds after it's made.
 At the end the result stands at the top, and code and tests in a page of their own inside.
+If it needs you, or you said no to something, the page and its message in the channel begin with that
+instead of "Done.", and only the steps that happened have a tick. A page that only agents wrote opens for
+reading. "Write" at the top right is for changing it.
 
 - **Everybody who sees Jobs sees these pages**, with your words in them. The console says who that is each time it
   starts. The channel sees how many steps are done and what the page is called.

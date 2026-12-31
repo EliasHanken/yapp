@@ -236,8 +236,12 @@ fn tools() -> [Value; 11] {
             FINISH,
             "The last thing you do for each order that you began with begin: what came of it. Your \
              person reads it as a message of its own. The result first, then the rest. If you \
-             need an answer from them before you can go on, ask it here, with your own pick.",
+             need something from them, it goes into needs_you, and not into the result.",
             json!({
+                "needs_you": text("Only if you can't go on without them, or something was refused that \
+                    they'd want: what you need, in one or two sentences, with your own pick. They read \
+                    it first"),
+                "not_done": text("What they asked for and isn't done, if there is any"),
                 "result": text("What they have now, in a few plain sentences. What's longer goes \
                     into the job's page with show, before this"),
                 "where": text("Where it is, such as a page's title"),

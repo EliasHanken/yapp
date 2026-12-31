@@ -112,7 +112,7 @@ async fn people_see_a_job_grow_and_its_result_at_the_top(pool: PgPool) {
         "{works}"
     );
     let begins = format!(
-        "{works}\n\n## What was asked\n```\n  @atlas plan a weekend by the sea\n```\n\n\
+        "{works}\n\n## What was asked\n```\n@atlas plan a weekend by the sea\n```\n\n\
          ## Steps\n- [ ] Look for places\n- [ ] Add it up\n\n---"
     );
     assert_eq!(text(&made), begins);
