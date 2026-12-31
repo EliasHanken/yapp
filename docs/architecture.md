@@ -86,6 +86,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |
 | `crates/video-file` | Apache-2.0 OR MIT | Reads what an MP4 or MOV video is, and writes it anew without its hidden notes, without encoding it again: for the sender, the server and before it plays | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
+| `crates/agent-orders` | Apache-2.0 OR MIT | Signs what an agent's owner writes to it, and checks that on the agent's computer ([signed orders](security/signed-orders.md)). Nothing uses it yet | domain, server-address |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels, and the guide to them for people's AI | domain, protocol |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
