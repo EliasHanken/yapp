@@ -69,9 +69,9 @@ impl Shell {
     }
 
     /// Which share the card shows: the one you had large, else the first you watch. None while
-    /// the sidebar, which has the card, is away or has the settings' list in its place.
+    /// the sidebar, which has the card, is away.
     pub(crate) fn share_on_card(&self) -> Option<ShareId> {
-        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
+        if self.sidebar_is() == Sits::Away {
             return None;
         }
         let people = self.client.voice_in(self.call_elsewhere()?);
@@ -112,9 +112,6 @@ impl Shell {
     /// and that it leads back.
     pub(crate) fn way_back_to_call(&self) -> Option<SharedString> {
         let call = self.call_elsewhere()?;
-        if self.settings_page().is_some() {
-            return None;
-        }
         let name = self.call_name(call);
         // How many is said once everyone is known: not while the server is away.
         let back = match self.client.voice_complete() {

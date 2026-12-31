@@ -22,6 +22,7 @@ use crate::ui::button::{danger_button, secondary_button};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::tooltip::Tooltip;
+use crate::voice::CallBox;
 use crate::watchers::render_while_it_has_keys;
 
 /// The place of the button on a line in the side bar.
@@ -111,7 +112,11 @@ impl Shell {
 
     /// In the side bar while you're in the call: who shares a sound, with Listen, and what you
     /// hear, with how loud. Yours is on the line at the top of the app.
-    pub(crate) fn render_sharers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_sharers(
+        &self,
+        call_box: CallBox,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = self.theme;
         let mut sharers = self.sharers();
         if sharers.is_empty() {
@@ -121,7 +126,7 @@ impl Shell {
         sharers.sort_by_key(|sharer| !sharer.heard);
         let more = sharers.len().saturating_sub(LINES);
         let lines: Vec<AnyElement> = (sharers.iter().take(LINES))
-            .map(|sharer| self.render_sharer(sharer, cx))
+            .map(|sharer| self.render_sharer(sharer, call_box, cx))
             .collect();
         let more = (more > 0).then(|| {
             let words = format!("{more} more…");
@@ -143,7 +148,12 @@ impl Shell {
         )
     }
 
-    fn render_sharer(&self, sharer: &Sharer, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sharer(
+        &self,
+        sharer: &Sharer,
+        call_box: CallBox,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let user = sharer.user;
@@ -211,7 +221,9 @@ impl Shell {
                     .text_color(c.muted)
                     .child(who),
             )
-            .children(self.render_person_menu(place, cx))
+            .when(self.uses_box(call_box), |d| {
+                d.children(self.render_person_menu(place, cx))
+            })
             .into_any_element()
     }
 

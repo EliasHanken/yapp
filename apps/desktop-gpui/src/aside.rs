@@ -38,6 +38,7 @@ use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::menu::ContextMenu;
 use crate::ui::tooltip::Tooltip;
+use crate::voice::CallBox;
 
 /// What a person's menu offers about talking aside to them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +76,8 @@ pub(crate) struct Asides {
     /// The next key pressed is the one to hold from now on.
     setting_key: bool,
     /// The chip's menu.
-    menu: ContextMenu<()>,
+    /// The chip's menu, in the box it was opened in.
+    menu: ContextMenu<CallBox>,
     _keys: Subscription,
 }
 

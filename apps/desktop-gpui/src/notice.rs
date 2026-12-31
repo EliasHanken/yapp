@@ -91,6 +91,27 @@ pub(crate) fn action(t: &Theme, id: &'static str, label: &'static str) -> Statef
         .child(label)
 }
 
+impl Shell {
+    /// Those about your call, over everything: your microphone waits for you to have seen it.
+    pub(crate) fn render_call_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notices = [self.render_moved(cx), self.render_lost_call(cx)];
+        let notices: Vec<_> = notices.into_iter().flatten().collect();
+        (!notices.is_empty()).then(|| self.reached_from_dialogs(notices))
+    }
+
+    /// `notices` where Tab gets from a large dialog under them.
+    pub(crate) fn reached_from_dialogs(&self, notices: Vec<AnyElement>) -> AnyElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .track_focus(&self.cards.notices)
+            .children(notices)
+            .into_any_element()
+    }
+}
+
 /// The notice, under the channel's header, clear of a toast above it: what happened, why
 /// what you pressed didn't work, if it didn't, and what you can press.
 pub(crate) fn render(

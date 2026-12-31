@@ -23,8 +23,6 @@ use crate::ui::shortcut;
 
 const THERE: &str = "cmd-0";
 
-type Way = fn(&mut Opened<'_>);
-
 /// You're in Home's #general, beside Work. Each of `people` has a conversation with you, begun
 /// in this order; the last of them talked first, an hour before the next.
 fn home<'a>(cx: &'a mut TestAppContext, people: &[UserDto]) -> (Opened<'a>, Vec<ChannelId>) {
@@ -609,43 +607,33 @@ fn settings_go_over_it_and_lead_back_to_it(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &names(["Mira"]));
     o.press(THERE);
     click(&mut o, "open-settings");
-    assert!(drawn(&mut o, "settings") && !drawn(&mut o, "your-place"));
-    a11y_tree::tree(o.cx).labelled("Back to For you");
+    assert!(drawn(&mut o, "settings") && drawn(&mut o, "your-place"));
     o.press("escape");
     assert!(in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()));
 }
 
 #[gpui::test]
-fn home_leads_out_of_the_settings_and_asks_first_if_something_is_lost(cx: &mut TestAppContext) {
+fn its_key_leads_out_of_the_settings_and_asks_first_if_something_is_lost(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &[]);
-    let ways: [(&str, Way); 2] = [
-        ("Home", |o| click(o, "home")),
-        ("its key", |o| o.press(THERE)),
-    ];
-    for (way, go) in ways {
-        o.press("cmd-1");
-        o.press("cmd-,");
-        go(&mut o);
-        assert!(!drawn(&mut o, "settings"), "{way}");
-        assert!(
-            in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()),
-            "{way}"
-        );
+    o.press("cmd-1");
+    o.press("cmd-,");
+    o.press(THERE);
+    assert!(!drawn(&mut o, "settings"));
+    assert!(in_your_place(&mut o) && o.shell(|s, _, _| s.activity_open()));
 
-        o.press("cmd-1");
-        o.press("cmd-,");
-        o.shell(|s, _, cx| {
-            let settings = s.settings_page().expect("open");
-            settings.update(cx, crate::settings::show_a_secret);
-        });
-        go(&mut o);
-        a11y_tree::tree(o.cx).one("AlertDialog");
-        assert!(drawn(&mut o, "settings"), "{way}: not yet");
-        assert!(!o.shell(|s, _, _| s.in_your_place()), "{way}: not yet");
-        o.shell(|s, window, cx| s.answered(crate::confirm::Answer::Yes, window, cx));
-        assert!(!drawn(&mut o, "settings"), "{way}: left");
-        assert!(in_your_place(&mut o), "{way}: left");
-    }
+    o.press("cmd-1");
+    o.press("cmd-,");
+    o.shell(|s, _, cx| {
+        let settings = s.settings_popup().expect("open");
+        settings.update(cx, crate::settings::show_a_secret);
+    });
+    o.press(THERE);
+    a11y_tree::tree(o.cx).one("AlertDialog");
+    assert!(drawn(&mut o, "settings"), "not yet");
+    assert!(!o.shell(|s, _, _| s.in_your_place()), "not yet");
+    o.shell(|s, window, cx| s.answered(crate::confirm::Answer::Yes, window, cx));
+    assert!(!drawn(&mut o, "settings"), "left");
+    assert!(in_your_place(&mut o), "left");
 }
 
 #[gpui::test]

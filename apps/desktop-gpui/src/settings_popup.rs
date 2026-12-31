@@ -1,42 +1,83 @@
-//! Your settings have the place of the sidebar and the page (#944): the rail stays, and so does
-//! your call. They're kept as the dialogs are ([`ModalKind::Settings`]), so all that waits for
-//! those waits for them, but they're drawn where a page is, and any other dialog goes over them
-//! and leads back to them.
+//! Your settings lie over the app, which stays in sight around them. They're one of the dialogs
+//! ([`ModalKind::Settings`]), but any other goes over them and leads back to them, and so do a
+//! call that rings and what your call's buttons open.
 //!
 //! What's under them is as you left it: the channel at its message, what you'd written, the
-//! thread or the page that was open. Going anywhere else (the rail, ⌘K, a notification) puts
-//! them away; what would be lost by that asks first, as closing them does.
+//! thread or the page that was open. Going anywhere else (⌘K, a workspace's keys, a
+//! notification) puts them away; what would be lost by that asks first, as closing them does.
+//! Your call goes on at the foot of their list, with Mute and Leave.
 
 use std::cell::Cell;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    IntoElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 
-use crate::activity::FOR_YOU;
 use crate::confirm::Confirmation;
-use crate::paged::Paged as _;
+use crate::paged::{self, Paged};
 use crate::palette::Command;
 use crate::search::SearchEvent;
 use crate::settings::SettingsPanel;
-use crate::shell::{ModalKind, Shell};
-use crate::sidebar::Sits;
+use crate::shell::{Modal, ModalKind, Shell};
 use crate::theme::Theme;
 use crate::voice::CallBox;
 
+/// The keys in what lies over a large dialog and wants an answer.
+pub(crate) struct Cards {
+    /// The calls that ring.
+    pub(crate) rings: FocusHandle,
+    /// You were moved, your call was lost, or an edit was.
+    pub(crate) notices: FocusHandle,
+}
+
+impl Cards {
+    pub(crate) fn new(cx: &App) -> Cards {
+        Cards {
+            rings: cx.focus_handle(),
+            notices: cx.focus_handle(),
+        }
+    }
+
+    fn all(&self) -> [FocusHandle; 2] {
+        [self.rings.clone(), self.notices.clone()]
+    }
+}
+
+/// In a window lower than this, your call under the list is in short, so the pages have room.
+const LOW: f32 = 480.0;
+
 impl Shell {
     /// Your settings, while they're open: also under a dialog that was opened over them.
-    pub(crate) fn settings_page(&self) -> Option<Entity<SettingsPanel>> {
+    pub(crate) fn settings_popup(&self) -> Option<Entity<SettingsPanel>> {
         let mut dialogs = self.open_dialogs();
         let settings = dialogs.find(|modal| modal.is(ModalKind::Settings))?;
         settings.shows::<SettingsPanel>()
     }
 
-    /// Whether a dialog is over the window; the settings are a page.
+    /// Whether another dialog than the settings is open.
     pub(crate) fn has_dialog(&self) -> bool {
         self.has_modal() && !self.modal_is(ModalKind::Settings)
+    }
+
+    /// Whether the open dialog is one of the two large ones: your settings, or the page that
+    /// runs a community. Cards that want an answer lie over those.
+    pub(crate) fn cards_lie_over_the_dialog(&self) -> bool {
+        self.open_dialogs().next().is_some_and(Modal::is_large)
+    }
+
+    /// Where Tab goes round while such a one is open, itself first ([`form::step_focus_round`]).
+    pub(crate) fn round_of_the_large(&self, cx: &App) -> Option<Vec<FocusHandle>> {
+        let settings = self.settings_panel().map(|panel| panel.focus_handle(cx));
+        let large = settings.or_else(|| self.run_panel().map(|panel| panel.focus_handle(cx)))?;
+        Some(std::iter::once(large).chain(self.cards.all()).collect())
+    }
+
+    /// Have Tab in `panel` go on to the cards over it.
+    pub(crate) fn reach_cards_from<V: Paged>(&self, panel: &Entity<V>, cx: &mut Context<Self>) {
+        let over = self.cards.all().into();
+        panel.update(cx, |panel, _| panel.frame_mut().over = over);
     }
 
     /// What had the keys, for when the settings close: what you write in, or what you came
@@ -51,41 +92,17 @@ impl Shell {
         (writing || window.last_input_was_keyboard()).then_some(keys)
     }
 
-    /// Before each draw: the settings know where they lead back to, and what got its keys back
-    /// from them has them like anything else once it was drawn.
-    pub(crate) fn settle_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Before each draw: what got its keys back from the settings has them like anything else
+    /// once it was drawn.
+    pub(crate) fn settle_settings(&mut self, window: &Window) {
         self.back_from_settings
             .take_if(|keys| keys.is_rendered(window) || !keys.is_focused(window));
-        if let Some(settings) = self.settings_page() {
-            let (to, call) = (self.under_the_settings(), self.sections.call.clone());
-            settings.update(cx, |settings, cx| settings.leads_back(to, call.into(), cx));
-            if let Some(open) = &self.friends {
-                open.page.update(cx, |page, _| page.rooms_out_of_sight());
-            }
-        }
     }
 
-    /// What the settings are over, by name.
-    fn under_the_settings(&self) -> SharedString {
-        let page = [
-            (self.in_for_you(), FOR_YOU),
-            (self.events_open(), "Events"),
-            (self.docs_open(), "Docs"),
-            (self.requests_open(), "Message requests"),
-            (self.friends_open(), "Friends"),
-        ];
-        let page = page.into_iter().find(|(open, _)| *open);
-        match (page, self.channel.filter(|_| self.gone.is_none())) {
-            (Some((_, name)), _) => name.into(),
-            (None, Some(channel)) => self.place_name(channel).into(),
-            (None, None) => SharedString::default(),
-        }
-    }
-
-    /// Something else has the page now. They stay if something in them would be lost: only
+    /// Something else was opened under them. They stay if something in them would be lost: only
     /// [`Self::leave_settings_then`] can ask.
     pub(crate) fn put_settings_away(&mut self, cx: &mut Context<Self>) {
-        let Some(settings) = self.settings_page() else {
+        let Some(settings) = self.settings_popup() else {
             return;
         };
         if settings.read(cx).loses(cx).is_none() {
@@ -102,7 +119,7 @@ impl Shell {
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(settings) = self.settings_page() else {
+        let Some(settings) = self.settings_popup() else {
             return go(self, window, cx);
         };
         let Some((ask, stay)) = settings.read(cx).loses(cx) else {
@@ -118,7 +135,7 @@ impl Shell {
         settings.update(cx, |settings, cx| settings.asked_to_leave(cx));
         let go = Cell::new(Some(go));
         let ask = Confirmation::new(ask, cx, move |this: &mut Self, window, cx| {
-            if let Some(settings) = this.settings_page() {
+            if let Some(settings) = this.settings_popup() {
                 settings.update(cx, |settings, cx| settings.forget_uncopied(cx));
             }
             if let Some(go) = go.take() {
@@ -128,17 +145,19 @@ impl Shell {
         self.ask(ask.or_stay(stay), window, cx);
     }
 
-    /// Your call at the foot of the settings' list, with all its buttons, as it is at the foot
-    /// of the sidebar. In a small window it's in the rail.
+    /// Your call at the foot of the settings' list, as it is at the foot of the sidebar, which
+    /// they lie over. In a small window it's in short.
     pub(crate) fn render_call_in_settings(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let there = self.settings_page().is_some() && self.sidebar_is() == Sits::Beside;
-        let call = there
-            .then(|| self.render_call_on_bar(CallBox::Settings, None, window, cx))
-            .flatten();
+        let room = window.viewport_size();
+        let place = match paged::is_narrow(room) || room.height < px(LOW) {
+            true => CallBox::SettingsInShort,
+            false => CallBox::Settings,
+        };
+        let call = self.render_call_on_bar(place, None, window, cx);
         let t = self.theme;
         div()
             .when_some(call, |d, call| {

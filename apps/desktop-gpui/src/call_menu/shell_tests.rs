@@ -267,9 +267,9 @@ fn save_and_share_stay_apart(o: &mut Opened<'_>, open: ModalKind) {
     press(o, SHARE);
     let names = [SaveChanges.name(), ToggleShare.name()];
     assert_eq!(*ran.borrow(), names.map(Some));
-    // The picker is over the settings, which are a page, and in no dialog's place.
+    // The picker is over the settings, and in no other dialog's place.
     let there = |s: &Shell| match open {
-        ModalKind::Settings => s.settings_page().is_some(),
+        ModalKind::Settings => s.settings_popup().is_some(),
         _ => s.modal_is(open),
     };
     assert!(o.shell(|s, _, _| there(s)));
@@ -293,7 +293,7 @@ fn the_calls_keys_leave_an_open_dialog_alone(cx: &mut TestAppContext) {
     assert!(!call.catch_up());
 }
 
-/// The settings are a page: what a key of the call asks first is asked over them.
+/// Your call goes on in the settings: what a key of the call asks first is asked over them.
 #[gpui::test]
 fn the_cameras_key_works_in_the_settings_and_leads_back_there(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);

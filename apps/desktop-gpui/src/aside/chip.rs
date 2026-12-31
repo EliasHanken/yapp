@@ -25,7 +25,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
-use crate::voice::{Tone, tone_color};
+use crate::voice::{CallBox, Tone, tone_color};
 
 /// What the chip's menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,18 +55,28 @@ const PRESS_A_KEY: &str = "Press a key: an F-key, Space or A to Z (Escape cancel
 impl Shell {
     /// Before each draw: a closed menu gives the keys back.
     pub(crate) fn settle_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The settings opened over it, or closed with it in them.
+        let elsewhere = |place: &CallBox| !self.uses_box(*place);
+        if self.aside.menu.target().is_some_and(elsewhere) {
+            self.aside.menu.dismiss();
+        }
         self.aside.menu.settle(window, cx);
     }
 
     /// The part of your bar about talking aside, if there's anything to say.
-    pub(crate) fn render_aside(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// In short it's one line: your chip, or else the first there is to say.
+    pub(crate) fn render_aside(
+        &self,
+        place: CallBox,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let call = self.aside_call()?;
         let t = self.theme;
         let c = t.colors;
         let seats = self.client.voice_in(call);
         let mut lines: Vec<AnyElement> = Vec::new();
         if let Some(yours) = self.client.talking_aside() {
-            lines.push(self.render_aside_chip(&yours, &seats, cx));
+            lines.push(self.render_aside_chip(place, &yours, &seats, cx));
             let (deaf, _) = self.deafened_or_not(&yours, &seats);
             let deaf = words::deafened(&deaf)
                 .map(|says| status("aside-deaf", says, c.muted, &t).into_any_element());
@@ -92,6 +102,9 @@ impl Shell {
         lines.extend(
             unheard.map(|says| status("aside-unheard", says, c.warning, &t).into_any_element()),
         );
+        if place == CallBox::SettingsInShort {
+            lines.truncate(1);
+        }
         if lines.is_empty() {
             return None;
         }
@@ -187,6 +200,7 @@ impl Shell {
 
     fn render_aside_chip(
         &self,
+        place: CallBox,
         yours: &TalkingAside,
         seats: &[VoiceStateDto],
         cx: &mut Context<Self>,
@@ -202,10 +216,21 @@ impl Shell {
             true => PRESS_A_KEY.to_owned(),
             false => says.line,
         };
-        let ink = match yours.held {
-            true => c.accent_text,
-            false => c.text,
+        let short = place == CallBox::SettingsInShort;
+        // In short there's no line under it to say that nobody hears you.
+        let unheard = short && yours.held && matches!(says.tone, Tone::Warn | Tone::Bad);
+        let lit = yours.held && !unheard;
+        let ink = match (lit, unheard) {
+            (true, _) => c.accent_text,
+            (_, true) => tone_color(says.tone, &c),
+            _ => c.text,
         };
+        let heading = match short && self.aside.setting_key {
+            true => "Press a key".to_owned(),
+            false if unheard => line.split(':').next().unwrap_or(&line).to_owned(),
+            false => says.heading.clone(),
+        };
+        let drawn_as = format!("aside-heading: {heading}");
         let hold = div()
             .id("aside-hold")
             .role(Role::Button)
@@ -223,7 +248,7 @@ impl Shell {
             .border_1()
             .border_color(c.line)
             .cursor_pointer()
-            .map(|d| match yours.held {
+            .map(|d| match lit {
                 true => d.bg(c.accent_pill).border_color(c.accent),
                 false => d.hover(|s| s.bg(c.hover)),
             })
@@ -231,12 +256,13 @@ impl Shell {
             .child(icon(Icon::TalkAside, 13.0, ink))
             .child(
                 div()
+                    .debug_selector(move || drawn_as)
                     .min_w_0()
                     .truncate()
                     .text_size(px(t.size.small))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink)
-                    .child(says.heading),
+                    .child(heading),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -267,13 +293,13 @@ impl Shell {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, press, window, cx| {
-                    this.aside.menu.right_clicked((), press, window, cx);
+                cx.listener(move |this, press, window, cx| {
+                    this.aside.menu.right_clicked(place, press, window, cx);
                     cx.notify();
                 }),
             )
-            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                this.aside.menu.keyed((), window, cx);
+            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                this.aside.menu.keyed(place, window, cx);
                 cx.notify();
             }));
         let end = IconButton::new("aside-end", Icon::Close, "Stop talking aside")
@@ -304,29 +330,32 @@ impl Shell {
                     .child(hold)
                     .child(end),
             )
-            .child(
-                // As high as the highest of what a hold says, all in one place: the chip
-                // never moves under the hand that holds it.
-                div()
-                    .grid()
-                    .grid_cols(1)
-                    .children(through.map(|(line, held)| {
-                        let link = (!held).then(|| div().child(key_words));
-                        in_one_place(line_and_link(div().child(line), link, &t)).invisible()
-                    }))
-                    .child(in_one_place(line_and_link(line, key_link, &t))),
-            )
-            .children(self.render_aside_menu(yours, key.is_some(), cx))
+            .when(!short, |d| {
+                d.child(
+                    // As high as the highest of what a hold says, all in one place: the chip
+                    // never moves under the hand that holds it.
+                    div()
+                        .grid()
+                        .grid_cols(1)
+                        .children(through.map(|(line, held)| {
+                            let link = (!held).then(|| div().child(key_words));
+                            in_one_place(line_and_link(div().child(line), link, &t)).invisible()
+                        }))
+                        .child(in_one_place(line_and_link(line, key_link, &t))),
+                )
+            })
+            .children(self.render_aside_menu(place, yours, key.is_some(), cx))
             .into_any_element()
     }
 
     fn render_aside_menu(
         &self,
+        place: CallBox,
         yours: &TalkingAside,
         has_key: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.aside.menu.target()?;
+        self.aside.menu.target().filter(|at| **at == place)?;
         let mut menu = Menu::new("aside-menu", "Talking aside");
         for one in &yours.to {
             let remove = format!("Stop talking aside to {}", self.aside_name(*one));

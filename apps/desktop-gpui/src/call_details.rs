@@ -225,6 +225,8 @@ impl Shell {
         let panel = trap_focus(div().id("call-details"), &self.call_details.panel);
         // A press on it takes no keys from the message box.
         keeps_focus(panel)
+            // Nor does it reach what's under it: beside the settings that would close them.
+            .occlude()
             .role(Role::Dialog)
             .aria_label("Call details")
             .w(px(320.0))

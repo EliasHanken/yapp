@@ -147,7 +147,7 @@ impl Shell {
 
     /// Go to your place, which opens on what waits for you.
     pub(crate) fn open_your_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The settings are a page, which this leaves.
+        // The settings give way to it.
         if self.has_dialog() || self.covered_besides_dialogs() || self.fixture {
             return cx.propagate();
         }

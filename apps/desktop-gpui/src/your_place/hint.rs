@@ -89,12 +89,10 @@ impl Shell {
         }
     }
 
-    /// What it waits behind: a dialog, the settings, and somebody calling, whose card it would
+    /// What it waits behind: a dialog, and somebody calling, whose card it would
     /// lie over in a small window.
     fn covers_hint(&self) -> bool {
-        self.window_covered()
-            || self.settings_page().is_some()
-            || !self.client.incoming_calls().is_empty()
+        self.window_covered() || !self.client.incoming_calls().is_empty()
     }
 
     /// Beside Home, while it's shown.
