@@ -67,6 +67,7 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             watched: false,
             theirs: false,
             plays: false,
+            bot_plays: false,
             yours_plays: false,
             unheard: false,
             seen: false,
@@ -97,6 +98,7 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         watched: false,
         theirs: false,
         plays: false,
+        bot_plays: false,
         yours_plays: false,
         unheard: false,
         seen: false,
@@ -120,12 +122,16 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
     assert_eq!(one("call 4 sound terminal"), Ok(Step::Call(shares)));
     let sounds = MadeUpCall {
         plays: true,
+        bot_plays: true,
         yours_plays: true,
         aside: false,
         out: false,
         ..both
     };
-    assert_eq!(one("call 4 plays yours-plays"), Ok(Step::Call(sounds)));
+    assert_eq!(
+        one("call 4 plays bot-plays yours-plays"),
+        Ok(Step::Call(sounds))
+    );
     let thrown = MadeUpCall {
         thrown: true,
         aside: false,

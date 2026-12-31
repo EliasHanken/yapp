@@ -98,6 +98,8 @@ pub(super) struct MadeUpCall {
     pub theirs: bool,
     /// The first one shares only a sound, which the next hears.
     pub plays: bool,
+    /// A bot plays, which has no seat.
+    pub bot_plays: bool,
     /// And so do you, or alone.
     pub yours_plays: bool,
     /// And the others may hear nothing of yours.
@@ -242,7 +244,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, sound, terminal, weak, aside, out, folded, chip, held, alone, second, picking, watched, theirs, plays, bot-plays, yours-plays, unheard, seen, stopping, thrown, watching, speaks, last-speaks, you-speak, devices: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -266,6 +268,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         watched: false,
         theirs: false,
         plays: false,
+        bot_plays: false,
         yours_plays: false,
         unheard: false,
         seen: false,
@@ -295,6 +298,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "watched" => call.watched = true,
             "theirs" => call.theirs = true,
             "plays" => call.plays = true,
+            "bot-plays" => call.bot_plays = true,
             "yours-plays" => call.yours_plays = true,
             "unheard" => (call.yours_plays, call.unheard) = (true, true),
             "seen" => (call.share, call.seen) = (true, true),

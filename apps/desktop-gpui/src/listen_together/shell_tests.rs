@@ -73,6 +73,35 @@ impl Call<'_> {
         self.o.run_jobs();
     }
 
+    /// Music, a bot without a seat, plays `from`; or something, from a server that doesn't say
+    /// it's a bot.
+    fn plays(&mut self, name: &str, from: Option<&str>, bot: bool) -> UserId {
+        let music = yapp_protocol::http::UserDto {
+            bot,
+            ..person(name)
+        };
+        let id = music.id;
+        let client = self.o.shell(|s, _, _| s.client.clone());
+        (self.o.rt.block_on(client.pretend_people(vec![music]))).expect("kept");
+        let sound = OnlySoundDto {
+            user_id: id,
+            from: from.map(str::to_owned),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+            listeners: Vec::new(),
+            bot,
+        };
+        let now = VoiceCompanyDto {
+            sounds: vec![sound],
+            ..VoiceCompanyDto::none(self.lounge)
+        };
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_company(now);
+            s.on_event(Some(ClientEvent::VoiceChanged), cx);
+        });
+        self.o.run_jobs();
+        id
+    }
+
     /// Whom you hear no longer shares it: the call forgets them, as its driver does.
     fn over(&mut self) {
         self.share(&[], &[]);
@@ -523,4 +552,114 @@ fn in_the_smallest_settings_the_pages_have_the_room(cx: &mut TestAppContext) {
     c.o.press("cmd-,");
     let list = c.o.cx.debug_bounds("settings-tabs").expect("the list");
     assert!(list.size.height > px(110.0), "{list:?}");
+}
+
+#[gpui::test]
+fn a_bots_sound_is_marked_as_a_bots_wherever_its_named(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", Some("Night Drive"), true);
+    assert!(c.drawn(format!("sharer-bot-{music}")), "the badge");
+    let tree = c.tree();
+    assert!(tree.has("Status", "The bot Music plays Night Drive"));
+    assert!(tree.has("Group", "The bot Music plays Night Drive"));
+    assert!(tree.has("Button", "Listen to Night Drive from the bot Music"));
+
+    // The keys: what the toasts say.
+    c.listen_keys();
+    assert_eq!(c.heard(), Some(music));
+    assert!(c.says("Listening to Night Drive from the bot Music. "));
+    assert!(c.drawn(format!("sharer-bot-{music}")), "while you hear it");
+    c.listen_keys();
+    assert!(c.says("You stopped listening to Night Drive from the bot Music."));
+    c.listen_keys();
+    c.over();
+    assert!(c.says("The bot Music stopped playing Night Drive."));
+}
+
+#[gpui::test]
+fn in_the_list_a_bot_says_that_it_is_one(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    let sound = |user_id, from: &str, bot| OnlySoundDto {
+        user_id,
+        from: Some(from.to_owned()),
+        since: time::OffsetDateTime::UNIX_EPOCH,
+        listeners: Vec::new(),
+        bot,
+    };
+    let music = c.plays("Music", None, true);
+    let now = VoiceCompanyDto {
+        sounds: vec![
+            sound(ada, "Player", false),
+            sound(music, "Night Drive", true),
+        ],
+        ..VoiceCompanyDto::none(c.lounge)
+    };
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_company(now);
+        cx.notify();
+    });
+    c.listen_keys();
+    let tree = c.tree();
+    let rows = tree.nodes.iter().filter(|n| n.role.starts_with("MenuItem"));
+    let rows: Vec<_> = (rows.map(|n| (n.label.as_deref(), n.description.as_deref()))).collect();
+    let says = [
+        (Some("Ada's Player"), None),
+        (Some("Music's Night Drive"), Some("Bot")),
+    ];
+    assert_eq!(rows, says);
+}
+
+/// A person's name and program are their own words, and a server that doesn't know of bots says
+/// nothing: neither makes a badge.
+#[gpui::test]
+fn only_the_server_makes_it_a_bots(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let posing = c.plays("The bot Music", Some("Bot"), false);
+    assert!(c.drawn(format!("sharer-{posing}")));
+    assert!(!c.drawn(format!("sharer-bot-{posing}")));
+    assert!(
+        c.tree()
+            .has("Status", "The bot Music shares the sound of Bot")
+    );
+    // Nor does a bot's name hide it.
+    let ada = c.plays("Ada", None, true);
+    assert!(c.drawn(format!("sharer-bot-{ada}")));
+    assert!(c.tree().has("Status", "The bot Ada plays something"));
+}
+
+#[gpui::test]
+fn a_long_name_gives_way_to_the_badge(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let name = "The house band of the long corridor";
+    let bot = c.plays(name, Some("A piece with quite a long name"), true);
+    for wide in [1400.0, 900.0, 560.0] {
+        c.o.cx.simulate_resize(size(px(wide), px(700.0)));
+        for _ in ["to listen to", "heard"] {
+            let mut at = |what: &str| c.o.cx.debug_bounds(format!("{what}-{bot}").leak());
+            let Some(line) = at("sharer") else {
+                continue;
+            };
+            let badge = at("sharer-bot").expect("the badge");
+            let button = at("line-listen").expect("the button");
+            assert!(badge.size.width > px(20.0), "{wide}: whole: {badge:?}");
+            assert!(
+                badge.right() <= button.left(),
+                "{wide}: {badge:?} {button:?}"
+            );
+            assert!(button.right() <= line.right(), "{wide}: {button:?}");
+            let plays = at("sharer-plays").expect("what it plays");
+            assert!(plays.top() >= badge.bottom() && plays.right() <= line.right());
+            assert!(
+                plays.size.width > line.size.width * 0.8,
+                "{wide}: {plays:?}"
+            );
+            let says = at("sharer-says").expect("its name");
+            assert!(says.size.width > px(20.0), "{wide}: {says:?}");
+            c.o.shell(|s, _, cx| s.hear_sound_of(bot, true, cx));
+            c.o.cx.run_until_parked();
+        }
+        c.o.shell(|s, _, cx| s.stop_hearing(cx));
+        c.o.cx.run_until_parked();
+    }
 }
