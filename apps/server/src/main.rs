@@ -133,6 +133,10 @@ enum Command {
         /// (scripts/github-stand-in.py, `http://127.0.0.1:<port>`) instead of api.github.com.
         #[arg(long, env = "YAPP_DEV_GITHUB_API", conflicts_with = "no_link_cards")]
         dev_github_api: Option<String>,
+        /// Development only: ask a stand-in for YouTube and its pictures on this machine
+        /// (scripts/youtube-stand-in.py, `http://127.0.0.1:<port>`) instead of YouTube.
+        #[arg(long, env = "YAPP_DEV_YOUTUBE", conflicts_with = "no_link_cards")]
+        dev_youtube: Option<String>,
         /// Switch on personal AI tokens and the read-only MCP server (ADR-0020): members
         /// of workspaces whose owner or admins turn AI tools on may let their own AI
         /// tool read what they can read there. Off by default. Off again, every token
@@ -495,6 +499,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             no_incoming_webhooks,
             no_link_cards,
             dev_github_api,
+            dev_youtube,
             mcp,
             docs,
             workspace_sign_up,
@@ -575,11 +580,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .map(yapp_server::gifs::klipy::Klipy::new)
             .transpose()?
             .map(|k| std::sync::Arc::new(k) as std::sync::Arc<dyn yapp_server::app::GifProvider>);
-            let link_cards = config::link_cards_config(no_link_cards, dev_github_api.as_deref())
-                .context("--dev-github-api")?
-                .map(yapp_server::link_cards::LinkCards::new)
-                .transpose()?
-                .map(std::sync::Arc::new);
+            let link_cards = config::link_cards_config(
+                no_link_cards,
+                dev_github_api.as_deref(),
+                dev_youtube.as_deref(),
+            )
+            .context("--dev-github-api")?
+            .map(yapp_server::link_cards::LinkCards::new)
+            .transpose()?
+            .map(std::sync::Arc::new);
             let tls = match (tls_cert, tls_key) {
                 (Some(cert), Some(key)) => Some(yapp_server::tls::ServerTls::load(&cert, &key)?),
                 _ => None,
