@@ -378,6 +378,8 @@ impl Playing {
             "work" => loop {
                 let message = self.input.recv().unwrap();
                 match message["method"].as_str() {
+                    // It has begun something else already.
+                    Some("session/cancel") if with == "past a stop" => break,
                     Some("session/cancel") => return Some("cancelled"),
                     Some("_session/steering") => {
                         let result = json!({ "outcome": "injected" });

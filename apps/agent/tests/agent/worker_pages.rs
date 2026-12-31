@@ -102,6 +102,65 @@ async fn a_job_fills_its_page_and_the_channel_has_the_result(pool: PgPool) {
     );
 }
 
+/// The person's part comes first, on the page and in the channel, and only what happened has a tick.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_no_the_page_begins_with_what_it_needs(pool: PgPool) {
+    let (mut work, _) = with_a_place(&pool).await;
+    let end = |more: &Value| {
+        let mut end = finish("The `price > 50` is wrong.");
+        end["use"]["with"]["not_checked"] = "the rest".into();
+        for (name, text) in more.as_object().unwrap() {
+            end["use"]["with"][name] = text.clone();
+        }
+        end
+    };
+    let needs = "A yes to the change. I'd make it.";
+    let no = "You said no to a command, so that part isn't done.";
+    let not_all = format!("**Not all of it is done.** {no}");
+    let ends = [
+        (
+            json!({ "needs_you": needs, "not_done": "The fix" }),
+            format!("**Needs you:** {needs}"),
+            "The fix",
+        ),
+        (
+            json!({ "needs_you": needs }),
+            format!("**Needs you:** {needs}"),
+            no,
+        ),
+        // It says that all is well.
+        (json!({ "needs_you": "nothing" }), not_all, ""),
+    ];
+    for (n, (more, begins, then)) in ends.into_iter().enumerate() {
+        let title = format!("The shop {n}");
+        let command = format!("make {n}");
+        let make = json!({ "commands": { "command": &command } });
+        let mut begin = begin();
+        begin["use"]["with"]["title"] = title.as_str().into();
+        work.ai
+            .plays(&[json!([begin, at(1), make, at(2), end(&more)])]);
+        let order = work.write("@forge mend it").await;
+        work.asks_here(&format!("| {command}")).await;
+        work.types("n");
+        let over = |answers: &[String]| answers.iter().any(|one| one.contains("is wrong."));
+        let said = work.until(&pool, &order, over).await;
+        let result = said.iter().find(|one| one.contains("is wrong.")).unwrap();
+        let is = format!("{begins}\n\nThe `price > 50` is wrong.\n\n");
+        assert!(result.starts_with(&is), "{result}");
+        let page = work.env.once_it_says(&pool, &title, &begins).await;
+        assert!(text(&page).starts_with(&is), "{page:?}");
+        for (text, open) in [(text(&page), "**Not done:** "), (result, "Not done: ")] {
+            let open = format!("{open}{then}\n");
+            assert_eq!(text.contains(&open), !then.is_empty(), "{text}");
+        }
+        assert!(
+            text(&page).contains("- [ ] Look\n- [ ] Write it down"),
+            "{page:?}"
+        );
+        assert!(!said.iter().any(|one| one.contains("Done in")), "{said:?}");
+    }
+}
+
 /// The channel takes less than the page.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_long_result_is_whole_on_the_page(pool: PgPool) {
