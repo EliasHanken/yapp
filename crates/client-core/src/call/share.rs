@@ -151,7 +151,8 @@ pub enum ScreenShare {
     Starting(ShareTarget),
     /// Captured and sent to the call.
     On(ShareTarget),
-    /// Being stopped, and perhaps still captured. [`Self::Stopped`] follows.
+    /// Being stopped: perhaps still captured, or the server hasn't taken it back yet, which is
+    /// waited for a few seconds. [`Self::Stopped`] follows.
     Stopping,
 }
 

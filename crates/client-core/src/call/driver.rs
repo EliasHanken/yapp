@@ -285,6 +285,9 @@ struct Driver {
 #[derive(Default)]
 struct TellingShare {
     announcer: Announcer<Claim>,
+    /// A share was stopped, and the server hasn't taken it back yet. The next may be on by
+    /// then ([`TAKE_BACK_TIMEOUT`]).
+    owes_stop: bool,
     /// It being told, with its answer to come.
     announcing: Option<BoxFuture<'static, Answer>>,
     /// [`Announcer::may_be_shown`], for whoever waits until it isn't.
@@ -292,6 +295,21 @@ struct TellingShare {
 }
 
 impl TellingShare {
+    /// [`Announcer::next`], but a share that was stopped is taken back before the next is
+    /// told: to the server they may look the same, and whoever watched the one would get the
+    /// other without having opened it.
+    fn next(&mut self, want: Claim, server: Option<Claim>, now: Instant) -> Option<Claim> {
+        self.owes_stop |= want == Claim::NotSharing;
+        if self.owes_stop {
+            let stop = self.announcer.next(Claim::NotSharing, server, now);
+            self.owes_stop = self.announcer.may_be_shown();
+            if self.owes_stop || stop.is_some() {
+                return stop;
+            }
+        }
+        self.announcer.next(want, server, now)
+    }
+
     /// The server took it back, or that takes too long.
     fn taken_back(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut shown = self.shown.subscribe();
@@ -1195,7 +1213,7 @@ impl Driver {
             }
         });
         let telling = &mut self.telling_shares[slot.index()];
-        let claim = telling.announcer.next(want, server, Instant::now());
+        let claim = telling.next(want, server, Instant::now());
         telling.note_shown();
         let Some(claim) = claim else {
             return;
@@ -1784,6 +1802,30 @@ impl Retry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_that_was_stopped_is_taken_back_before_the_next_is_told() {
+        let window = Claim::Sharing(Some(yapp_protocol::share::ShareKind::Window));
+        let (off, failed) = (Claim::NotSharing, Answer::Failed { retry_after: None });
+        let (mut telling, t0) = (TellingShare::default(), Instant::now());
+        let later = |s| t0 + Duration::from_secs(s);
+        assert_eq!(telling.next(window, Some(off), t0), Some(window));
+        telling.announcer.answered(Answer::Done, t0);
+        assert_eq!(telling.next(window, Some(window), t0), None);
+
+        assert_eq!(telling.next(off, Some(window), t0), Some(off));
+        telling.announcer.answered(failed, t0);
+        // The next is on, and looks the same.
+        assert_eq!(telling.next(window, Some(window), t0), None, "too soon");
+        assert_eq!(telling.next(window, Some(window), later(1)), Some(off));
+        telling.announcer.answered(failed, later(1));
+        // Out of reach, it's still tried.
+        assert_eq!(telling.next(window, None, later(3)), Some(off));
+        telling.announcer.answered(Answer::Done, later(3));
+        assert_eq!(telling.next(window, Some(off), later(3)), Some(window));
+        telling.announcer.answered(Answer::Done, later(3));
+        assert_eq!(telling.next(window, Some(window), later(4)), None, "once");
+    }
 
     #[test]
     fn retries_wait_longer_each_time_up_to_a_cap() {

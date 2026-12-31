@@ -1430,7 +1430,8 @@ impl ClientHandle {
 
     /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
     /// neither. No share starts any more from when this is called. The future returned is
-    /// done once capture has stopped, and the server, if it can be reached, was told so.
+    /// done once capture has stopped and the server, if it can be reached, has taken the share
+    /// back. It waits only a few seconds for that, and the server is told later then.
     pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
         self.stop_share(ShareSlot::First)
     }

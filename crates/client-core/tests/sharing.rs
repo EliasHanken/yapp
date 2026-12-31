@@ -1433,6 +1433,62 @@ async fn the_next_share_waits_until_the_last_is_over_for_everybody(pool: PgPool)
     assert_eq!(heard, 1, "only the one he opened");
 }
 
+/// As above, but the server can't be told for longer than the next share waits. It still has to
+/// hear that the last one stopped, before it hears of the new one: or Bob's app keeps taking
+/// that for what he opened.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_stop_the_server_hears_of_very_late_still_ends_the_share_you_opened(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let (on_alice, on_bob) = (
+        Arc::new(FakeEngine::default()),
+        Arc::new(FakeEngine::default()),
+    );
+    let alice = device(&env, via_proxy, "alice", "alice", &on_alice).await;
+    let bob = device(&env, env.origin(), "bob", "bob", &on_bob).await;
+    let a = env.s.alice;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+    bob.watch_share(a);
+    assert!(on_bob.comes_to_play(a, 70).await);
+    let first = since(&bob, lounge, a);
+
+    // Every try fails, until the next share is on.
+    let stop = "DELETE /v1/voice/share";
+    proxy.hold_requests(Some(stop));
+    let again = async {
+        alice.stop_screen_share().await;
+        alice.share_screen(WINDOW).await.unwrap();
+    };
+    let failing = async {
+        loop {
+            proxy.cut_unanswered(stop).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        () = again => {}
+        () = failing => {}
+    }
+    assert!(proxy.asked_for(stop) > 0, "it was tried");
+    assert_eq!(since(&bob, lounge, a), first, "the server hasn't heard");
+    proxy.hold_requests(None);
+
+    let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
+    assert!(
+        eventually(T, closed).await,
+        "the new one waits to be opened"
+    );
+    let new = || async { since(&bob, lounge, a).is_some_and(|began| Some(began) != first) };
+    assert!(eventually(T, new).await, "and is shown as another");
+    assert_eq!(alice.screen_share(), ScreenShare::On(WINDOW));
+    assert!(!on_bob.watches(0, a));
+}
+
 /// The call can go on while YAPP's server is out of reach: what you close then closes then.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_you_close_while_offline_closes_at_once(pool: PgPool) {
