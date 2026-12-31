@@ -2,9 +2,12 @@
 //! agrees to everyone and an engine that's ready at once.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
-use yapp_client_core::call::{AsideError, AsideWay, PretendCall, TalkingAside};
+use yapp_client_core::call::{
+    AsideError, AsideWay, CallState, CallStats, PretendCall, TalkingAside,
+};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -149,6 +152,32 @@ impl Call<'_> {
         let set = self.o.until(|s| s.client.aside_key().as_deref() == key);
         assert!(set, "the key is kept");
         self.follows();
+    }
+
+    /// `name` shares, and you watch that large.
+    fn watches(&mut self, name: &str) {
+        let (room, who) = (self.rooms[0], self.id(name));
+        let shares = VoiceStateDto {
+            sharing: Some(ShareDto {
+                kind: Some(ShareKind::Screen),
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+            ..seat(who, room)
+        };
+        self.sits(room, vec![shares]);
+        self.o.shell(|s, _, cx| {
+            s.client.watch_share(who);
+            s.select_channel(room, cx);
+            s.enlarged_share = Some(who.into());
+            cx.notify();
+        });
+    }
+
+    /// Large, and nothing else in the window.
+    fn watches_only(&mut self, name: &str) {
+        self.watches(name);
+        self.o.press("cmd-shift-f");
+        assert!(self.o.shell(|s, _, _| s.picture_alone()));
     }
 
     /// The mouse goes down on the chip.
@@ -1091,23 +1120,9 @@ fn who_talks_aside_to_you_is_in_the_rail_too(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_locked_aside_shows_on_a_picture_alone(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
-    let (room, bo) = (c.rooms[0], c.id("Bo"));
     c.picks("Bo", "Talk aside to Bo");
     c.locks();
-    let shares = VoiceStateDto {
-        sharing: Some(ShareDto {
-            kind: Some(ShareKind::Screen),
-            since: time::OffsetDateTime::UNIX_EPOCH,
-        }),
-        ..seat(bo, room)
-    };
-    c.sits(room, vec![shares]);
-    c.o.shell(|s, _, cx| {
-        s.client.watch_share(bo);
-        s.select_channel(room, cx);
-        s.enlarged_share = Some(bo.into());
-        cx.notify();
-    });
+    c.watches("Bo");
     let shows = |c: &mut Call<'_>| c.o.cx.debug_bounds("picture-your-aside").is_some();
     assert!(!shows(&mut c), "your bar has it");
     c.o.press("cmd-shift-f");
@@ -1117,4 +1132,176 @@ fn a_locked_aside_shows_on_a_picture_alone(cx: &mut TestAppContext) {
     let said = now.with_role("Status").into_iter();
     let mut said = said.filter_map(|n| n.label.clone());
     assert!(said.any(|says| says.starts_with("Aside: Bo. ")));
+}
+
+/// Settings are open over the call, which has numbers to show.
+fn in_settings(c: &mut Call<'_>) {
+    c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_call_state(CallState::Connected);
+        s.client.pretend_call_sample(CallStats {
+            round_trip: Some(Duration::from_millis(12)),
+            ..CallStats::default()
+        });
+        cx.notify();
+    });
+    c.o.press("cmd-,");
+    assert!(c.o.shell(|s, _, _| s.settings_popup().is_some() && s.connection_quality().is_some()));
+}
+
+/// Their list has the chip too, also where the sidebar with the other one is away.
+#[gpui::test]
+fn in_settings_the_chip_works_with_the_sidebar_away(cx: &mut TestAppContext) {
+    let away: [(&str, Does); 3] = [
+        ("hidden", |c| {
+            c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+            c.o.shell(|s, window, cx| s.toggle_sidebar(window, cx));
+            c.o.press("cmd-,");
+        }),
+        ("no room for it", |c| {
+            c.o.cx.simulate_resize(size(px(560.0), px(600.0)));
+            c.o.press("cmd-,");
+        }),
+        ("a picture alone", |c| {
+            c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+            c.watches_only("Bo");
+            c.o.press("cmd-,");
+        }),
+    ];
+    for (which, open) in away {
+        let mut c = in_a_call(cx);
+        c.picks("Bo", "Talk aside to Bo");
+        open(&mut c);
+        c.presses_the_chip();
+        c.o.shell(|_, _, cx| cx.notify());
+        assert!(c.is_held(), "{which}: held as long as the mouse is");
+        c.o.press("escape");
+        assert!(
+            !c.is_held(),
+            "{which}: the chip went, and can't be let go of"
+        );
+
+        c.o.press("cmd-,");
+        c.o.shell(|s, _, cx| s.ask_for_aside_key(cx));
+        c.o.shell(|_, _, cx| cx.notify());
+        c.o.press("f7");
+        assert!(
+            c.o.until(|s| s.client.aside_key().as_deref() == Some("f7")),
+            "{which}"
+        );
+        c.o.shell(|s, _, cx| s.ask_for_aside_key(cx));
+        c.o.press("escape");
+        c.o.press("escape");
+        c.o.press("f6");
+        assert!(
+            c.o.until(|s| s.client.aside_key().as_deref() == Some("f7")),
+            "{which}: nothing says a key is waited for any more"
+        );
+    }
+}
+
+/// The sidebar's box is still drawn beside them: its controls and menus aren't those in use.
+#[gpui::test]
+fn in_settings_one_box_has_the_keys_and_the_menus(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    in_settings(&mut c);
+    // Drawn twice, one of them would have the keys drawn twice in a frame.
+    for _ in 0..60 {
+        c.o.press("tab");
+    }
+    c.o.tab_to("Aside: Bo. Hold this to talk to them");
+    c.o.cx.simulate_keystrokes("shift-f10");
+    assert_eq!(tree(c.o.cx).with_role("Menu").len(), 1);
+    choose(&mut c.o, "Stop talking aside to Bo");
+    c.follows();
+    assert!(c.to().is_empty());
+}
+
+#[gpui::test]
+fn a_press_on_the_call_details_leaves_settings_open(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    in_settings(&mut c);
+    let bounds = |c: &mut Call<'_>, what| c.o.cx.debug_bounds(what).expect(what);
+    let bars = bounds(&mut c, "voice-signal").center();
+    c.o.cx.simulate_click(bars, Modifiers::none());
+    let (rows, settings) = (
+        bounds(&mut c, "call-details-rows"),
+        bounds(&mut c, "settings"),
+    );
+    let beside = gpui::point(rows.left() + px(2.0), rows.top() + px(2.0));
+    assert!(
+        beside.x < settings.left(),
+        "{rows:?} hangs out of {settings:?}"
+    );
+    c.o.cx.simulate_click(beside, Modifiers::none());
+    assert!(c.o.shell(|s, _, _| s.settings_popup().is_some() && s.call_details.is_open()));
+}
+
+/// There the box is only what you need: the pages' names have the room.
+#[gpui::test]
+fn in_the_smallest_settings_the_chip_is_one_line(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.picks("Eve", "Talk aside to Eve too");
+    c.o.cx
+        .simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    c.o.press("cmd-,");
+    let list =
+        c.o.cx
+            .debug_bounds("settings-tabs")
+            .expect("the list")
+            .size
+            .height;
+    assert!(list > px(90.0), "{list:?}");
+    assert!(c.o.cx.debug_bounds("aside-hold").is_some());
+    let tree = tree(c.o.cx);
+    for button in ["Mute", "Deafen", "Leave voice"] {
+        assert!(tree.has("Button", button), "{button}");
+    }
+}
+
+/// There's no line under it there: that nobody hears you is in the chip itself.
+#[gpui::test]
+fn in_the_smallest_settings_the_chip_says_that_nobody_hears_you(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let (room, bo) = (c.rooms[0], c.id("Bo"));
+    c.picks("Bo", "Talk aside to Bo");
+    c.o.cx
+        .simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    c.o.press("cmd-,");
+    let heading = |c: &mut Call<'_>, says| c.o.cx.debug_bounds(says).is_some();
+    c.presses_the_chip();
+    c.follows();
+    assert!(c.is_held() && heading(&mut c, "aside-heading: Aside: Bo"));
+    let deafened = VoiceStateDto {
+        self_deaf: true,
+        ..seat(bo, room)
+    };
+    c.sits(room, vec![deafened]);
+    assert!(c.is_held() && heading(&mut c, "aside-heading: Deafened"));
+    c.lets_go_of_the_chip();
+    c.follows();
+    assert!(heading(&mut c, "aside-heading: Aside: Bo"));
+}
+
+/// It hangs on the chip of one box.
+#[gpui::test]
+fn the_chips_menu_closes_as_settings_open_and_close(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.o.cx.simulate_resize(size(px(1200.0), px(900.0)));
+    c.picks("Bo", "Talk aside to Bo");
+    let right_click = |c: &mut Call<'_>| {
+        let at = c.o.cx.debug_bounds("aside-hold").expect("the chip");
+        let (right, none) = (MouseButton::Right, Modifiers::none());
+        c.o.cx.simulate_mouse_down(at.center(), right, none);
+        c.o.cx.simulate_mouse_up(at.center(), right, none);
+        assert_eq!(tree(c.o.cx).with_role("Menu").len(), 1);
+    };
+    for which in ["open", "close"] {
+        right_click(&mut c);
+        c.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+        c.o.cx.run_until_parked();
+        assert!(tree(c.o.cx).with_role("Menu").is_empty(), "{which}");
+    }
 }

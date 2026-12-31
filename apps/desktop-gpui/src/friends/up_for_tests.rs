@@ -160,7 +160,7 @@ fn joining_is_never_an_accident(cx: &mut TestAppContext) {
 #[gpui::test]
 fn join_is_new_again_after_something_else_had_its_place(cx: &mut TestAppContext) {
     type Do = fn(&mut Opened<'_>);
-    let covers: [(&str, Do, Do); 3] = [
+    let covers: [(&str, Do, Do); 2] = [
         (
             "a search",
             |o| {
@@ -174,11 +174,6 @@ fn join_is_new_again_after_something_else_had_its_place(cx: &mut TestAppContext)
             "All",
             |o| click(o, "friends-tab-all"),
             |o| click(o, "friends-tab-online"),
-        ),
-        (
-            "the settings",
-            |o| o.shell(|s, window, cx| s.toggle_settings(window, cx)),
-            |o| o.press("escape"),
         ),
     ];
     let (mut o, lounge, [_, tom, _]) = open(cx);

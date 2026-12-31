@@ -35,7 +35,7 @@ and server 0.0.13 on 2026-12-29, both as pre-releases. What was tried on which s
 ## Now
 
 **0.0.14** is a bigger one ([what's in it so far](../apps/desktop-gpui/assets/whats-new/0.0.14.md)): your own place with For you and Friends ([#941](https://github.com/EliasHanken/yapp/issues/941)),
-settings as pages ([#944](https://github.com/EliasHanken/yapp/issues/944)), Switch while you share, YAPP by the clock on Windows ([#515](https://github.com/EliasHanken/yapp/issues/515)), a new camera window ([#978](https://github.com/EliasHanken/yapp/issues/978)), the sound of a single program from Windows ([#715](https://github.com/EliasHanken/yapp/issues/715)), a bin in Docs ([#927](https://github.com/EliasHanken/yapp/issues/927)), and ringing one person again.
+larger windows for Settings and for running a community ([plan](plans/2026-12-29-settings-as-a-popup.md)), Switch while you share, YAPP by the clock on Windows ([#515](https://github.com/EliasHanken/yapp/issues/515)), a new camera window ([#978](https://github.com/EliasHanken/yapp/issues/978)), the sound of a single program from Windows ([#715](https://github.com/EliasHanken/yapp/issues/715)), a bin in Docs ([#927](https://github.com/EliasHanken/yapp/issues/927)), and ringing one person again.
 Some of it needs server 0.0.14, so that goes out first. Games on Windows pause after the update until the new walls around them have passed their tests ([ADR-0021](adr/0021-web-games.md)).
 
 Then, in this order (founder 2026-12-31):

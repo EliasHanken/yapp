@@ -177,7 +177,10 @@ fn a_page_that_is_not_yours_opens_on_people(cx: &mut TestAppContext) {
     let mut p = page(cx, only(&[]), RunPage::Roles);
     assert_eq!(p.on(), RunPage::People);
     let tree = a11y_tree::tree(p.cx);
-    assert!(tree.has("Dialog", "Gamers"), "nothing for them to run");
+    assert!(
+        tree.has("Dialog", "Gamers, People"),
+        "nothing for them to run"
+    );
 }
 
 /// Whatever there is to choose is listed, so typing finds it; what's listed is there.

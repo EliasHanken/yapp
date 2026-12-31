@@ -13,7 +13,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
+use yapp_client_core::call::{CallQuality, CallState, MicrophoneState, YourCamera};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -377,11 +377,20 @@ pub(crate) fn needs_lock(ch: &ChannelSummary) -> bool {
 pub(crate) enum CallBox {
     /// At the foot of the sidebar.
     Sidebar,
-    /// At the foot of the settings' list.
+    /// At the foot of the settings' list, which covers that one (`settings_popup.rs`).
     Settings,
+    /// There in a small window: where it is, what's wrong, and the buttons you need.
+    SettingsInShort,
 }
 
 impl Shell {
+    /// Whether the box at `place` is the one you use: with the settings open that's theirs, and
+    /// the sidebar's is only seen beside them. What there is one of (the keys on a control, an
+    /// open menu) is drawn in that one alone.
+    pub(crate) fn uses_box(&self, place: CallBox) -> bool {
+        (place == CallBox::Sidebar) == self.settings_popup().is_none()
+    }
+
     /// For each voice channel in the open workspace that has people in it, the list shown
     /// under its row.
     pub(crate) fn voice_rosters(
@@ -669,11 +678,11 @@ impl Shell {
         let community = self.community_of_call(channel);
         let community = community.map(|ix| self.workspaces[ix].name.clone());
         let good = line.tone == Tone::Good;
+        let short = place == CallBox::SettingsInShort;
         let detail = line.detail.clone();
-        // What lights is drawn over the sidebar (`lit_faces.rs`), not over the settings.
-        let lasted = (place == CallBox::Sidebar && good && here)
-            .then(|| self.render_time_in_call())
-            .flatten();
+        // Drawn over the sidebar as it goes on, so only there.
+        let timed = good && here && place == CallBox::Sidebar;
+        let lasted = timed.then(|| self.render_time_in_call()).flatten();
         let no_devices = here && call == CallState::NoDevices;
         let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
@@ -682,6 +691,11 @@ impl Shell {
         let said = SharedString::from(line.said(&name));
         let unnamed = line.heading != name;
         let leave = self.render_leave_voice("voice-leave", cx);
+        // From the settings it's closing them that leads back.
+        let back = self
+            .way_back_to_call()
+            .filter(|_| place == CallBox::Sidebar);
+        let no_name = unnamed && (back.is_some() || place != CallBox::Sidebar);
         let heading = div()
             .flex()
             .items_center()
@@ -704,7 +718,7 @@ impl Shell {
                     .when_some(community.clone(), |d, at| {
                         d.tooltip(Tooltip::builder(at, t))
                     })
-                    .when_some(self.way_back_to_call(), |d, back| {
+                    .when_some(back, |d, back| {
                         d.role(Role::Button)
                             .aria_label(back)
                             .map(reachable)
@@ -718,10 +732,10 @@ impl Shell {
                     .child(line.heading),
             )
             .children(lasted)
-            .children(
-                (self.connection_quality()).map(|q| self.render_signal(signal(q), window, cx)),
-            )
-            .child(leave);
+            .when(!short, |d| {
+                let quality = self.connection_quality();
+                d.children(quality.map(|q| self.render_signal(signal(q), place, window, cx)))
+            });
         let more = div()
             .debug_selector(|| "voice-bar-words".to_owned())
             .px(px(8.0))
@@ -729,7 +743,7 @@ impl Shell {
             .flex_col()
             .text_size(px(t.size.caption))
             // The first line is about what's wrong, and the room isn't on screen to say it.
-            .when(unnamed && self.way_back_to_call().is_some(), |d| {
+            .when(no_name, |d| {
                 let which = div().debug_selector(|| "voice-bar-room".to_owned());
                 d.child(which.truncate().child(name.clone()))
             })
@@ -750,15 +764,30 @@ impl Shell {
             );
         let leaving = here.then(|| self.render_leaving_alone(cx)).flatten();
         let more = leaving.unwrap_or(more);
+        let sharers = (here && !short).then(|| self.render_sharers(place, cx));
+        let sharers = sharers.flatten();
         let controls = [
             self.render_microphone("voice-bar", cx),
             self.render_headphones("voice-bar", cx),
         ]
         .into_iter()
-        .chain(self.render_voice_bar_camera(cx))
-        .chain(self.render_share("voice-bar-share", cx))
-        .map(|button| button.w_auto().flex_1());
-        let controls: Vec<_> = controls.collect();
+        // In short they're there while the others get something from them.
+        .chain(match short && self.client.camera() == YourCamera::Off {
+            true => None,
+            false => self.render_voice_bar_camera(cx),
+        })
+        .chain(match short && self.your_sign().is_none() {
+            true => None,
+            false => self.render_share("voice-bar-share", cx),
+        });
+        // Leave is beside the room's name, or in short the last of the buttons.
+        let (heading, last) = match short {
+            true => (heading, Some(leave)),
+            false => (heading.child(leave), None),
+        };
+        let controls: Vec<_> = (controls.chain(last))
+            .map(|button| button.w_auto().flex_1())
+            .collect();
         Some(
             div()
                 .id("voice-bar")
@@ -770,8 +799,8 @@ impl Shell {
                 .child(heading)
                 .child(more)
                 .children(live)
-                .children(self.render_aside(cx))
-                .children(here.then(|| self.render_sharers(cx)).flatten())
+                .children(self.render_aside(place, cx))
+                .children(sharers)
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
@@ -798,11 +827,18 @@ impl Shell {
     }
 
     /// Bars for the connection; pressing them shows the call's details above the bar.
-    fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_signal(
+        &self,
+        s: Signal,
+        place: CallBox,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let bars = signal_bars(s, 13.0, c.line, &c);
         let open = self.call_details.is_open();
+        let used = self.uses_box(place);
         div()
             .relative()
             .child(
@@ -812,7 +848,7 @@ impl Shell {
                     .aria_label(SharedString::from(format!("{}, call details", s.label)))
                     .aria_expanded(open)
                     .map(reachable)
-                    .track_focus(&self.call_details.bars)
+                    .when(used, |d| d.track_focus(&self.call_details.bars))
                     .debug_selector(|| "voice-signal".into())
                     .tooltip(Tooltip::builder(s.label, t))
                     .flex()
@@ -833,7 +869,7 @@ impl Shell {
                     }))
                     .children(bars),
             )
-            .when(open, |d| {
+            .when(open && used, |d| {
                 d.child(
                     div().absolute().top_0().right_0().child(
                         deferred(
@@ -951,7 +987,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let failed = |this: &mut Self, e: &ClientError, cx: &mut Context<Self>| {
-            if this.page_open() {
+            // Neither is in sight from the settings.
+            if this.page_open() || this.settings_popup().is_some() {
                 this.show_toast(crate::errors::user_message(e, "the server"), None, cx);
             } else {
                 this.show_failure(None, e, cx);

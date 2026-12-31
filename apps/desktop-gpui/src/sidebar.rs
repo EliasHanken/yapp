@@ -32,8 +32,6 @@ actions!(yapp_sidebar, [ToggleSidebar]);
 
 /// The narrowest window with room for it beside the page, which then has 468.
 pub(crate) const BESIDE_FROM: f32 = 760.0;
-/// The lowest window with room for your call under the settings' list, which then has 217.
-const CALL_UNDER_LIST_FROM: f32 = 480.0;
 /// How wide the button's place is, left of a page that has a header of its own.
 const BUTTONS_PLACE: f32 = 36.0;
 
@@ -116,14 +114,6 @@ impl Sidebar {
 impl Shell {
     /// Where the sidebar is in a window as big as at the last draw.
     pub(crate) fn sidebar_is(&self) -> Sits {
-        // The settings' list is there instead, also with the sidebar hidden.
-        if self.settings_page().is_some() {
-            return match self.sidebar_fits() {
-                // In a low window the list needs the room your call would have.
-                true if self.window_is.height >= CALL_UNDER_LIST_FROM => Sits::Beside,
-                _ => Sits::Away,
-            };
-        }
         match (&self.sidebar.over, self.sidebar_fits()) {
             (_, true) if !self.left_at.sidebar_hidden => Sits::Beside,
             (Some(_), _) => Sits::Over,
@@ -161,10 +151,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // From a low window's settings it's beside the page again.
-        if self.sidebar_is() == Sits::Beside {
-            return;
-        }
         self.close_menus();
         self.sidebar.over = Some(Over {
             since: time(),
@@ -207,13 +193,14 @@ impl Shell {
     /// place again, and nothing of it is left open or has the keys once it's away.
     pub(crate) fn settle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chose = self.sidebar.over.as_ref().is_some_and(|over| over.chose);
-        let own_place = self.sidebar_is() == Sits::Beside || self.settings_page().is_some();
-        if chose || own_place || self.picture_alone() {
+        if chose || self.sidebar_is() == Sits::Beside || self.picture_alone() {
             self.sidebar.went |= chose;
             self.sidebar.over = None;
         }
         let now = self.sidebar_is();
-        if now == Sits::Away || self.picture_alone() {
+        let away = now == Sits::Away || self.picture_alone();
+        // The settings have it too.
+        if away && self.settings_popup().is_none() {
             self.chip_out_of_sight(cx);
         }
         let was = std::mem::replace(&mut self.sidebar.was, now);
@@ -513,9 +500,7 @@ impl Shell {
                 move |this, press: &ClickEvent, window, cx| match to_the_box {
                     true => {
                         let keys = press.is_keyboard().then(|| window.focused(cx)).flatten();
-                        this.leave_settings_then(window, cx, move |this, window, cx| {
-                            this.lay_sidebar_over(keys, window, cx)
-                        })
+                        this.lay_sidebar_over(keys, window, cx)
                     }
                     false => this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                         this.select_channel(channel, cx)

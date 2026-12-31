@@ -102,10 +102,11 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   a short window. The box in the settings has neither the time nor the faces.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
-- Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
-  (168 in a window under 760), with the way back on top and your call at its foot; the page is
-  a column of at most 640 in the middle, under a 20 px title (`paged/fills.rs`). What shows a
-  lot gets a page like this; a dialog is for one question or one small form.
+- Your settings and the page that runs a community lie over the app in the middle of the window,
+  960 × 700 or all there is but 16 around (`paged.rs`). Nothing fills the window. The list on the
+  left is 212 wide, 168 in a small window; the page is a column of at most 640 in the middle, under
+  a 20 px title, with Close in the corner. Your call is at the foot of your settings' list, in
+  short in a small window (`settings_popup.rs`).
 - Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
   on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
   at 4.5:1. Someone may choose other letters (three at most, smaller), one emoji on the colour, or
