@@ -54,11 +54,9 @@ fn fits(what: &str, text: &str, most: usize) -> Result<(), AppError> {
 /// Whether `name` can be a file in the agent's folder: no other place on its computer, which could say
 /// who somebody is, and no address.
 fn is_in_a_folder(name: &str) -> bool {
-    let has_a_drive = matches!(name.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
+    // A drive has one of these, too.
     !(name.starts_with(['/', '~'])
-        || has_a_drive
-        || name.contains('\\')
-        || name.contains("://")
+        || name.contains(['\\', ':'])
         || name.split('/').any(|part| part == ".."))
 }
 
@@ -457,6 +455,7 @@ mod tests {
             "C:a.js",
             "a\\b.js",
             "file://a.js",
+            "src/file:a.js",
         ] {
             let mut job = job(JobHow::Working);
             job.files.as_mut().unwrap().named[0].name = name.into();

@@ -643,8 +643,8 @@ pub(crate) async fn allow(
 }
 
 /// These `people` can't read these `channels` any more, in this `tx`: the yes to those of them that are
-/// agents ends, or it would hold again when somebody lets them back in. Their tabs stay, as other
-/// panels do.
+/// agents ends, and to the agents of the others, or it would hold again when somebody lets them back
+/// in. Their tabs stay, as other panels do.
 pub(crate) async fn left(
     tx: &mut PgConnection,
     people: &[UserId],
@@ -654,7 +654,8 @@ pub(crate) async fn left(
     let channels: Vec<Uuid> = channels.iter().map(|c| c.as_uuid()).collect();
     sqlx::query(
         "DELETE FROM agent_tab_channels t USING agents g WHERE g.installation_id = t.installation_id \
-         AND g.bot_id = ANY($1) AND t.channel_id = ANY($2)",
+         AND t.channel_id = ANY($2) AND (g.bot_id = ANY($1) \
+         OR g.bot_id IN (SELECT k.bot_id FROM bot_keepers k WHERE k.user_id = ANY($1)))",
     )
     .bind(&people)
     .bind(&channels)

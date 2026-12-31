@@ -625,6 +625,42 @@ async fn an_agent_that_left_the_channel_needs_a_new_yes(pool: PgPool) {
     is(a.allow(&a.alice, &agent, private, false).await, NOT_THERE).await;
 }
 
+/// An agent has nothing to show where its owner can't look. Its yes goes with them.
+#[sqlx::test]
+async fn an_agent_whose_owner_left_the_channel_needs_a_new_yes(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let private = a.c.s.a_private;
+    let agent = a.linked(&a.bob, "Forge").await;
+    let who = [a.c.s.bob, agent.bot()];
+    let let_in = async || {
+        let is_in = "INSERT INTO channel_members (channel_id, user_id) \
+                     SELECT $1, u FROM unnest($2::uuid[]) u ON CONFLICT DO NOTHING";
+        let is_in = sqlx::query(is_in).bind(private.as_uuid());
+        let who = who.map(|who| who.as_uuid());
+        is_in.bind(&who[..]).execute(&a.c.pool).await.unwrap();
+    };
+    let_in().await;
+    a.allowed(&agent, private).await;
+    a.a_tab(&a.bob, &agent, private).await;
+
+    // Kept out, for some minutes only.
+    let bans = format!("/v1/channels/{private}/bans/{}", a.c.s.bob);
+    in_a_new_app(&a, Method::PUT, &bans, &json!({ "minutes": 10 })).await;
+    in_a_new_app(&a, Method::DELETE, &bans, &json!({})).await;
+    let order = a.order(&a.bob, private).await;
+    is(a.make_tab(&agent, private, order).await, NO).await;
+    a.allowed(&agent, private).await;
+    a.a_tab(&a.bob, &agent, private).await;
+
+    // Taken out of it.
+    let path = format!("/v1/channels/{private}/members/{}", a.c.s.bob);
+    let r = a.ask(Method::DELETE, &a.alice, &path, None).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    let_in().await;
+    let order = a.order(&a.bob, private).await;
+    is(a.make_tab(&agent, private, order).await, NO).await;
+}
+
 /// A public channel that closes shuts out the agents that nobody lets in.
 #[sqlx::test]
 async fn a_channel_that_closes_ends_the_yes(pool: PgPool) {
