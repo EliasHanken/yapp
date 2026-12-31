@@ -452,7 +452,7 @@ engine is talking. **So the channel needs nothing special for an engine.**
 | **three.js, Babylon, Phaser, plain pages** | **Today** | Nothing. Tried with three.js 0.188 |
 | **Godot 4, exported without threads** | **Starts today.** A large game needs the new limits below | That's its default since 4.3 (*read*). The engine is about 40 MB unpacked, of 64, so the game itself gets 24. *Not tried:* Godot talking through `yapp`. C# projects can't be exported (*read*) |
 | **Unity, compression "Disabled"** | **Today** | A page that fills the window: Unity's own is 960 × 600 and was cut off. Data cache off, or it may keep a second copy in the game's 64 MB (*a guess*) |
-| **Unity as it exports by default** (gzip) | **After slice 4** | Our packing leaves its `.gz` files out, so nothing starts |
+| **Unity as it exports by default** (gzip) | **Yes, since [#700](https://github.com/EliasHanken/yapp/issues/700)** | Nothing: `games add` unpacks its `.gz` files. An app from before that can't open them |
 | **Godot with threads or extensions, Unity with native threads** | **No** | They need `SharedArrayBuffer`. It's missing in our web view, even with the two headers that engines ask for |
 | **Either engine's own networking** | **No** | The page has no internet. They talk through `yapp` instead: Unity by a small `.jslib` file and `SendMessage`, Godot by `JavaScriptBridge` |
 
@@ -498,16 +498,18 @@ out. **Slices 1 and 4 run all of it again.**
 2. **2 GB of memory, less on a small computer.** *Proposed:* a sixth of the computer's memory, never over 2 GB and never
    under 1. So 2 GB from 12 GB on, and 1.3 GB on a computer with 8, which is just enough for Godot's demo.
 3. **Messages wait for the first `hear`** (section 3).
-4. **`admin games add` takes what engines make, or says no.** Today it writes "left out: …" and adds a game that can't
-   start.
+4. **`admin games add` takes what engines make, or says no.** *Built* ([#700](https://github.com/EliasHanken/yapp/issues/700)).
+   Until then it wrote "left out: …" and added a game that couldn't start.
    - **`.gz` is unpacked** as the game is added and keeps its name, since that's the name the page asks for. Our 64 MB and
      2,000 files count what comes out, and unpacking stops there. The digest is made afterwards.
    - **`.unityweb` is taken as it is.**
    - **`.br` waits for a decision on a library** (below). Until then it's refused, with the way out: "These files are packed
      with Brotli. In Unity, set Compression Format to Gzip or Disabled (Player, Publishing Settings), and build again."
    - **Any other file we'd leave out stops the adding too,** with its name. Whoever runs the server can say to go on
-     without it. Hidden files and links stay out as today.
-5. **Packages travel packed with gzip.** Unity's 14.9 MB become 5.1, the demo's 49 become 20 (*worked out* from the files).
+     without it (`--leave-out`). Hidden files and links stay out as before.
+   - **Also refused:** a file packed twice, a broken or cut-off one, two whose names differ only in `.gz` or in capitals,
+     and a Godot game exported with threads.
+5. **Packages travel packed with gzip.** *Not built yet.* Unity's 14.9 MB become 5.1, the demo's 49 become 20 (*worked out* from the files).
    The app stops unpacking at 64 MB and checks the digest on what came out, as it does now.
 
 **The library for `.br`:** `brotli-decompressor` 6.4.2, by Dropbox, in Rust, only unpacks. Licence "BSD-3-Clause/MIT",
