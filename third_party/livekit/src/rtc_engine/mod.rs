@@ -404,12 +404,17 @@ impl RtcEngine {
         Ok(())
     }
 
-    pub async fn add_track(&self, req: proto::AddTrackRequest) -> EngineResult<proto::TrackInfo> {
+    /// YAPP: also says over which session it was announced, for [`Self::create_sender`].
+    pub async fn add_track(
+        &self,
+        req: proto::AddTrackRequest,
+    ) -> EngineResult<(Arc<RtcSession>, proto::TrackInfo)> {
         let (session, _r_lock) = {
             let (handle, _r_lock) = self.inner.wait_reconnection().await?;
             (handle.session.clone(), _r_lock)
         };
-        session.add_track(req).await
+        let track_info = session.add_track(req).await?;
+        Ok((session, track_info))
     }
 
     /// Waits for the server to confirm a track sent with the join request and passes the
@@ -452,19 +457,28 @@ impl RtcEngine {
         session.mute_track(req).await
     }
 
+    /// YAPP: `None` if a full reconnect has replaced the session the track was `announced`
+    /// over: the server doesn't know it in the one there is now, so it has to be announced
+    /// again. Upstream sends it all the same. Otherwise no reconnect begins while what comes
+    /// with the sender is held, so one that does finds the track published.
     pub async fn create_sender(
         &self,
+        announced: &Arc<RtcSession>,
         track: LocalTrack,
         options: TrackPublishOptions,
         encodings: Vec<RtpEncodingParameters>,
-    ) -> EngineResult<RtpTransceiver> {
+    ) -> EngineResult<Option<(RtpTransceiver, AsyncRwLockReadGuard<'_, ()>)>> {
         // When creating a new RtpSender, make sure we're always using the latest session
-        let (session, _r_lock) = {
-            let (handle, _r_lock) = self.inner.wait_reconnection().await?;
-            (handle.session.clone(), _r_lock)
+        let (session, r_lock) = {
+            let (handle, r_lock) = self.inner.wait_reconnection().await?;
+            (handle.session.clone(), r_lock)
         };
+        if !Arc::ptr_eq(announced, &session) {
+            return Ok(None);
+        }
 
-        session.create_sender(track, options, encodings).await
+        let sender = session.create_sender(track, options, encodings).await?;
+        Ok(Some((sender, r_lock)))
     }
 
     pub fn publisher_negotiation_needed(&self) {
