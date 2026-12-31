@@ -28,6 +28,7 @@ use super::answering::{Answer, asker};
 use super::board::{Board, Change, Group, Line};
 use super::words::{Face, GONE, Words, since};
 use crate::avatar::{self, ProfileImages};
+use crate::call_in_view::{beside_call, redraw_after_this};
 use crate::channel_events::joining::{WayIn, way_in};
 use crate::channel_events::next_look::NextLook;
 use crate::friends::FriendAction;
@@ -55,7 +56,7 @@ const TALL_ROW_HEIGHT: f32 = 70.0;
 /// its height once it's answered.
 const TALL_REQUEST_HEIGHT: f32 = 96.0;
 /// A list narrower than this hasn't got room for the place beside who it was.
-const PLACE_BESIDE_FROM: f32 = 560.0;
+pub(crate) const PLACE_BESIDE_FROM: f32 = 560.0;
 const HEADING_HEIGHT: f32 = 36.0;
 /// What's at the start of a row that's new.
 const DOT: f32 = 6.0;
@@ -124,6 +125,8 @@ pub(crate) struct ActivityPage {
     /// The pointer is on the list.
     pointed_at: bool,
     images: ProfileImages,
+    /// Whether your call's picture is beside it.
+    beside_call: bool,
     /// When an event's row says something else, or people start or stop gathering for it.
     next_look: NextLook,
 }
@@ -137,6 +140,7 @@ impl ActivityPage {
     ) -> Self {
         let mut page = ActivityPage {
             theme,
+            beside_call: false,
             rt,
             client,
             tz: TimeZone::system(),
@@ -869,6 +873,16 @@ impl Focusable for ActivityPage {
     }
 }
 
+impl ActivityPage {
+    /// Your call's picture is beside what's under the header from now on, or isn't
+    /// (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, gives: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.beside_call, gives) != gives {
+            redraw_after_this(cx);
+        }
+    }
+}
+
 impl Render for ActivityPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images.set_scale(window.scale_factor());
@@ -892,7 +906,8 @@ impl Render for ActivityPage {
             .flex()
             .flex_col()
             .child(header)
-            .child(
+            .child(beside_call(
+                self.beside_call,
                 // Always here, so the keys have somewhere to be when the last row goes.
                 div()
                     .id("activity-list")
@@ -944,6 +959,6 @@ impl Render for ActivityPage {
                     .flex_1()
                     .min_h_0()
                     .child(body),
-            )
+            ))
     }
 }
