@@ -36,6 +36,7 @@ mod call_controls;
 mod call_delay;
 mod call_details;
 mod call_faces;
+mod call_in_view;
 mod call_lost;
 mod call_menu;
 mod call_question;

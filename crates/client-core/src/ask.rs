@@ -175,6 +175,8 @@ struct Inner {
     withheld: Option<Arc<dyn Withheld>>,
     /// Whether the port could begin, as last looked at.
     readiness: Option<Readiness>,
+    /// How many looks at it were begun, and which of them said last how it stands.
+    looks: (u64, u64),
     /// Those it could understand, as last looked at.
     languages: Vec<Language>,
     /// A model is being fetched because you said so.
@@ -306,12 +308,22 @@ impl ClientHandle {
         let Some((speech, _)) = self.shared.calls.asks.speech.get().cloned() else {
             return;
         };
+        let number = {
+            let (begun, _) = &mut self.shared.calls.asks.lock().looks;
+            *begun += 1;
+            *begun
+        };
         let look = move || (speech.readiness(), speech.languages());
         let looked = tokio::task::spawn_blocking(look).await;
         let (readiness, languages) =
             looked.unwrap_or((Readiness::Not(NoSpeech::Failed), Vec::new()));
         let news = {
             let mut inner = self.shared.calls.asks.lock();
+            // One that began after this one saw more than this, which took its time.
+            if number < inner.looks.1 {
+                return;
+            }
+            inner.looks.1 = number;
             let news = inner.readiness.as_ref() != Some(&readiness) || inner.languages != languages;
             (inner.readiness, inner.languages) = (Some(readiness), languages);
             news

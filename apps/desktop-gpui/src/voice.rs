@@ -568,6 +568,7 @@ impl Shell {
         self.lit_faces.light.update(cx, |_, cx| cx.notify());
         self.make_place_for_speaker(cx);
         self.call_bar.menu.speaking_changed(cx);
+        self.talker_changed(cx);
         if self.left_at.details_open && self.thread.is_none() {
             self.sections.side.update(cx, |_, cx| cx.notify());
         }

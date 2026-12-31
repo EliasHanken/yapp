@@ -315,6 +315,12 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             shell.client.watch_share(sharer);
             shell.client.pretend_share_frame(sharer, desktop());
             shell.share_frame_came(sharer.into(), cx);
+            if call.second {
+                let second = ShareId::new(sharer, ShareSlot::Second);
+                shell.client.watch_share(second);
+                shell.client.pretend_share_frame(second, notes());
+                shell.share_frame_came(second, cx);
+            }
         }
         let third = others_speak.get(2).or(others_speak.first());
         let speaks = [

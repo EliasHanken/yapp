@@ -580,6 +580,28 @@ async fn a_port_that_fails_is_said_in_a_sentence_and_nothing_is_sent() {
     );
 }
 
+/// The system may take its time over a look. What it saw then says nothing of now.
+#[tokio::test]
+async fn a_late_look_doesnt_undo_what_was_seen_since() {
+    let call = Call::new("open").await;
+    call.speech.is(Readiness::ToAsk);
+    call.speech.holds_the_next_look();
+    let client = call.client.clone();
+    let late = tokio::spawn(async move { client.look_at_speech().await });
+    let began = std::time::Instant::now();
+    while !call.speech.look_is_held() {
+        assert!(began.elapsed() < Duration::from_secs(5), "never looked");
+        tokio::task::yield_now().await;
+    }
+    call.client.allow_speech().await.expect("allowed");
+    let is_ready = |now| matches!(now, Some(Readiness::Ready { .. }));
+    assert!(is_ready(call.client.speech_readiness()), "allowed");
+    call.speech.lets_the_look_go();
+    late.await.expect("looked");
+    let now = call.client.speech_readiness();
+    assert!(is_ready(now.clone()), "it was allowed since, not {now:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_agent_isnt_let_loose_by_a_word() {
     let mut call = Call::new("Auto.").await;

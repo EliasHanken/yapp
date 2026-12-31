@@ -8,7 +8,7 @@ Settings → This device → Voice, in six sections, top to bottom:
 | Output | Speakers dropdown; "Make everyone equally loud" (on by default): "Turns quiet people up and loud people down, only for you. Shared screens and YAPP's own sounds stay as they are."; "Quieter while people talk" (on by default): "The sound of a screen someone shares steps back while anyone you hear talks, and comes back when they stop. Only for you." |
 | Noise suppression | Off / Standard / Strong, one line on the chosen level and the delay it adds ("Adds about 30 ms of delay", from `NoiseSuppression::added_delay`, checked against the measured chains), and in a call whether it runs ("Strong: on in this call") or what runs instead, and why ("Strong couldn't keep up on this computer, using Standard. It tries again in a while.") |
 | Mode | Open mic / Push to talk, a line on each, and the key |
-| Calls | "Leave when I'm alone" (on by default) |
+| Calls | "Leave when I'm alone" and "Keep the call in view" (both on by default), "Ask how a call was" |
 | Advanced (folded) | Input sensitivity: Automatic or Manual |
 
 ## Components
@@ -86,6 +86,9 @@ Settings → This device → Voice, in six sections, top to bottom:
   `set_quieter_shares`): kept on this device, on by default, applied at once to a call
   that's up. The menu of a share you watch has it too, under the share's volume. How it
   works and its numbers: `crates/media-livekit/src/quieter.rs`.
+- **Keep the call in view:** wired to client-core (`keeps_call_in_view`): kept on this device,
+  on by default. The screen you watch lies in the corner of the messages while you read a
+  channel or a direct message (`call_in_view.rs`, #1026). X there is for one call only.
 - **Leave when I'm alone:** wired to client-core (`leaves_when_alone`,
   `set_leaves_when_alone`): kept on this device, on by default. You leave a call two
   minutes after the others have left, or after ten if nobody came. For the last 30
