@@ -27,3 +27,6 @@ pub use words::{Output, shown, terminal_safe};
 #[cfg(test)]
 #[cfg(unix)]
 mod e2e;
+#[cfg(test)]
+#[cfg(unix)]
+mod e2e_bot;
