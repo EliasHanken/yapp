@@ -624,12 +624,15 @@ pub fn disconnect_from_voice(name: &str, room: &str) -> Ask {
 }
 
 /// Before sending a bot that plays out of a voice room. The server keeps it out for ten minutes.
-pub fn send_bot_out(name: &str, room: &str) -> Ask {
+/// `username` is there if another has the same name.
+pub fn send_bot_out(name: &str, username: Option<&str>, room: &str) -> Ask {
     Ask {
         title: format!("Send {name} out of {room}?"),
-        detail: "It stops playing for everyone, and can't come back to this room for 10 minutes. \
-                 After that it may play here again."
-            .into(),
+        detail: format!(
+            "{} stops playing for everyone, and can't come back to this room for 10 minutes. \
+             After that it may play here again.",
+            username.unwrap_or("It")
+        ),
         action: "Send out",
     }
 }
