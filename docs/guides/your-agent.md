@@ -207,6 +207,44 @@ says: so choose the channel with that in mind. For the same reason its commands 
 folder, such as `cargo`: `connect` and `run` name them. As long as it only reads, it makes and
 changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
 
+## A tab for each job
+
+An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the
+plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Whoever manages
+the channel says yes once: open the channel's **Details**, and under **Tabs from agents** turn yours on. It
+counts from the next job on, so one that's under way gets no tab. It ends when the agent is taken out of the channel.
+
+**That may be somebody else than you**, and you aren't asked. So `yapp-agent run` tells you at your computer once
+your agent's jobs have tabs. To have none, whatever the channel says, end it and type:
+
+```sh
+yapp-agent tabs forge-bot --off    # --on turns them on again
+```
+
+Then no name of a file goes to a tab. Those that are there already stay until they go by themselves. It stays that way
+when you set the agent up or connect it anew.
+
+- **It comes once a file changed**, or once a job with a plan takes longer than half a minute. A short answer gets none.
+- **Everybody who reads the channel sees it**: names of files, never what's in them, no commands and nothing a test said.
+- **`yapp-agent` compares the folder itself**, so the files are those that really changed, also those you changed
+  meanwhile. It looks at the folder before the agent gets your order, for 5 seconds at most. If that isn't
+  enough, that job's tab names no files.
+- **Why a file changed is what the AI says.** It can quote what it read in your folder there, as it can in any message.
+- **What git ignores, `.env` and keys aren't there**, not even counted. A name with odd characters is only counted.
+  Where it isn't sure what git ignores, such as in another repository inside the folder, the tab only says that others may
+  have changed.
+- **The rules from before a job count for that job, and so do the new ones.** So if a job takes a line out of `.gitignore`, what
+  that line hid can show from the next job on. Look at that file when a tab names it.
+- **A hidden file that's copied to another name shows that name**: `.env` never does, a copy called `settings-old.txt` does.
+  What's in it doesn't show.
+- **"Done" is only there if all of it is.** Else the tab says "Not finished", and with the chat's words what's open or
+  what the agent needs from you.
+- **A very big folder isn't compared.** The tab says so, and the rest goes on.
+- **It goes a week after the job is over**, or when another job needs the room: three of a channel's five tabs can be
+  agents', and two of one agent if several may. To have it stay, open the tab and choose **Keep** in the **⋯** menu. You can take it out there too.
+- **If nothing was heard of the agent for two minutes**, the tab says since when. If the program was closed in the middle, it says so.
+- An agent in a console, as above, has none.
+
 ## Two agents of yours that ask each other
 
 Set both up on one computer, each with a folder of its own and **the same channel**. Close their

@@ -171,6 +171,7 @@ impl Home {
             ai: None,
             works_with: None,
             pages_in: None,
+            tabs: true,
         };
         config.keep(&own).unwrap();
         let line = start::Line {
