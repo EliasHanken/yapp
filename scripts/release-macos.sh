@@ -187,6 +187,17 @@ cp "$helper" "$app/Contents/MacOS/yapp-term"
 cp "$game" "$app/Contents/MacOS/yapp-game"
 # Keeps a person's panel going; the app copies it to its data folder, and people start that.
 cp "$panel" "$app/Contents/MacOS/yapp-panel"
+# Speech to text for more languages, which the app opens on macOS 26 and later only.
+speech="$app/Contents/Frameworks/libyapp_speech.dylib"
+if scripts/speech-macos.sh "$speech"; then
+    scripts/speech-macos.sh --check "$app"
+elif [ $? -eq 3 ] && [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
+    # Only packaging/check.sh, with stand-ins: a release has it, or there's no release.
+    echo "note: no macOS 26 SDK, so this app is without libyapp_speech.dylib" >&2
+else
+    echo "no libyapp_speech.dylib, and a release needs it (docs/ops/releasing.md)" >&2
+    exit 1
+fi
 for program in "$app"/Contents/MacOS/*; do
     # What the game window's `trial` feature says as it starts (apps/game-window).
     ! grep -q "yapp-game: a trial, never for a release" "$program" \
@@ -219,6 +230,7 @@ sign_args=(--force --options runtime --sign "$identity")
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.term "$app/Contents/MacOS/yapp-term"
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.game "$app/Contents/MacOS/yapp-game"
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.panel "$app/Contents/MacOS/yapp-panel"
+[ ! -f "$speech" ] || codesign "${sign_args[@]}" --identifier dev.yapp.desktop.speech "$speech"
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_entitlements=$(codesign --display --entitlements - --xml "$app" 2>/dev/null)
@@ -226,7 +238,8 @@ for entitlement in com.apple.security.device.audio-input com.apple.security.devi
     grep -q "$entitlement" <<<"$signed_entitlements" \
         || { echo "the signature doesn't carry $entitlement" >&2; exit 1; }
 done
-for signed in "$app" "$app"/Contents/MacOS/yapp-{term,game,panel}; do
+for signed in "$app" "$app"/Contents/MacOS/yapp-{term,game,panel} "$speech"; do
+    [ -e "$signed" ] || continue   # the library, where it can't be built
     grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$signed" 2>&1)" \
         || { echo "the signature of $signed isn't under the hardened runtime" >&2; exit 1; }
 done

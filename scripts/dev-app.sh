@@ -34,6 +34,9 @@ for program in yapp-term yapp-game yapp-panel; do
     cp "target/debug/$program" "$app/Contents/MacOS/$program"
   fi
 done
+# Speech to text for more languages. Without Xcode 26 the app has fewer, and nothing else changes.
+speech="$app/Contents/Frameworks/libyapp_speech.dylib"
+scripts/speech-macos.sh "$speech" >&2 || { rm -f "$speech"; echo "warning: no Norwegian speech in this build" >&2; }
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,6 +67,7 @@ PLIST
 # nothing leaves the machine.
 identity="${YAPP_DEV_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null |
     sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)}"
+[ ! -f "$speech" ] || codesign --force --sign "${identity:--}" "$speech" >/dev/null 2>&1 || true
 if [ -z "$identity" ] || ! codesign --force --sign "$identity" "$app" >/dev/null 2>&1; then
     codesign --force --sign - "$app" >/dev/null 2>&1 || echo "warning: could not sign $app" >&2
 fi

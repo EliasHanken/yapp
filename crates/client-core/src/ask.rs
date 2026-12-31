@@ -32,10 +32,11 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use yapp_domain::{ChannelId, UserId};
 
+use crate::cache::Cache;
 use crate::call::{OwnVoice, Withheld};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::error::{ClientError, sentence};
-use crate::speech::{NoSpeech, Readiness, Speech, Words};
+use crate::speech::{Language, NoSpeech, Readiness, Speech, Words};
 use one::One;
 
 /// How long what was understood is in sight, and can be taken back, before it goes.
@@ -44,6 +45,8 @@ pub const HOLD: Duration = Duration::from_secs(3);
 const KEY_PREF: &str = "voice.ask_key";
 /// And whom you asked last.
 const LAST_PREF: &str = "voice.ask_last";
+/// And in which language, if you chose one.
+const LANGUAGE_PREF: &str = "voice.ask_language";
 
 /// What you're asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +128,9 @@ pub enum AskError {
     /// The person has to be asked by the system first ([`ClientHandle::allow_speech`]).
     #[error("Your Mac asks you first whether YAPP may turn speech into text.")]
     ToAllow,
+    /// The system needs a model for this language first ([`ClientHandle::fetch_speech`]).
+    #[error("Your Mac needs a speech model from Apple first, for {0}.")]
+    ToFetch(String),
     #[error("{0}")]
     Refused(String),
 }
@@ -169,6 +175,10 @@ struct Inner {
     withheld: Option<Arc<dyn Withheld>>,
     /// Whether the port could begin, as last looked at.
     readiness: Option<Readiness>,
+    /// Those it could understand, as last looked at.
+    languages: Vec<Language>,
+    /// A model is being fetched because you said so.
+    fetching: bool,
     now: Option<Now>,
     /// How many there were.
     count: u64,
@@ -218,7 +228,8 @@ impl Asks {
     }
 
     /// To be called where tokio runs.
-    pub(crate) fn set_speech(&self, speech: Speech) {
+    pub(crate) fn set_speech(&self, speech: Speech, language: Option<&str>) {
+        speech.choose(language);
         let _ = self.speech.set((speech, Handle::current()));
     }
 
@@ -265,6 +276,11 @@ impl Asks {
     }
 }
 
+/// The language chosen on this device, if one was.
+pub(crate) fn language(cache: &Cache) -> Option<String> {
+    cache.pref(LANGUAGE_PREF).ok().flatten()
+}
+
 impl ClientHandle {
     /// Whether text can be made of speech here, as last looked at ([`Self::look_at_speech`]);
     /// `None` before that.
@@ -272,7 +288,15 @@ impl ClientHandle {
         let asks = &self.shared.calls.asks;
         match asks.speech.get() {
             None => Some(Readiness::Not(NoSpeech::NotHere)),
-            Some(_) => asks.lock().readiness.clone(),
+            Some(_) => {
+                let inner = asks.lock();
+                match inner.readiness.clone() {
+                    Some(Readiness::ToFetch { language }) if inner.fetching => {
+                        Some(Readiness::Fetching { language })
+                    }
+                    readiness => readiness,
+                }
+            }
         }
     }
 
@@ -282,10 +306,17 @@ impl ClientHandle {
         let Some((speech, _)) = self.shared.calls.asks.speech.get().cloned() else {
             return;
         };
-        let looked = tokio::task::spawn_blocking(move || speech.readiness()).await;
-        let readiness = looked.unwrap_or(Readiness::Not(NoSpeech::Failed));
-        let before = (self.shared.calls.asks.lock().readiness).replace(readiness.clone());
-        if before.as_ref() != Some(&readiness) {
+        let look = move || (speech.readiness(), speech.languages());
+        let looked = tokio::task::spawn_blocking(look).await;
+        let (readiness, languages) =
+            looked.unwrap_or((Readiness::Not(NoSpeech::Failed), Vec::new()));
+        let news = {
+            let mut inner = self.shared.calls.asks.lock();
+            let news = inner.readiness.as_ref() != Some(&readiness) || inner.languages != languages;
+            (inner.readiness, inner.languages) = (Some(readiness), languages);
+            news
+        };
+        if news {
             let _ = self.shared.events.send(ClientEvent::AskChanged);
         }
     }
@@ -298,6 +329,42 @@ impl ClientHandle {
         let answer = speech.allow().await;
         self.look_at_speech().await;
         answer
+    }
+
+    /// Your languages that can be understood here, as last looked at.
+    pub fn speech_languages(&self) -> Vec<Language> {
+        self.shared.calls.asks.lock().languages.clone()
+    }
+
+    /// Understand `language` (its id) from now on, on this device.
+    pub async fn choose_speech_language(&self, language: &str) -> Result<(), ClientError> {
+        self.shared.cache.set_pref(LANGUAGE_PREF, language).await?;
+        if let Some((speech, _)) = self.shared.calls.asks.speech.get() {
+            speech.choose(Some(language));
+        }
+        self.look_at_speech().await;
+        Ok(())
+    }
+
+    /// Have the system fetch what it needs for that language, and wait for it. Only from something
+    /// you chose, that says what comes and from whom.
+    pub async fn fetch_speech(&self) -> Result<(), NoSpeech> {
+        let asks = &self.shared.calls.asks;
+        let speech = asks.speech.get().cloned();
+        let (speech, _) = speech.ok_or(NoSpeech::NotHere)?;
+        if std::mem::replace(&mut asks.lock().fetching, true) {
+            return Ok(());
+        }
+        let _ = self.shared.events.send(ClientEvent::AskChanged);
+        // It looks first what's there, which may take the system a moment.
+        let fetched = match tokio::task::spawn_blocking(move || speech.fetch()).await {
+            Ok(fetching) => fetching.await,
+            Err(_) => Err(NoSpeech::Failed),
+        };
+        self.look_at_speech().await;
+        asks.lock().fetching = false;
+        let _ = self.shared.events.send(ClientEvent::AskChanged);
+        fetched
     }
 
     /// You hold the key, and speak to the bot `to` from now on. What you say is listened to until
@@ -325,6 +392,9 @@ impl ClientHandle {
         match self.speech_readiness() {
             Some(Readiness::Not(why)) => return Err(why.into()),
             Some(Readiness::ToAsk) => return Err(AskError::ToAllow),
+            Some(Readiness::ToFetch { language } | Readiness::Fetching { language }) => {
+                return Err(AskError::ToFetch(language));
+            }
             Some(Readiness::Ready { .. }) | None => {}
         }
         let channel = sh.voice.here().ok_or(AskError::NotInCall)?;

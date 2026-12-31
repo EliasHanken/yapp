@@ -696,6 +696,33 @@ fn macos_is_only_asked_after_a_yes_in_the_app(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_model_is_only_fetched_after_a_yes_that_says_from_whom(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let language = || "Norwegian".to_owned();
+    c.speech.is(Readiness::ToFetch {
+        language: language(),
+    });
+    c.o.shell(|s, _, cx| s.look_at_speech(cx));
+    let to_fetch = Some(Readiness::ToFetch {
+        language: language(),
+    });
+    assert!(c.o.until(|s| s.client.speech_readiness() == to_fetch));
+    c.news(ClientEvent::AskChanged);
+    assert!(c.status().contains("from Apple first, for Norwegian"));
+    for key in ["escape", "enter"] {
+        c.presses_the_chip();
+        c.lets_go_of_the_chip();
+        assert_eq!((c.step(), c.speech.fetched()), (None, 0), "only a question");
+        assert!(c.o.shell(|s, _, _| s.confirming.is_some()));
+        c.o.press(key);
+        c.o.run_jobs();
+    }
+    assert_eq!(c.speech.fetched(), 1, "after the yes, and not after Escape");
+    c.presses_the_chip();
+    assert!(c.is_held());
+}
+
+#[gpui::test]
 fn where_it_cant_be_the_chip_says_why_in_a_sentence(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
     for why in [

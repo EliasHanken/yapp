@@ -7,6 +7,7 @@
 
 use gpui::{Context, KeyUpEvent, Keystroke, KeystrokeEvent, Subscription, Window};
 use yapp_client_core::ask::{AskError, AskStep};
+use yapp_client_core::speech::{NoSpeech, Readiness};
 
 use super::words;
 use crate::aside::{Unfit, is_alone, keeps_its_name, unfit_to_hold};
@@ -312,6 +313,7 @@ impl Shell {
             // It's held another way already.
             AskError::Busy if now.is_some_and(AskStep::is_listening) => {}
             AskError::ToAllow => self.ask_to_allow_speech(window, cx),
+            AskError::ToFetch(language) => self.ask_to_fetch_speech(&language, window, cx),
             // The person may have turned it on since.
             AskError::NoSpeech(why) => {
                 self.look_at_speech(cx);
@@ -332,9 +334,37 @@ impl Shell {
         self.ask(question.or_not("Not now"), window, cx);
     }
 
+    /// From whom it comes and that it's once, and only on yes macOS fetches it.
+    fn ask_to_fetch_speech(&mut self, language: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // It's on its way: the chip says so.
+        let readiness = self.client.speech_readiness();
+        if matches!(readiness, Some(Readiness::Fetching { .. })) {
+            return;
+        }
+        let ask = Ask {
+            title: words::fetch_title(language),
+            detail: words::FETCH_DETAIL.into(),
+            action: "Get it",
+        };
+        let question = Confirmation::new(ask, cx, |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            this.speech_job(async move { client.fetch_speech().await }, cx);
+        });
+        self.ask(question.or_not("Not now"), window, cx);
+    }
+
     fn allow_speech(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.allow_speech().await });
+        self.speech_job(async move { client.allow_speech().await }, cx);
+    }
+
+    /// Runs `job`, and says why if it comes to nothing.
+    fn speech_job(
+        &mut self,
+        job: impl Future<Output = Result<(), NoSpeech>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let job = self.rt.spawn(job);
         cx.spawn(async move |this, cx| {
             let answer = job.await;
             let _ = this.update(cx, |this, cx| {

@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ask::AskStep;
-use yapp_client_core::speech::Readiness;
+use yapp_client_core::speech::{Language, NoSpeech, Readiness, Standing};
 use yapp_domain::UserId;
 
 use super::key::Silent;
@@ -23,9 +23,11 @@ use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
 use crate::voice::{CallBox, tone_color};
 
 /// What the chip's menu does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ChipAction {
     Ask(UserId),
+    /// Understand this language, by its id.
+    Speak(String),
     SetKey,
     ClearKey,
 }
@@ -213,6 +215,18 @@ impl Shell {
         })
     }
 
+    /// Which of `languages` is understood now, by its id.
+    fn speaks(&self, languages: &[Language]) -> Option<String> {
+        let (Readiness::Ready { language }
+        | Readiness::ToFetch { language }
+        | Readiness::Fetching { language }) = self.client.speech_readiness()?
+        else {
+            return None;
+        };
+        let it = languages.iter().find(|one| one.name == language)?;
+        Some(it.id.clone())
+    }
+
     fn render_ask_menu(
         &self,
         place: CallBox,
@@ -232,6 +246,22 @@ impl Shell {
             menu = menu.item(item);
         }
         menu = menu.separator();
+        let languages = self.client.speech_languages();
+        let gone = Readiness::Not(NoSpeech::NotTheChosenOne);
+        let is_gone = self.client.speech_readiness() == Some(gone);
+        if languages.len() > 1 || is_gone && !languages.is_empty() {
+            let now = self.speaks(&languages);
+            for one in languages {
+                let label = format!("Speak {}", one.name);
+                let is_it = now.as_ref() == Some(&one.id);
+                let mut item = MenuItem::new(ChipAction::Speak(one.id), label).checked(is_it);
+                if one.standing != Standing::Ready {
+                    item = item.detail("Needs a model from Apple");
+                }
+                menu = menu.item(item);
+            }
+            menu = menu.separator();
+        }
         menu = match has_key {
             true => menu
                 .item(MenuItem::new(ChipAction::SetKey, "Change the key to hold…"))
@@ -248,6 +278,11 @@ impl Shell {
                     MenuEvent::Chose(ChipAction::Ask(bot)) => {
                         let client = this.client.clone();
                         this.voice_job(async move { client.set_asked_last(bot).await }, cx);
+                    }
+                    MenuEvent::Chose(ChipAction::Speak(language)) => {
+                        let client = this.client.clone();
+                        let chosen = async move { client.choose_speech_language(&language).await };
+                        this.voice_job(chosen, cx);
                     }
                     MenuEvent::Chose(ChipAction::SetKey) => this.wait_for_ask_key(cx),
                     MenuEvent::Chose(ChipAction::ClearKey) => this.set_ask_key(None, cx),

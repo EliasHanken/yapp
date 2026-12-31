@@ -10,6 +10,7 @@ use yapp_protocol::http::UserDto;
 
 use super::pretend::PretendVoice;
 use super::*;
+use crate::speech::Standing;
 use crate::speech::made_up::{MadeUpSpeech, SOUND_OF_A_WORD};
 
 struct Call {
@@ -515,6 +516,34 @@ async fn why_it_cant_begin_is_said() {
     call.client.shared.voice.leave_here(call.client.user_id());
     assert_eq!(begin(call.bot), Err(AskError::NotInCall));
     assert_eq!(call.voice.times_listened_to(), 0);
+}
+
+/// Nothing is fetched by looking or by asking, only by a yes of its own.
+#[tokio::test(start_paused = true)]
+async fn a_language_that_needs_a_model_waits_for_your_yes_and_is_remembered() {
+    let call = Call::new("heis").await;
+    let norwegian = || "Norwegian".to_owned();
+    call.speech.knows(vec![Language {
+        id: "nb-NO".into(),
+        name: norwegian(),
+        standing: Standing::ToFetch,
+    }]);
+    let (client, speech) = (&call.client, &call.speech);
+    speech.is(Readiness::ToFetch {
+        language: norwegian(),
+    });
+    client.choose_speech_language("nb-NO").await.expect("kept");
+    assert_eq!(speech.chosen().as_deref(), Some("nb-NO"));
+    assert_eq!(language(&client.shared.cache).as_deref(), Some("nb-NO"));
+    assert_eq!(client.speech_languages().len(), 1);
+    assert_eq!(
+        client.begin_ask(call.bot),
+        Err(AskError::ToFetch(norwegian()))
+    );
+    assert_eq!((speech.fetched(), call.voice.times_listened_to()), (0, 0));
+    client.fetch_speech().await.expect("fetched");
+    assert_eq!(speech.fetched(), 1);
+    client.begin_ask(call.bot).expect("now it can");
 }
 
 #[tokio::test(start_paused = true)]

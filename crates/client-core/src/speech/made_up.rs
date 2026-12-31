@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Heard, Listening, NoSpeech, Readiness, SpeechToText, Words};
+use super::{Heard, Language, Listening, NoSpeech, Readiness, SpeechToText, Words};
 use crate::call::BoxFuture;
 
 /// So much sound is a word: 100 ms at 16 kHz.
@@ -21,6 +21,10 @@ struct State {
     /// What the person answers when they're asked.
     answer: Option<NoSpeech>,
     asked: usize,
+    languages: Vec<Language>,
+    chosen: Option<String>,
+    /// How often it was to fetch a model.
+    fetched: usize,
     /// Why it stops at the end, if it does.
     fails: Option<NoSpeech>,
     /// Why it stops as soon as it hears anything, if it does.
@@ -85,6 +89,21 @@ impl MadeUpSpeech {
         self.lock().panics = does;
     }
 
+    /// It understands these languages.
+    pub fn knows(&self, languages: Vec<Language>) {
+        self.lock().languages = languages;
+    }
+
+    /// The language that was chosen last.
+    pub fn chosen(&self) -> Option<String> {
+        self.lock().chosen.clone()
+    }
+
+    /// How often it was to fetch a model.
+    pub fn fetched(&self) -> usize {
+        self.lock().fetched
+    }
+
     /// How often the person was asked.
     pub fn asked(&self) -> usize {
         self.lock().asked
@@ -130,6 +149,25 @@ impl SpeechToText for MadeUpSpeech {
         Box::pin(std::future::ready(answer))
     }
 
+    fn languages(&self) -> Vec<Language> {
+        self.lock().languages.clone()
+    }
+
+    fn choose(&self, language: Option<&str>) {
+        self.lock().chosen = language.map(str::to_owned);
+    }
+
+    /// It's there at once.
+    fn fetch(&self) -> BoxFuture<'static, Result<(), NoSpeech>> {
+        let made_up = self.clone();
+        Box::pin(async move {
+            let mut state = made_up.lock();
+            state.fetched += 1;
+            state.readiness = None;
+            Ok(())
+        })
+    }
+
     fn listen(&self, heard: Heard) -> Result<Box<dyn Listening>, NoSpeech> {
         self.lock().hanging += 1;
         for _ in 0..2_000 {
@@ -142,6 +180,9 @@ impl SpeechToText for MadeUpSpeech {
         match self.readiness() {
             Readiness::Ready { .. } => {}
             Readiness::ToAsk => return Err(NoSpeech::NotAllowed),
+            Readiness::ToFetch { .. } | Readiness::Fetching { .. } => {
+                return Err(NoSpeech::NotThisLanguage);
+            }
             Readiness::Not(why) => return Err(why),
         }
         self.lock().listening += 1;

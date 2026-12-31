@@ -982,7 +982,8 @@ impl ClientHandle {
             std::sync::atomic::Ordering::Relaxed,
         );
         if let Some(speech) = config.speech.clone() {
-            shared.calls.asks.set_speech(speech);
+            let language = crate::ask::language(&shared.cache);
+            shared.calls.asks.set_speech(speech, language.as_deref());
         }
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());

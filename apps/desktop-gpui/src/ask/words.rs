@@ -76,6 +76,17 @@ pub(super) fn line(
         };
         return (why.to_string(), tone);
     }
+    match readiness {
+        Some(Readiness::ToFetch { language }) => {
+            let needs = format!("Needs a speech model from Apple first, for {language}");
+            return (needs, Tone::Quiet);
+        }
+        Some(Readiness::Fetching { language }) => {
+            let fetches = format!("Your Mac is fetching Apple's speech model for {language}");
+            return (fetches, Tone::Quiet);
+        }
+        _ => {}
+    }
     if let Some(note) = whom.note() {
         return (note, Tone::Quiet);
     }
@@ -178,6 +189,14 @@ pub(super) const ALLOW_DETAIL: &str = "YAPP has your Mac do it by itself. Your v
      sent anywhere, and only the text goes out, after you let go. Others in the room can be heard \
      too, so read it before it goes.\n\nmacOS asks you next, and may say that what you say is sent \
      to Apple. YAPP tells it not to, and where your Mac can't do it by itself, YAPP doesn't do it.";
+
+/// And before macOS fetches a model.
+pub(super) fn fetch_title(language: &str) -> String {
+    format!("Get Apple's speech model for {language}?")
+}
+pub(super) const FETCH_DETAIL: &str = "Your Mac fetches it from Apple, once, and keeps it. macOS \
+     doesn't say how large it is. With it your speech becomes text on this Mac, and your voice is \
+     never sent anywhere.";
 
 #[cfg(test)]
 mod tests {

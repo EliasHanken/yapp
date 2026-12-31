@@ -10,7 +10,11 @@
 //! that's looked for first.
 //!
 //! The classes are bound by hand: the few methods used here aren't worth another dependency.
+//!
+//! What it can't understand on the Mac itself, macOS 26 may ([`apple`]).
 #![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
+
+mod apple;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -24,7 +28,9 @@ use objc2_foundation::{
 };
 use tokio::sync::oneshot;
 use yapp_client_core::call::BoxFuture;
-use yapp_client_core::speech::{Heard, Listening, NoSpeech, Readiness, SpeechToText, Words};
+use yapp_client_core::speech::{
+    Heard, Language, Listening, NoSpeech, Readiness, SpeechToText, Standing, Words,
+};
 
 use super::so_far::SoFar;
 
@@ -159,8 +165,97 @@ impl SFTranscription {
 }
 
 /// macOS's.
-#[derive(Debug)]
-pub(super) struct MacSpeech;
+#[derive(Debug, Default)]
+pub(super) struct MacSpeech {
+    /// The language to understand, if one was chosen.
+    chosen: Mutex<Option<String>>,
+    /// The one that the app was told last ([`SpeechToText::readiness`]).
+    said: Mutex<Option<String>>,
+}
+
+impl MacSpeech {
+    /// The language it would understand now, and what does.
+    fn language(&self) -> Result<(String, Does), NoSpeech> {
+        let chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        let languages = does_what();
+        let at = first(&languages, chosen.as_deref())?;
+        languages
+            .into_iter()
+            .nth(at)
+            .ok_or(NoSpeech::NotThisLanguage)
+    }
+
+    fn said(&self) -> MutexGuard<'_, Option<String>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What understands a language on this Mac.
+enum Does {
+    /// The older one, right away.
+    Recognizer(Retained<SFSpeechRecognizer>),
+    /// macOS 26's.
+    Apple(&'static apple::Apple, Standing),
+}
+
+/// Another than `said`, which the app was told, isn't used before the person knows.
+fn is_as_said(said: Option<&str>, language: &str) -> Result<(), NoSpeech> {
+    match said.is_some_and(|said| said != language) {
+        true => Err(NoSpeech::AnotherOne {
+            language: named(language),
+        }),
+        false => Ok(()),
+    }
+}
+
+trait Stands {
+    fn standing(&self) -> Standing;
+}
+
+impl Stands for Does {
+    fn standing(&self) -> Standing {
+        match self {
+            Does::Recognizer(_) => Standing::Ready,
+            Does::Apple(_, standing) => *standing,
+        }
+    }
+}
+
+/// The person's languages this Mac can understand by itself, in their order.
+fn does_what() -> Vec<(String, Does)> {
+    let preferred = NSLocale::preferredLanguages();
+    let preferred: Vec<String> = preferred.iter().map(|one| one.to_string()).collect();
+    let does = |language: &String| {
+        let does = match recognizer(language) {
+            Some(recognizer) => Does::Recognizer(recognizer),
+            None => {
+                let apple = apple::apple()?;
+                Does::Apple(apple, apple.standing(language)?)
+            }
+        };
+        Some((language.clone(), does))
+    };
+    languages(&preferred).iter().filter_map(does).collect()
+}
+
+/// Which of `languages` it is: the chosen one, and no other if that isn't there; with none chosen
+/// the first that needs nothing fetched, else the first.
+fn first<D: Stands>(languages: &[(String, D)], chosen: Option<&str>) -> Result<usize, NoSpeech> {
+    if languages.is_empty() {
+        return Err(NoSpeech::NotThisLanguage);
+    }
+    let mut each = languages.iter();
+    match chosen {
+        Some(chosen) => {
+            let at = each.position(|(one, _)| one == chosen);
+            at.ok_or(NoSpeech::NotTheChosenOne)
+        }
+        None => {
+            let ready = each.position(|(_, does)| does.standing() == Standing::Ready);
+            Ok(ready.unwrap_or_default())
+        }
+    }
+}
 
 impl SpeechToText for MacSpeech {
     fn readiness(&self) -> Readiness {
@@ -175,14 +270,52 @@ impl SpeechToText for MacSpeech {
                 return Readiness::Not(why);
             }
             // Before the question: nobody is asked for what can't be done anyway.
-            match recognizer() {
-                None => Readiness::Not(NoSpeech::NotThisLanguage),
-                Some(_) if status == status::NOT_ASKED => Readiness::ToAsk,
-                Some((_, language)) => Readiness::Ready {
-                    language: named(&language),
-                },
+            let (language, does) = match self.language() {
+                Ok(it) => it,
+                Err(why) => return Readiness::Not(why),
+            };
+            *self.said() = Some(language.clone());
+            if status == status::NOT_ASKED {
+                return Readiness::ToAsk;
+            }
+            let language = named(&language);
+            match does.standing() {
+                Standing::Ready => Readiness::Ready { language },
+                Standing::ToFetch => Readiness::ToFetch { language },
+                Standing::Fetching => Readiness::Fetching { language },
             }
         })
+    }
+
+    fn languages(&self) -> Vec<Language> {
+        if !says_why() {
+            return Vec::new();
+        }
+        autoreleasepool(|_| {
+            let all = does_what().into_iter();
+            all.map(|(id, does)| Language {
+                name: named(&id),
+                id,
+                standing: does.standing(),
+            })
+            .collect()
+        })
+    }
+
+    fn choose(&self, language: Option<&str>) {
+        let mut chosen = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
+        *chosen = language.map(str::to_owned);
+    }
+
+    fn fetch(&self) -> BoxFuture<'static, Result<(), NoSpeech>> {
+        if !says_why() {
+            return Box::pin(async { Err(NoSpeech::NotHere) });
+        }
+        match self.language() {
+            Ok((language, Does::Apple(apple, _))) => apple.fetch(&language),
+            Ok((_, Does::Recognizer(_))) => Box::pin(async { Ok(()) }),
+            Err(why) => Box::pin(async { Err(why) }),
+        }
     }
 
     fn allow(&self) -> BoxFuture<'static, Result<(), NoSpeech>> {
@@ -207,20 +340,22 @@ impl SpeechToText for MacSpeech {
                 return Err(NoSpeech::NotHere);
             }
             allowed(SFSpeechRecognizer::authorization_status())?;
-            let (recognizer, _) = recognizer().ok_or(NoSpeech::NotThisLanguage)?;
+            let (language, does) = self.language()?;
+            is_as_said(self.said().as_deref(), &language)?;
+            let recognizer = match does {
+                Does::Recognizer(recognizer) => recognizer,
+                // It never leaves the Mac this way: there's nothing to say or to check.
+                Does::Apple(apple, Standing::Ready) => {
+                    let (hears, end) = Hears::new(heard);
+                    return apple.listen(&language, hears, end);
+                }
+                Does::Apple(..) => return Err(NoSpeech::NotThisLanguage),
+            };
             // Its own, as the main one waits for whatever the app draws.
             let queue = NSOperationQueue::new();
             queue.setMaxConcurrentOperationCount(1);
             recognizer.set_queue(&queue);
-            let (done, end) = oneshot::channel();
-            let hears = Arc::new(Mutex::new(Hears {
-                so_far: SoFar::default(),
-                heard,
-                done: Some(done),
-                finishing: false,
-                turn: 0,
-                paused: false,
-            }));
+            let (hears, end) = Hears::new(heard);
             Ok(Box::new(MacListening {
                 going: Going::begins(recognizer, queue, &hears)?,
                 hears,
@@ -249,16 +384,11 @@ fn says_why() -> bool {
         .is_some()
 }
 
-/// The first of the person's languages this Mac understands by itself, and what understands it.
-fn recognizer() -> Option<(Retained<SFSpeechRecognizer>, String)> {
-    let preferred = NSLocale::preferredLanguages();
-    let preferred: Vec<String> = preferred.iter().map(|one| one.to_string()).collect();
-    languages(&preferred).into_iter().find_map(|language| {
-        let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(&language));
-        let it = SFSpeechRecognizer::init_with_locale(SFSpeechRecognizer::alloc(), &locale)?;
-        it.supports_on_device_recognition()
-            .then_some((it, language))
-    })
+/// The older recognizer for `language`, if it can do that on this Mac.
+fn recognizer(language: &str) -> Option<Retained<SFSpeechRecognizer>> {
+    let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(language));
+    let it = SFSpeechRecognizer::init_with_locale(SFSpeechRecognizer::alloc(), &locale)?;
+    it.supports_on_device_recognition().then_some(it)
 }
 
 /// What to try for someone whose languages are `preferred`, best first. Any English does for
@@ -456,6 +586,8 @@ fn lock(hears: &Mutex<Hears>) -> MutexGuard<'_, Hears> {
     hears.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+type End = oneshot::Receiver<Result<Words, NoSpeech>>;
+
 impl Hears {
     /// macOS begins, or begins anew: what it understood until now stays.
     fn next_turn(&mut self) -> u32 {
@@ -471,6 +603,41 @@ impl Hears {
             let words = Words::new(self.so_far.all());
             self.ends(Ok(words));
         }
+    }
+
+    /// One that says what it hears to `heard`, and how it ends to what's given back.
+    fn new(heard: Heard) -> (Arc<Mutex<Hears>>, End) {
+        let (done, end) = oneshot::channel();
+        let hears = Hears {
+            so_far: SoFar::default(),
+            heard,
+            done: Some(done),
+            finishing: false,
+            turn: 0,
+            paused: false,
+        };
+        (Arc::new(Mutex::new(hears)), end)
+    }
+
+    /// macOS 26's: the next stretch of it is `text` so far.
+    fn stretch(&mut self, text: &str, done: bool) {
+        if self.done.is_some() {
+            self.so_far.goes_on(text, done);
+            self.heard.words(Words::new(self.so_far.all()));
+        }
+    }
+
+    /// And that was the last, or it broke off.
+    fn stretches_end(&mut self, well: bool) {
+        if self.done.is_none() {
+            return;
+        }
+        if well {
+            return self.ends(Ok(Words::new(self.so_far.all())));
+        }
+        tracing::warn!("macOS stopped turning speech into text");
+        self.heard.failed(NoSpeech::Failed);
+        self.ends(Err(NoSpeech::Failed));
     }
 
     fn understood(&mut self, result: Option<&SFSpeechRecognitionResult>, error: Option<&NSError>) {
@@ -549,7 +716,10 @@ mod tests {
     fn an_app_that_doesnt_say_why_never_asks_and_never_begins() {
         assert!(!says_why(), "a test has no Info.plist");
         let not_here = NoSpeech::NotHere;
-        assert_eq!(MacSpeech.readiness(), Readiness::Not(not_here));
+        let speech = MacSpeech::default();
+        assert_eq!(speech.readiness(), Readiness::Not(not_here));
+        assert!(speech.languages().is_empty());
+        assert!(apple::apple().is_none(), "and has no library beside it");
     }
 
     #[test]
@@ -587,17 +757,54 @@ mod tests {
         assert!(mono(0).is_none_or(|format| super::buffer(&[], &format).is_none()));
     }
 
-    fn hears() -> (Hears, oneshot::Receiver<Result<Words, NoSpeech>>) {
-        let (done, end) = oneshot::channel();
-        let hears = Hears {
-            so_far: SoFar::default(),
-            heard: Heard::channel().0,
-            done: Some(done),
-            finishing: false,
-            turn: 1,
-            paused: false,
-        };
-        (hears, end)
+    fn hears() -> (Hears, End) {
+        let (hears, end) = Hears::new(Heard::channel().0);
+        let hears = Arc::into_inner(hears).expect("the only one");
+        (hears.into_inner().expect("whole"), end)
+    }
+
+    impl Stands for Standing {
+        fn standing(&self) -> Standing {
+            *self
+        }
+    }
+
+    #[test]
+    fn a_language_you_chose_is_never_changed_for_another() {
+        let of = |standing: Standing, language: &str| (language.to_owned(), standing);
+        let both = [of(Standing::ToFetch, "nb-NO"), of(Standing::Ready, "en-US")];
+        assert_eq!(first(&both, None), Ok(1), "it can begin at once");
+        assert_eq!(first(&both, Some("nb-NO")), Ok(0));
+        let gone = first(&both, Some("sv-SE"));
+        assert_eq!(gone, Err(NoSpeech::NotTheChosenOne));
+        assert_eq!(first(&both[..1], None), Ok(0));
+        assert_eq!(first::<Standing>(&[], None), Err(NoSpeech::NotThisLanguage));
+    }
+
+    #[test]
+    fn another_language_than_was_said_is_named_first() {
+        assert_eq!(is_as_said(None, "en-US"), Ok(()));
+        assert_eq!(is_as_said(Some("en-US"), "en-US"), Ok(()));
+        let changed = is_as_said(Some("nb-NO"), "en-US").expect_err("it changed");
+        let why = changed.to_string();
+        assert!(
+            why.contains(&format!("understands {} now", named("en-US"))),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn stretches_come_one_after_the_other_and_a_break_keeps_nothing() {
+        let (mut one, mut end) = hears();
+        one.stretch("legg til", false);
+        one.stretch("legg til båten", true);
+        one.stretch("nå", false);
+        one.stretches_end(true);
+        assert_eq!(end.try_recv(), Ok(Ok(Words::new("legg til båten nå"))));
+        let (mut one, mut end) = hears();
+        one.stretch("legg", false);
+        one.stretches_end(false);
+        assert_eq!(end.try_recv(), Ok(Err(NoSpeech::Failed)));
     }
 
     #[test]

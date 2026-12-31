@@ -17,6 +17,12 @@ impl SoFar {
         if text.starts_with(&self.before) {
             self.before.clear();
         }
+        self.goes_on(text, done);
+    }
+
+    /// `text` is what came since the last that was `done`, and never more.
+    pub(super) fn goes_on(&mut self, text: &str, done: bool) {
+        let text = text.trim();
         // The last word may come without any text.
         if !text.is_empty() {
             text.clone_into(&mut self.now);
@@ -61,6 +67,20 @@ mod tests {
         assert_eq!(after(&anew), "add the boat and a sea");
         let on = [("add the boat", true), ("add the boat and a sea", true)];
         assert_eq!(after(&on), "add the boat and a sea");
+    }
+
+    #[test]
+    fn stretches_are_added_even_if_one_begins_as_the_last_did() {
+        let mut so_far = SoFar::default();
+        for (text, done) in [
+            ("no", false),
+            ("no", true),
+            ("no way", false),
+            ("no way", true),
+        ] {
+            so_far.goes_on(text, done);
+        }
+        assert_eq!(so_far.all(), "no no way");
     }
 
     #[test]

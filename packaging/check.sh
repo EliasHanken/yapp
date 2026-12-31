@@ -8,12 +8,13 @@ cd "$(dirname "$0")/.."
 say() { echo "  $*"; }
 
 bash -n scripts/release-macos.sh
+bash -n scripts/speech-macos.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
 bash -n scripts/linux-window-smoke.sh
 sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/speech-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -269,6 +270,22 @@ if [ "$(uname)" = Darwin ]; then
         [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
             || { echo "$name is signed with entitlements it doesn't need" >&2; exit 1; }
     done
+    # What only macOS 26 has is in a library the app opens itself: linked with it, or with Swift,
+    # the app wouldn't start on macOS 11 (the dry run looked, and here is that it would see it).
+    speech="$tmp/ok/YAPP.app/Contents/Frameworks/libyapp_speech.dylib"
+    if [ -f "$speech" ]; then
+        codesign --verify --strict "$speech"
+        cp -R "$tmp/ok/YAPP.app" "$tmp/linked.app"
+        echo 'int main(void) { return 0; }' > "$tmp/linked.c"
+        xcrun clang -o "$tmp/linked.app/Contents/MacOS/yapp-gpui" "$tmp/linked.c" -Wl,-needed_library,"$speech"
+        if scripts/speech-macos.sh --check "$tmp/linked.app" 2>/dev/null; then
+            echo "an app linked with macOS 26's speech wasn't refused" >&2; exit 1
+        fi
+        scripts/speech-macos.sh --test
+        say "the library for macOS 26's speech: ok"
+    else
+        say "the library for macOS 26's speech: SKIPPED, it takes Xcode 26. A release fails without it."
+    fi
     # The game window's trial build has its walls behind switches: it never goes out.
     mkdir "$tmp/trial"
     cp /usr/bin/true "$tmp/trial/yapp-gpui"

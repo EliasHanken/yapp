@@ -145,7 +145,7 @@ impl ClientHandle {
     pub fn pretend_speech(&self, speech: MadeUpSpeech, runtime: &Handle) -> PretendVoice {
         let asks = &self.shared.calls.asks;
         let _runs = runtime.enter();
-        asks.set_speech(Arc::new(speech));
+        asks.set_speech(Arc::new(speech), None);
         let voice = PretendVoice::default();
         asks.voice_is(Some(Arc::new(voice.clone())));
         voice

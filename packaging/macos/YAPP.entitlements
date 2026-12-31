@@ -6,8 +6,11 @@
      it on). Without the camera's, macOS ends the app when it opens the camera.
      Not sandboxed (no app-sandbox key). Not needed, so not here:
      - screen capture: no entitlement exists for it; macOS asks the person (TCC);
-     - JIT, unsigned memory, library validation off: libwebrtc is linked statically
-       and nothing is loaded at runtime (otool -L lists system frameworks only).
+     - JIT, unsigned memory: nothing here writes code;
+     - library validation off: libwebrtc is linked statically (otool -L lists system
+       frameworks only), and the one library the app opens at runtime, on macOS 26 and
+       later, Contents/Frameworks/libyapp_speech.dylib, is ours and signed with the same
+       team as the app (scripts/release-macos.sh). It uses the app's own permissions.
      https://developer.apple.com/documentation/security/hardened-runtime -->
 <plist version="1.0">
 <dict>

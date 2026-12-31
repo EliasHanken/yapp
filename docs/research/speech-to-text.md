@@ -37,8 +37,22 @@ elsewhere. Norwegian takes a newer part of macOS and a download from Apple, once
 1. macOS's `SFSpeechRecognizer`, English, behind a port in `client-core` (`speech.rs`), with no new
    dependency and no download. Built.
 2. Norwegian with `DictationTranscriber`, in a small Swift part of the Mac app, and Apple's model only
-   after a yes in the app.
+   after a yes in the app. Built, see below.
 3. Windows and Linux with a model of our own, together with captions: the same download serves both.
+
+## The Swift part
+
+`crates/media-livekit/swift/Speech.swift` is a library of its own, about 85 kB, for macOS 26 and
+later. The app opens it itself where macOS is new enough (`speech/mac/apple.rs`), and isn't linked
+with it. So the app still starts on macOS 11, and `scripts/speech-macos.sh --check` refuses one that
+wouldn't. It's built where the Mac app is, on the founder's Mac, and takes the macOS 26 SDK. A plain
+`cargo build` has no library and so only the older languages.
+
+- A language the older recognizer can do on the Mac is left to it: it needs nothing fetched.
+- macOS says whether it has a language's model, but not how large the model is. The question in the
+  app says so.
+- We looked at which languages it has and whether they were there, on one Mac. **Not tried:** fetching
+  a model, and speech.
 
 [sf]: https://developer.apple.com/documentation/speech/sfspeechrecognizer
 [sa]: https://developer.apple.com/documentation/speech/speechanalyzer
