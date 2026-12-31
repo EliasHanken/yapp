@@ -333,6 +333,7 @@ impl Shell {
             || self.channel_menu.target().is_some()
             || self.person_menu.target().is_some()
             || self.workspace_menu.target().is_some()
+            || self.status_menu.target().is_some()
             || self.channel_list.menu_open()
             || self.row_menu.target().is_some()
             || self.poll_menu.target().is_some()

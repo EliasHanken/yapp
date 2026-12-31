@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
+use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::call::{CallQuality, CallState, MicrophoneState};
 use yapp_client_core::{ClientError, VoiceChoice, VoiceInput};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
@@ -372,6 +372,15 @@ pub(crate) fn needs_lock(ch: &ChannelSummary) -> bool {
     ch.kind != yapp_domain::ChannelKind::Public && channel_icon(ch) != Icon::PrivateChannel
 }
 
+/// Where your call's box is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallBox {
+    /// At the foot of the sidebar.
+    Sidebar,
+    /// At the foot of the settings' list.
+    Settings,
+}
+
 impl Shell {
     /// For each voice channel in the open workspace that has people in it, the list shown
     /// under its row.
@@ -536,15 +545,18 @@ impl Shell {
                         .into_any_element(),
                 )
             }
-            Face::OnCard(user) => self.render_lit_card_face(user, cx),
+            Face::InBox(user) => self.render_lit_call_face(user, cx),
+            Face::You => self.render_lit_you(cx),
+            Face::Lasted => self.render_lit_time(),
         }
     }
 
     /// Someone in your call began or stopped speaking, or got louder: many times a
     /// second, so only what shows it is drawn again. That's the faces over the sidebar,
     /// with the stage, and the people beside the messages.
-    pub(crate) fn speaking_changed(&self, cx: &mut Context<Self>) {
+    pub(crate) fn speaking_changed(&mut self, cx: &mut Context<Self>) {
         self.lit_faces.light.update(cx, |_, cx| cx.notify());
+        self.make_place_for_speaker(cx);
         if self.left_at.details_open && self.thread.is_none() {
             self.sections.side.update(cx, |_, cx| cx.notify());
         }
@@ -635,9 +647,11 @@ impl Shell {
     /// what's wrong, if something is; then the microphone, the headphones, the camera and
     /// your screen.
     ///
-    /// `live` is what else there is of it while it isn't on screen (`live_call.rs`).
+    /// `live` is who's in it, and what else there is of it while it isn't on screen
+    /// (`live_call.rs`).
     pub(crate) fn render_voice_bar(
         &self,
+        place: CallBox,
         live: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -651,19 +665,15 @@ impl Shell {
         let microphone = self.client.microphone_state();
         let line = self.how_your_call_is(channel);
         let color = tone_color(line.tone, &c);
-        // Nothing to say of it: then where it is, and with how many once that's known.
-        let people = match self.client.voice_in(channel).len() {
-            _ if !self.client.voice_complete() => None,
-            0 => None,
-            1 => Some("1 person".to_owned()),
-            n => Some(format!("{n} people")),
-        };
-        let of = |w: &&WorkspaceView| w.channels.iter().any(|c| c.id == channel);
-        let community = self.workspaces.iter().find(of).map(|w| w.name.clone());
-        let whereabouts: Vec<String> = community.into_iter().chain(people).collect();
-        let whereabouts = (!whereabouts.is_empty()).then(|| whereabouts.join(" · "));
+        // Its community is on the name for the pointer, and read out with it.
+        let community = self.community_of_call(channel);
+        let community = community.map(|ix| self.workspaces[ix].name.clone());
         let good = line.tone == Tone::Good;
-        let detail = line.detail.clone().or(whereabouts.clone().filter(|_| good));
+        let detail = line.detail.clone();
+        // What lights is drawn over the sidebar (`lit_faces.rs`), not over the settings.
+        let lasted = (place == CallBox::Sidebar && good && here)
+            .then(|| self.render_time_in_call())
+            .flatten();
         let no_devices = here && call == CallState::NoDevices;
         let lost = here && call == CallState::Connected && microphone == MicrophoneState::Lost;
         // A call that isn't going well says why in full: its lines wrap instead of being
@@ -672,7 +682,7 @@ impl Shell {
         let said = SharedString::from(line.said(&name));
         let unnamed = line.heading != name;
         let leave = self.render_leave_voice("voice-leave", cx);
-        let place = div()
+        let heading = div()
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -691,6 +701,9 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .when(!explain, |d| d.truncate())
+                    .when_some(community.clone(), |d, at| {
+                        d.tooltip(Tooltip::builder(at, t))
+                    })
                     .when_some(self.way_back_to_call(), |d, back| {
                         d.role(Role::Button)
                             .aria_label(back)
@@ -704,6 +717,7 @@ impl Shell {
                     })
                     .child(line.heading),
             )
+            .children(lasted)
             .children(
                 (self.connection_quality()).map(|q| self.render_signal(signal(q), window, cx)),
             )
@@ -750,10 +764,10 @@ impl Shell {
                 .id("voice-bar")
                 .role(Role::Region)
                 .aria_label(said)
-                .when_some(whereabouts, |d, at| d.aria_description(at))
+                .when_some(community, |d, at| d.aria_description(at))
                 .flex()
                 .flex_col()
-                .child(place)
+                .child(heading)
                 .child(more)
                 .children(live)
                 .children(self.render_aside(cx))

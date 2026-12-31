@@ -102,7 +102,7 @@ fn a_community_without_a_channel_opens_from_a_conversation(cx: &mut TestAppConte
     assert!(in_your_place(&mut o));
     o.press("cmd-2");
     assert!(!in_your_place(&mut o));
-    assert!(drawn(&mut o, "new-channel") && drawn(&mut o, "run-community"));
+    assert!(drawn(&mut o, "new-channel") && drawn(&mut o, "workspace-name"));
     assert_eq!(o.shell(|s, _, _| s.channel), None);
     // News of any community leaves you there, and its first channel opens.
     tell(&mut o, ClientEvent::ChannelsChanged);
@@ -379,19 +379,41 @@ fn your_place_opens_with_nothing_in_it(cx: &mut TestAppContext) {
     tell(&mut o, ClientEvent::ChannelsChanged);
     assert_eq!(o.shell(|s, _, _| s.channel), None, "you're still there");
     assert!(in_your_place(&mut o));
-    assert!(drawn(&mut o, "your-settings") && drawn(&mut o, "new-direct"));
+    assert!(drawn(&mut o, "open-settings") && drawn(&mut o, "new-direct"));
     o.press("cmd-1");
     assert!(!in_your_place(&mut o));
 }
 
+/// Its menu is the one place for that, so the name says when something waits there.
 #[gpui::test]
-fn whoever_runs_a_community_has_the_way_at_the_foot_of_its_sidebar(cx: &mut TestAppContext) {
+fn whoever_runs_a_community_has_that_first_in_the_menu_of_its_name(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &[]);
-    assert!(buttons(&mut o).iter().any(|b| b == "Run Home"));
-    click(&mut o, "run-community");
+    let first = |o: &mut Opened<'_>| {
+        click(o, "workspace-name");
+        a11y_tree::tree(o.cx).with_role("MenuItem")[0].label.clone()
+    };
+    assert!(!buttons(&mut o).iter().any(|b| b.starts_with("Run ")));
+    assert!(!drawn(&mut o, "reports-waiting"));
+    o.shell(|s, _, cx| {
+        let home = s.workspaces[0].id;
+        s.client.pretend_open_reports(home, 2);
+        cx.notify();
+    });
+    assert!(drawn(&mut o, "reports-waiting"));
+    a11y_tree::tree(o.cx).labelled("Home, workspace menu, 2 reports waiting");
+    let run = first(&mut o).expect("a name");
+    assert!(run.starts_with("Run Home"), "{run}");
+    o.press("home");
+    o.press("enter");
     assert!(o.shell(|s, _, _| s.has_dialog()));
     o.press("escape");
     // In Work you're a member.
     o.press("cmd-2");
-    assert!(!drawn(&mut o, "run-community"));
+    assert_eq!(first(&mut o).as_deref(), Some("Members"));
+    let rows = a11y_tree::tree(o.cx);
+    let runs = |n: &&a11y_tree::A11yNode| n.label.as_deref().is_some_and(|l| l.contains("Run "));
+    assert_eq!(
+        rows.with_role("MenuItem").into_iter().filter(runs).count(),
+        0
+    );
 }

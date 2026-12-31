@@ -72,7 +72,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 - Type: 11.5 caption, 12 small, 13 body, 15 title. The UI font is the system's (SF on
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
-  pictures 18 (sidebar rows), 24 (Details), 28 (messages, the call's box).
+  pictures 18 (sidebar rows), 24 (Details, the call's box), 28 (messages, you at the foot).
 - The sidebar is beside the page in windows from 760 wide, unless you hid it (`⇧⌘B` /
   `Ctrl+Shift+B`). Away, a button at the top left lays it over the page until you choose
   something, press `Esc` or press beside it. The rail always stays, and has your call
@@ -81,11 +81,20 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   what waits for you. It leads to your place (`your_place.rs`), which has a sidebar of its own.
   That sidebar is as long with 60 friends as with 3: Friends is one row, Messages lists a few,
   and All messages unfolds the rest 50 at a time.
-- A community's sidebar has only the community's things: its rows, channels and rooms, and Run
-  at its foot for those who help with that. Friends, messages and what's yours are in your place.
-- Your call is one box at the foot of every sidebar (`call_box.rs`). While the call isn't on
-  screen, the box also has who's in it and the screen you watched, and its name leads back. In
-  the call's own community the faces are left out: they're listed at the room.
+- A community's sidebar has only the community's things: its rows, channels and rooms. Friends,
+  messages and what's yours are in your place. Run is first in the menu under the community's
+  name, for those who help with that; the name has a number while reports wait for them.
+- You are at the foot of every sidebar (`profile_bar.rs`): your picture and name open your card,
+  the badge on the picture or a right-click how you're shown, the gear Settings, with a dot while
+  an update waits. When what you're up to ends is in the tooltip: the words need the room.
+- Your call stands over you in the same box (`call_box.rs`): the room's name, how long you've been
+  in it, and a small face for each of the others (`call_faces.rs`), lit while they speak and with
+  a sign for muted, camera or screen. What doesn't fit is a number, and whoever speaks from there
+  gets the last place, unless you're on the face that has it. Its community is in the
+  tooltip of the name. While the call isn't on screen the name leads back, and what others
+  share is over the faces: a small picture of what you watch, and a line with Watch for each of
+  the rest, or one line for more than two. The picture folds to such a line, and begins as one in
+  a short window. The box in the settings has neither the time nor the faces.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings fill the window beside the rail. Their list is where the sidebar is, as wide
@@ -238,7 +247,7 @@ mockup's colour keeps its other jobs:
 │ ws1  │ channels   │  grouped by author + 5 min        │ members     │
 │ ws2  │            │  day separators                   │             │
 │ +    │ your call  ├──────────────────────────────────┤             │
-│      │ Run        │ composer (delivery state visible) │             │
+│      │ you, gear  │ composer (delivery state visible) │             │
 └──────┴────────────┴──────────────────────────────────┴─────────────┘
           ⌘K / Ctrl+K: everything in the app: places, people, actions, settings, messages
 ```

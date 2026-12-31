@@ -200,9 +200,11 @@ pub fn in_common_line(names: &[String]) -> String {
 /// What opened a card, which decides where it floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opener {
-    /// Your name over the sidebar of your place, or your picture in the rail: the card drops
-    /// below the one and to the right of the other.
-    YourName,
+    /// The bar at the foot of the sidebar: the card rises above it and your call, wherever on
+    /// it you pressed.
+    ProfileBar,
+    /// Your picture in the rail: the card opens to the right of it.
+    YourPicture,
     /// A person in the Details panel at the window's right: the card sits to its left.
     DetailsPanel,
     /// A mention in a message: the card drops below it.
@@ -219,7 +221,8 @@ impl Opener {
     pub fn placement(self) -> (Anchor, Point<Pixels>) {
         match self {
             Opener::DetailsPanel => (Anchor::TopRight, point(px(-GAP), px(0.0))),
-            Opener::Mention | Opener::YourName => (Anchor::TopLeft, point(px(0.0), px(GAP))),
+            Opener::ProfileBar => (Anchor::BottomLeft, point(px(0.0), px(-GAP))),
+            Opener::Mention | Opener::YourPicture => (Anchor::TopLeft, point(px(0.0), px(GAP))),
             Opener::Author => (Anchor::TopLeft, point(px(GAP), px(0.0))),
         }
     }
@@ -449,10 +452,10 @@ mod tests {
 
     #[test]
     fn each_opener_places_the_card_beside_it() {
-        assert_eq!(Opener::YourName.placement().0, Anchor::TopLeft);
+        assert_eq!(Opener::ProfileBar.placement().0, Anchor::BottomLeft);
         assert!(
-            Opener::YourName.placement().1.y > px(0.0),
-            "under your name"
+            Opener::ProfileBar.placement().1.y < px(0.0),
+            "above the bar"
         );
         assert_eq!(Opener::DetailsPanel.placement().0, Anchor::TopRight);
         assert!(

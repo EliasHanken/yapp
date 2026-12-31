@@ -13,32 +13,27 @@ mod tests;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
-    prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, div, prelude::FluentBuilder as _, px,
 };
-use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
 use yapp_client_core::ConnectionState;
 use yapp_client_core::cache::DirectView;
 use yapp_client_core::waves::Wave;
-use yapp_domain::{ChannelId, Presence};
+use yapp_domain::ChannelId;
 use yapp_protocol::friends::FriendDto;
 use yapp_protocol::http::UserDto;
-use yapp_protocol::profile::StatusTextDto;
 
 use crate::activity::FOR_YOU;
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::person_menu::MenuPlace;
+use crate::profile_card::Opener;
 use crate::rail::{AROUND, ringed};
 use crate::shell::Shell;
-use crate::sidebar::Sits;
 use crate::status;
-use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::Badge;
-use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
@@ -317,22 +312,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Where your card hangs from at the top left: under your name while that's there, or
-    /// beside your picture.
-    fn your_card_from(&self, name: bool) -> Point<Pixels> {
-        let layout = self.theme.layout;
-        let left = px(layout.rail_width) + Theme::space(2);
-        match name {
-            true => point(left, px(layout.header_height)),
-            false => point(left, px(0.0)),
-        }
-    }
-
-    /// Where your card opens by itself: under your name if that's drawn, or beside your picture.
-    pub(crate) fn your_card_at_the_top(&self) -> Point<Pixels> {
-        self.your_card_from(self.yours.open && self.sidebar_is() != Sits::Away)
-    }
-
     /// Whether something waits in your place that the number on your picture doesn't say: a
     /// group's messages, a friend who waves, a new version, and without For you's list also
     /// what that would count.
@@ -376,17 +355,6 @@ impl Shell {
         }
         let here = (!self.yours.open).then_some(self.ws_ix)?;
         Some((here, self.channel_left_in(here)?))
-    }
-
-    fn your_name_clicked(
-        &mut self,
-        press: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (me, at) = (self.client.user(), self.your_card_from(true));
-        let pressed = crate::popover::pressed_at(press);
-        self.toggle_card_under_your_name(me, at, pressed, window, cx);
     }
 }
 
@@ -434,7 +402,6 @@ impl Shell {
                 .bg(c.rail)
                 .child(crate::updates::quiet_dot(&t))
         });
-        let beside = self.your_card_from(false);
         let picture = ringed(div().id("your-picture"), size, self.yours.open, &t)
             .debug_selector(|| "your-picture".into())
             .role(Role::Button)
@@ -448,16 +415,14 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| this.open_your_place(window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, press: &gpui::MouseDownEvent, window, cx| {
+                cx.listener(|this, press: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let me = this.client.user();
                     let pressed = Some(press.position);
-                    this.toggle_card_under_your_name(me, beside, pressed, window, cx);
+                    this.toggle_your_card(Opener::YourPicture, pressed, window, cx);
                 }),
             )
-            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                let me = this.client.user();
-                this.toggle_card_under_your_name(me, beside, None, window, cx);
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                this.toggle_your_card(Opener::YourPicture, None, window, cx);
             }))
             .child(picture);
         // Beside it, or the ring would go over the number.
@@ -491,11 +456,7 @@ impl Shell {
         let c = t.colors;
         self.lit_faces.begin();
         let update_notice = self.render_update_notice(window, cx);
-        let call = self.render_your_call(window, cx);
-        let sentence = self.my_sentence();
-        let ends = sentence.as_ref().and_then(|s| s.clear_at);
-        self.my_sentence_ends.follow(ends, cx);
-        let sentence = sentence.map(|s| Sentence::line_of(&s, OffsetDateTime::now_utc()));
+        let foot = self.render_foot(window, cx);
         let messages = self.render_your_messages(cx);
         let header = div()
             .h(px(t.layout.header_height))
@@ -506,14 +467,16 @@ impl Shell {
             .border_b_1()
             .border_color(c.line)
             .gap(Theme::space(1))
-            .child(self.render_your_name(sentence, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(Theme::space(2))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Your place"),
+            )
             .child(self.render_sidebar_button(cx));
-        let settings = div()
-            .flex_none()
-            .p(Theme::space(2))
-            .border_t_1()
-            .border_color(c.line)
-            .child(self.render_your_settings(cx));
         div()
             .id("your-place")
             .debug_selector(|| "your-place".into())
@@ -542,69 +505,8 @@ impl Shell {
                     .scrolls(&t),
             )
             .children(update_notice)
-            .children(call)
-            .child(settings)
+            .child(foot)
             .into_any_element()
-    }
-
-    /// Your status sentence while it shows, on a server with them. Not to yourself alone: while
-    /// you're invisible nobody sees it.
-    fn my_sentence(&self) -> Option<StatusTextDto> {
-        let shows = self.client.server_has_profile_extras()
-            && self.client.my_presence() != Presence::Invisible;
-        (shows.then(|| self.client.status_text_of(self.client.user_id()))).flatten()
-    }
-
-    /// Your name, which opens your card: who you are and how you're shown. Under it what you're
-    /// up to (`sentence`), or what's wrong with the connection.
-    fn render_your_name(
-        &self,
-        sentence: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
-        let t = self.theme;
-        let c = t.colors;
-        let name = self.client.user().display_name;
-        let connection = crate::call_box::connection_words(self.shown_connection(), &t);
-        let says = match (&connection, &sentence) {
-            // Without the seconds left, which would be read out as they go.
-            (Some((words, _)), _) => {
-                let words = words.split(" · ").next().unwrap_or_default();
-                format!("{name}, {words}, your profile and status")
-            }
-            (None, Some(sentence)) => format!("{name}, {sentence}, your profile and status"),
-            (None, None) => format!("{name}, your profile and status"),
-        };
-        let under = connection.or_else(|| sentence.map(|words| (words, c.soft)));
-        reachable(div().id("your-name"))
-            .debug_selector(|| "your-name".into())
-            .role(Role::Button)
-            .aria_label(SharedString::from(says))
-            .tooltip(Tooltip::builder("Your profile and status", t))
-            .flex_1()
-            .min_w_0()
-            .px(Theme::space(2))
-            .py(px(if under.is_some() { 0.0 } else { 4.0 }))
-            .rounded(px(t.radius.sm))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .child(div().truncate().child(name))
-            .children(under.map(|(words, color)| {
-                div()
-                    .debug_selector(|| "under-your-name".into())
-                    .truncate()
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(color)
-                    .child(words)
-            }))
-            .on_click(
-                cx.listener(|this, press, window, cx| this.your_name_clicked(press, window, cx)),
-            )
     }
 
     /// A row of your place. The caller adds what's at its end, and `.on_click`.
@@ -887,23 +789,6 @@ impl Shell {
             .aria_expanded(unfolded)
             .debug_selector(|| "all-messages".into())
             .on_click(cx.listener(|this, _, _, cx| this.unfold_messages(cx)))
-            .into_any_element()
-    }
-
-    fn render_your_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let dot = crate::updates::dot(cx);
-        let mut row = self.your_row("your-settings", Icon::Settings, "Settings", false);
-        if dot {
-            row = row.after_label(crate::updates::quiet_dot(&t));
-        }
-        let update = dot.then(|| "an update is waiting".to_owned());
-        row.end(self.at_the_end(shortcut::label(keys::SETTINGS.shown())))
-            .build(&t)
-            .role(Role::Button)
-            .aria_label(said("Settings", false, update))
-            .debug_selector(|| "your-settings".into())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)))
             .into_any_element()
     }
 }

@@ -808,12 +808,10 @@ fn with_a_status<'a>(cx: &'a mut TestAppContext, text: Option<&str>) -> Opened<'
     o
 }
 
-/// Your card, opened from your name by keyboard; `bar` is what that says after it.
+/// Your card, opened from your bar by keyboard; `bar` is what that says after your name.
 fn open_your_card(o: &mut Opened<'_>, bar: &str) {
     let name = o.shell(|s, _, _| s.client.user().display_name.clone());
-    // In a community it's a press more: your picture, then your name.
-    o.shell(|s, window, cx| s.open_your_place(window, cx));
-    o.tab_to(&format!("{name}{bar}, your profile and status"));
+    o.tab_to(&format!("{name}, Online{bar}. Your profile"));
     o.press("enter");
     o.cx.run_until_parked();
     assert!(o.shell(|s, _, _| s.profile_card.is_open()));
@@ -888,9 +886,9 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
         let tree = a11y_tree::tree(o.cx);
         let back = match name {
             "someone's" => is_writing(&mut o),
-            // On your name, where you pressed.
+            // On your bar, where you pressed.
             _ => (focused(&tree).and_then(|n| n.label.as_ref()))
-                .is_some_and(|label| label.ends_with(", your profile and status")),
+                .is_some_and(|label| label.ends_with(". Your profile")),
         };
         if !back {
             wrong.push(format!("{name}: the keys aren't back where they were"));
