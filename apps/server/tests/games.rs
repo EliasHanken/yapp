@@ -234,7 +234,14 @@ async fn a_game_packed_by_its_engine_arrives_unpacked(pool: PgPool) {
     let bob = here.c.login("bob").await;
     let folder = game("Blocks", "1", "<p>one");
     std::fs::write(folder.path().join("a.wasm.gz"), gz(&[7; 5000])).unwrap();
+    // This one the page unpacks itself, so nothing may say that it's all unpacked.
+    std::fs::write(folder.path().join("a.js.unityweb"), gz(b"1")).unwrap();
     let added = here.add(folder.path()).await.unwrap();
+    let said = operator::describe_added(&added);
+    assert!(
+        said.starts_with("Blocks 1: 3 files, 6 KB stored, "),
+        "{said}"
+    );
     let blocks = here.games(&bob).await.remove(0);
     assert!(blocks.size > 5000, "its size is what's unpacked");
     let bytes = here.fetch(&bob, &blocks).await.bytes().await.unwrap();

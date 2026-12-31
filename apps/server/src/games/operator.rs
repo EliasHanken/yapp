@@ -414,7 +414,7 @@ pub fn describe_removed(name: &str, removed: &Removed) -> String {
 /// What [`add`] did, to print.
 pub fn describe_added(added: &Added) -> String {
     let mut text = format!(
-        "{} {}: {} files, {} KB unpacked, {}\n",
+        "{} {}: {} files, {} KB stored, {}\n",
         added.name,
         added.version,
         added.files,
