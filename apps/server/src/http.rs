@@ -1006,12 +1006,9 @@ pub async fn ban_member(
     let target = parse_id::<UserId>(&user)?;
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
-        let changed =
+        let who =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
-        state.access_changed(&[changed]).await;
-        // Bots whose token they hold.
-        crate::apps::speaking::changed(&state).await;
-        state.members_changed(workspace);
+        moderation::banned(&state, workspace, &who).await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

@@ -190,7 +190,7 @@ mod tests {
 
     use super::*;
     use crate::confirm::asks;
-    use crate::form::testing::offline_client;
+    use crate::form::testing::{ClosesWindow, offline_client};
 
     #[gpui::test]
     fn a_question_the_shell_asks_itself_does_what_was_answered(cx: &mut TestAppContext) {
@@ -219,5 +219,28 @@ mod tests {
             let said = cx.update(|_, cx| shell.read(cx).toasts.showing().map(|(t, _)| t));
             assert_eq!(said.as_deref(), Some(if other { "Other" } else { "Yes" }));
         }
+    }
+    /// The longest question about a person, with the longest names, in the smallest window.
+    #[gpui::test]
+    fn the_question_before_a_ban_fits_in_the_smallest_window(cx: &mut TestAppContext) {
+        let (rt, client, _dir) = offline_client();
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Shell::new(handle, client, false, None, Rc::default(), window, cx)
+        });
+        let _closes = ClosesWindow::of(cx);
+        let window = gpui::size(px(crate::NARROWEST_WINDOW), px(400.0));
+        cx.simulate_resize(window);
+        let ask = asks::ban(&"Wm".repeat(16), &"Wm".repeat(32));
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let confirmation = Confirmation::new(ask, cx, |_: &mut Shell, _, _| {});
+                s.ask(confirmation, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let yes = cx.debug_bounds("confirm-yes").expect("its button");
+        assert!(yes.bottom() <= window.height, "{yes:?}");
+        assert!(yes.right() <= window.width, "{yes:?}");
     }
 }

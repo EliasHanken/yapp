@@ -23,7 +23,7 @@ use yapp_protocol::webhooks::{
     WebhookSecrets,
 };
 
-use crate::account::{self, Proven};
+use crate::account::{self, Ends, Proven};
 use crate::auth::{Signed, random_token, token_hash};
 use crate::error::AppError;
 use crate::profiles::user_dto;
@@ -408,26 +408,28 @@ pub(crate) async fn regenerate(
     })
 }
 
-/// End the address of every webhook that `person` has it of, or of `only` that one. The webhooks
+/// End the address of every webhook that `person` has it of, or of those `which` says. The webhooks
 /// stay, silent until they get a new one, and the audit log says so. The caller has `person`'s row
 /// locked, which renewing one waits for. Answers how many.
 pub(crate) async fn end_addresses_of(
     tx: &mut PgConnection,
     person: UserId,
-    only: Option<WebhookId>,
+    which: Ends<WebhookId>,
 ) -> Result<u64, AppError> {
     let ended: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE webhooks SET token_hash = NULL \
          WHERE secrets_holder = $1 AND token_hash IS NOT NULL AND ($2::uuid IS NULL OR id = $2) \
+             AND ($3::uuid IS NULL OR workspace_id = $3) \
          RETURNING id",
     )
     .bind(person.as_uuid())
-    .bind(only.map(|id| id.as_uuid()))
+    .bind(which.only().map(|id| id.as_uuid()))
+    .bind(which.workspace().map(|w| w.as_uuid()))
     .fetch_all(&mut *tx)
     .await?;
     for id in &ended {
         if let Some(row) = row(&mut *tx, WebhookId::from_uuid(*id)).await? {
-            row.record(&mut *tx, person, AuditAction::WebhookEnded)
+            row.record(&mut *tx, which.by(person), AuditAction::WebhookEnded)
                 .await?;
         }
     }

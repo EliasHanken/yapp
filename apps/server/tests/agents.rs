@@ -403,6 +403,28 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     assert_eq!(a.pages(&anew, &[page]).await, ["Plan"]);
 }
 
+/// Whoever is banned has no agent left there, linked or not, and what it had open ends at once.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_takes_their_agents_out(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (cy, token) = a.c.joined("cy", a.ws(), "admin").await;
+    let agent = a.linked(&token, "Claude").await;
+    let unused = a.made(&token, "Forge").await;
+    let others = a.linked(&a.bob, "Atlas").await;
+    let mut open = bot_ws::gateway(&a.c, &agent.token).await;
+
+    let path = a.c.url(&format!("/v1/workspaces/{}/bans/{cy}", a.ws()));
+    let ask = a.c.http.put(path).bearer_auth(&a.alice);
+    let r = ask.json(&json!({ "reason": "" })).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(bot_ws::closed_with(&mut open).await, close::REVOKED);
+    let r = a.c.bot_me(&agent.token).await;
+    refused(r, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    let r = a.trade(&unused.link.code).await;
+    refused(r, StatusCode::NOT_FOUND, "not_found").await;
+    assert_eq!(a.c.bot_me(&others.token).await.status(), StatusCode::OK);
+}
+
 /// Your agents are among the bots that can sign in, each with an end of its own: ending all of them
 /// ends exactly what the list shows.
 #[sqlx::test]

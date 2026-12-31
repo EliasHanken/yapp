@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use sqlx::{PgConnection, PgPool};
-use yapp_domain::{InstallationId, UserId};
+use yapp_domain::{InstallationId, UserId, WorkspaceId};
 use yapp_protocol::keys::{Proof, ProofRequest};
 
 use crate::app::AppState;
@@ -128,6 +128,39 @@ impl Proven {
     }
 }
 
+/// Which ends of what somebody made that works without signing in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ends<T> {
+    All,
+    Only(T),
+    /// What works in this workspace, by whoever bans them from it. The audit log names that person.
+    In(WorkspaceId, UserId),
+}
+
+impl<T> Ends<T> {
+    pub(crate) fn only(&self) -> Option<&T> {
+        match self {
+            Ends::Only(one) => Some(one),
+            Ends::All | Ends::In(..) => None,
+        }
+    }
+
+    pub(crate) fn workspace(&self) -> Option<WorkspaceId> {
+        match self {
+            Ends::In(workspace, _) => Some(*workspace),
+            Ends::All | Ends::Only(_) => None,
+        }
+    }
+
+    /// Who does it, as the audit log has it, when it's `person` who made them.
+    pub(crate) fn by(&self, person: UserId) -> UserId {
+        match self {
+            Ends::In(_, by) => *by,
+            Ends::All | Ends::Only(_) => person,
+        }
+    }
+}
+
 /// What [`end_ways_in`] ended.
 #[derive(Debug)]
 pub(crate) struct WaysIn {
@@ -145,9 +178,48 @@ pub(crate) async fn end_ways_in(tx: &mut PgConnection, user: UserId) -> Result<W
     Ok(WaysIn {
         ai_tokens: crate::ai_tokens::revoke_all_of(&mut *tx, user).await?,
         agents: crate::apps::agents::unlink_all_of(&mut *tx, user).await?,
-        bots: tokens::end_made_by(&mut *tx, user, None).await?,
-        webhooks: crate::webhooks::end_addresses_of(tx, user, None).await?,
+        bots: tokens::end_made_by(&mut *tx, user, Ends::All).await?,
+        webhooks: crate::webhooks::end_addresses_of(tx, user, Ends::All).await?,
     })
+}
+
+/// For a ban of `person` from `workspace` by `by`: end what they made that works there, and only
+/// there. Their agents are gone from it by then, and their AI tokens for it end with the
+/// membership. The caller holds both accounts ([`hold_for_ban`]). Answers the installations whose
+/// bot has no token now: [`tokens::ended`] once it's committed.
+pub(crate) async fn end_ways_in_to(
+    tx: &mut PgConnection,
+    person: UserId,
+    workspace: WorkspaceId,
+    by: UserId,
+) -> Result<Vec<InstallationId>, AppError> {
+    let bots = tokens::end_made_by(&mut *tx, person, Ends::In(workspace, by)).await?;
+    tokens::end_codes_of(&mut *tx, person, Ends::In(workspace, by)).await?;
+    crate::webhooks::end_addresses_of(tx, person, Ends::In(workspace, by)).await?;
+    Ok(bots)
+}
+
+/// Hold the two accounts of a ban until the transaction ends, after the workspace and before what
+/// belongs to them, as everywhere. `person`'s is locked: a token they're making is there when
+/// theirs end, or is refused.
+pub(crate) async fn hold_for_ban(
+    tx: &mut PgConnection,
+    person: UserId,
+    by: UserId,
+) -> Result<(), AppError> {
+    for (sql, id) in [
+        ("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE", by),
+        (
+            "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE",
+            person,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// `user` gave their right password. It was checked with nothing locked, so a change made

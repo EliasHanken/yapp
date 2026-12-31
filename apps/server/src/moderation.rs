@@ -8,10 +8,13 @@
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, DocId, Level, Power, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, DocId, InstallationId, Level, Power, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, BanDto, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
+use crate::account;
+use crate::app::AppState;
+use crate::apps::tokens;
 use crate::calendar;
 use crate::error::AppError;
 use crate::invites;
@@ -396,19 +399,38 @@ pub(crate) async fn is_banned(
 }
 
 /// Ban `target` from `workspace`: remove them if they're in it, and keep them out. The
-/// owner may ban anyone else, an admin only members (and people not in it). Returns the
-/// user whose view changed.
-pub async fn ban(
+/// owner may ban anyone else, an admin only members (and people not in it). What they made that
+/// works there without signing in ends: bots' tokens, codes and webhooks' addresses. The bots and
+/// webhooks stay, and lifting the ban brings nothing back. The caller calls [`banned`].
+pub(crate) async fn ban(
     pool: &PgPool,
     actor: UserId,
     workspace: WorkspaceId,
     target: UserId,
     reason: &str,
-) -> Result<UserId, AppError> {
+) -> Result<Banned, AppError> {
     let mut tx = pool.begin().await?;
     let changed = ban_in(&mut tx, actor, workspace, target, reason).await?;
     tx.commit().await?;
     Ok(changed)
+}
+
+/// Who was banned, and what the others are to hear of ([`banned`]).
+#[derive(Debug)]
+pub(crate) struct Banned {
+    user: UserId,
+    /// The installations whose bot has no token now.
+    bots: Vec<InstallationId>,
+}
+
+/// A ban from `workspace` is committed: what they and their bots have open there ends before this
+/// returns, and the others see them gone.
+pub(crate) async fn banned(state: &AppState, workspace: WorkspaceId, who: &Banned) {
+    state.access_changed(&[who.user]).await;
+    tokens::ended(state, &who.bots).await;
+    // Bots whose token they had once, which has ended already.
+    crate::apps::speaking::changed(state).await;
+    state.members_changed(workspace);
 }
 
 /// [`ban`] in the caller's transaction `tx`, which commits it.
@@ -418,7 +440,7 @@ pub(crate) async fn ban_in(
     workspace: WorkspaceId,
     target: UserId,
     reason: &str,
-) -> Result<UserId, AppError> {
+) -> Result<Banned, AppError> {
     let reason = reason.trim();
     if reason.chars().count() > MAX_REASON_CHARS {
         return Err(AppError::InvalidRequest(format!(
@@ -442,7 +464,9 @@ pub(crate) async fn ban_in(
     if crate::apps::is_bot(&mut *tx, target).await? {
         return Err(AppError::UninstallApp);
     }
+    account::hold_for_ban(&mut *tx, target, actor).await?;
     workspaces::remove_in(&mut *tx, actor, workspace, target).await?;
+    let bots = account::end_ways_in_to(&mut *tx, target, workspace, actor).await?;
     sqlx::query(
         "INSERT INTO workspace_bans (workspace_id, user_id, banned_by, reason) \
          VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, user_id) \
@@ -463,7 +487,7 @@ pub(crate) async fn ban_in(
         reason,
     )
     .await?;
-    Ok(target)
+    Ok(Banned { user: target, bots })
 }
 
 /// Lift a ban. Owner and admins: a moderator's ban stays until one of them lifts it.

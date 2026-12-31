@@ -869,6 +869,41 @@ community adds Chess under From YAPP. If they don't, set them up first. If you d
 Server 0.0.12 brings [Docs](#docs), which is off until you turn it on. The app shows it from 0.0.11.
 From server 0.0.13 every member may write in Docs. Pages that were there before stay with those who manage the workspace.
 
+Server 0.0.15 ends, once, as it first starts, the bots' tokens, link codes and webhook addresses in a community that
+were made by somebody who is banned from it; a new ban does that from then on. So a bot or a webhook may go quiet
+after the update. It stays where it is, with its messages: the community's log says which one, and an
+admin makes a new token or address for it. Bans that were lifted before change nothing.
+
+To see which ones before you update, ask the database (`sudo -u postgres psql yapp`) while the older server still
+runs. It only reads, and leaves out link codes, which run out by themselves:
+
+```sql
+WITH bots AS (
+  SELECT i.workspace_id, i.bot_id, COALESCE(i.token_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action IN ('app_token_rotated', 'app_linked')
+       AND l.target_user_id = i.bot_id AND l.workspace_id = i.workspace_id
+     ORDER BY l.id DESC LIMIT 1), i.installed_by) AS maker
+  FROM bot_tokens t JOIN app_installations i ON i.id = t.installation_id
+  JOIN apps a ON a.id = i.app_id WHERE NOT a.official
+), hooks AS (
+  SELECT w.workspace_id, w.bot_id, COALESCE(w.secrets_holder,
+    (SELECT l.actor_id FROM audit_log l
+     WHERE l.action = 'webhook_regenerated'
+       AND l.target_user_id = w.bot_id AND l.workspace_id = w.workspace_id
+     ORDER BY l.id DESC LIMIT 1), w.created_by) AS maker
+  FROM webhooks w
+), theirs AS (
+  SELECT 'bot' AS what, * FROM bots UNION ALL SELECT 'webhook', * FROM hooks
+)
+SELECT s.name AS community, t.what, u.display_name
+FROM theirs t
+JOIN workspace_bans b ON b.workspace_id = t.workspace_id AND b.user_id = t.maker
+JOIN workspaces s ON s.id = t.workspace_id
+JOIN users u ON u.id = t.bot_id
+ORDER BY 1, 2, 3;
+```
+
 Calls go on through the restart if the server may finish what it's doing, which takes up to
 15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
 `docker run --stop-timeout 30`, or `stop_grace_period: 30s` in a compose file.
