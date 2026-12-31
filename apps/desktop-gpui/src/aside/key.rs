@@ -66,9 +66,34 @@ pub(crate) fn keeps_its_name(key: &str) -> bool {
 
 /// Whether `keystroke` is `key`, pressed on its own (with Shift at most): a shortcut that
 /// contains it stays a shortcut.
-fn is_alone(keystroke: &Keystroke, key: Option<&str>) -> bool {
+pub(crate) fn is_alone(keystroke: &Keystroke, key: Option<&str>) -> bool {
     let m = keystroke.modifiers;
     !(m.control || m.alt || m.platform || m.function) && key == Some(keystroke.key.as_str())
+}
+
+/// Why a key can't be one to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unfit {
+    /// Part of a shortcut, or nothing yet.
+    Modifier,
+    Because(&'static str),
+}
+
+/// Whether `keystroke` is no key to hold, and why.
+pub(crate) fn unfit_to_hold(keystroke: &Keystroke) -> Option<Unfit> {
+    let key = keystroke.key.as_str();
+    if MODIFIERS.contains(&key) {
+        Some(Unfit::Modifier)
+    } else if NEEDED.contains(&key) || !is_alone(keystroke, Some(key)) {
+        let why = "The app needs that key. Press another, by itself.";
+        Some(Unfit::Because(why))
+    } else if !keeps_its_name(key) {
+        let why = "With Shift down, letting go of that key could be missed. Press an F-key, Space \
+                   or a letter from A to Z.";
+        Some(Unfit::Because(why))
+    } else {
+        None
+    }
 }
 
 /// Hands `shell` each key pressed in its window before the app's bindings see it.
@@ -225,21 +250,10 @@ impl Shell {
         if key == "escape" {
             self.aside.setting_key = false;
             cx.notify();
-        } else if MODIFIERS.contains(&key) {
-            // Part of a shortcut, or nothing yet.
-        } else if NEEDED.contains(&key) || !is_alone(keystroke, Some(key)) {
-            self.show_toast(
-                "The app needs that key. Press another, by itself.",
-                None,
-                cx,
-            );
-        } else if !keeps_its_name(key) {
-            self.show_toast(
-                "With Shift down, letting go of that key could be missed. Press an F-key, Space \
-                 or a letter from A to Z.",
-                None,
-                cx,
-            );
+        } else if let Some(unfit) = unfit_to_hold(keystroke) {
+            if let Unfit::Because(why) = unfit {
+                self.show_toast(why, None, cx);
+            }
         } else if talks_to_all {
             self.show_toast(
                 "That's the key for talking to everyone. Press another.",
@@ -252,7 +266,7 @@ impl Shell {
     }
 
     /// The key is `key` from now on, or none.
-    pub(super) fn set_aside_key(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_aside_key(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         self.aside.setting_key = false;
         let client = self.client.clone();
         let saved = async move { client.set_aside_key(key.as_deref()).await };

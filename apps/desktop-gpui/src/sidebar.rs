@@ -203,6 +203,7 @@ impl Shell {
         // The settings have it too.
         if away && self.settings_popup().is_none() {
             self.chip_out_of_sight(cx);
+            self.ask_chip_out_of_sight(cx);
         }
         let was = std::mem::replace(&mut self.sidebar.was, now);
         if now != Sits::Away {
@@ -463,6 +464,7 @@ impl Shell {
         // What else the box has a line for. It can't be seen here, so it's in what's said.
         let mut more: Vec<String> = not_told.into_iter().map(str::to_owned).collect();
         more.extend(aside.iter().flat_map(|aside| aside.says.clone()));
+        more.extend(self.ask_in_words());
         let more = SharedString::from(more.join(". "));
         let said = match more.is_empty() {
             true => SharedString::from(line.said(&name)),

@@ -348,6 +348,11 @@ pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
 /// their voice state says that it's meant for its own person, and can be chosen. Others
 /// can't, and see no more than a ring without a sound.
 pub const VOICE_ASIDE: &str = "voice.aside.v1";
+/// Asking a bot aloud in a call ([`crate::ask`]): `PUT` and `DELETE /v1/voice/ask`, and `asking`
+/// in a voice state. A server without it has no such routes: an app asks all the same, as the
+/// words go as a message, and the others don't see that somebody does. An app without it is
+/// answered as on an unknown route.
+pub const VOICE_ASK: &str = "voice.ask.v1";
 
 /// Panels ([`crate::panels`]): pages bots keep in channels, their routes and the
 /// `panels.changed` and `panel.changed` frames, which reach only connections that name this.
@@ -578,6 +583,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_REACT,
     GAMES_CARD,
     BOTS_VOICE,
+    VOICE_ASK,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

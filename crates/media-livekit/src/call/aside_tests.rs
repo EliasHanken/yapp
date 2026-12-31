@@ -27,6 +27,7 @@ use crate::capture::{Capture, CaptureError};
 use crate::reception::Numbers;
 use crate::{Headless, Pace};
 
+mod asking;
 mod random;
 
 /// What you say to all.

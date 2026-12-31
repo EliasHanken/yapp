@@ -3,8 +3,8 @@
 //! `docs/design/README.md` lists them all.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement as _, MouseDownEvent, ScrollEvent, Styled as _,
-    canvas,
+    AnyElement, ClickEvent, Context, IntoElement as _, MouseButton, MouseDownEvent, ScrollEvent,
+    Styled as _, canvas,
 };
 use yapp_domain::{ChannelId, UserId};
 
@@ -124,6 +124,9 @@ impl Shell {
                     if phase.capture() {
                         let went = shell.update(cx, |shell, cx| {
                             shell.game_inside.you_did_something();
+                            if press.button == MouseButton::Left {
+                                shell.mouse_down_while_asking(cx);
+                            }
                             if press.click_count == 1 {
                                 shell.first_click.forget();
                                 shell.sidebar.pressed_anew();

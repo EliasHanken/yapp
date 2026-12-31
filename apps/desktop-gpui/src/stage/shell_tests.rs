@@ -37,6 +37,7 @@ pub(super) fn seat(lounge: ChannelId, user: UserId) -> VoiceStateDto {
         aside: None,
         terminal: None,
         second_share: None,
+        asking: None,
     }
 }
 
@@ -92,6 +93,7 @@ fn in_the_lounge(
                 since,
             }),
             second_share: None,
+            asking: None,
         };
         let mut people: Vec<UserId> = (0..others).map(|_| UserId::new()).collect();
         people.push(s.client.user_id());

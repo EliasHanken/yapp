@@ -79,6 +79,7 @@ impl Shell {
         }
         if unheard {
             self.let_go_of_aside_key(cx);
+            self.lose_ask_key(cx);
         }
     }
 

@@ -898,6 +898,7 @@ impl Shell {
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
             .chain(self.aside_mark(state).map(|_| Sign::Aside))
+            .chain(self.ask_mark(state).map(|_| Sign::Asking))
             .chain(sharing.map(Sign::Sharing))
             .chain(sound.then_some(Sign::Sound))
             .chain(connection.map(Sign::Connection))
@@ -932,6 +933,7 @@ impl Shell {
             Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Aside => self.render_aside_sign(place, who, size, high),
+            Sign::Asking => self.ask_sign_on_tile(place, who, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
             Sign::Sound => {
                 let sign = div().debug_selector(move || format!("{place}-sound-{who}"));
@@ -1138,6 +1140,7 @@ impl Shell {
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
                     .children(self.aside_sign("strip", state, 14.0))
+                    .children(self.ask_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
                 self.face_with_menu(element, &person, place, cx)

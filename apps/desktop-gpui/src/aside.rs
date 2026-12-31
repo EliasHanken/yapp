@@ -16,7 +16,8 @@
 
 mod chip;
 mod key;
-pub(crate) use key::keeps_its_name;
+pub(crate) use chip::{PRESS_A_KEY, status};
+pub(crate) use key::{Unfit, is_alone, keeps_its_name, unfit_to_hold};
 #[cfg(test)]
 mod tests;
 pub(crate) mod words;

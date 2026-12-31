@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The hardened runtime's exceptions the release app needs: the microphone (voice
-     channels, the microphone test) and the camera (in calls, only when the person turns
+     channels, the microphone test, and asking a bot aloud: what makes text of it needs no
+     entitlement, only a usage string and the person's yes) and the camera (in calls, only when the person turns
      it on). Without the camera's, macOS ends the app when it opens the camera.
      Not sandboxed (no app-sandbox key). Not needed, so not here:
      - screen capture: no entitlement exists for it; macOS asks the person (TCC);

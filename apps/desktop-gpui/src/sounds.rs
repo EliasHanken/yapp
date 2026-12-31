@@ -228,6 +228,12 @@ impl Sounds {
             )
     }
 
+    /// Your call doesn't hear you, and you may not know: as when you mute yourself. You alone hear
+    /// it.
+    pub fn not_heard(&mut self, client: &ClientHandle) {
+        self.act(vec![Cue::Play(Sound::Mute)], client);
+    }
+
     /// Your status changed: going Do Not Disturb silences a call already ringing you
     /// (its card stays).
     pub fn status_changed(&mut self, client: &ClientHandle) {
