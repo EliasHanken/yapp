@@ -636,8 +636,9 @@ fn the_longest_change_fits() {
         job.shows(show(add)).unwrap();
     }
     let end = json!({ "steps": long(b'k'), "result": "r".repeat(RESULT_BYTES),
-        "not_checked": "n".repeat(NOT_CHECKED_BYTES) });
-    job.shows(show(end)).unwrap();
+        "needs_you": "y".repeat(OPEN_BYTES), "not_checked": "n".repeat(NOT_CHECKED_BYTES - OPEN_BYTES) });
+    let no = crate::job::shown::TOO_LONG_TO_ASK;
+    job.shows(show(end).after_a_no(Some(no))).unwrap();
     docs.takes(&mut job, now);
     assert!(job.is_over());
     const { assert!(2 * MOST_STEPS + 3 <= MAX_DOC_CHANGES) };
@@ -662,7 +663,13 @@ fn a_call_that_doesnt_fit_shows_nothing() {
         (json!({ "add": " " }), "add:"),
         (json!({ "add": "x".repeat(ADD_BYTES + 1) }), "add:"),
         (json!({ "result": "All" }), "go together"),
-        (json!({ "how": "cargo test" }), "comes with the result"),
+        (json!({ "how": "cargo test" }), "come with the result"),
+        (json!({ "needs_you": "A yes" }), "come with the result"),
+        (
+            json!({ "result": "r".repeat(RESULT_BYTES), "not_checked": "n",
+            "needs_you": "y".repeat(OPEN_BYTES), "not_done": "d".repeat(OPEN_BYTES) }),
+            "in all",
+        ),
         (json!({ "page": DocId::new() }), "unknown field"),
     ] {
         let said = Show::read(&with, &[]).unwrap_err();

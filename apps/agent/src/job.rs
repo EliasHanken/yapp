@@ -60,6 +60,15 @@ pub struct Promise {
 pub struct Step {
     pub title: Theirs,
     pub how: How,
+    /// Something that it needed wasn't allowed. So it isn't past it by going on.
+    #[serde(default)]
+    pub refused: bool,
+}
+
+/// Whether these words only say that there's nothing.
+pub fn says_nothing(text: &str) -> bool {
+    let text = text.trim().trim_end_matches('.').to_lowercase();
+    ["", "nothing", "nothing i know of", "none", "no"].contains(&&*text)
 }
 
 /// Where the agent is with a step, by what it says. It's no check.
@@ -75,6 +84,12 @@ pub enum How {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub what: Theirs,
+    /// What it waits for its person with.
+    #[serde(default)]
+    pub needs_you: Option<Theirs>,
+    /// What was asked and isn't done.
+    #[serde(default)]
+    pub not_done: Option<Theirs>,
     /// There was more of it, or of what nobody checked, than a message takes. The page has all.
     #[serde(default)]
     pub is_cut: bool,
@@ -135,7 +150,17 @@ impl Job {
     pub fn plans<'a>(&mut self, steps: impl Iterator<Item = (&'a str, How)>, secrets: &[String]) {
         let step = |(title, how)| {
             let title = Theirs::plain_line(title, STEP_CHARS, secrets)?;
-            Some(Step { title, how })
+            let mut before = self.steps.iter();
+            let refused = before.any(|step| step.title == title && step.refused);
+            Some(Step {
+                title,
+                how: if refused && how == How::Past {
+                    How::Open
+                } else {
+                    how
+                },
+                refused,
+            })
         };
         let steps: Vec<_> = steps.filter_map(step).take(STEPS).collect();
         if !steps.is_empty() {
@@ -155,12 +180,25 @@ impl Job {
         })?;
         for (n, step) in self.steps.iter_mut().enumerate() {
             step.how = match (n + 1).cmp(&at) {
+                Ordering::Less if step.refused => How::Open,
                 Ordering::Less => How::Past,
-                Ordering::Equal => How::Now,
+                Ordering::Equal => {
+                    // It tries it again.
+                    step.refused = false;
+                    How::Now
+                }
                 Ordering::Greater => How::Open,
             };
         }
         Ok(())
+    }
+
+    /// Something that the step it's at needs wasn't allowed.
+    pub fn is_refused(&mut self) {
+        let mut steps = self.steps.iter_mut();
+        if let Some(step) = steps.find(|step| step.how == How::Now) {
+            step.refused = true;
+        }
     }
 
     pub fn is_ready(&mut self, with: &Value, secrets: &[String]) -> Result<(), No> {
@@ -174,7 +212,7 @@ impl Job {
         let what = Theirs::text(what, RESULT_CHARS, secrets).ok_or("`result` is missing.")?;
         let mut is_cut = whole.as_ref() != Some(&what);
         let open = with["not_checked"].as_str().unwrap_or_default().trim();
-        let open = match open.trim_end_matches('.').to_lowercase().as_str() {
+        let open = match open {
             "" => {
                 return Err(
                     "`not_checked` is missing. Say what nobody tried, or “nothing I know \
@@ -182,17 +220,26 @@ impl Job {
                         .to_owned(),
                 );
             }
-            "nothing" | "nothing i know of" | "none" => None,
-            _ => {
+            open if says_nothing(open) => None,
+            open => {
                 let line = Theirs::line(open, OPEN_CHARS, secrets);
                 is_cut |= line != Theirs::line(open, usize::MAX, secrets);
                 line
             }
         };
+        let mut still_open = |name: &str| {
+            let said = with[name].as_str().filter(|said| !says_nothing(said));
+            let line = said.and_then(|said| Theirs::line(said, OPEN_CHARS, secrets));
+            is_cut |= line != said.and_then(|said| Theirs::line(said, usize::MAX, secrets));
+            line
+        };
+        let (needs_you, not_done) = (still_open("needs_you"), still_open("not_done"));
         let decided = list(with, "decided_for_you");
         let decided = decided.filter_map(|one| Theirs::line(one, LINE_CHARS, secrets));
         self.result = Some(Outcome {
             what,
+            needs_you,
+            not_done,
             is_cut,
             place: with["where"]
                 .as_str()
