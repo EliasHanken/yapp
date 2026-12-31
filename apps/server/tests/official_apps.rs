@@ -1272,7 +1272,8 @@ async fn daily_results_share_a_card_through_a_restart_and_ping_nobody(pool: PgPo
         assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
     }
 
-    // A moderator deletes the card: the next puzzle doesn't bring the game back.
+    // A moderator deletes the card: the next puzzle doesn't bring the game back. However slow
+    // the server is, no card comes before the bot knows; it may hide the game only after that.
     let ch = c.s.a_general;
     let url = c.url(&format!("/v1/channels/{ch}/messages/{card}"));
     let r = c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
