@@ -486,11 +486,13 @@ fn hooks(secret: &str, auto: bool) -> Value {
 }
 
 /// Our hook hears each command as well, in the settings of an agent that we start ourselves: one that's
-/// too long to be shown is refused with the reason, which a no to Claude Code's question can't have.
+/// too long to be shown is refused with the reason, which a no to Claude Code's question can't have. And where the shell
+/// is, since what a command does hangs on that.
 pub fn tell_the_command(settings: &mut Value) {
     let hook = settings.pointer_mut("/hooks/PreToolUse/2/hooks/0/input");
     if let Some(input) = hook {
         input["command"] = ITS_COMMAND.into();
+        input["cwd"] = "${cwd}".into();
     }
 }
 

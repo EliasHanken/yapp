@@ -385,7 +385,7 @@ impl Worker {
         let letters = page.text.chars().count();
         let here = shown::asks_for_a_page_here(&self.setup.name, &page.title, &inside, letters);
         let what = Waits::Page(call, What::Make(page));
-        self.opens(what, &here, shown::asks_for_a_page(&owner));
+        self.opens(what, &here, shown::asks_for_a_page(&owner), None);
     }
 
     /// What the AI is told if [`may_ask`](Self::may_ask) said no.

@@ -10,7 +10,7 @@ mod docs;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use crate::acp::{self, Ai, Asked, End, Kind, Question, TaskHow, Tells};
 use crate::board::Board;
 use crate::bridge::{self, Bridge, May};
 use crate::claude::Version;
+use crate::command::{self, Does};
 use crate::config::{self, Config};
 use crate::connect::{ASKS, READS};
 use crate::empty::Empty;
@@ -60,6 +61,8 @@ const QUICK: Duration = Duration::from_secs(30);
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How long a question waits for its person. Then it's a no.
 const ASKS_FOR: Duration = Duration::from_mins(10);
+/// Of so many commands it's kept where the shell was.
+const SHELLS: usize = 64;
 /// How long a question can't be answered at first.
 const SHUT_FOR: Duration = Duration::from_secs(2);
 /// What the AI hears of a command that its person couldn't read on one screen.
@@ -110,6 +113,8 @@ struct Now {
     steps: Steps,
     helpers: HashSet<String>,
     question: Option<Open>,
+    /// Where the shell is for each of the last commands, by its step.
+    shells: VecDeque<(String, PathBuf)>,
     /// The words since its last step.
     last_words: String,
     changes: u8,
@@ -129,11 +134,13 @@ struct Open {
     shut_until: Option<Instant>,
     /// The one before ended by itself, so somebody may be typing its yes: this one's has a number.
     number: Option<u32>,
+    /// The command, in marked rows, if it was only told what it does.
+    behind: Option<String>,
 }
 
 impl Open {
     fn prompt(&self) -> String {
-        shown::may_it(self.number)
+        shown::may_it(self.number, self.behind.is_some())
     }
 }
 
@@ -362,6 +369,22 @@ impl Setup {
             guard,
             secrets: vec![secret, token],
         })
+    }
+
+    /// What `command` does with the shell `at` a place.
+    fn does(&self, command: &str, at: &Path) -> Does {
+        // One that isn't whole would count from where we are.
+        let at = Some(at).filter(|at| at.is_absolute());
+        let Some(at) = at.and_then(|at| at.canonicalize().ok()) else {
+            return Does::Unclear;
+        };
+        let path = std::env::var_os("PATH");
+        let here = command::Here {
+            folder: &self.folder,
+            at: &at,
+            path: path.as_deref(),
+        };
+        command::does(command, here)
     }
 
     fn at_the_start(&self) -> String {
@@ -705,6 +728,7 @@ impl Worker {
             steps: Steps::default(),
             helpers: HashSet::new(),
             question: None,
+            shells: VecDeque::new(),
             last_words: String::new(),
             changes: 0,
             said_shut: false,
@@ -840,15 +864,24 @@ impl Worker {
         let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now) else {
             return;
         };
-        now.steps.is_no_look(&question.step);
-        let may_run = self.setup.today.0.tools().contains(&"Bash");
+        let may_run = self.setup.today.0.tools().contains(&"Bash") && now.stops.is_none();
         let command = question
             .command
             .filter(|_| question.kind == Kind::Run && may_run);
         let Some(command) = command else {
+            now.steps.is_no_look(&question.step);
             let _ = ai.may(&question.id, false);
             return;
         };
+        let shell = now.shells.iter().rev().find(|(of, _)| *of == question.step);
+        let does = shell.map_or(Does::Unclear, |(_, at)| self.setup.does(&command, at));
+        // Claude Code has a list of commands that it asks nothing about, and none of what's put
+        // together from them. Here it is, and it stays in the sandbox like those.
+        if does == Does::OnlyLooks {
+            let _ = ai.may(&question.id, true);
+            return;
+        }
+        now.steps.is_no_look(&question.step);
         // The AI can't be told why, but it knows that there's one question at a time.
         if !self.somebody || now.question.is_some() {
             let _ = ai.may(&question.id, false);
@@ -861,15 +894,15 @@ impl Worker {
             now.no.get_or_insert(shown::TOO_LONG_TO_ASK);
             return;
         };
-        let folder = self.setup.folder.display().to_string();
-        let here = shown::asks_here(&self.setup.name, &command, &folder);
+        let what_for = question.what_for.as_deref();
+        let (here, behind) = shown::asks_here(&self.setup.name, &does, what_for, &command);
         let there = shown::asks(&self.owner());
-        self.opens(Waits::Step(question.id), &here, there);
+        self.opens(Waits::Step(question.id), &here, there, behind);
     }
 
     /// Ask its person about `what`: the words `here`, at the computer, and those `there`, in the
-    /// channel. It can be answered in a moment.
-    fn opens(&mut self, what: Waits, here: &str, there: String) {
+    /// channel. It can be answered in a moment. What's `behind` them is shown if they ask for it.
+    fn opens(&mut self, what: Waits, here: &str, there: String, behind: Option<String>) {
         let Some(now) = &mut self.now else { return };
         self.questions += 1;
         let number = self.ended_by_itself.then_some(self.questions);
@@ -881,6 +914,7 @@ impl Worker {
             until: begins + ASKS_FOR,
             shut_until: Some(begins + SHUT_FOR),
             number,
+            behind,
         });
         let answers = now.order.id();
         // Each one, however soon: its person is waited for, and only a new message tells them.
@@ -921,6 +955,10 @@ impl Worker {
         };
         if open.shut_until.is_some() {
             return;
+        }
+        if let Some(behind) = open.behind.as_ref().filter(|_| shown::wants_to_see(&line)) {
+            tell(&format!("\n{behind}\n"));
+            return tell(&open.prompt());
         }
         match shown::is_a_yes(&line, open.number) {
             Some(yes) => self.answers(yes, true),
@@ -1024,6 +1062,7 @@ impl Worker {
     /// One of our tools, called by the AI or by its tool's hook.
     fn is_called(&mut self, call: Call) {
         if call.tool == HOOK {
+            self.hears_of_a_shell(&call.with);
             let verdict = self.may_step(&call.with);
             self.is_refused(&call.with, &verdict);
             return call.say(Ok(verdict.answer().to_string()));
@@ -1078,11 +1117,13 @@ impl Worker {
         let guard = &self.setup.guard;
         let event = asked["event"].as_str().unwrap_or_default();
         if event == COMMAND {
-            let command = asked["command"].as_str();
+            let said = |name: &str| asked[name].as_str().unwrap_or_default();
+            let command = said("command");
+            // One that nobody is asked about needn't be shown.
+            let too_long = Marked::new(command).is_none()
+                && self.setup.does(command, Path::new(said("cwd"))) != Does::OnlyLooks;
             return match guard.look_at_command(asked, false) {
-                Verdict::GoesOn if command.is_some_and(|it| Marked::new(it).is_none()) => {
-                    Verdict::No(SPLIT_IT.to_owned())
-                }
+                Verdict::GoesOn if too_long => Verdict::No(SPLIT_IT.to_owned()),
                 verdict => verdict,
             };
         }
@@ -1100,6 +1141,20 @@ impl Worker {
             return Verdict::No(why.to_owned());
         }
         guard.look(asked)
+    }
+
+    /// Keep where the shell is for a command that our hook tells of.
+    fn hears_of_a_shell(&mut self, asked: &Value) {
+        let is_ours = asked["event"] == COMMAND && self.setup.guard.is_the_hook(asked);
+        let (Some(id), Some(at)) = (asked["id"].as_str(), asked["cwd"].as_str()) else {
+            return;
+        };
+        if let Some(now) = self.now.as_mut().filter(|_| is_ours) {
+            if now.shells.len() >= SHELLS {
+                now.shells.pop_front();
+            }
+            now.shells.push_back((id.to_owned(), at.into()));
+        }
     }
 
     /// What people hear of a step that our guard refused. If each one is from now on, the AI can't

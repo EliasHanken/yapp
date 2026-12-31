@@ -98,6 +98,13 @@ pub(super) fn command(call: &Value) -> Option<String> {
     call["rawInput"]["command"].as_str().map(str::to_owned)
 }
 
+/// Its own words about it. The tool may leave them out.
+pub(super) fn what_for(call: &Value) -> Option<String> {
+    let said = call["rawInput"]["description"].as_str();
+    said.map(str::to_owned)
+        .filter(|said| !said.trim().is_empty())
+}
+
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {

@@ -194,7 +194,8 @@ At the end the result stands at the top, and code and tests in a page of their o
 **An agent that `yapp-agent run` starts does the same**, chosen the same way while it isn't running. Its message in the
 channel shows the plan and the page's name, and the result comes there too, in a few sentences. What's longer is on the
 page. For another page of its own, and before a command that could change something, it asks at the computer, one question at a
-time. Answer once it says "May it?": what you type before counts for nothing. If a question ended by itself, the next one
+time. The question says first what the command does, if we can tell, and `s` shows the command where it isn't there already.
+Commands that only look at files in the folder run without a question. Answer once it says "May it?": what you type before counts for nothing. If a question ended by itself, the next one
 takes a yes with a number, such as `y 2`. A command too long for one screen is refused, and the agent is told to split it.
 It changes files in its folder without asking. **Its commands may be able to read other files of yours on this computer,**
 and everybody in the channel reads what it says: so choose the channel with that in mind. As long as it only reads, it makes and

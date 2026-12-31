@@ -368,6 +368,52 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     assert_eq!(picked, ["no", "yes", "no", "no"]);
 }
 
+/// What certainly only looks is asked about by Claude Code, and not by us: also a long one, and where
+/// nobody is there. One look out of the folder is asked about.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let folder = work.env.home.path.join("agents/shop");
+    std::os::unix::fs::symlink("/etc/hosts", folder.join("hosts")).unwrap();
+    let command = |command: &str| json!({ "commands": { "command": command } });
+    let each = "for f in a b; do [ -f \"$f\" ] && cat \"$f\"; done";
+    work.ai.plays(&[json!([
+        command(each),
+        command(&"ls -la\n".repeat(20)),
+        { "commands": { "command": "cat hosts", "description": "Your list" } },
+        { "commands": { "command": "mkdir new" } },
+        { "say": "Seen." }
+    ])]);
+    let order = work.write("@forge look").await;
+    let says = work.asks_here("| cat hosts").await;
+    assert!(says.contains("We can't tell what it does."), "{says}");
+    assert!(says.contains("| Your list"), "{says}");
+    assert!(!says.contains("ls -la") && !says.contains(each), "{says}");
+    work.types("n");
+    let says = work
+        .asks_here("make or change \"new\", in its folder.")
+        .await;
+    assert!(!says.contains("mkdir"), "{says}");
+    work.types("s");
+    work.asks_here("| mkdir new").await;
+    work.types("y");
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Seen.");
+    work.until(&pool, &order, over).await;
+    let picked: Vec<_> = work.ai.notes("answer");
+    let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
+    assert_eq!(picked, ["yes", "yes", "no", "yes"]);
+    // Our hook refused none of them, the long one neither.
+    assert!(work.ai.notes("may").iter().all(Value::is_null));
+
+    work.nobody_is_here();
+    work.ai
+        .plays(&[json!([command(each), { "say": "Seen again." }])]);
+    let order = work.write("@forge look again").await;
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Seen again.");
+    work.until(&pool, &order, over).await;
+    assert_eq!(work.ai.notes("answer")[4]["optionId"], "yes");
+}
+
 /// It's refused before anybody is asked, the AI hears why, and the job isn't told as done.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_command_too_long_to_show_is_to_be_split(pool: PgPool) {
