@@ -114,8 +114,8 @@ pub const BACK_SIGNING_IN: Key = Key::new(
     || Box::new(GoBack),
 );
 
-/// Before the workspaces' numbers, as your picture is over their icons.
-pub const YOUR_PLACE: Key = Key::new(&["mod-0"], "Your place", SHELL, || {
+/// Before the workspaces' numbers, as Home is over their icons.
+pub const YOUR_PLACE: Key = Key::new(&["mod-0"], "Home", SHELL, || {
     Box::new(your_place::OpenYourPlace)
 });
 /// Its nth key opens the nth workspace.
@@ -265,6 +265,7 @@ pub const PIN: Key =
 pub const DELETE: Key = on_message(&["backspace"], "Delete", || {
     Box::new(message_row::DeleteMessage)
 });
+pub const EDIT: Key = on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow));
 pub const COPY_MESSAGE: Key = on_message(&["mod-c"], "Copy", || Box::new(shell::CopyMessage));
 
 const ON_A_MESSAGE: &[Key] = &[
@@ -284,7 +285,7 @@ const ON_A_MESSAGE: &[Key] = &[
     .on_sheet(Sheet::Messages, 7),
     SAVE,
     PIN,
-    on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow)),
+    EDIT,
     COPY_MESSAGE,
     DELETE,
     on_message(&["space"], "Play a voice message or video", || {
@@ -504,7 +505,7 @@ const IN_A_CALL: &[Key] = &[
     TILE_SMALLER,
     Key::new(
         &["down"],
-        "The choices of a button, in a call's bar",
+        "The settings of a button in your call",
         toolbar::KEY_CONTEXT,
         || Box::new(menu::ShowMenu),
     ),
@@ -1032,7 +1033,7 @@ const fn over_docs(keys: &'static [&'static str], does: &'static str, action: su
 }
 
 pub const OPEN_DOC: Key = in_docs(&["enter"], "Open it", || Box::new(docs::OpenDoc));
-pub const FIND_DOC: Key = over_docs(&["mod-f"], "Find a page by its name, in Docs", || {
+pub const FIND_DOC: Key = over_docs(&["mod-f"], "Find a page, in Docs", || {
     Box::new(docs::FindDoc)
 });
 pub const NEW_DOC: Key = over_docs(&["mod-n"], "New page, in Docs", || Box::new(docs::NewDoc));

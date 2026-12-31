@@ -3,16 +3,17 @@
 
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use uuid::Uuid;
 use yapp_bot::BotToken;
 
-use crate::config::Config;
-use crate::folder::{self, Around};
+use crate::claude::Version;
+use crate::config::{self, Config};
+use crate::folder::{self, Around, Gits};
 use crate::own::{Kind, Own};
-use crate::settings::{self, Below, MODE, SERVER, TOOLS};
+use crate::settings::{self, AUTO, Below, MODE, SERVER, TOOLS};
 
 /// What the console gets of the terminal's variables. The AI's commands see what it sees, so
 /// keys stay out, also an API key that would be used in place of the person's plan.
@@ -53,8 +54,16 @@ pub fn word(text: &str) -> String {
 
 /// The names of the terminal's variables that a console gets, of those that are set.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    NAMES.into_iter().chain(MAYBE).filter(set)
+    NAMES.into_iter().chain(maybe()).filter(|name| is_set(name))
+}
+
+/// Which of [`MAYBE`] are set in this terminal.
+pub fn maybe() -> impl Iterator<Item = &'static str> {
+    MAYBE.into_iter().filter(|name| is_set(name))
+}
+
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 /// What git goes by in a console, as names and values.
@@ -102,15 +111,21 @@ pub fn script(line: &Line<'_>, own: &Own) -> String {
     format!(
         "#!/bin/sh\n\
          # Written by yapp-agent setup, which writes it anew.\n\
+         mode={MODE}\n\
+         case \"$#$*\" in\n  \
+           0) ;;\n  \
+           1--auto) mode={AUTO} ;;\n  \
+           *) echo 'Use: start, or start --auto' >&2; exit 1 ;;\n\
+         esac\n\
          cd {folder} || exit 1\n\
          {ours} prepare --agent {own} \\\n  \
-           --claude {claude} || exit 1\n\
+           --claude {claude} --mode \"$mode\" || exit 1\n\
          exec /usr/bin/env -i {names} \\\n  \
            {git} \\\n  \
            {claude} --setting-sources project --tools {tools} --strict-mcp-config \\\n  \
            --mcp-config {servers} \\\n  \
            --settings {settings} \\\n  \
-           --permission-mode {MODE} \\\n  \
+           --permission-mode \"$mode\" \\\n  \
            {CHANNEL} server:{SERVER}\n",
         folder = path(line.folder),
         ours = path(line.ours),
@@ -133,20 +148,51 @@ pub struct Programs<'a> {
     pub path: Option<&'a OsStr>,
 }
 
-/// Look whether the agent in `own` may start, and write its settings with a new secret.
-pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
+impl Programs<'_> {
+    /// Whether whoever works in `folder`, a real path, can change none of them.
+    pub fn are_outside(&self, folder: &Path) -> Result<()> {
+        folder::is_outside(self.ours, folder)?;
+        folder::is_outside(self.claude, folder)?;
+        self.path
+            .map_or(Ok(()), |path| folder::path_is_outside(path, folder))
+    }
+
+    /// The same for every agent that's set up in `agents`: each can write in its own folder alone,
+    /// and one is enough.
+    pub fn are_outside_all(&self, agents: &Path) -> Result<()> {
+        for folder in config::folders(agents)? {
+            let whose = || format!("One of your agents works in {}", folder.display());
+            self.are_outside(&folder).with_context(whose)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the agent in `own` was set up with, and its folder by its real path, if all of it lies
+/// where it may. It starts nothing, and nothing of `with` may be started before.
+pub fn place(own: &Own, around: &Around, with: &Programs<'_>) -> Result<(Config, PathBuf)> {
+    let config = Config::read(own)?;
+    let folder = folder::check(&config.folder, around)?;
+    with.are_outside(&folder)?;
+    with.are_outside_all(own.all())?;
+    Ok((config, folder))
+}
+
+/// Look whether the agent in `own` may start, and write its settings with a new secret. `auto`
+/// names the Claude Code whose walls were tried, if its person sits here and wants Auto. What came
+/// into the folder since the last start that they should look at, in words for them.
+pub fn prepare(
+    own: &Own,
+    around: &Around,
+    with: &Programs<'_>,
+    auto: Option<Version>,
+) -> Result<Option<String>> {
     let ours = with.ours;
     // Another console goes by the files that are there.
     let _held = own.hold()?;
     own.check_private()?;
     BotToken::from_file(&own.token())?;
-    let config = Config::read(own)?;
-    let folder = folder::check(&config.folder, around)?;
-    folder::is_outside(ours, &folder)?;
-    folder::is_outside(with.claude, &folder)?;
-    if let Some(path) = with.path {
-        folder::path_is_outside(path, &folder)?;
-    }
+    let (config, folder) = place(own, around, with)?;
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let below = Below::here(&folder)?;
     let sign_ins = around.sign_ins();
@@ -156,14 +202,15 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
         sign_ins: &sign_ins,
     };
     let settings = settings::claude(&at, &config.list.runs, &secret, &below)?;
-    let servers = settings::servers(ours, own.path())?;
-    let gits = match below {
-        Below::Anywhere => None,
-        Below::Each(_) => Some(folder::gits_below(&folder, None)?),
+    let settings = match auto {
+        Some(_) => settings::for_auto(settings, &secret),
+        None => settings,
     };
+    let servers = settings::servers(ours, own.path())?;
+    let (gits, new) = whats_there(own, &below, &folder)?;
     let gits = serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
     // Whoever starts it sits here, so a Stop from before is over, and nothing runs yet.
-    for left in [own.stopped(), own.read_up_to()] {
+    for left in [own.stopped(), own.read_up_to(), own.auto(), own.asks()] {
         match std::fs::remove_file(&left) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 let left = left.display();
@@ -172,10 +219,32 @@ pub fn prepare(own: &Own, around: &Around, with: &Programs<'_>) -> Result<()> {
             _ => {}
         }
     }
-    own.put(&own.gits(), &gits, Kind::Kept)?;
+    if let Some(tried) = auto {
+        own.put(&own.auto(), &tried.to_string(), Kind::Kept)?;
+    }
     own.put(&own.secret(), &secret, Kind::Kept)?;
     own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
-    own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)
+    own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)?;
+    // Last: from here on what's new counts as known, so nothing may fail before it's said.
+    own.put(&own.gits(), &gits, Kind::Kept)?;
+    Ok(new)
+}
+
+/// What starts or steers other tools in `folder` now, where no wall keeps a command from making
+/// more of it, and in words what's new since the last start. **Whoever keeps it in
+/// [`Own::gits`] has said that first:** from then on it counts as known.
+pub fn whats_there(
+    own: &Own,
+    below: &Below,
+    folder: &Path,
+) -> Result<(Option<Gits>, Option<String>)> {
+    let gits = match below {
+        Below::Anywhere => None,
+        Below::Each(_) => Some(folder::bans_below(folder, None, true)?),
+    };
+    let last = std::fs::read_to_string(own.gits()).unwrap_or_default();
+    let new = folder::new_since_last(&last, gits.as_ref(), folder);
+    Ok((gits, new))
 }
 
 /// This program, where Claude Code finds it again.
@@ -208,9 +277,15 @@ mod tests {
         let whole = [
             "#!/bin/sh",
             "# Written by yapp-agent setup, which writes it anew.",
+            "mode=default",
+            "case \"$#$*\" in",
+            "  0) ;;",
+            "  1--auto) mode=auto ;;",
+            "  *) echo 'Use: start, or start --auto' >&2; exit 1 ;;",
+            "esac",
             r"cd '/Users/mira/it'\''s a shop' || exit 1",
             &format!("'/opt/yapp-agent' prepare --agent '{own_folder}' \\"),
-            "  --claude '/Users/mira/.local/bin/claude' || exit 1",
+            "  --claude '/Users/mira/.local/bin/claude' --mode \"$mode\" || exit 1",
             &format!("exec /usr/bin/env -i {} \\", names.join(" ")),
             "  GIT_CONFIG_COUNT=2 \\",
             "  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \\",
@@ -219,14 +294,15 @@ mod tests {
              --tools 'Bash,Read,Edit,Write' --strict-mcp-config \\",
             &format!("  --mcp-config '{own_folder}/mcp.json' \\"),
             &format!("  --settings '{own_folder}/claude.json' \\"),
-            r"  --permission-mode default \",
+            r#"  --permission-mode "$mode" \"#,
             "  --dangerously-load-development-channels server:yapp",
             "",
         ];
         let script = script(&line, &own);
         assert_eq!(script, whole.join("\n"));
         // A check of the walls starts it with the same ones, in this order.
-        let words = script.replace(['\'', '\\', '\n'], " ");
+        let words = script.replace("\"$mode\"", MODE);
+        let words = words.replace(['\'', '\\', '\n'], " ");
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
         let walls = walls(&own).map(|word| word.into_string().unwrap());
         assert!(words.contains(&walls.join(" ")), "{words}");

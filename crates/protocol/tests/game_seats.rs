@@ -55,6 +55,7 @@ fn seat() -> GameSeatDto {
             id: GameId::from_uuid(uid(9)),
             name: GameLabel::parse("2048").unwrap(),
             kind: GameKind::Web,
+            places: None,
         },
         since: datetime!(2026-12-25 11:20:00 UTC),
         table: None,
@@ -202,6 +203,7 @@ fn a_seat_at_a_later_game_for_two_still_reads() {
     let read = ServerFrame::decode(&later.to_string()).unwrap().unwrap();
     let mut game = seat().game;
     game.kind = GameKind::Unknown;
+    game.places = Some(2);
     let there = GameSeatDto {
         game,
         table: Some(table()),

@@ -25,10 +25,11 @@ const KNOB: f32 = 12.0;
 /// The row's first line, as high with the way back to the usual as without.
 const WORDS_HEIGHT: f32 = 28.0;
 
-/// What a slider goes over, in percent: from 0 to `most`, in steps, with one value that
-/// is the usual.
+/// What a slider goes over, in percent: from `least` to `most`, in steps, with one value
+/// that is the usual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scale {
+    pub least: u8,
     pub most: u8,
     pub step: u8,
     pub usual: u8,
@@ -46,23 +47,24 @@ pub(in crate::ui) enum Move {
 impl Scale {
     pub(in crate::ui) fn moved(self, at: u8, to: Move) -> u8 {
         match to {
-            Move::Less => at.saturating_sub(self.step),
+            Move::Less => at.saturating_sub(self.step).max(self.least),
             Move::More => at.saturating_add(self.step).min(self.most),
-            Move::Least => 0,
+            Move::Least => self.least,
             Move::Most => self.most,
         }
     }
 
     /// The step nearest to `along` of the line, from 0 to 1.
     fn at(self, along: f32) -> u8 {
-        let steps = f32::from(self.most) / f32::from(self.step);
+        let steps = f32::from(self.most - self.least) / f32::from(self.step);
         // In range: at most `most`.
-        ((along.clamp(0.0, 1.0) * steps).round() * f32::from(self.step)) as u8
+        self.least + ((along.clamp(0.0, 1.0) * steps).round() * f32::from(self.step)) as u8
     }
 
     /// How far along the line `at` is, from 0 to 1.
     fn along(self, at: u8) -> f32 {
-        f32::from(at.min(self.most)) / f32::from(self.most)
+        let at = at.clamp(self.least, self.most);
+        f32::from(at - self.least) / f32::from(self.most - self.least)
     }
 }
 
@@ -246,7 +248,7 @@ pub(super) fn row(
         .aria_value(said)
         .aria_numeric_value(f64::from(at))
         .aria_numeric_value_step(f64::from(scale.step))
-        .aria_min_numeric_value(0.0)
+        .aria_min_numeric_value(f64::from(scale.least))
         .aria_max_numeric_value(f64::from(scale.most))
         .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
             more(window, cx)
@@ -350,6 +352,7 @@ mod tests {
     use crate::a11y_tree;
 
     const VOLUME: Scale = Scale {
+        least: 0,
         most: 200,
         step: 5,
         usual: 100,
@@ -369,6 +372,20 @@ mod tests {
         assert_eq!(VOLUME.at(-1.0), 0);
         assert_eq!(VOLUME.at(7.0), 200);
         assert_eq!(VOLUME.along(50), 0.25);
+    }
+
+    #[test]
+    fn a_scale_may_begin_above_nothing() {
+        let blur = Scale {
+            least: 15,
+            most: 100,
+            step: 5,
+            usual: 50,
+        };
+        assert_eq!(blur.moved(15, Move::Less), 15);
+        assert_eq!(blur.moved(40, Move::Least), 15);
+        assert_eq!((blur.at(0.0), blur.at(0.5), blur.at(1.0)), (15, 60, 100));
+        assert_eq!((blur.along(15), blur.along(100)), (0.0, 1.0));
     }
 
     /// A menu of an item, two sliders and an item; the first slider stays where it's put.

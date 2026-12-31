@@ -1,0 +1,163 @@
+# Two copies of the real app in one call, on Linux: each with a screen, a microphone and
+# speakers of its own, all made up. The steps press real buttons, and measure what the other
+# one hears and sees. What they are, and what this can't show: docs/testing-on-screen.md,
+# "A real call, without people".
+#
+#   gh workflow run try-call.yml --ref <branch> -F steps=in-view
+#
+# Started by hand only, which takes write access and a branch of this repository: a fork's
+# pull request can't start it. The branch needs this file, so an older one merges main first.
+# It takes no other branch or commit: what a run on main puts in the cache is there for all of
+# main's runs, so only main's own code may run there.
+#
+# What it keeps, anyone signed in to GitHub can download: pictures, logs and numbers. The
+# programs aren't among them. They stay in the cache, so other steps for the same code are quick.
+name: try-call
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: What to do
+        type: choice
+        options: [call, in-view, cost]
+        default: call
+      profile:
+        description: How it's compiled (cost needs dist, as people get it)
+        type: choice
+        options: [debug, dist]
+        default: debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-call-${{ github.ref }}-${{ inputs.steps }}-${{ inputs.profile }}
+  cancel-in-progress: false
+
+# Every CARGO_ setting is ci.yml's: they're part of the cache's key.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Keep equal to TAG in scripts/libwebrtc.sh (as in ci.yml).
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+
+jobs:
+  call:
+    name: ${{ inputs.steps }} (${{ inputs.profile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90 # only stops a hung job
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: yapp
+          POSTGRES_PASSWORD: yapp-dev-only
+          POSTGRES_DB: yapp
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U yapp" --health-interval 2s --health-timeout 5s
+          --health-retries 30 --tmpfs /var/lib/postgresql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which code this is
+        id: code
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          code="$(git ls-tree HEAD -- .cargo Cargo.lock Cargo.toml apps crates packaging \
+            rust-toolchain.toml scripts/libwebrtc.sha256 third_party | git hash-object --stdin)"
+          echo "key=try-call-$PROFILE-$code" >> "$GITHUB_OUTPUT"
+      - name: Programs an earlier run built from the same code
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: programs
+          key: ${{ steps.code.outputs.key }}
+      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: ./.github/actions/linux-desktop-deps
+      - name: libwebrtc download, if ci.yml kept it
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        if: steps.built.outputs.cache-hit != 'true'
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain, and what earlier runs compiled
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: linux # what ci.yml's tests save
+          save: false # this compiles less, and a key is never saved twice
+      # No update address is given, so the app looks for no updates. `--test hand_over` as in
+      # ci.yml, so that the cached dependencies fit. The server is a debug build either way.
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        env:
+          PROFILE: ${{ inputs.profile }}
+          YAPP_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          mkdir programs
+          if [ "$PROFILE" = dist ]; then
+            cargo build --locked -p yapp-server
+            cargo build --profile dist --locked -p yapp-desktop
+            cp target/dist/yapp-desktop programs/yapp
+          else
+            cargo build --locked --workspace --bin yapp-gpui --bin yapp-server --test hand_over
+            cp target/debug/yapp-gpui programs/yapp
+          fi
+          cp target/debug/yapp-server programs/
+          strip programs/*
+          ls -l programs
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: programs
+          key: ${{ steps.code.outputs.key }}
+
+      - name: Screens, a sound server, a screen reader's eyes and a voice
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          .github/actions/apt.sh update
+          .github/actions/apt.sh install xvfb openbox xterm wmctrl xdotool imagemagick dbus libglib2.0-bin \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi python3-numpy pulseaudio pulseaudio-utils espeak-ng \
+            x11-utils mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0 libasound2t64 libfontconfig1 fonts-dejavu-core
+      - name: LiveKit (loopback only)
+        # As in ci.yml.
+        run: |
+          docker run -d --name livekit \
+            -p 127.0.0.1:17890:7880 -p 127.0.0.1:17891:17891 -p 127.0.0.1:17892:17892/udp \
+            -v "$PWD/crates/media-livekit/tests/livekit.yaml:/livekit.yaml:ro" \
+            livekit/livekit-server:v1.14.0@sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2 \
+            --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
+      - name: The steps, one after another
+        timeout-minutes: 30
+        env:
+          STEPS: ${{ inputs.steps }}
+          DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+          YAPP_MEDIA_URL: ws://127.0.0.1:17890
+          YAPP_MEDIA_API_URL: http://127.0.0.1:17890
+          # LiveKit's documented dev key and secret; the server lives only inside the job.
+          YAPP_MEDIA_API_KEY: devkey
+          YAPP_MEDIA_API_SECRET: secret
+        run: |
+          # The machine's own Python: it has the packages from above.
+          /usr/bin/python3 scripts/try-call/run.py "$STEPS" programs/yapp programs/yapp-server "$RUNNER_TEMP/call"
+      - name: LiveKit's log, beside the rest
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/call/out"
+          docker logs livekit > "$RUNNER_TEMP/call/out/livekit.log" 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: try-call-${{ inputs.steps }}
+          path: ${{ runner.temp }}/call/out
+          retention-days: 3

@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export DATABASE_URL="${DATABASE_URL:-postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp}"
 
 echo "==> libwebrtc"; scripts/libwebrtc.sh >/dev/null   # fetched once, SHA-256 checked
-echo "==> deployment"; deployment/hetzner/check.sh
+echo "==> deployment"; deployment/hetzner/check.sh; deployment/self-host/check.sh
 echo "==> packaging"; packaging/check.sh   # release files, offline (dry run on macOS)
 echo "==> fmt";    cargo fmt --all --check
 echo "==> clippy"; cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings

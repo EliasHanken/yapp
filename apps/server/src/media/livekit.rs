@@ -22,6 +22,7 @@ use yapp_protocol::share::MediaSource;
 
 use super::{
     BoxFuture, Connection, Credential, MaySend, MediaBackend, NotItsWord, Occupant, Pass, Present,
+    SPEAKS, SpeakerPass,
 };
 
 /// How long the server's own token for one call to LiveKit lasts.
@@ -248,6 +249,30 @@ impl MediaBackend for LiveKit {
         }
     }
 
+    fn admit_speaker(&self, pass: &SpeakerPass) -> Credential {
+        let who = Occupant::of(pass.bot, pass.room);
+        let claims = json!({
+            "iss": self.config.api_key,
+            "sub": who.identity,
+            "nbf": pass.not_before.unix_timestamp(),
+            "exp": pass.expires_at.unix_timestamp(),
+            // All of it said: to LiveKit, what a token leaves out is allowed.
+            "video": {
+                "room": who.room,
+                "roomJoin": true,
+                "canSubscribe": false,
+                "canPublish": true,
+                "canPublishData": false,
+                "canUpdateOwnMetadata": false,
+                "canPublishSources": [track_source(SPEAKS)],
+            },
+        });
+        Credential {
+            url: self.config.public_url.clone(),
+            token: sign(&self.config.api_secret, &claims),
+        }
+    }
+
     fn passes_from<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, OffsetDateTime> {
         Box::pin(async move {
             // Past that LiveKit isn't answering, and a pass is of little use either.
@@ -354,13 +379,20 @@ fn came(event: &Value) -> Option<Occupant> {
 /// `person` of a `ListParticipants` reply about `room`; `None` without a name.
 fn person_in(room: &str, person: &Value) -> Option<Present> {
     let sends = person["tracks"].as_array().into_iter().flatten();
+    // Everyone we let in hears the room, but a bot that plays there.
+    let (may_send, only_sends) = match permitted(&person["permission"]) {
+        Some((true, may)) => (Some(may), None),
+        Some((false, may)) => (None, Some(may)),
+        None => (None, None),
+    };
     Some(Present {
         who: Occupant {
             room: room.to_owned(),
             identity: person["identity"].as_str()?.to_owned(),
         },
         connection: connection(person),
-        may_send: may_send(&person["permission"]),
+        may_send,
+        only_sends,
         sends: sends.map(sent).collect(),
     })
 }
@@ -392,18 +424,15 @@ fn connection(person: &Value) -> Connection {
     Connection(person["sid"].as_str().unwrap_or_default().to_owned())
 }
 
-/// What a participant's `permission` lets them send; `None` if LiveKit doesn't say.
-fn may_send(permission: &Value) -> Option<MaySend> {
+/// Whether a participant's `permission` lets them receive anything, and what it lets them send;
+/// `None` if LiveKit doesn't say.
+fn permitted(permission: &Value) -> Option<(bool, MaySend)> {
     let permission = permission.as_object()?;
     let may = |what: &str| permission.get(what).and_then(Value::as_bool) == Some(true);
-    // Everyone we let in may listen: without that, this isn't written as we read it, and
-    // a wrong guess would take people out.
-    if !may("can_subscribe") {
-        return None;
-    }
+    let hears = may("can_subscribe");
     // Protobuf's JSON leaves out a field at its default: false, or an empty list.
     let data = may("can_publish_data");
-    let may_publish = |sources| Some(MaySend { sources, data });
+    let may_publish = |sources| Some((hears, MaySend { sources, data }));
     if !may("can_publish") {
         return may_publish(Vec::new());
     }

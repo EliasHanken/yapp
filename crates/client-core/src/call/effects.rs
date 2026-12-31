@@ -14,6 +14,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,38 @@ pub enum CameraEffectFallback {
     /// The effect failed: sent fully blurred, as for [`Self::TooSlow`], and tried again
     /// the same way.
     Unavailable,
+}
+
+/// Who finds you in your camera's picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CameraFinder {
+    /// The system's own way, Apple's on a Mac: a picture waits a moment for its outline.
+    System,
+    /// The same, too slow for that: each picture goes out with the outline of one before.
+    SystemBeside,
+    /// Our own model.
+    Yapp,
+}
+
+/// How your camera's effect goes, since it went on. Numbers only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CameraFinding {
+    pub finder: CameraFinder,
+    /// Pictures sent, and those of them whose own outline was there in time.
+    pub pictures: u64,
+    pub in_time: u64,
+    /// How often it went over to each of these.
+    pub to_beside: u32,
+    pub to_yapp: u32,
+    /// How long pictures waited for their outline: half of them no longer than this, and 95
+    /// of 100.
+    pub median_wait: Duration,
+    pub most_wait: Duration,
+    /// How strong the blur is ([`BlurStrength::get`]); `None`: a picture behind you.
+    pub strength: Option<u8>,
+    /// The size of the pictures sent, and how many a second.
+    pub size: (u32, u32),
+    pub rate: u32,
 }
 
 /// How much a blur blurs, from [`Self::LIGHT`] to [`Self::MOST`]. There's nothing below
@@ -309,6 +342,12 @@ impl ClientHandle {
     /// is, or without a camera on. Changes come with [`ClientEvent::CameraEffectChanged`].
     pub fn camera_effect_fallback(&self) -> Option<CameraEffectFallback> {
         self.shared.calls.lock().effect_fallback
+    }
+
+    /// How your camera's effect goes, or went with the last camera that had one; `None`
+    /// before the first. At most some seconds old, and nobody is told when it changes.
+    pub fn camera_finding(&self) -> Option<CameraFinding> {
+        self.shared.calls.lock().camera_finding
     }
 }
 

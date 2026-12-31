@@ -33,7 +33,7 @@ use yapp_protocol::version::{FEATURES, FEATURES_HEADER, OFFICIAL_APPS, PANELS};
 use yapp_server::app::{AppState, Config, spawn};
 use yapp_server::apps::official::OfficialBots;
 use yapp_server::authz;
-use yapp_server::games::operator;
+use yapp_server::games::operator::{self, NoUse};
 use yapp_server::seed;
 use yapp_server::storage::ObjectStore;
 
@@ -939,7 +939,9 @@ async fn a_game_of_chess_goes_on_through_restarts_of_the_bot_and_the_server(pool
     let objects = tempfile::tempdir().unwrap();
     let store = ObjectStore::local(objects.path());
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/chess");
-    let added = operator::add(&c.pool, &store, &folder).await.unwrap();
+    let added = operator::add(&c.pool, &store, &folder, NoUse::Refuse)
+        .await
+        .unwrap();
     assert_eq!(added.program, Some(("yapp.chess".to_owned(), None)));
     assert!(operator::describe_added(&added).contains("comes with this server"));
     // Another page can't use the same bot. The same one again is a new version.
@@ -947,14 +949,16 @@ async fn a_game_of_chess_goes_on_through_restarts_of_the_bot_and_the_server(pool
     std::fs::write(other.path().join("index.html"), "<!doctype html>").unwrap();
     let note = "name = \"Chess 2\"\nmaker = \"Somebody\"\nversion = \"1\"\nlicence = \"MIT\"\napp = \"yapp.chess\"\n";
     std::fs::write(other.path().join(operator::NOTE), note).unwrap();
-    let refused = operator::add(&c.pool, &store, other.path())
+    let refused = operator::add(&c.pool, &store, other.path(), NoUse::Refuse)
         .await
         .unwrap_err();
     assert!(
         format!("{refused:#}").contains("already runs Chess"),
         "{refused:#}"
     );
-    let again = operator::add(&c.pool, &store, &folder).await.unwrap();
+    let again = operator::add(&c.pool, &store, &folder, NoUse::Refuse)
+        .await
+        .unwrap();
     assert!(again.instead_of.is_some());
     let game: uuid::Uuid = sqlx::query_scalar("SELECT id FROM games")
         .fetch_one(&c.pool)
@@ -1268,7 +1272,8 @@ async fn daily_results_share_a_card_through_a_restart_and_ping_nobody(pool: PgPo
         assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
     }
 
-    // A moderator deletes the card: the next puzzle doesn't bring the game back.
+    // A moderator deletes the card: the next puzzle doesn't bring the game back. However slow
+    // the server is, no card comes before the bot knows; it may hide the game only after that.
     let ch = c.s.a_general;
     let url = c.url(&format!("/v1/channels/{ch}/messages/{card}"));
     let r = c.http.delete(url).bearer_auth(&alice).send().await.unwrap();

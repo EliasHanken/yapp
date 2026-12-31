@@ -35,8 +35,7 @@ use crate::capture::{
     CameraInfo, CameraPermission, CameraSource, Capture, CaptureError, FrameSize, Preview,
 };
 use crate::sent::Sent;
-use effects::masks::MakeSegmenter;
-use effects::{Effects, Looks};
+use effects::{Effects, Finders, Looks};
 pub(crate) use own_view::own_view;
 pub use stage::CameraIn;
 use stage::Stage;
@@ -97,7 +96,7 @@ pub(crate) struct CameraSender {
     /// The effect on each camera in this call: strong blur until set.
     looks: Looks,
     /// What finds the person in the picture.
-    segmenter: MakeSegmenter,
+    finders: Finders,
 }
 
 /// A camera that is up.
@@ -119,7 +118,7 @@ impl CameraSender {
             sent: Sent::new(TrackSource::Camera),
             preview: Preview::default(),
             looks: Looks::default(),
-            segmenter: effects::selfie(),
+            finders: effects::finders(),
         }
     }
 
@@ -144,7 +143,7 @@ impl CameraSender {
             events: self.events.clone(),
             preview: self.preview.clone(),
             looks: self.looks.clone(),
-            segmenter: self.segmenter.clone(),
+            finders: self.finders.clone(),
             turn,
         };
         let starting = yapp_client_core::spawning::spawn(async move {
@@ -224,7 +223,7 @@ struct Opening {
     events: CallEvents,
     preview: Preview,
     looks: Looks,
-    segmenter: MakeSegmenter,
+    finders: Finders,
     turn: Turn,
 }
 
@@ -234,6 +233,7 @@ impl Opening {
     /// camera takes.
     async fn publish(self, room: &Room, sent: &Sent) -> Result<Published, CallError> {
         let (turn, events, tells) = (self.turn, self.events.clone(), self.events);
+        let (finds, finds_on) = (events.clone(), turn.wanted.clone());
         // Only for the camera still wanted: a closed one may say so late.
         let (ends, looks_on) = (turn.wanted.clone(), turn.wanted.clone());
         let ended = move |why: CaptureEnd| {
@@ -246,7 +246,11 @@ impl Opening {
                 tells.send(CallEvent::CameraEffect(fallback));
             }
         });
-        let effects = Effects::new(self.looks, self.segmenter, tell);
+        let effects = Effects::new(self.looks, self.finders, tell).telling_finding(move |how| {
+            if finds_on.still() {
+                finds.send(CallEvent::CameraFinding(how));
+            }
+        });
         let sending = Sending::of(self.setup.quality);
         let size = sending.size();
         let (stage, track) = Stage::new(size, self.preview, effects);

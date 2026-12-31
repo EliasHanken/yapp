@@ -174,7 +174,7 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
                 div()
                     .id("app-card-official")
                     .role(Role::Label)
-                    .aria_label(meaning.clone())
+                    .aria_value(meaning.clone())
                     .text_size(px(t.size.small))
                     .text_color(c.muted)
                     .child(meaning),

@@ -6,7 +6,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use time::macros::datetime;
 use yapp_domain::PasskeyId;
 
-use super::super::tests::{everything_on, panel};
+use super::super::tests::{Runs, everything_on, panel};
 use super::super::{SettingsPanel, SettingsTab, two_factor};
 use super::*;
 use crate::a11y_tree;
@@ -25,7 +25,7 @@ struct Page<'a> {
     panel: Entity<SettingsPanel>,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
-    _rt: tokio::runtime::Runtime,
+    _rt: Runs,
 }
 
 fn page(cx: &mut TestAppContext, list: Vec<PasskeyDto>) -> Page<'_> {
@@ -143,7 +143,7 @@ fn one_for_the_servers_old_address_is_added_again(cx: &mut TestAppContext) {
 fn adding_says_the_password_stays(cx: &mut TestAppContext) {
     let mut p = page(cx, Vec::new());
     p.on(|p, window, cx| p.open(Step::Password, window, cx));
-    assert!(a11y_tree::tree(p.cx).has("Label", view::PASSWORD_STAYS));
+    assert!(a11y_tree::tree(p.cx).has("Note", view::PASSWORD_STAYS));
 }
 
 #[gpui::test]

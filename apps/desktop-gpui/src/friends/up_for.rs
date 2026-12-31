@@ -7,10 +7,12 @@
 //! ([`crate::ui::steady::Steady`]). A wave is a silent hello: one press, and one press to
 //! answer it.
 
+use std::collections::HashSet;
+
 use gpui::Context;
-use yapp_client_core::cache::ChannelSummary;
+use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::waves::Wave;
-use yapp_domain::{ChannelId, ChannelMedium, Status, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Status, UserId, WorkspaceId};
 use yapp_protocol::friends::FriendsResponse;
 use yapp_protocol::http::UserDto;
 
@@ -148,6 +150,22 @@ fn is_voice(channel: &ChannelSummary) -> bool {
 }
 
 impl Shell {
+    /// The workspaces with a voice room that a friend of yours is in, by what this device was
+    /// told already.
+    pub(crate) fn where_friends_talk(&self) -> HashSet<WorkspaceId> {
+        let friends = &self.friend_lists.friends;
+        if friends.is_empty() || !self.client.voice_known() {
+            return HashSet::new();
+        }
+        let friends: HashSet<UserId> = friends.iter().map(|f| f.user.id).collect();
+        let is_there = |room: &ChannelSummary| {
+            let seats = self.client.voice_in(room.id);
+            seats.iter().any(|seat| friends.contains(&seat.user_id))
+        };
+        let talks = |w: &&WorkspaceView| w.channels.iter().any(|c| is_voice(c) && is_there(c));
+        self.workspaces.iter().filter(talks).map(|w| w.id).collect()
+    }
+
     /// The voice rooms you can see that friends of yours are in, in your workspaces' order:
     /// a room stays where it is while people come and go.
     pub(crate) fn friends_in_rooms(&self) -> Vec<Together> {

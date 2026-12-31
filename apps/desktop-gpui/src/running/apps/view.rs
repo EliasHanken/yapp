@@ -13,7 +13,7 @@ use super::handover::Handover;
 use super::making::WRITES;
 use super::review::{Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, writes};
+use super::{AppsPage, Kind, kind_of, writes};
 use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -25,10 +25,14 @@ use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
+use crate::voice_rooms;
 
 /// What making your own is, wherever it's offered.
 pub(crate) const MAKE_YOUR_OWN: &str =
     "A page beside a channel's chat. You say what it shows, and an AI you use writes it.";
+/// The same where there are bots that answer to make too.
+const PANEL_OR_BOT: &str = "A page beside a channel's chat, or a bot that answers what people write \
+                            to it. You say what it does, and an AI you use writes it.";
 
 impl Render for AppsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -43,6 +47,9 @@ impl Render for AppsPage {
             .text_size(px(t.size.small));
         if let Some((making, _)) = &self.making {
             return page.child(making.clone());
+        }
+        if let Some((rooms, _)) = &self.voice_rooms {
+            return page.child(rooms.clone());
         }
         let notice = self.notice.clone().map(|n| outcome(n, &t));
         page.child(div().text_color(c.muted).child(format!(
@@ -63,14 +70,23 @@ impl Render for AppsPage {
 }
 
 impl AppsPage {
+    /// Whether there are voice rooms to choose for it.
+    fn plays(&self, installation: &InstallationDto) -> bool {
+        self.client.server_has_bot_voice() && voice_rooms::speaks(&installation.scopes)
+    }
+
     fn render_make(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        let (title, says) = match self.client.server_makes_bots() {
+            true => ("A panel or a bot of your own", PANEL_OR_BOT),
+            false => ("A panel of your own", MAKE_YOUR_OWN),
+        };
         div()
             .flex()
             .flex_col()
             .items_start()
             .gap(Theme::space(2))
-            .child(section_label("A panel of your own", &t))
+            .child(section_label(title, &t))
             .child(
                 secondary_button("apps-make", "Make your own", &t)
                     .debug_selector(|| "apps-make".into())
@@ -81,7 +97,7 @@ impl AppsPage {
                 div()
                     .text_size(px(t.size.caption))
                     .text_color(t.colors.muted)
-                    .child(MAKE_YOUR_OWN),
+                    .child(says),
             )
     }
 
@@ -158,6 +174,9 @@ impl AppsPage {
                 Some("Install one from its manifest above.".into()),
                 &t,
             )
+            .id("apps-empty")
+            .role(Role::Status)
+            .aria_label("No apps yet")
             .into_any_element(),
             Remote::Loaded(list) => div()
                 .id("apps-installed")
@@ -307,12 +326,27 @@ impl AppsPage {
                         ),
                     )
                     .children(yours.then(|| {
-                        let name = i.bot.display_name.clone();
-                        secondary_button(("apps-start", ix), "How to start it", &t)
+                        let (name, kind) = (i.bot.display_name.clone(), kind_of(i));
+                        let label = match kind {
+                            Kind::Panel => "How to start it",
+                            Kind::Bot => "Open its page",
+                        };
+                        secondary_button(("apps-start", ix), label, &t)
+                            // Each card has one.
+                            .aria_label(format!("{label}: {name}"))
                             .when_some(self.start_buttons.get(&id), |d, keys| d.track_focus(keys))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.start(id, name.clone(), cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start(id, name.clone(), kind, cx)
+                            }))
+                    }))
+                    .children(self.plays(i).then(|| {
+                        let (bot, name) = (i.bot.id, i.bot.display_name.clone());
+                        secondary_button(("apps-voice-rooms", ix), "Voice rooms", &t)
+                            .aria_label(SharedString::from(voice_rooms::title(&name)))
+                            .when_some(self.voice_buttons.get(&bot), |d, keys| d.track_focus(keys))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_voice_rooms(bot, name.clone(), cx)
+                            }))
                     }))
                     // The server gives YAPP's own bots theirs, and a code gives yours its own.
                     .when(!i.official && !yours, |d| {

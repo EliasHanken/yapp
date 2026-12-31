@@ -27,7 +27,7 @@ use crate::shell::Shell;
 use crate::small_moves::dealing;
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{drawn_empty_state, empty_state, moves_row};
 use crate::ui::icon_button::IconButton;
 use deck::{Deck, Stands, Waiting, order};
 
@@ -407,7 +407,7 @@ impl Shell {
                 .size_full()
                 .flex()
                 .child(
-                    empty_state(Icon::Check, "All caught up", Some(deck.ending().into()), &t)
+                    drawn_empty_state(Icon::Check, "All caught up", Some(deck.ending().into()), &t)
                         .when_some(left, |d, left| {
                             d.child(
                                 div()

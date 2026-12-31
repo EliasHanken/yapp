@@ -19,7 +19,7 @@ use gpui::{
 use yapp_client_core::{ClientHandle, Corner};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
-use super::placing::{NARROWEST, STEP, WIDEST, dragged_width, parts, tile_size};
+use super::placing::{NARROWEST, STEP, dragged_width, fitting, parts};
 use super::ports::Ports;
 use super::rules::Target;
 use crate::aside::words::within;
@@ -108,6 +108,8 @@ pub(crate) struct Tile {
     /// The corner of the display it stands in: the one opposite sizes it.
     corner: Corner,
     width: f32,
+    /// As wide as it gets there.
+    widest: f32,
     /// Where the button went down on it, until that becomes a drag or a click.
     pressed: Option<Point<Pixels>>,
     /// Whether its window can be seen, and the pixels a point of its display.
@@ -135,7 +137,7 @@ impl Tile {
     pub(crate) fn new(
         target: Target,
         corner: Corner,
-        width: f32,
+        (width, widest): (f32, f32),
         client: ClientHandle,
         rt: Jobs,
         ports: Ports,
@@ -167,6 +169,7 @@ impl Tile {
             pointed_at: false,
             corner,
             width,
+            widest,
             pressed: None,
             seen: window.visibility().is_visible(),
             scale: window.scale_factor(),
@@ -229,10 +232,16 @@ impl Tile {
         self.video.is_some()
     }
 
-    /// Where the shell put it: the corner it stands in and how wide it is.
-    pub(crate) fn placed(&mut self, corner: Corner, width: f32, cx: &mut Context<Self>) {
-        if (self.corner, self.width) != (corner, width) {
-            (self.corner, self.width) = (corner, width);
+    /// Where the shell put it: the corner it stands in, how wide it is, and how wide it
+    /// gets there.
+    pub(crate) fn placed(
+        &mut self,
+        corner: Corner,
+        (width, widest): (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        if (self.corner, self.width, self.widest) != (corner, width, widest) {
+            (self.corner, self.width, self.widest) = (corner, width, widest);
             cx.notify();
         }
     }
@@ -276,15 +285,20 @@ impl Tile {
     fn key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match press.keystroke.key.as_str() {
             key if keys::TILE_BACK.is(key) => cx.emit(TileEvent::PutBack),
-            key if keys::TILE_LARGER.is(key) => self.size_by(STEP, cx),
-            key if keys::TILE_SMALLER.is(key) => self.size_by(-STEP, cx),
+            key if keys::TILE_LARGER.is(key) => self.step(1.0, cx),
+            key if keys::TILE_SMALLER.is(key) => self.step(-1.0, cx),
             _ => return,
         }
         cx.stop_propagation();
     }
 
-    fn size_by(&mut self, step: f32, cx: &mut Context<Self>) {
-        let width = f32::from(tile_size(self.width + step).width);
+    /// `steps` wider. A share has further to go, and goes twice as fast.
+    fn step(&mut self, steps: f32, cx: &mut Context<Self>) {
+        let step = match self.target {
+            Target::Person(_) => STEP,
+            Target::Share(_) => 2.0 * STEP,
+        };
+        let width = fitting(self.width + steps * step, self.widest);
         if width != self.width {
             cx.emit(TileEvent::Sized { width, done: true });
         }
@@ -364,7 +378,7 @@ impl Tile {
             Drag::Moves => cx.emit(TileEvent::LetGo),
             Drag::Sizes { from, width } => {
                 let asked = pointer.map(|to| dragged_width(self.corner, width, from, to));
-                let width = asked.map_or(self.width, |asked| tile_size(asked).width.into());
+                let width = asked.map_or(self.width, |asked| fitting(asked, self.widest));
                 if !held || width != self.width {
                     cx.emit(TileEvent::Sized { width, done: !held });
                 }
@@ -393,7 +407,7 @@ impl Tile {
         let smaller = MenuItem::new(Row::Smaller, "Smaller").icon(Icon::Shrink);
         let smaller = keyed(smaller, keys::TILE_SMALLER.shown());
         let mut menu = menu.separator();
-        if self.width < WIDEST {
+        if self.width < self.widest {
             menu = menu.item(larger);
         }
         if self.width > NARROWEST {
@@ -413,8 +427,8 @@ impl Tile {
         match event {
             MenuEvent::Chose(Row::PutBack) => cx.emit(TileEvent::PutBack),
             MenuEvent::Chose(Row::StopWatching) => cx.emit(TileEvent::StopWatching),
-            MenuEvent::Chose(Row::Larger) => self.size_by(STEP, cx),
-            MenuEvent::Chose(Row::Smaller) => self.size_by(-STEP, cx),
+            MenuEvent::Chose(Row::Larger) => self.step(1.0, cx),
+            MenuEvent::Chose(Row::Smaller) => self.step(-1.0, cx),
             MenuEvent::Chose(Row::NextCorner) => cx.emit(TileEvent::NextCorner),
             MenuEvent::Chose(Row::GoToApp) => cx.emit(TileEvent::GoToApp),
             _ => {}

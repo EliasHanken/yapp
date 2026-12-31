@@ -14,7 +14,7 @@ use crate::ui::{button, pill, tabs::Tabs};
 /// Across, at most: names and what's beside them stay together in a wide window.
 const WIDEST: f32 = 880.0;
 /// Room for two people side by side.
-const TWO: f32 = 640.0;
+pub(crate) const TWO: f32 = 640.0;
 /// The search field and the tabs beside it are this high.
 pub(crate) const HIGH: f32 = 32.0;
 
@@ -141,7 +141,7 @@ pub(crate) fn strip(
             .py_0()
             .items_center()
             .gap(px(6.0))
-            .children(waiting.map(|n| pill::count(n, pill::Count::Mentions, t)))
+            .children(waiting.map(|n| pill::count(n, pill::Count::ForYou, t)))
             .on_click(move |_, window, cx| go(tab, false, window, cx));
         tabs.tab(choice.relative(), tab == on, window, t)
     });

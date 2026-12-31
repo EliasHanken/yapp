@@ -5,21 +5,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use time::OffsetDateTime;
+use yapp_client_core::ClientEvent;
+use yapp_client_core::ask::{AskStep, Asking};
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
-    ScreenShare, ShareFrame, ShareId, ShareSoundState, ShareStarted, ShareTarget, SoundOf,
-    TalkingAside, YourCamera, YourTerminal,
+    AsideWay, AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, CallStats, DeviceConnection,
+    OnlySound, PersonStats, Picture, ProgramSound, Reception, ScreenShare, ShareFrame, ShareId,
+    ShareSoundState, ShareStarted, ShareTarget, SoundOf, Speaker, TalkingAside, Unheard,
+    YourCamera, YourTerminal,
 };
-use yapp_domain::{ChannelId, UserId};
+use yapp_client_core::speech::Words;
+use yapp_client_core::speech::made_up::MadeUpSpeech;
+use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
+use yapp_protocol::thrown::{ReactionThrownDto, Spot, ThrownAt};
 use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
 use super::steps::MadeUpCall;
+use crate::ask::{Owner, ToAsk};
 use crate::pop_out::Target;
 use crate::root::Root;
 use crate::shell::Shell;
@@ -30,10 +37,29 @@ const NAMES: [&str; 24] = [
     "Bram", "Edda", "Noor", "Teo", "Uma", "Viggo", "Yara", "Zeno", "Hana", "Odin", "Pia", "Rune",
 ];
 
+/// Microphones and speakers nobody has.
+fn devices() -> AudioDeviceLists {
+    let list = |names: [&str; 2]| {
+        let device = |(i, name): (usize, &str)| AudioDevice {
+            id: AudioDeviceId::new(name),
+            name: name.into(),
+            is_default: i == 0,
+            connection: DeviceConnection::Other,
+        };
+        names.into_iter().enumerate().map(device).collect()
+    };
+    AudioDeviceLists {
+        inputs: list(["Desk microphone", "Headset"]),
+        outputs: list(["Headphones", "Speakers"]),
+    }
+}
+
 /// A camera's picture, in pixels.
 const PICTURE: (u32, u32) = (640, 360);
 /// And your screen's.
 const SCREEN: (u32, u32) = (1440, 900);
+/// How long you've been in it.
+const LASTED: Duration = Duration::from_secs(24 * 60 + 10);
 
 /// Puts you in `call` in the open channel, with the others known by name.
 pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), String> {
@@ -41,15 +67,32 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let last = others.last().map(|person| person.id);
     let first = others.first().map(|person| person.id);
     let chosen: Vec<UserId> = others.iter().take(2).map(|person| person.id).collect();
+    let all: Vec<UserId> = others.iter().map(|person| person.id).collect();
+    let others_speak = all.clone();
     let watching: Vec<UserId> = others.iter().map(|person| person.id).collect();
     // Whom the last one talks aside to: the one before, or you.
     let aside = call.aside.then(|| {
         let before = others.iter().rev().nth(1).map(|person| person.id);
         (last, before)
     });
+    let atlas = UserDto {
+        username: "atlas".into(),
+        display_name: "Atlas".into(),
+        bot: true,
+        ..other(1)
+    };
+    let agent = atlas.id;
     let chosen_too = chosen.clone();
     let heard_by = chosen.clone();
-    let people = others.clone();
+    let mut people: Vec<UserDto> = others.iter().cloned().chain([atlas.clone()]).collect();
+    let music = UserDto {
+        display_name: "Music".into(),
+        username: "music-bot".into(),
+        bot: true,
+        ..other(1)
+    };
+    let bot = call.bot_plays.then_some(music.id);
+    people.extend(bot.map(|_| music));
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
         drop(
@@ -62,7 +105,8 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     // Their names are kept by the time their tiles are drawn.
     let known = hands.wait_for(|hands| {
         let knows = |shell: &mut Shell, _: &mut gpui::Context<Shell>| {
-            last.is_none_or(|last| shell.client.known_user(last).is_some())
+            bot.or(last)
+                .is_none_or(|last| shell.client.known_user(last).is_some())
                 .then_some(())
         };
         in_shell(hands, knows).ok()
@@ -94,6 +138,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                     kind: Some(ShareKind::Window),
                     since: OffsetDateTime::UNIX_EPOCH,
                 }),
+                asking: (call.agent && nth == 1).then_some(agent),
             })
             .collect();
         let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
@@ -105,7 +150,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         shell.stage_folded = call.folded.then_some(channel);
         if call.share {
             // As a system that can leave YAPP out would have it.
-            let hides = shell.client.hides_app_in_shares();
+            let hides = shell.client.hides_app_in_shares() && !call.seen;
             let started = ShareStarted {
                 shows_this_app: !hides,
                 leaves_app_out: hides,
@@ -134,8 +179,14 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             (false, _) => ScreenShare::Off,
         };
         (shell.client).pretend_share_in(ShareSlot::Second, second, ShareStarted::default());
+        if !call.yours_plays {
+            shell.client.pretend_only_sound(OnlySound::Off);
+        }
         if call.theirs && !call.share {
             shell.client.pretend_share(ScreenShare::Off);
+        }
+        if call.stopping {
+            shell.client.pretend_share(ScreenShare::Stopping);
         }
         if call.terminal {
             let watchers = chosen_too;
@@ -170,11 +221,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         })
     })
     .and_then(|with_camera| {
-        if !(call.plays || call.yours_plays) {
+        if !(call.plays || call.bot_plays || call.yours_plays) {
             return Ok(());
         }
         in_shell(hands, move |shell, cx| {
-            pretend_sounds(shell, call, &heard_by, cx)
+            pretend_sounds(shell, call, (&heard_by, bot), cx)
         })?;
         // The app's own call hears of that, and takes them for unwanted once more.
         hands.live(2 * super::SETTLE);
@@ -194,10 +245,14 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 user_id,
                 watchers: watchers.take(2).collect(),
             }];
+            let channel = shell.channel?;
+            // Who watches is only known once the server spoke of the seats, yours too.
+            let seats = shell.client.voice_in(channel);
+            shell.client.pretend_in_voice(channel, seats);
             shell.client.pretend_server_says_who_watches(true);
             shell.client.pretend_company(VoiceCompanyDto {
                 shares,
-                ..VoiceCompanyDto::none(shell.channel?)
+                ..VoiceCompanyDto::none(channel)
             });
             cx.notify();
             Some(())
@@ -217,6 +272,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         shell.client.pretend_talking_aside(yours);
         let soon = call.alone.then(|| Duration::from_secs(25));
         shell.client.pretend_leaving_alone(soon);
+        if call.agent {
+            pretend_asking(shell, atlas, call);
+        }
         cx.notify();
         Some(())
     })?;
@@ -225,6 +283,20 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             shell.pretend_popped_out(Target::Person(user), cx);
             Some(())
         })?;
+    }
+    if call.devices {
+        // Again after the app's own call, which finds none in its first seconds.
+        for _ in 0..4 {
+            in_shell(hands, |shell, cx| {
+                let (user, level) = (shell.client.user_id(), 0.55);
+                shell.client.pretend_call_state(CallState::Connected);
+                shell.client.pretend_audio_devices(devices());
+                (shell.client).pretend_speakers(vec![Speaker { user, level }]);
+                cx.notify();
+                Some(())
+            })?;
+            hands.live(Duration::from_secs(1));
+        }
     }
     if call.weak {
         // A tile says so once it has been so for a while; and the app's own call, which has
@@ -238,7 +310,112 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             hands.live(Duration::from_secs(1));
         }
     }
+    in_shell(hands, move |shell, cx| {
+        if let Some(sharer) = first.filter(|_| call.watching) {
+            shell.client.watch_share(sharer);
+            shell.client.pretend_share_frame(sharer, desktop());
+            shell.share_frame_came(sharer.into(), cx);
+            if call.second {
+                let second = ShareId::new(sharer, ShareSlot::Second);
+                shell.client.watch_share(second);
+                shell.client.pretend_share_frame(second, notes());
+                shell.share_frame_came(second, cx);
+            }
+        }
+        let third = others_speak.get(2).or(others_speak.first());
+        let speaks = [
+            third.filter(|_| call.speaks).copied(),
+            others_speak.last().filter(|_| call.last_speaks).copied(),
+            (call.you_speak || call.devices).then(|| shell.client.user_id()),
+        ];
+        let speaks = speaks.into_iter().flatten();
+        let speaks = speaks.map(|user| Speaker { user, level: 0.6 });
+        shell.client.pretend_speakers(speaks.collect());
+        shell.speaking_changed(cx);
+        shell.pretend_in_call_since(LASTED, cx);
+        cx.notify();
+        Some(())
+    })?;
+    in_shell(hands, move |shell, cx| {
+        shell.client.pretend_server_has_thrown_reactions(true);
+        shell.client.pretend_server_has_camera(true);
+        cx.notify();
+        Some(())
+    })?;
+    if call.thrown {
+        in_shell(hands, move |shell, cx| {
+            throw_some(shell, shell.channel?, call, &all, cx);
+            Some(())
+        })?;
+    }
     Ok(())
+}
+
+/// A picture of each share of others that you watch, and of each camera of theirs, on its
+/// tile or in its own window.
+pub(super) fn pictures_come(shell: &mut Shell, cx: &mut gpui::Context<Shell>) {
+    let client = shell.client.clone();
+    let me = client.user_id();
+    for share in client.watched_shares() {
+        if share.user == me {
+            continue;
+        }
+        let picture = match share.slot.is_second() {
+            true => notes(),
+            false => desktop(),
+        };
+        client.pretend_share_frame(share, picture);
+        shell.on_event(Some(ClientEvent::ShareFrame { share }), cx);
+    }
+    let seats = client.voice_here().map(|room| client.voice_in(room));
+    let seats = seats.into_iter().flatten();
+    let on = seats.filter(|seat| seat.camera && seat.user_id != me);
+    let on: Vec<UserId> = on.map(|seat| seat.user_id).collect();
+    client.pretend_cameras_received(on.iter().copied());
+    for (nth, user_id) in on.into_iter().enumerate() {
+        client.pretend_camera_frame(user_id, picture(nth));
+        shell.on_event(Some(ClientEvent::CameraFrame { user_id }), cx);
+    }
+}
+
+/// Two of `others` throw a reaction at the first one's tile and at your share or theirs, and
+/// one at yours: from the last on, so that who throws isn't whom it lands on.
+fn throw_some(
+    shell: &mut Shell,
+    channel_id: ChannelId,
+    call: MadeUpCall,
+    others: &[UserId],
+    cx: &mut gpui::Context<Shell>,
+) {
+    let me = shell.client.user_id();
+    let first = others.first().copied().unwrap_or(me);
+    let mut on = vec![
+        (first, ThrownAt::Person, (2_500, 3_500), "🎉"),
+        (first, ThrownAt::Person, (7_500, 6_000), "😂"),
+        (me, ThrownAt::Person, (5_000, 5_000), "👍"),
+    ];
+    if call.share || call.theirs {
+        let whose = if call.share { me } else { first };
+        on.push((whose, ThrownAt::Screen, (7_200, 3_000), "👀"));
+        on.push((whose, ThrownAt::Screen, (2_000, 7_500), "🔥"));
+        if call.second {
+            on.push((whose, ThrownAt::SecondScreen, (5_000, 5_000), "👏"));
+        }
+    }
+    for (by, (user_id, at, (x, y), emoji)) in others.iter().rev().cycle().zip(on) {
+        let Ok(emoji) = ReactionEmoji::parse(emoji) else {
+            continue;
+        };
+        let thrown = ReactionThrownDto {
+            channel_id,
+            by: *by,
+            user_id,
+            at,
+            spot: Spot { x, y },
+            emoji,
+        };
+        shell.reaction_came(thrown, cx);
+    }
 }
 
 /// The cameras of `users` are received, and each has sent a picture.
@@ -253,11 +430,11 @@ fn cameras_come(shell: &mut Shell, users: &[UserId], cx: &mut gpui::Context<Shel
 }
 
 /// The first of `others` shares only the sound of a made-up program, which the second hears;
-/// or you do, for both.
+/// or you do, for both. A `bot` plays beside them.
 fn pretend_sounds(
     shell: &mut Shell,
     call: MadeUpCall,
-    others: &[UserId],
+    (others, bot): (&[UserId], Option<UserId>),
     cx: &mut gpui::Context<Shell>,
 ) -> Option<()> {
     let me = shell.client.user_id();
@@ -266,6 +443,7 @@ fn pretend_sounds(
         from: Some(from.to_owned()),
         since: OffsetDateTime::UNIX_EPOCH,
         listeners,
+        bot: false,
     };
     let mut sounds = Vec::new();
     if let [first, rest @ ..] = others
@@ -273,19 +451,27 @@ fn pretend_sounds(
     {
         sounds.push(sound(*first, "Test player", rest.to_vec()));
     }
+    sounds.extend(bot.map(|bot| OnlySoundDto {
+        bot: true,
+        ..sound(bot, "Night Drive", others.iter().take(1).copied().collect())
+    }));
     shell.client.pretend_only_sound(OnlySound::Off);
     if call.yours_plays {
         sounds.push(sound(me, "Test browser", others.to_vec()));
         shell.client.pretend_only_sound(OnlySound::On {
             of: ProgramSound::new(2, "Test browser"),
             silenced: false,
-            unheard: None,
+            unheard: call.unheard.then_some(Unheard::NothingComes),
         });
     }
+    let channel = shell.channel?;
+    // Who shares is only known once the server spoke of the seats, yours too.
+    let seats = shell.client.voice_in(channel);
+    shell.client.pretend_in_voice(channel, seats);
     shell.client.pretend_server_says_who_watches(true);
     shell.client.pretend_company(VoiceCompanyDto {
         sounds,
-        ..VoiceCompanyDto::none(shell.channel?)
+        ..VoiceCompanyDto::none(channel)
     });
     shell.your_sound_changed();
     shell.hearing_changed(cx);
@@ -331,6 +517,39 @@ fn pretend_weak(shell: &Shell, channel: ChannelId, but: Option<UserId>) {
     });
 }
 
+/// You leave the call, which was long enough to be asked about.
+pub(super) fn over(hands: &mut Hands<Root>) -> Result<(), String> {
+    in_shell(hands, |shell, cx| {
+        shell.client.voice_here()?;
+        // The app was never told of the made-up call.
+        shell.on_event(Some(ClientEvent::VoiceChanged), cx);
+        shell.call_question.was_a_real_call();
+        shell.last_call.leaving();
+        shell.client.pretend_left_call();
+        shell.on_event(Some(ClientEvent::VoiceChanged), cx);
+        cx.notify();
+        Some(())
+    })
+}
+
+/// A made-up call is still up: the app's own, which looks for a voice service now and then,
+/// says there's none.
+pub(super) fn keep_up(hands: &mut Hands<Root>) {
+    let up = in_shell(hands, |shell, cx| {
+        let lost = shell.client.call_state() == CallState::Unavailable;
+        // Not after `call-over`: you left that one.
+        let lost = lost && shell.client.voice_here().is_some();
+        lost.then(|| {
+            shell.client.pretend_call_state(CallState::Connected);
+            cx.notify();
+        })
+    });
+    // Without a chat, or with nothing lost, there's nothing to draw again.
+    if up.is_ok() {
+        hands.live(super::SETTLE);
+    }
+}
+
 /// Does `change` to the chat, which must be there and say yes.
 fn in_shell<T>(
     hands: &mut Hands<Root>,
@@ -355,6 +574,36 @@ fn other(nth: usize) -> UserDto {
         avatar: None,
         bot: false,
     }
+}
+
+/// Atlas, your agent, reads the call's chat; and you ask it, or did, as `call` says.
+fn pretend_asking(shell: &mut Shell, atlas: UserDto, call: MadeUpCall) {
+    let (to, channel) = (atlas.id, shell.client.voice_here());
+    let whom = ToAsk {
+        bot: atlas,
+        of: Some(Owner::You),
+        there: true,
+    };
+    let speech =
+        MadeUpSpeech::saying("add the boat to the harbour and make the water a bit calmer");
+    shell.client.pretend_speech(speech, &shell.rt);
+    shell.pretend_to_ask(vec![whom]);
+    shell.client.pretend_hold_ask(call.silent);
+    let step = match (call.asking, call.asked) {
+        (true, _) => AskStep::Listening,
+        (false, true) => AskStep::Waiting,
+        (false, false) => return,
+    };
+    let words = match call.asking {
+        true => "Add the boat to the harbour and make",
+        false => "Add the boat to the harbour and make the water a bit calmer.",
+    };
+    shell.client.pretend_asking(channel.map(|channel| Asking {
+        to,
+        channel,
+        step,
+        words: Words::new(words),
+    }));
 }
 
 /// What your terminal shows.

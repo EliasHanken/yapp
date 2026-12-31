@@ -65,6 +65,7 @@ fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotif
         | Tag::Reminder { .. }
         | Tag::Moved(_)
         | Tag::Disconnected(_)
+        | Tag::NotHeard
         | Tag::StillHere => Vec::new(),
     };
     let actions = (buttons.into_iter())

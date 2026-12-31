@@ -489,6 +489,7 @@ mod tests {
                 components: Vec::new(),
                 poll: None,
                 event: None,
+                play: None,
                 silent: false,
                 forwarded: None,
                 deleted: title.is_none(),

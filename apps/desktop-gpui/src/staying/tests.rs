@@ -4,6 +4,7 @@ use gpui::TestAppContext;
 use yapp_client_core::IncomingCall;
 use yapp_client_core::call::{CameraStop, ShareStarted, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
+use yapp_protocol::http::MessageDto;
 
 use super::*;
 use crate::call_controls::shell_tests::{in_call, seated};
@@ -435,6 +436,42 @@ fn mentions_messages_to_you_and_calls_are_news(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(clock.shows().news);
+}
+
+/// By the same rule as the red numbers.
+#[gpui::test]
+fn only_what_was_to_reach_you_in_a_conversation_is_news(cx: &mut TestAppContext) {
+    let mut clock = at_home(cx);
+    let mira = person("Mira");
+    let (cache, channel) = (clock.o.cache.clone(), ChannelId::new());
+    let me = clock.o.shell(|s, _, _| s.client.user());
+    let home = workspace("Home", Role::Member, &["general"]);
+    let direct = serde_json::from_value(serde_json::json!({
+        "id": channel, "members": [me, mira], "latest_seq": 0,
+    }));
+    let direct = direct.expect("a conversation");
+    (clock.o.rt)
+        .block_on(cache.upsert_directory(vec![home], vec![direct]))
+        .expect("kept");
+    let quiet = MessageDto {
+        silent: true,
+        ..message(channel, 1, &mira, "no hurry")
+    };
+    let news = |clock: &mut ByTheClock<'_>, said: Vec<MessageDto>| {
+        let kept = clock.o.rt.block_on(cache.apply_messages(said));
+        kept.expect("kept");
+        clock.o.shell(|s, _, cx| {
+            s.reload_workspaces();
+            cx.notify();
+        });
+        let unread = clock.o.shell(|s, _, _| s.directs[0].unread);
+        (unread, clock.shows().news)
+    };
+    assert_eq!(news(&mut clock, vec![quiet]), (1, false));
+    let loud = message(channel, 2, &mira, "hurry");
+    assert_eq!(news(&mut clock, vec![loud]), (2, true));
+    clock.o.shell(|s, _, _| s.client.pretend_blocked(mira.id));
+    assert_eq!(news(&mut clock, Vec::new()), (2, false));
 }
 
 #[gpui::test]

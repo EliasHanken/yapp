@@ -158,6 +158,7 @@ every 3 s at a quieter level throughout: the caller is looking at the app alread
 | You leave | `leave_self` |
 | Someone joins or leaves your call | `join_other` / `leave_other`, one per burst (1.2 s), never in the 1.5 s after your own join (those people were already there) |
 | You mute, unmute, deafen, undeafen | `mute` / `unmute` / `deafen` / `undeafen` (deafen wins when both change) |
+| Your call doesn't hear you since you asked a bot aloud, and nobody saw you let go (another window, the lock screen, ⌘) | `mute`, once, and outside YAPP a notification |
 | Someone declines while you're still alone in your call; nobody answered in 30 s | `call_ended` |
 | A direct message (in a conversation you haven't muted) or a mention, while YAPP isn't the focused window | `message`, one per burst |
 

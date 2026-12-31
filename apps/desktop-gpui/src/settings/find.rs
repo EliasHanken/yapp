@@ -26,6 +26,8 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 /// As the menu of a share you watch says it too.
 pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
+pub(super) const ASK_HOW_IT_WAS: &str = "Ask how a call was";
+pub(super) const KEEP_CALL_IN_VIEW: &str = "Keep the call in view";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where the system can leave YAPP out.
 pub(super) const HIDE_YAPP: &str = "Hide YAPP when I share a whole screen";
@@ -118,6 +120,14 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 LEAVE_WHEN_ALONE,
                 "call empty room hang up disconnect automatic idle afk forgotten nobody stay",
+            ),
+            (
+                KEEP_CALL_IN_VIEW,
+                "picture corner share screen watch small window pip mini player elsewhere",
+            ),
+            (
+                ASK_HOW_IT_WAS,
+                "question feedback rating survey quality bad sound after telemetry",
             ),
             (
                 SENSITIVITY,

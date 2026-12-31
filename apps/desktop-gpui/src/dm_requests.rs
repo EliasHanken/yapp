@@ -32,7 +32,7 @@ use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
-use crate::ui::row::Row;
+use crate::ui::row::{Row, named};
 
 /// The people in `request` besides you.
 pub(crate) fn others(request: &DmRequestDto, me: UserId) -> Vec<&UserDto> {
@@ -158,10 +158,13 @@ pub(crate) fn requests_row(
             ))
             .selected(open)
             .strong(true)
-            .end(pill::count(count, pill::Count::Unread, t))
+            .end(pill::count(count, pill::Count::ForYou, t))
             .build(t)
             .role(Role::Button)
-            .aria_label(SharedString::from(requests_label(friends, messages)))
+            .aria_label(SharedString::from(named(
+                requests_label(friends, messages),
+                open,
+            )))
             .debug_selector(|| "open-requests".to_owned()),
     )
 }
@@ -248,6 +251,10 @@ impl Shell {
             // You've gone on since: it's only listed.
             RequestsEvent::Accepted(_) => self.reload_workspaces(),
             RequestsEvent::Failed(_) => {}
+            RequestsEvent::Answered(from, action) => {
+                let said = action.done(shown_name(from), None);
+                self.friend_answered(from.id, Ok(said), cx);
+            }
             RequestsEvent::AddFriend => self.add_friend(window, cx),
             RequestsEvent::Friends { tab, keys } => self.open_friends_on(*tab, *keys, window, cx),
             RequestsEvent::Confirm(confirmation) => self.ask(confirmation.clone(), window, cx),

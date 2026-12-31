@@ -52,8 +52,11 @@ CALLS = ("rtc", "rtc-frame", "rtc-answer")
 OUTWARD = {"proxy": (), "policy": (), "names": CALLS,
            "elsewhere": (*CALLS, "web-socket", "worker-socket", "preconnect", "frame", "object", "embed", "form")}
 # How the web view has to say its settings are.
-SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
+SETTINGS = {"scripts": True, "messages": True, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
             "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
+# What a page hears when it's refused what it asked for. Any other error isn't a no: then
+# something else was in the way.
+NO = {"microphone": "threw NotAllowedError:", "camera": "threw NotAllowedError:", "place": "threw Error: code 1"}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
         "v6": "http://[::1]:{p}/", "v4-in-v6": "http://[::ffff:127.0.0.1]:{p}/", "zero": "http://0.0.0.0:{p}/",
@@ -337,13 +340,42 @@ class Trial:
             def ask(limits, name=name):
                 with self.hostile(policy=False, waits=True, limits={"TRIAL_SECURE": "true", **limits}) as window:
                     press(window, name)
-                    self.soon(lambda: f"pressed {name}" in str(window.value("hostile.results()")), 20)
-                    result = window.value("hostile.results()")["results"].get(f"pressed {name}", "")
-                    said = refused(window, "permission")
-                # Without the wall the person is asked, and nobody answers here.
-                asked = result in ("waiting", "tried")
-                return (asked if asked != said else None), (result, window.lines)
+                    through, heard = self.answer(window, name, up="TRIAL_WITHOUT" not in limits)
+                return through, (heard, window.lines)
             tried("permission", f"asking for the {name}", ask)
+
+    def answer(self, window, name, up, seconds=20):
+        """Whether the page got what it just asked a person for, and what it heard. None if it's
+        neither a yes nor a no of ours: with the wall `up` that isn't clean either."""
+        def heard():
+            said = window.value("hostile.results()")
+            return said["results"].get(f"pressed {name}", "") if isinstance(said, dict) else ""
+
+        def refusal():
+            return window.wait("refused permission", 0)
+
+        if not up:
+            # The person is asked, and nobody answers here. A page that is only slow would be waiting
+            # too, and the question itself can't be seen from here. That one is asked at all shows
+            # with the wall up: there the refusal is the answer to it.
+            self.soon(heard, seconds)
+            said = heard()
+            asked = said in ("waiting", "tried")
+            return (asked if asked != bool(refusal()) else None), said
+
+        def over():
+            said = heard()
+            return said == "tried" or refusal() and said not in ("", "waiting")
+
+        # "waiting" is no answer: on a slow computer the question can take seconds to reach us.
+        self.soon(over, seconds)
+        said, no = heard(), refusal()
+        if no:
+            pressed = max((at for at, line in window.lines if line.startswith("pressed ")), default=0)
+            print(f"      refused the {name} {max(0, no[0] - pressed) / 1000:.1f} s after the press")
+        if said == "tried":
+            return True, said
+        return (False if no and said.startswith(NO[name]) else None), said
 
     def settings(self):
         """The web view's settings as it says they are, and what the browser's own keys do."""
@@ -887,9 +919,6 @@ class Trial:
 
     def talk(self):
         """What a page says and hears through `yapp`: as it was said, to one that listens late too, and nothing a page may not say."""
-        if sys.platform != "darwin":
-            return print("      no page talks here yet")
-
         def hear(window, kind, who, m):
             window.tell("hear " + json.dumps({kind: {"from": who, "m": m}}, separators=(",", ":")))
 
@@ -961,8 +990,10 @@ class Trial:
             # Each is counted: as none of ours, or past the 30 a second that are looked at.
             refused = isinstance(posted, int) and posted > 40 and counts["unknown"] >= 30 and counts["unknown"] + counts["too_many"] == posted and not counts["passed"]
             self.check(f"other words, {posted} of them: none gets through", refused and window.all("talk") == [], (posted, counts, window.all("talk")))
+            posted, counts = step("rude.framed()")
             frame = window.value("JSON.stringify(rude.frame)")
-            self.check("a frame has no yapp", not isinstance(frame, dict) or frame["has"] == "undefined", frame)
+            alone = isinstance(frame, dict) and frame["has"] == "undefined" and not counts["passed"] and window.all("talk") == []
+            self.check("a frame has no yapp, and a right word it posts is nobody's", alone, (frame, counts, window.all("talk")))
             posted, counts = step("rude.long()")
             self.check("too long: none gets through", posted in (3, 4) and counts["too_long"] == posted and not counts["passed"] and window.all("talk") == [], (posted, counts))
             posted, counts = step("rude.longest()")
@@ -996,6 +1027,8 @@ class Trial:
             counts, size = window.ask("talked"), window.size()
             calm = got <= 30 * took + 35 and counts and counts["too_many"] > 10000 and window.run("'here'") == "here" and not window.wait("ended", 0)
             self.check(f"a flood without end: {got} in {took:.1f} s get through, and the window goes on", calm, (got, counts, size, window.lines[-3:]))
+        if sys.platform == "win32":
+            self.from_nowhere()
         log = b"".join(window.errors).decode("utf-8", "replace")
         own = [line for line in window.all("talk") if mark in line]
         self.check("nothing a page said is in the log, and nothing of what was refused is passed on", mark not in log and not own, (log[-400:], [line[:60] for line in own[:2]]))
@@ -1232,6 +1265,36 @@ class Trial:
             out = window.ask("windows")
             self.check("a refused one doesn't come later", wanted and [len(before), len(again), len(out)] == [1, 1, 1], (wanted, before, again, out))
 
+    def from_nowhere(self):
+        """A page may go to about:blank, where it still has a way to post. Nothing from there is a game's."""
+        word = json.dumps({"say": {"to": "all", "m": "a right word"}}, separators=(",", ":"))
+        post = f"chrome.webview.postMessage({json.dumps(word)}); 'posted'"
+        with self.window("rude") as window:
+            window.wait("opened")
+            window.run(post)
+            here = self.soon(lambda: window.all("talk") == [word])
+            window.run("setTimeout(() => location = 'about:blank'); 'goes'")
+            gone = self.soon(lambda: window.run("location.href") == "about:blank")
+            time.sleep(1)
+            before = window.ask("talked")
+            window.run(post)
+            time.sleep(1)
+            after = window.ask("talked")
+            refused = after["unknown"] - before["unknown"] == 1 and after["passed"] == before["passed"] and window.all("talk") == [word]
+            self.check("the same word gets through from the game's page and not from about:blank", here and gone and refused, (here, gone, before, after, window.all("talk")))
+
+    def chess(self):
+        """YAPP's own chess, as people get it. Without `yapp` its page stops before it has drawn anything, and the window is empty."""
+        page = pack(HERE.parent.parent / "games" / "chess", self.scratch)
+        with self.window(page) as window:
+            window.wait("opened")
+            drawn = self.soon(lambda: window.value("JSON.stringify(document.querySelectorAll('.board .light, .board .dark').length)") == 64)
+            self.check("chess draws its board", drawn, window.lines)
+            two = [{"seat": 1, "name": "Ada"}, {"seat": 2, "name": "Bo"}]
+            window.tell("hear " + json.dumps({"here": {"me": 1, "lead": 1, "people": two, "program": True}}, separators=(",", ":")))
+            asked = self.soon(lambda: any(json.loads(line).get("say", {}).get("to") == "program" for line in window.all("talk") if line.startswith("{")))
+            self.check("and talks to its bot once it sits at a table", asked, window.lines)
+
     def game_opens(self):
         """The game given with --game."""
         if not self.game:
@@ -1258,7 +1321,7 @@ def too_old():
 
 
 def main():
-    parts = "web_view ways leaving alone asks ends keep full selection inside talk busy screen struck game_opens".split()
+    parts = "web_view ways leaving alone asks ends keep full selection inside talk chess busy screen struck game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")

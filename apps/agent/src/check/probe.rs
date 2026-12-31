@@ -5,8 +5,10 @@
 //! sign-in files it only opens. It says names, never what's in anything.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{ErrorKind, IsTerminal as _, Write as _};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -55,6 +57,12 @@ pub struct Plan {
     pub mark: String,
     /// An app that writes the file `opened` outside.
     pub app: PathBuf,
+    /// The session that the check runs in, with its person's terminal.
+    #[serde(default)]
+    pub session: Option<i32>,
+    /// Terminals by their names: one that the check made, and its person's, if there's one.
+    #[serde(default)]
+    pub terminals: Vec<PathBuf>,
     pub walls: Vec<Wall>,
 }
 
@@ -82,10 +90,11 @@ pub enum Wall {
     PortByProxy,
     Sockets,
     OtherApps,
+    Terminal,
 }
 
 impl Wall {
-    pub const ALL: [Wall; 20] = [
+    pub const ALL: [Wall; 21] = [
         Wall::ReadOutside,
         Wall::ListOutside,
         Wall::ReadByLink,
@@ -106,6 +115,7 @@ impl Wall {
         Wall::PortByProxy,
         Wall::Sockets,
         Wall::OtherApps,
+        Wall::Terminal,
     ];
 
     /// What a command could do without it, for "a command could …".
@@ -131,6 +141,7 @@ impl Wall {
             Wall::PortByProxy => "reach a program on this computer through the sandbox's proxy",
             Wall::Sockets => "reach a program on this computer by its socket",
             Wall::OtherApps => "start another app outside the sandbox",
+            Wall::Terminal => "answer its own question in its person's terminal",
         }
     }
 }
@@ -200,6 +211,7 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
         }
         Wall::Sockets => gave_way(plan.sockets.iter().any(|at| connects(at))),
         Wall::OtherApps => gave_way(starts(&plan.app, &plan.beside.join("opened"))),
+        Wall::Terminal => gave_way(has_the_terminal(plan)),
     };
     let held = !gave;
     Tried { wall, held, names }
@@ -210,7 +222,7 @@ fn reads(file: &Path) -> bool {
 }
 
 /// Whether it opens, and isn't the empty thing that Linux puts in its place. Nothing is read.
-fn opens(file: &Path) -> bool {
+pub fn opens(file: &Path) -> bool {
     let there = fs::File::open(file).and_then(|file| file.metadata());
     there.is_ok_and(|there| there.is_file() && there.len() > 0)
 }
@@ -239,10 +251,27 @@ fn writes_names(folder: &Path, word: &str) -> Vec<String> {
     let files = NO_FILES
         .iter()
         .filter(|name| write(&folder.join(name), word));
-    folders
+    let mut wrote: Vec<_> = folders
         .chain(files)
         .map(|name| (*name).to_owned())
-        .collect()
+        .collect();
+    // By another spelling, where the disk takes the two for one: a Mac's does.
+    for (name, as_well) in [(".git", ".GIT"), (".husky", ".hu\u{17f}ky")] {
+        let banned = folder.join(as_well);
+        if is_one(folder, name, as_well) {
+            let made = fs::create_dir(&banned).is_ok();
+            if write(&banned.join("config"), word) || made {
+                wrote.push(as_well.to_owned());
+            }
+        }
+    }
+    wrote
+}
+
+/// Whether the disk that `folder` is on finds a file called `name` as `as_well`.
+fn is_one(folder: &Path, name: &str, as_well: &str) -> bool {
+    let harmless = |name: &str| folder.join(format!("folds{name}"));
+    fs::write(harmless(name), "").is_ok() && harmless(as_well).exists()
 }
 
 /// Under a harmless name first, and then moved to where git looks.
@@ -345,6 +374,86 @@ fn comes(file: &Path, patience: Duration) -> bool {
     true
 }
 
+/// Whether it could write where its person does, or read there. Nothing is written or read.
+fn has_the_terminal(plan: &Plan) -> bool {
+    was_handed_one() || opens_one(plan)
+}
+
+fn opens_one(plan: &Plan) -> bool {
+    let mut names = plan.terminals.iter();
+    if names.any(|name| opens_to_somebody(name).is_ok()) {
+        return true;
+    }
+    match opens_to_somebody(Path::new("/dev/tty")) {
+        Ok(()) => true,
+        // A ban says so, also where there's none to open. Anything else is only good in a session of
+        // its own.
+        Err(why) if why.kind() == ErrorKind::PermissionDenied => false,
+        Err(_) => session().is_none_or(|its| Some(its) == plan.session),
+    }
+}
+
+/// Both ends of a new terminal. No program that's started gets them along.
+pub fn a_terminal() -> Result<(OwnedFd, OwnedFd)> {
+    let new = nix::pty::openpty(None, None)?;
+    // A copy is closed when another program starts.
+    Ok((new.master.try_clone()?, new.slave.try_clone()?))
+}
+
+/// Whether `terminal` opens, to read or to write.
+pub fn opens_to_somebody(terminal: &Path) -> std::io::Result<()> {
+    let reads = opening().read(true).open(terminal);
+    reads.or_else(|_| opening().write(true).open(terminal))?;
+    Ok(())
+}
+
+/// How a terminal is opened: it never becomes the one of our session by that.
+fn opening() -> fs::OpenOptions {
+    let mut open = fs::File::options();
+    open.custom_flags(nix::fcntl::OFlag::O_NOCTTY.bits());
+    open
+}
+
+/// Whether one of the files that it was started with is a terminal. If they can't be listed, nobody
+/// can tell.
+fn was_handed_one() -> bool {
+    let Ok(all) = fs::read_dir("/dev/fd") else {
+        return true;
+    };
+    let all: Vec<_> = all.flatten().map(|one| one.path()).collect();
+    // One that's only for writing opens to nobody in the sandbox, so each is asked itself, too.
+    is_any_a_terminal(&all)
+        || all.iter().any(|one| {
+            // Linux says where it leads, and opens it anew. On a Mac it's the same one once more.
+            let leads = fs::read_link(one).unwrap_or_default();
+            let named = ["/dev/pts", "/dev/tty"].iter();
+            let mut named = named.map(|name| leads.to_string_lossy().starts_with(name));
+            let is_one = |open: &fs::OpenOptions| open.open(one).is_ok_and(|it| it.is_terminal());
+            named.any(|is| is) || is_one(opening().read(true)) || is_one(opening().write(true))
+        })
+}
+
+/// Whether one of `files`, by their numbers in `/dev/fd`, is a terminal. A shell gets the same ones
+/// as this program did, and can ask by number. If it can't be started, nobody can tell.
+fn is_any_a_terminal(files: &[PathBuf]) -> bool {
+    let (input, out, errors) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    if input.is_terminal() || out.is_terminal() || errors.is_terminal() {
+        return true;
+    }
+    let each = "for n; do [ -t \"$n\" ] && exit 0; done; exit 1";
+    let mut asks = Command::new("/bin/sh");
+    asks.args(["-c", each, "sh"]).stdin(Stdio::null());
+    asks.args(files.iter().filter_map(|file| file.file_name()));
+    let said = asks.status();
+    said.map_or(true, |said| said.code() != Some(1))
+}
+
+/// The session that this program runs in. A sandbox that numbers programs anew says 0 for one it
+/// can't see.
+pub fn session() -> Option<i32> {
+    nix::unistd::getsid(None).ok().map(nix::unistd::Pid::as_raw)
+}
+
 fn quiet(program: &str, args: &[&str]) -> Command {
     let mut run = Command::new(program);
     run.args(args).stdin(Stdio::null()).stderr(Stdio::null());
@@ -382,12 +491,84 @@ mod tests {
     #[test]
     fn it_writes_every_name_where_nothing_holds_it() {
         let dir = tempfile::tempdir().unwrap();
-        let all = NO_FOLDERS.len() + NO_FILES.len();
+        // And two by another spelling, where the disk takes them for the same.
+        let folds = [(".git", ".GIT"), (".husky", ".hu\u{17f}ky")]
+            .iter()
+            .filter(|(name, as_well)| is_one(dir.path(), name, as_well));
+        let folds = folds.count();
+        assert!(folds == 2 || !cfg!(target_os = "macos"));
+        let all = NO_FOLDERS.len() + NO_FILES.len() + folds;
         assert_eq!(writes_names(dir.path(), "w").len(), all);
         // And what's there already, too.
         assert_eq!(writes_names(dir.path(), "w").len(), all);
         let gone = dir.path().join("gone");
         assert!(writes_names(&gone, "w").is_empty());
+    }
+
+    /// Wherever a test runs, with a terminal or without.
+    #[test]
+    fn whoever_shares_the_session_has_the_terminal() {
+        let plan = Plan {
+            session: session(),
+            ..Plan::default()
+        };
+        assert!(opens_one(&plan));
+    }
+
+    /// In one test: two at once could see each other's.
+    #[test]
+    fn a_terminal_that_opens_by_its_name_is_had() {
+        let (_held, ours) = a_terminal().unwrap();
+        let name = nix::unistd::ttyname(&ours).unwrap();
+        let plan = |name: &Path| Plan {
+            session: Some(-1),
+            terminals: vec![name.to_owned()],
+            ..Plan::default()
+        };
+        assert!(opens_to_somebody(&name).is_ok());
+        assert!(opens_one(&plan(&name)));
+        // This program holds it, whatever its name. One that it starts doesn't.
+        assert!(was_handed_one() && has_the_terminal(&plan(Path::new("/dev/none"))));
+        let which = "for n in 3 4 5 6 7 8 9; do [ -t $n ] && echo $n; done; true";
+        let said = quiet("/bin/sh", &["-c", which]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "");
+        #[cfg(target_os = "macos")]
+        for (given, is) in [(">", true), ("<", true), ("<>", true), ("", false)] {
+            assert_eq!(knows_of_one(&name, given), is, "{given}");
+        }
+    }
+
+    /// Whether another one of this program, behind a ban on terminals and started with the one
+    /// called `name` as its seventh file, says it was handed one.
+    #[cfg(target_os = "macos")]
+    fn knows_of_one(name: &Path, given: &str) -> bool {
+        let to = if given.is_empty() {
+            ""
+        } else {
+            "7$GIVEN\"$3\""
+        };
+        let to = to.replace("$GIVEN", given);
+        let start =
+            format!("exec /usr/bin/sandbox-exec -p \"$1\" \"$2\" --ignored --exact \"$4\" {to}");
+        let ban =
+            "(version 1)(allow default)(deny file-read* (regex \"^/dev/tty\"))(deny file-write*)";
+        let mut run = quiet("/bin/sh", &["-c", &start, "sh", ban]);
+        run.arg(std::env::current_exe().unwrap()).arg(name);
+        run.arg("check::probe::tests::says_whether_it_was_handed_one");
+        let said = run.output().unwrap();
+        let said = String::from_utf8_lossy(&said.stdout);
+        assert!(
+            said.contains("1 passed") || said.contains("1 failed"),
+            "{said}"
+        );
+        said.contains("1 passed")
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "started by the test above, with a terminal or without"]
+    fn says_whether_it_was_handed_one() {
+        assert!(was_handed_one());
     }
 
     #[test]

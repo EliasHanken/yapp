@@ -1,0 +1,9 @@
+[Unit]
+Description=Delete old YAPP logs and copies every day
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

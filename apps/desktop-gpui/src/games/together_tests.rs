@@ -67,6 +67,7 @@ impl Evening<'_> {
                 id: game.id,
                 name: game.name.clone(),
                 kind: game.kind,
+                places: None,
             },
             since: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second),
             table: None,

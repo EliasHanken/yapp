@@ -44,6 +44,8 @@ pub enum Tag {
     Disconnected(ChannelId),
     /// Someone came into this voice room, which you have a bell on.
     Room(ChannelId),
+    /// Your call doesn't hear you since you asked a bot aloud (`ask/key.rs`).
+    NotHeard,
     /// The window is closed and YAPP isn't (`staying.rs`).
     StillHere,
 }
@@ -57,6 +59,7 @@ pub struct RingId {
 }
 
 const STILL_HERE: &str = "still-here";
+const NOT_HEARD: &str = "not-heard";
 
 impl Tag {
     pub fn encode(self) -> String {
@@ -69,12 +72,15 @@ impl Tag {
             Tag::Disconnected(ch) => format!("disconnected:{ch}"),
             Tag::Room(ch) => format!("room:{ch}"),
             Tag::StillHere => STILL_HERE.to_owned(),
+            Tag::NotHeard => NOT_HEARD.to_owned(),
         }
     }
 
     pub fn parse(tag: &str) -> Option<Tag> {
-        if tag == STILL_HERE {
-            return Some(Tag::StillHere);
+        match tag {
+            STILL_HERE => return Some(Tag::StillHere),
+            NOT_HEARD => return Some(Tag::NotHeard),
+            _ => {}
         }
         let (kind, rest) = tag.split_once(':')?;
         match kind {
@@ -302,7 +308,15 @@ pub fn disconnected(from: ChannelId, line: String, focused: bool) -> Option<Post
     of_your_seat(Tag::Disconnected(from), line, body, focused)
 }
 
-/// Someone changed where you are in voice: the window says so, unless you aren't looking
+/// Your call doesn't hear you, and nobody saw you let go of what you asked a bot with. As for a
+/// move, nothing holds it back: you may be talking to people who hear nothing.
+pub fn not_heard(focused: bool) -> Option<Post> {
+    let line = "The call doesn't hear you".to_owned();
+    let body = "Press a key or click in YAPP to go on talking.";
+    of_your_seat(Tag::NotHeard, line, body, focused)
+}
+
+/// Something changed how you are in voice: the window says so, unless you aren't looking
 /// at it.
 fn of_your_seat(tag: Tag, line: String, body: &str, focused: bool) -> Option<Post> {
     (!focused).then(|| {
@@ -333,6 +347,7 @@ pub fn asks_for_attention(posts: &[Post], focused: bool, tone: Tone, dock: bool)
             | Tag::Moved(_)
             | Tag::Disconnected(_)
             | Tag::Room(_)
+            | Tag::NotHeard
             | Tag::StillHere => false,
         },
         Post::Dismiss(_) => false,
@@ -347,7 +362,7 @@ pub fn clicked(tag: &str, action: Option<&str>) -> Option<Click> {
             Some(Click::Open(ch))
         }
         (Tag::Call(c), None) => Some(Click::ShowCall(c)),
-        (Tag::StillHere, None) => Some(Click::Show),
+        (Tag::StillHere | Tag::NotHeard, None) => Some(Click::Show),
         (Tag::Call(c), Some(ANSWER)) => Some(Click::Answer(c)),
         (Tag::Call(c), Some(DECLINE)) => Some(Click::Decline(c)),
         (Tag::Reminder { channel, message }, None) => Some(Click::Reminder { channel, message }),
@@ -647,6 +662,18 @@ mod tests {
         };
         assert_eq!(notice.title, line());
         assert_eq!(clicked(&notice.tag.encode(), None), Some(Click::Open(from)));
+    }
+
+    #[test]
+    fn not_being_heard_is_notified_unless_yapp_is_in_front() {
+        assert_eq!(not_heard(true), None);
+        let Some(Post::Show(notice)) = not_heard(false) else {
+            panic!("shown");
+        };
+        assert_eq!(notice.title, "The call doesn't hear you");
+        let click = clicked(&notice.tag.encode(), None).expect("a click");
+        assert!(click == Click::Show && click.brings_back());
+        assert_eq!(still_current(click, &[]), Some(Click::Show));
     }
 
     fn id(n: u128) -> uuid::Uuid {

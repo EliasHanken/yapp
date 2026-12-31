@@ -60,12 +60,28 @@ impl Shell {
         self.beside_for_you(self.room_of_the_page()).is_some()
     }
 
-    /// The list and how wide it is, while something is beside it.
-    pub(crate) fn for_you_with_room(&self) -> Option<(Entity<ActivityPage>, f32)> {
+    /// How wide the list is, while something is beside it.
+    pub(crate) fn for_you_with_room(&self) -> Option<f32> {
         let room = self.room_of_the_page();
         let beside = self.beside_for_you(room)?;
-        let open = self.activity.open.as_ref()?;
-        Some((open.page.clone(), room - beside))
+        Some(room - beside)
+    }
+
+    /// The page over the channel, or the list beside it: a kept section (`sections.rs`).
+    pub(crate) fn kept_page(&self) -> Option<AnyElement> {
+        if let Some(page) = self.events_page() {
+            return Some(page.clone().into_any_element());
+        }
+        if let Some(page) = self.docs_page() {
+            return Some(page.clone().into_any_element());
+        }
+        if let Some(open) = &self.requests {
+            return Some(open.page.clone().into_any_element());
+        }
+        if let Some(open) = &self.friends {
+            return Some(open.page.clone().into_any_element());
+        }
+        Some(self.activity_list()?.clone().into_any_element())
     }
 
     /// `go` to the channel `row` is about, beside the list or in its place.
@@ -141,8 +157,9 @@ impl Shell {
                 let root = |m: &Arc<MessageView>| !blocked(m.author.id) && m.id.is_none_or(held);
                 place && about.as_ref().is_none_or(root)
             }
+            // It says what became of the request.
+            InboxAbout::FriendRequest { from } => !blocked(from.id),
             InboxAbout::MessageRequest { .. }
-            | InboxAbout::FriendRequest { .. }
             | InboxAbout::Requests { .. }
             | InboxAbout::Reports { .. }
             | InboxAbout::DocMention { .. } => false,

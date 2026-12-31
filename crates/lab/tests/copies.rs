@@ -11,6 +11,15 @@ fn copy(example: &str, to: &Path) -> Output {
     copy.arg(example).arg(to).arg("Ada").output().unwrap()
 }
 
+/// Why an example can't be copied out yet, if its Cargo.toml says so. One that can't and doesn't
+/// say it is a mistake.
+fn runs_only_here(example: &Path) -> Option<String> {
+    let project = std::fs::read_to_string(example.join("Cargo.toml")).unwrap();
+    let mut lines = project.lines();
+    let why = lines.find_map(|line| line.strip_prefix("runs-only-here = "))?;
+    Some(why.trim_matches('"').to_owned())
+}
+
 #[test]
 fn a_copied_bot_needs_nothing_around_it_and_has_its_own_id() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -25,6 +34,16 @@ fn a_copied_bot_needs_nothing_around_it_and_has_its_own_id() {
         let to = folder.path().join(format!("my-{name}"));
         let copied = copy(&name, &to);
         let why = String::from_utf8_lossy(&copied.stderr);
+        if let Some(only_here) = runs_only_here(&example.path()) {
+            let said = format!(
+                "copy: {name} runs only from this repository for now, as {only_here}: \
+                 make a copy of the whole repository and change examples/{name} in it\n"
+            );
+            assert!(!copied.status.success(), "{name} was copied");
+            assert_eq!(why, said);
+            assert!(!to.exists(), "{name} left a folder");
+            continue;
+        }
         assert!(copied.status.success(), "{name}: {why}");
 
         // Cargo finds everything it names, and no other workspace.

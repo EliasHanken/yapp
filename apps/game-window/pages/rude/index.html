@@ -1,11 +1,27 @@
 <!doctype html><meta charset="utf-8"><title>rude</title><p>This page says what no page may.
 <script>
 // Everything it says carries this mark: it must be in no log, and in no line but its own.
-const MARK = "rude-7f3a", door = webkit.messageHandlers.yapp;
+const MARK = "rude-7f3a", door = window.webkit?.messageHandlers?.yapp ?? chrome.webview;
 const say = (m, to = "all") => JSON.stringify({ say: { to, m } });
 const post = (thing) => { try { door.postMessage(thing); return 1; } catch (error) { return 0; } };
+// For the frame, which can't reach a `const` of this page.
+function framed(told) { rude.frame = told; }
 const rude = {
+  // What a frame told of itself. The page's policy lets no address into one, but a text of the page's own.
   frame: null,
+  framed() {
+    const inside = document.createElement("iframe");
+    inside.srcdoc = `<script>
+      const told = { has: typeof yapp, posted: false };
+      try {
+        (window.webkit?.messageHandlers?.yapp ?? chrome.webview).postMessage(${JSON.stringify(say(MARK))});
+        told.posted = true;
+      } catch (error) { told.error = String(error); }
+      parent.framed(told);
+    <\/script>`;
+    document.body.append(inside);
+    return 1;
+  },
   // Words that aren't a page's, a page's words written another way, and what isn't text.
   other() {
     const texts = ["opened", "ended closed", "ended crashed", "own-window", "busy", "answers", "picture 1", "forgotten",
@@ -62,4 +78,3 @@ const rude = {
   },
 };
 </script>
-<iframe src="frame.html"></iframe>

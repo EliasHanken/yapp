@@ -569,3 +569,82 @@ fn a_thread_that_goes_while_it_waits_leaves_nothing_behind(cx: &mut TestAppConte
     f.sees("Article", "Tom, just now: And why?");
     assert!(a11y_tree::tree(f.o.cx).with_role("Alert").is_empty());
 }
+
+/// Your call's picture is over the comments, which are lower, and the text as wide as it was.
+#[gpui::test]
+fn your_call_lies_on_neither_the_text_nor_the_comments(cx: &mut TestAppContext) {
+    let mut f = with_comments(cx, true, Vec::new());
+    f.o.cx
+        .simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(850.0)));
+    f.o.cx.run_until_parked();
+    if f.o.cx.debug_bounds("doc-comments-close").is_none() {
+        f.click("docs-comments");
+    }
+    let without = f.o.cx.debug_bounds("doc-comments-close").expect("shown");
+    let room = yapp_domain::ChannelId::new();
+    f.shell(|s, _, cx| crate::call_in_view::tests::watch_someone(s, room, cx));
+    let picture = f.o.cx.debug_bounds("call-in-view").expect("there");
+    let (text, close) = (
+        f.o.cx.debug_bounds("doc-live").expect("the text"),
+        f.o.cx.debug_bounds("doc-comments-close").expect("shown"),
+    );
+    assert!(picture.left() >= text.right(), "{picture:?}, {text:?}");
+    assert!(picture.bottom() <= close.top(), "{picture:?}, {close:?}");
+    assert!(close.top() > without.top());
+    // Closed, the picture is beside the text.
+    let waits = crate::call_in_view::tests::WAITS;
+    f.o.cx.executor().advance_clock(waits);
+    f.click("doc-comments-close");
+    let picture = f.o.cx.debug_bounds("call-in-view").expect("there");
+    let text = f.o.cx.debug_bounds("doc-live").expect("the text");
+    assert!(picture.left() >= text.right(), "{picture:?}, {text:?}");
+}
+
+/// While you write, your call's picture comes and goes: the place, what's selected and the
+/// keys stay, with comments beside the text and without.
+#[gpui::test]
+fn your_call_comes_and_goes_while_you_write(cx: &mut TestAppContext) {
+    for with in [false, true] {
+        let mut f = with_comments(cx, true, Vec::new());
+        f.o.cx.simulate_resize(size(px(1440.), px(900.)));
+        let words = "Some words that go on for longer than a line of the column is wide. ";
+        let long: Vec<String> = (0..200)
+            .map(|n| format!("{n} {}", words.repeat(3)))
+            .collect();
+        f.opened(true, 1, &long.join("\n\n"));
+        f.said_something();
+        if f.o.cx.debug_bounds("doc-comments-close").is_some() != with {
+            f.click("docs-comments");
+        }
+        assert_eq!(f.o.cx.debug_bounds("doc-comments-close").is_some(), with);
+        f.selects(4010, 4030);
+        f.o.cx.run_until_parked();
+        let scroll = f.shell(|s, _, cx| s.docs_page().unwrap().read(cx).scroll_for_tests(cx));
+        scroll.set_offset(gpui::point(px(0.), px(-900.)));
+        f.shell(|_, _, cx| cx.notify());
+        f.o.cx.run_until_parked();
+        let now = |f: &mut Fx<'_>| {
+            let selected = f.shell(|s, window, cx| {
+                let editor = s.docs_page().unwrap().read(cx).editor_for_tests(cx);
+                let editor = editor.unwrap();
+                let keys = window.focused(cx);
+                (editor.read(cx).selection(), keys)
+            });
+            // As high as before: no line begins with other words.
+            (selected, scroll.offset(), scroll.max_offset())
+        };
+        let before = now(&mut f);
+        assert!(before.0.1.is_some() && before.1.y == px(-900.));
+        let room = yapp_domain::ChannelId::new();
+        f.shell(|s, _, cx| crate::call_in_view::tests::watch_someone(s, room, cx));
+        f.o.cx.run_until_parked();
+        assert!(f.o.cx.debug_bounds("call-in-view").is_some(), "it came");
+        assert_eq!(now(&mut f), before, "comments: {with}");
+        f.keys("x");
+        let written = now(&mut f);
+        f.shell(|s, _, cx| crate::call_in_view::tests::share_ends(s, room, cx));
+        f.o.cx.run_until_parked();
+        assert!(f.o.cx.debug_bounds("call-in-view").is_none(), "it went");
+        assert_eq!(now(&mut f), written, "comments: {with}");
+    }
+}

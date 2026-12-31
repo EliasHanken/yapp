@@ -453,9 +453,19 @@ impl Shell {
             true => Place::Alone,
             false => Place::Open,
         };
-        screen.update(cx, |screen, _| screen.drawn_in(place));
+        let tile = self.brings(TileId::Terminal(user));
+        let watchers = tile.as_ref().and_then(|tile| tile.watched_by.clone());
+        let news = screen.update(cx, |screen, _| {
+            screen.drawn_in(place);
+            screen.is_watched_by(watchers)
+        });
+        if news {
+            // Afterwards: the window is being drawn now.
+            let screen = screen.clone();
+            cx.defer(move |cx| screen.update(cx, |_, cx| cx.notify()));
+        }
         let view = div().id("terminal-and-its-menu");
-        let view = match self.brings(TileId::Terminal(user)) {
+        let view = match tile {
             Some(tile) => self.large_with_menu(view, &tile, cx),
             None => view,
         };

@@ -7,12 +7,13 @@
 //! next in the same lane. Events not acked are sent again, the same `delivery_id`, after
 //! a reconnect.
 //!
-//! `panel.watching` is no event: it says how things are now, isn't acked, and is never kept
-//! for later.
+//! `panel.watching`, `voice.room` and `voice.ended` are no events: they say how things are now,
+//! aren't acked, and are never kept for later.
 
 use serde::{Deserialize, Serialize};
 use yapp_domain::{AppId, ChannelId, DeliveryId, InstallationId, WorkspaceId};
 
+use crate::bot_voice::PlaceEnded;
 use crate::events::EventEnvelope;
 use crate::gateway::DecodeError;
 
@@ -69,6 +70,24 @@ pub enum BotServerFrame {
         panel_id: String,
         sheet: String,
         on: bool,
+    },
+    /// How it is in a voice room the bot may play in ([`crate::bot_voice`]), at each change. A
+    /// new connection hears of each room it's allowed in.
+    #[serde(rename = "voice.room")]
+    VoiceRoom {
+        channel_id: ChannelId,
+        /// It may play there; `false` once, when that's over.
+        allowed: bool,
+        /// Somebody is in the room: never who, or how many.
+        anyone: bool,
+        /// Somebody listens to the bot there.
+        listened: bool,
+    },
+    /// The bot's place in this room ended, and not because it left.
+    #[serde(rename = "voice.ended")]
+    VoiceEnded {
+        channel_id: ChannelId,
+        why: PlaceEnded,
     },
     /// A frame a newer server sends: skipped. Never sent.
     #[serde(other)]

@@ -355,13 +355,12 @@ fn with_the_sidebar_hidden_the_actions_list_shows_it_in_settings(cx: &mut TestAp
     assert!(o.is_disabled("Restarting…"));
 }
 
-/// Settings are where the sidebar was, and the notice isn't in their list.
+/// They lie over the notice, which is in the sidebar.
 #[gpui::test]
 fn over_settings_the_actions_list_shows_it_on_their_page(cx: &mut TestAppContext) {
     let (mut o, _) = waiting(cx);
     let elsewhere = Found::on(SettingsTab::Privacy, "Who can message me");
     o.shell(|s, window, cx| s.open_setting(elsewhere, window, cx));
-    assert!(!o.shows_notice());
     o.disk_hangs();
     o.shell(|s, window, cx| s.restart_from_search(window, cx));
     assert!(o.is_disabled("Restarting…"));

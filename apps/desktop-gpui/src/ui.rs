@@ -27,14 +27,17 @@
 //! - [`empty_state`]: what a page shows when it has nothing to show.
 //! - [`load_failed`]: what a page shows when it couldn't load, with Try again.
 //! - [`waiting`]: the empty place of what's on its way, which says nothing if it comes soon.
+//! - [`note`]: a sentence that explains, which a screen reader finds too.
 //! - [`problem`]: why something didn't work, which a screen reader says too.
 //! - [`pill`]: a count badge or a small tag.
+//! - [`above`]: a card over what it belongs to, no higher than there's room for.
 //! - [`avatar`]: a picture's sizes, with the status badge on its corner.
 //! - [`shortcut`]: a key combination in words, for hints.
 //! - [`keycap`]: a key in a small frame, beside what it does.
 //! - [`tooltip`]: the hint that appears over a control.
 //! - [`qr_code`]: a QR code drawn as squares on white.
 
+pub(crate) mod above;
 pub mod avatar;
 pub mod button;
 pub(crate) mod card_parts;
@@ -54,6 +57,7 @@ pub(crate) mod list;
 pub mod load_failed;
 pub mod look;
 pub mod menu;
+pub mod note;
 pub(crate) mod over_buttons;
 pub mod pill;
 pub mod problem;

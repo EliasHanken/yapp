@@ -15,20 +15,25 @@ impl PacketLine for Packets {
     fn send(&self, packet: Vec<u8>, to: Vec<String>) -> BoxFuture<'static, Result<(), CallError>> {
         let me = self.0.clone();
         Box::pin(async move {
-            // LiveKit takes no addressees for everyone.
-            if to.is_empty() {
-                return Err(CallError::Packet("it was for nobody".into()));
-            }
-            let packet = DataPacket {
-                payload: packet,
-                topic: Some(TOPIC.into()),
-                reliable: true,
-                destination_identities: to.into_iter().map(Into::into).collect(),
-            };
-            let sent = me.publish_data(packet).await;
+            let sent = me.publish_data(addressed(packet, to)?).await;
             sent.map_err(|e| CallError::Packet(e.to_string()))
         })
     }
+}
+
+/// `packet` for those in `to`, and never for everyone in the call: a bot that plays there would
+/// get it too, though it may hear nothing (`tests/bot_speaks.rs`).
+fn addressed(packet: Vec<u8>, to: Vec<String>) -> Result<DataPacket, CallError> {
+    // LiveKit takes no addressees for everyone.
+    if to.is_empty() {
+        return Err(CallError::Packet("it was for nobody".into()));
+    }
+    Ok(DataPacket {
+        payload: packet,
+        topic: Some(TOPIC.into()),
+        reliable: true,
+        destination_identities: to.into_iter().map(Into::into).collect(),
+    })
 }
 
 /// What the room's `event` brings of a terminal, if it does.
@@ -44,5 +49,17 @@ pub(crate) fn received(event: &RoomEvent) -> Option<CallEvent> {
             packet: payload.clone(),
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packet_for_nobody_isnt_sent_to_everyone() {
+        assert!(addressed(b"ls".to_vec(), Vec::new()).is_err());
+        let to = addressed(b"ls".to_vec(), vec!["ada".into()]).map(|p| p.destination_identities);
+        assert_eq!(to.ok(), Some(vec!["ada".to_owned().into()]));
     }
 }

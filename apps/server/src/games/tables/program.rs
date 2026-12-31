@@ -11,10 +11,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 use yapp_domain::{
     AppId, ChannelId, GameId, GamePlayerId, InstallationId, ProgramTableId, UserId, WorkspaceId,
@@ -588,6 +588,7 @@ impl Program {
             seats.extend(hear.map(|(_, person)| &mut person.from_program));
         }
         let mut sends = lock(&self.sends);
+        let now = now.into_std();
         // Nothing is taken unless all of it may go.
         let for_seats = seats.iter_mut().filter_map(|seat| seat.until(bytes, now));
         let wait = for_seats.max();
@@ -851,7 +852,8 @@ mod tests {
     }
 
     /// What it says is in what its table may send, and waits for its turn like anybody's.
-    #[tokio::test]
+    /// The clock stands still but for the sleeps, so nothing gathers while a slow machine works.
+    #[tokio::test(start_paused = true)]
     async fn what_it_says_counts_at_the_table() {
         let tables = Tables::that_send(MOST_TABLES, 100 * 1024, ALL_SEND);
         let night = Night::new(tables);
@@ -907,7 +909,7 @@ mod tests {
     }
 
     /// Whatever it says within its limits, it throws nobody out: it waits until there's room.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn it_waits_for_somebody_whose_line_is_slow() {
         let night = Night::new(Tables::new(MOST_TABLES, ALL_SEND));
         let ada = night.comes(GameTableId::new(), 1);

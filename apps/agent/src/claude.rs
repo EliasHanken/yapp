@@ -11,6 +11,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::empty::Empty;
+
 const PATIENCE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,6 +21,8 @@ pub struct Version(u32, u32, u32);
 /// An older one passes over some of our settings without a word. The last that came with this
 /// one hides sign-ins such as `~/.ssh` from commands.
 pub const LOWEST: Version = Version(2, 1, 341);
+/// For Auto, which needs this one from February 2027 on.
+pub const LOWEST_FOR_AUTO: Version = Version(2, 1, 345);
 
 impl Version {
     /// From `2.1.358`, or what `claude --version` says: `2.1.358 (Claude Code)`.
@@ -35,6 +39,17 @@ impl Version {
             bail!(
                 "This needs Claude Code {LOWEST} or newer, and here is {self}. An older one \
                  passes over some of the walls without a word. Run: claude update"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether it can work in Auto.
+    pub fn check_for_auto(self) -> Result<()> {
+        if self < LOWEST_FOR_AUTO {
+            bail!(
+                "Auto needs Claude Code {LOWEST_FOR_AUTO} or newer, and here is {self}. Run: \
+                 claude update"
             );
         }
         Ok(())
@@ -69,12 +84,18 @@ fn runs(file: &Path) -> bool {
     file.is_file()
 }
 
-/// Which version `claude` is.
-pub async fn version(claude: &Path) -> Result<Version> {
+/// Which version `claude` is. **This starts it, outside every wall.** So whoever asks has looked
+/// first that no agent can change it, or what it's started by. For that long there's an empty
+/// folder in `agents`, where all agents have theirs.
+pub async fn version(claude: &Path, agents: &Path) -> Result<Version> {
+    let empty = Empty::new(agents)?;
     let asked = Command::new(claude)
         .arg("--version")
-        // Not in the project, which could have settings for it.
-        .current_dir(std::env::temp_dir())
+        // What a console gets of the terminal's, and nothing else.
+        .env_clear()
+        .envs(crate::start::names().filter_map(|name| Some((name, std::env::var_os(name)?))))
+        // Neither in the project nor where others can write: there could be settings for it.
+        .current_dir(empty.path())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -107,6 +128,27 @@ mod tests {
         for good in ["2.1.341", "2.1.358 (Claude Code)\n", "2.2.0", "3.0.0"] {
             Version::read(good).unwrap().check().unwrap();
         }
+    }
+
+    /// It says a version only where nobody else can put settings for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn its_asked_in_an_empty_folder_of_our_own() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().canonicalize().unwrap().join("agents");
+        let claude = dir.path().join("claude");
+        let script = format!(
+            "#!/bin/sh\ncase $(pwd -P) in '{}'/*) ;; *) exit;; esac\n\
+             [ -z \"$(ls -A)\" ] && echo 2.1.358\n",
+            agents.display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let version = version(&claude, &agents).await.unwrap();
+        assert_eq!(version.to_string(), "2.1.358");
+        // And nothing of it stays.
+        assert_eq!(std::fs::read_dir(&agents).unwrap().count(), 0);
     }
 
     #[test]
