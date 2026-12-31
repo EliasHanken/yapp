@@ -16,6 +16,8 @@ use crate::room_row::tests::seat;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open_served, person, seq, workspace};
 
+mod by_keys;
+
 /// Who the server says is in each workspace; one it doesn't know fails.
 #[derive(Clone, Default)]
 struct Server(Arc<Mutex<Told>>);
@@ -211,7 +213,8 @@ impl Here<'_> {
     /// The lines of the open card.
     fn lines(&mut self) -> Vec<String> {
         self.o.shell(|s, _, cx| {
-            let card = s.pointed.card.as_ref().and_then(WeakEntity::upgrade);
+            let keyed = s.pointed.keyed.as_ref().map(|keyed| keyed.card.clone());
+            let card = keyed.or_else(|| s.pointed.card.as_ref()?.upgrade());
             let card = card.expect("a card").read(cx);
             let rooms = card.rooms.iter();
             (card.online.iter().map(Online::says))

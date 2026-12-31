@@ -6,15 +6,18 @@
 //! everyone's status, every voice room you can see and what's unread come by themselves. Only
 //! who is in the workspace is asked for, as the pointer rests there, and remembered for
 //! [`KEPT`]. What isn't known is left out, never shown as none.
+//!
+//! By keyboard a key on the icon opens the same card (`by_keys.rs`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    AnyView, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, anchored,
+    div, point, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::{ClientError, ConnectionState};
@@ -32,8 +35,11 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::shortcut;
 use crate::unread::{badge, row_badge};
 
+mod by_keys;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use by_keys::{ICON_CONTEXT, WhatsThere};
 
 /// How long who is in a workspace is good for. We're told when that changes
 /// ([`Shell::who_is_there_changed`]), but may miss it.
@@ -69,6 +75,8 @@ pub(crate) struct Pointed {
     unsure: bool,
     doubts: Option<Task<()>>,
     card: Option<WeakEntity<Card>>,
+    /// The one a key opened. Then `over` is its icon, and the pointer's isn't shown.
+    keyed: Option<by_keys::Keyed>,
 }
 
 struct Asking {
@@ -106,7 +114,14 @@ impl Shell {
         if over && self.pointed.outside {
             return;
         }
+        // The card a key opened stays, unless this is another icon.
+        if self.pointed.keyed.is_some() && (!over || self.pointed.over == Some(workspace)) {
+            return;
+        }
         if over {
+            if self.pointed.drop_keyed().is_some() {
+                cx.notify();
+            }
             self.pointed.over = Some(workspace);
             self.pointed.rests = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RESTS).await;
@@ -232,12 +247,15 @@ impl Shell {
 
     /// The card alone is drawn again, not all of the shell.
     pub(crate) fn tell_card(&mut self, cx: &mut Context<Self>) {
-        if let Some(card) = self.pointed.card.as_ref().and_then(WeakEntity::upgrade) {
+        let pointers = self.pointed.card.as_ref().and_then(WeakEntity::upgrade);
+        let keyed = self.pointed.keyed.as_ref().map(|keyed| keyed.card.clone());
+        for card in pointers.into_iter().chain(keyed) {
             card.update(cx, |card, cx| {
                 card.look(self, cx);
                 cx.notify();
             });
         }
+        self.say_whats_there(cx);
     }
 
     /// Who's online of `people`, of a workspace you're in. As in Details, you count as others
@@ -371,6 +389,10 @@ impl Room {
         }
         all_of(&parts)
     }
+
+    fn place(&self) -> String {
+        format!("in {}", self.name)
+    }
 }
 
 /// What's unread in a workspace, as its channels' rows in the sidebar count it: muted ones
@@ -435,13 +457,22 @@ pub(super) fn card(
     workspace: WorkspaceId,
     keys: Option<&str>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let keys: Option<SharedString> = keys.map(|k| shortcut::label(k).into());
+    let keys = shown_keys(keys);
     move |_, cx| {
-        let card = cx.new(|cx| Card::new(&shell, workspace, keys.clone(), cx));
-        let shown = card.downgrade();
-        let _ = shell.update(cx, |shell, _| shell.pointed.card = Some(shown));
+        let Some(shell) = shell.upgrade() else {
+            return cx.new(|_| gpui::Empty).into();
+        };
+        let card = cx.new(|cx| Card::new(&shell, workspace, keys.clone(), false, cx));
+        shell.update(cx, |shell, cx| {
+            shell.pointed.card = Some(card.downgrade());
+            card.update(cx, |card, cx| card.open(shell, cx));
+        });
         card.into()
     }
+}
+
+fn shown_keys(keys: Option<&str>) -> Option<SharedString> {
+    keys.map(|k| shortcut::label(k).into())
 }
 
 /// See the [module's words](self).
@@ -449,6 +480,8 @@ struct Card {
     shell: WeakEntity<Shell>,
     workspace: WorkspaceId,
     keys: Option<SharedString>,
+    /// A key opened it, not the pointer.
+    by_keys: bool,
     /// Who is there. Kept while it's open, until there's a newer answer.
     people: Option<Rc<[UserDto]>>,
     /// It opened before that came: its line has a place, also if it never does.
@@ -461,41 +494,41 @@ struct Card {
     online: Option<Online>,
     rooms: Vec<Room>,
     unread: Unread,
-    _shell_changes: Option<Subscription>,
+    _shell_changes: Subscription,
 }
 
 impl Card {
     fn new(
-        shell: &WeakEntity<Shell>,
+        shell: &Entity<Shell>,
         workspace: WorkspaceId,
         keys: Option<SharedString>,
+        by_keys: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let open = shell.upgrade();
-        let mut card = Card {
-            shell: shell.clone(),
+        Card {
+            shell: shell.downgrade(),
             workspace,
             keys,
+            by_keys,
             people: None,
             awaited: false,
             coming: false,
-            hidden: open.is_none(),
+            hidden: true,
             name: SharedString::default(),
             online: None,
             rooms: Vec::new(),
             unread: Unread::default(),
-            _shell_changes: open.as_ref().map(|shell| {
-                cx.observe(shell, |card, shell, cx| {
-                    card.look(shell.read(cx), cx);
-                    cx.notify();
-                })
+            _shell_changes: cx.observe(shell, |card, shell, cx| {
+                card.look(shell.read(cx), cx);
+                cx.notify();
             }),
-        };
-        if let Some(shell) = open {
-            card.look(shell.read(cx), cx);
-            card.awaited = card.coming;
         }
-        card
+    }
+
+    /// Its first look.
+    fn open(&mut self, shell: &Shell, cx: &App) {
+        self.look(shell, cx);
+        self.awaited = self.coming;
     }
 
     /// Take what there is to say from `shell`; nothing while it's hidden.
@@ -504,6 +537,7 @@ impl Card {
         let there = (shell.workspaces.iter()).find(|w| w.id == self.workspace);
         let there = there.filter(|_| {
             shell.pointed.over == Some(self.workspace)
+                && shell.pointed.keyed.is_some() == self.by_keys
                 && shell.window_active
                 && !shell.card_would_cover(cx)
         });
@@ -564,19 +598,26 @@ impl Card {
         Some(line.child(stack).child(says))
     }
 
+    /// The rooms to show, and what's said of the rest.
+    fn rooms_shown(&self) -> (&[Room], Option<String>) {
+        let (shown, more) = few(self.rooms.len(), ROOMS);
+        let more = (more > 0).then(|| format!("and {more} more voice rooms"));
+        (self.rooms.get(..shown).unwrap_or_default(), more)
+    }
+
     fn render_rooms(&self, t: &Theme) -> Vec<Div> {
         let c = t.colors;
-        let (shown, more) = few(self.rooms.len(), ROOMS);
-        let mut lines: Vec<Div> = (self.rooms.iter().take(shown))
+        let (shown, more) = self.rooms_shown();
+        let mut lines: Vec<Div> = (shown.iter())
             .map(|room| {
                 // Both give way where there's no room: who's there, and where.
                 marked(Icon::Voice, c.success, t)
                     .child(said(room.who(), t))
-                    .child(said(format!("in {}", room.name), t).text_color(c.muted))
+                    .child(said(room.place(), t).text_color(c.muted))
             })
             .collect();
-        if more > 0 {
-            let words = said(format!("and {more} more voice rooms"), t);
+        if let Some(more) = more {
+            let words = said(more, t);
             lines.push(marked(Icon::Voice, c.success, t).child(words.text_color(c.muted)));
         }
         lines
@@ -659,6 +700,11 @@ impl Render for Card {
             .children(self.keys.clone().map(|keys| shortcut_hint(keys, &t)));
         let card = div()
             .debug_selector(|| "pointed-card".into())
+            .id("pointed-card")
+            // The pointer's isn't told: the icon under it has a name of its own.
+            .when(self.by_keys, |d| {
+                d.role(Role::Tooltip).aria_label(self.words())
+            })
             .w(px(WIDTH))
             .flex()
             .flex_col()

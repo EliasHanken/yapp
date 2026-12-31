@@ -1,21 +1,22 @@
 //! The rail down the window's left edge: Home (`your_place.rs`), then your workspaces' icons,
 //! and a button for a new one. The open one has a ring around it. On an icon's corner is a red
 //! number for what's for you there, or else a quiet dot for what's new; under it a speaker
-//! while a friend is in a voice room. Pointing at one says more of that (`rail/pointed.rs`).
+//! while a friend is in a voice room. Pointing at one, or ⌘I on it, says more of that
+//! (`rail/pointed.rs`).
 //! While the sidebar is away, your call is at its foot (`sidebar.rs`).
 
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Point, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::WorkspaceView;
 
 use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::new_item::NewItem;
-use crate::shell::Shell;
+use crate::shell::{CloseTopmost, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -29,7 +30,7 @@ use crate::workspace_menu::{Hangs, MenuFor};
 
 mod pointed;
 
-pub(crate) use pointed::Pointed;
+pub(crate) use pointed::{ICON_CONTEXT, Pointed, WhatsThere};
 
 /// Room around an icon for its ring: a gap, then the ring.
 const RING: f32 = 2.0;
@@ -187,6 +188,7 @@ impl Shell {
         let held = (self.workspace_menu.target()).is_some_and(|menu| menu.from == Hangs::Rail);
         self.rail
             .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
+        let card = self.keyed_card(window);
         self.fetch_icons(cx);
         let talks = self.where_friends_talk();
         let rooms = self.how_many_in_rooms();
@@ -244,6 +246,7 @@ impl Shell {
             .children(yours.into_iter().flatten())
             .child(icons)
             .children(self.render_call_in_rail(cx))
+            .children(card.map(|card| deferred(card).with_priority(1)))
     }
 
     /// Start fetching the pictures on icons, so they show.
@@ -304,6 +307,7 @@ impl Shell {
                 keys::WORKSPACE.keys.get(i).copied(),
             ))
             .on_click(cx.listener(move |this, press, window, cx| {
+                this.pointed.drop_keyed();
                 this.go_and_write_unless_keyed(press, window, cx, move |this, cx| {
                     this.switch_workspace(i, cx)
                 })
@@ -320,6 +324,16 @@ impl Shell {
                 .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
                     this.workspace_menu.keyed(menu_for, window, cx);
                     cx.notify();
+                }))
+                .key_context(ICON_CONTEXT)
+                .aria_description(keys::spoken(&[keys::WHATS_THERE]))
+                .on_action(cx.listener(move |this, _: &WhatsThere, window, cx| {
+                    this.toggle_whats_there(id, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
+                    if !this.close_whats_there(window, cx) {
+                        cx.propagate();
+                    }
                 }))
                 .children(self.render_workspace_menu(ws, Hangs::Rail, cx))
             })
