@@ -1,16 +1,22 @@
 //! Your account's data and its end (beta slice 7, docs/plans/2026-12-18-beta-slice7.md).
 
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use sqlx::{PgConnection, PgPool};
 use yapp_domain::{InstallationId, UserId};
+use yapp_protocol::keys::{Proof, ProofRequest};
 
+use crate::app::AppState;
 use crate::apps::tokens;
-use crate::auth::{self, Signed};
+use crate::auth::{self, AuthedSession, Signed};
 use crate::error::AppError;
+use crate::http::{json_error, password_change_key};
 use crate::password_slots;
-use crate::two_factor::{self, SignInCode};
+use crate::two_factor::{self, Key, SignInCode};
 
 pub mod deletion;
 pub mod export;
+pub mod keys;
 
 /// `who` stays as they are until the transaction ends, and is still signed in. For making what
 /// works without signing in, and for changing such a thing of somebody's **before** it's locked:
@@ -37,6 +43,91 @@ pub(crate) async fn still_signed_in(conn: &mut PgConnection, who: Signed) -> Res
     live.map(drop).ok_or(AppError::Unauthorized)
 }
 
+/// What an app is told that sent no password.
+const ASKS: &str = "this server asks for your password here, which this YAPP doesn't know yet: \
+                    update it and try again";
+
+/// The proof in a request, which may have no body.
+pub(crate) fn proof_in(
+    body: Result<Option<Json<ProofRequest>>, JsonRejection>,
+) -> Result<Option<Proof>, AppError> {
+    let body = body.map_err(json_error)?;
+    Ok(body.and_then(|Json(req)| req.proof))
+}
+
+/// Whoever is signed in showed that it's them ([`Proof`]). What makes something that works without
+/// signing in takes this.
+pub(crate) struct Proven {
+    who: Signed,
+    checked: CheckedPassword,
+    code: Option<String>,
+}
+
+impl Proven {
+    /// Check `proof` of who has `session`. A wrong password counts with those at changing it.
+    /// Call it before opening a transaction.
+    pub(crate) async fn check(
+        state: &AppState,
+        session: &AuthedSession,
+        proof: Option<Proof>,
+    ) -> Result<Self, AppError> {
+        let Proof { password, code } = proof.ok_or(AppError::Conflict(ASKS))?;
+        (state.login_limiter)
+            .check(&password_change_key(session))
+            .map_err(|r| AppError::RateLimited {
+                retry_after_s: r.0,
+                limit: None,
+            })?;
+        let checked = check_password(&state.pool, session.user.id, &password).await?;
+        Ok(Proven {
+            who: session.signed(),
+            checked,
+            code,
+        })
+    }
+
+    /// [`check`](Self::check), for what doesn't always need it.
+    pub(crate) async fn check_if_any(
+        state: &AppState,
+        session: &AuthedSession,
+        proof: Option<Proof>,
+    ) -> Result<Option<Self>, AppError> {
+        match proof {
+            Some(_) => Ok(Some(Self::check(state, session, proof).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// `proven`, or what [`check`](Self::check) says without a proof.
+    pub(crate) fn needed(proven: Option<&Self>) -> Result<&Self, AppError> {
+        proven.ok_or(AppError::Conflict(ASKS))
+    }
+
+    pub(crate) fn who(&self) -> Signed {
+        self.who
+    }
+
+    pub(crate) fn user(&self) -> UserId {
+        self.who.user
+    }
+
+    /// Lock their account until the transaction ends, as [`CheckedPassword::lock_with_code`]: a new
+    /// password and a recovery wait. What names them only, as the audit log does, doesn't: whoever
+    /// writes that has the app locked, which is next here. `Unauthorized` if they were signed out
+    /// meanwhile.
+    pub(crate) async fn lock(&self, tx: &mut PgConnection, key: &Key) -> Result<(), AppError> {
+        let code = SignInCode {
+            key,
+            code: self.code.as_deref(),
+        };
+        let sql = "SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL \
+                   FOR NO KEY UPDATE";
+        self.checked.still(tx, sql).await?;
+        still_signed_in(tx, self.who).await?;
+        self.checked.use_up(tx, code).await
+    }
+}
+
 /// What [`end_ways_in`] ended.
 #[derive(Debug)]
 pub(crate) struct WaysIn {
@@ -54,8 +145,8 @@ pub(crate) async fn end_ways_in(tx: &mut PgConnection, user: UserId) -> Result<W
     Ok(WaysIn {
         ai_tokens: crate::ai_tokens::revoke_all_of(&mut *tx, user).await?,
         agents: crate::apps::agents::unlink_all_of(&mut *tx, user).await?,
-        bots: tokens::end_made_by(&mut *tx, user).await?,
-        webhooks: crate::webhooks::end_addresses_of(tx, user).await?,
+        bots: tokens::end_made_by(&mut *tx, user, None).await?,
+        webhooks: crate::webhooks::end_addresses_of(tx, user, None).await?,
     })
 }
 
@@ -97,12 +188,16 @@ impl CheckedPassword {
     /// Lock the account's row until the transaction ends. `WrongPassword` if the password
     /// changed since it was checked: as if the change had come first.
     pub(crate) async fn lock(&self, conn: &mut PgConnection) -> Result<(), AppError> {
-        let now: Option<String> = sqlx::query_scalar(
-            "SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-        )
-        .bind(self.user.as_uuid())
-        .fetch_optional(conn)
-        .await?;
+        let sql = "SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE";
+        self.still(conn, sql).await
+    }
+
+    /// Whether it's their password still, by `sql`, which locks them.
+    async fn still(&self, conn: &mut PgConnection, sql: &'static str) -> Result<(), AppError> {
+        let now: Option<String> = sqlx::query_scalar(sql)
+            .bind(self.user.as_uuid())
+            .fetch_optional(conn)
+            .await?;
         match now.ok_or(AppError::Unauthorized)? == self.phc {
             true => Ok(()),
             false => Err(AppError::WrongPassword),
@@ -117,6 +212,11 @@ impl CheckedPassword {
         code: SignInCode<'_>,
     ) -> Result<(), AppError> {
         self.lock(&mut *conn).await?;
+        self.use_up(conn, code).await
+    }
+
+    /// Their two-step code, used up, if two-step sign-in is on. The caller has them locked.
+    async fn use_up(&self, conn: &mut PgConnection, code: SignInCode<'_>) -> Result<(), AppError> {
         two_factor::check_sign_in(conn, self.user, code)
             .await
             .map_err(|e| match e {

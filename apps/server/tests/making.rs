@@ -70,6 +70,8 @@ impl Making {
     }
 
     async fn make(&self, token: &str, channel: ChannelId, body: Value) -> Response {
+        let mut body = body;
+        body["proof"] = json!({ "password": support::PW });
         let path = format!("/v1/channels/{channel}/panels/make");
         self.c.post_json(token, &path, &body).await
     }
@@ -114,7 +116,13 @@ impl Making {
 
     async fn new_code(&self, token: &str, id: InstallationId) -> Response {
         let path = format!("/v1/installations/{id}/link");
-        self.c.post_json(token, &path, &json!({})).await
+        self.c
+            .post_json(
+                token,
+                &path,
+                &json!({ "proof": { "password": support::PW } }),
+            )
+            .await
     }
 
     async fn link(&self, token: &str, id: InstallationId) -> AppLinkDto {
@@ -607,6 +615,7 @@ async fn a_computers_name_is_one_short_line(pool: PgPool) {
 async fn guessing_and_asking_have_an_end(pool: PgPool) {
     let config = Config {
         link_codes_per_ip: (3, Duration::from_secs(600)),
+        login_attempts: (1000, Duration::from_secs(60)),
         ..Config::default()
     };
     let m = Making::with(pool, config).await;

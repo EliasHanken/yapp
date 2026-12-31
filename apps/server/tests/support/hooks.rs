@@ -141,7 +141,7 @@ impl Ctx {
         self.http
             .put(self.url(&format!("/v1/apps/{app}/webhook")))
             .bearer_auth(token)
-            .json(&json!({ "url": url }))
+            .json(&json!({ "url": url, "proof": { "password": super::support::PW } }))
             .send()
             .await
             .unwrap()

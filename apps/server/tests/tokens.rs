@@ -100,7 +100,8 @@ impl Ctx {
 
     async fn webhook(&self, token: &str, name: &str) -> WebhookCreatedResponse {
         let path = format!("/v1/workspaces/{}/webhooks", self.s.ws_a);
-        let body = json!({ "name": name, "channel_id": self.s.a_general });
+        let body =
+            json!({ "name": name, "channel_id": self.s.a_general, "proof": { "password": PW } });
         let r = self.post_json(token, &path, &body).await;
         assert_eq!(r.status(), StatusCode::CREATED);
         r.json().await.unwrap()
@@ -249,7 +250,11 @@ impl Ctx {
     async fn panel(&self, token: &str) -> MadePanelResponse {
         let path = format!("/v1/channels/{}/panels/make", self.s.a_general);
         let r = self
-            .post_json(token, &path, &json!({ "name": "Thursday" }))
+            .post_json(
+                token,
+                &path,
+                &json!({ "name": "Thursday", "proof": { "password": PW } }),
+            )
             .await;
         assert_eq!(r.status(), StatusCode::OK);
         r.json().await.unwrap()
@@ -275,7 +280,7 @@ async fn a_recovery_code_unlinks_the_computers_of_what_you_made(pool: PgPool) {
     let (linked, unused) = (c.panel(&alice).await, c.panel(&alice).await);
     let computer = c.traded(&linked.link.code).await;
     let path = format!("/v1/channels/{}/bots/make", c.s.a_general);
-    let plants = json!({ "name": "Plants" });
+    let plants = json!({ "name": "Plants", "proof": { "password": PW } });
     let plants = c.post_json(&alice, &path, &plants).await;
     let plants: MadeBotResponse = plants.json().await.unwrap();
     c.back("alice", &alice, Back::RecoveryCode).await;
@@ -337,10 +342,17 @@ async fn an_apps_own_address_hears_nothing_until_theres_a_new_token(pool: PgPool
         let set = sqlx::query_scalar(address).bind(to).fetch_one(&c.pool);
         set.await.unwrap()
     };
+    let sends_to = async || c.installation(&bob, mine.installation.id).await.sends_to;
+    assert_eq!(sends_to().await, None, "it has a token");
     let its = address(None).await;
     c.says(&bob, general, "waits").await;
     c.back("alice", &alice, Back::RecoveryCode).await;
     address(its).await;
+    assert_eq!(
+        sends_to().await.as_deref(),
+        Some("127.0.0.1"),
+        "the host alone"
+    );
     c.says(&bob, general, "between").await;
     others.until("the others", |g| g.len() >= 3).await;
     c.drained("what waited is dropped").await;
@@ -375,7 +387,9 @@ async fn an_address_ends(pool: PgPool, how: Back) {
     assert!(log.contains(&ended), "{log:?}");
 
     let path = format!("/v1/webhooks/{}/regenerate", mine.webhook.id);
-    let new = c.post_json(&bob, &path, &json!({})).await;
+    let new = c
+        .post_json(&bob, &path, &json!({ "proof": { "password": PW } }))
+        .await;
     let new: WebhookCreatedResponse = new.json().await.unwrap();
     assert!(!new.webhook.needs_address);
     assert_eq!(c.posts(&new).await, StatusCode::NO_CONTENT);
@@ -399,7 +413,12 @@ async fn the_operators_reset_ends_the_addresses_of_your_webhooks(pool: PgPool) {
 /// Asked for with a session that ends while it waits for the account: nothing is made.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_session_that_ends_meanwhile_makes_nothing(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    // More passwords in a minute than people may give.
+    let config = yapp_server::app::Config {
+        login_attempts: (100, Duration::from_secs(60)),
+        ..Default::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let alice = c.login("alice").await;
     let poll = c.poll(&alice).await.installation.id;
     let dice = app_support::manifest_for("com.example.dice", "1.0.0", &SCOPES, "");
@@ -458,7 +477,11 @@ async fn a_session_that_ends_meanwhile_makes_nothing(pool: PgPool) {
             c.someone_waits().await;
             back.commit().await.unwrap();
         };
-        let (r, ()) = tokio::join!(c.post_json(&session, path, body), ends);
+        let mut body = body.clone();
+        if body["batch"].is_null() {
+            body["proof"] = password.clone();
+        }
+        let (r, ()) = tokio::join!(c.post_json(&session, path, &body), ends);
         if r.status() != StatusCode::UNAUTHORIZED {
             slipped.push((path, r.status()));
         }

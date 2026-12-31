@@ -77,6 +77,7 @@ mod interactions;
 mod invite_page;
 mod invites;
 mod joining;
+mod keys;
 mod link_cards;
 mod lockdown;
 mod looks;

@@ -224,8 +224,13 @@ impl WebhooksPage {
             .id(("webhook", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!(
-                "{} (bot), posts in {channel}, last used {last_used}",
-                w.name
+                "{} (bot), posts in {channel}, last used {last_used}{}",
+                w.name,
+                if w.needs_address {
+                    ", needs a new URL"
+                } else {
+                    ""
+                }
             )))
             .child(
                 div()
@@ -248,6 +253,11 @@ impl WebhooksPage {
                             .child(format!("@{}", w.bot.username)),
                     ),
             )
+            .children(w.needs_address.then(|| {
+                div()
+                    .text_color(c.warning)
+                    .child("Needs a new URL: nothing can post to it until it has one.")
+            }))
             .child(
                 property_list(&t)
                     .text_size(px(t.size.small))

@@ -2302,6 +2302,7 @@ impl Shell {
         }
         self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
+        self.retheme_question(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
         self.retheme_sounds(cx);
@@ -4369,7 +4370,7 @@ impl Render for Shell {
             .children(self.news.render())
             .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
-        let confirm = self.render_confirm(cx);
+        let confirm = self.render_confirm(window, cx);
         let dialog = self.modal.as_ref().filter(|modal| !modal.is_large());
         let dialog = dialog.map(|modal| self.render_modal(modal, window, cx));
         root.children(viewer)

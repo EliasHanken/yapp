@@ -12,6 +12,7 @@ use uuid::Uuid;
 use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::*;
 use yapp_protocol::http::{AuditAction, ErrorCode, RateLimitKind, UserDto};
+use yapp_protocol::keys::Proof;
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -74,6 +75,7 @@ fn installation() -> InstallationDto {
         official: false,
         made_by: None,
         needs_token: false,
+        sends_to: None,
     }
 }
 
@@ -103,6 +105,7 @@ fn an_app_without_a_token_says_so_and_no_other_says_anything() {
     let mut app = installation();
     assert_eq!(serde_json::to_value(&app).unwrap().get("needs_token"), None);
     app.needs_token = true;
+    app.sends_to = Some("bots.example.com".into());
     check("app_installation_needs_token", &app);
 }
 
@@ -139,6 +142,7 @@ fn golden_apps() {
                 version: "1.0.0".into(),
                 scopes: vec!["messages:read".into()],
             },
+            proof: None,
         },
     );
     check(
@@ -262,8 +266,18 @@ fn a_webhook_address_is_a_string_or_null() {
             url: Some("https://bot.example.com/yapp".into()),
         },
     );
-    let cleared: WebhookDto = serde_json::from_value(json!({ "url": null })).unwrap();
-    assert_eq!(cleared.url, None);
+    let cleared: SetWebhookRequest = serde_json::from_value(json!({ "url": null })).unwrap();
+    assert_eq!((cleared.url, cleared.proof), (None, None));
+    check(
+        "set_app_webhook_request",
+        &SetWebhookRequest {
+            url: Some("https://bot.example.com/yapp".into()),
+            proof: Some(Proof {
+                password: "correct horse battery".into(),
+                code: None,
+            }),
+        },
+    );
 }
 
 #[test]

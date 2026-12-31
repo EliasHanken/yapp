@@ -210,6 +210,7 @@ async fn a_recovery_code_turns_it_off_and_says_so(pool: PgPool) {
     .unwrap();
     assert!(phone.take_two_factor_turned_off(), "said once");
     assert!(!phone.take_two_factor_turned_off());
+    assert_eq!(phone.take_bots_and_webhooks_ended(), 0, "they made none");
     online(&phone).await;
     assert_eq!(phone.two_factor_status().await.unwrap(), None);
 

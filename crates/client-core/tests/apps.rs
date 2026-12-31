@@ -55,6 +55,7 @@ async fn an_admin_registers_installs_upgrades_and_rotates_from_the_client(pool: 
             env.s.ws_a,
             registered.app.id,
             approval("1.0.0", &["messages:write"]),
+            support::proof(),
         )
         .await
         .unwrap();
@@ -80,7 +81,7 @@ async fn an_admin_registers_installs_upgrades_and_rotates_from_the_client(pool: 
     assert_eq!(approved.version, "1.1.0");
 
     let rotated = alice
-        .rotate_bot_token(installed.installation.id)
+        .rotate_bot_token(installed.installation.id, support::proof())
         .await
         .unwrap();
     assert_ne!(rotated.token, installed.token);
@@ -114,7 +115,12 @@ async fn an_admin_finds_disables_enables_and_uninstalls_an_app(pool: PgPool) {
     );
 
     let installed = alice
-        .install_app(env.s.ws_a, found.id, approval("1.0.0", &["messages:write"]))
+        .install_app(
+            env.s.ws_a,
+            found.id,
+            approval("1.0.0", &["messages:write"]),
+            support::proof(),
+        )
         .await
         .unwrap()
         .installation;
@@ -172,7 +178,10 @@ async fn an_app_added_or_removed_by_someone_else_is_seen_at_once(pool: PgPool) {
         .app
         .id;
     let approved = approval("1.0.0", &["messages:write"]);
-    let added = alice.install_app(env.s.ws_a, app, approved).await.unwrap();
+    let added = alice
+        .install_app(env.s.ws_a, app, approved, support::proof())
+        .await
+        .unwrap();
     let (id, bot) = (added.installation.id, added.installation.bot.id);
     assert!(finds(&bob, bot).await);
     alice.uninstall_app(id).await.unwrap();
@@ -217,7 +226,7 @@ async fn an_official_app_added_by_someone_else_is_known_as_one(pool: PgPool) {
 
     let offered = alice.official_apps().await.unwrap().apps;
     let approved = approval("1.0.0", &["messages:write"]);
-    let added = alice.install_app(ws, offered[0].id, approved).await;
+    let added = alice.install_app(ws, offered[0].id, approved, None).await;
     let added = added.unwrap().installation;
     let here = official(&bob).await;
     assert_eq!(here.official_bots, [added.bot.id]);

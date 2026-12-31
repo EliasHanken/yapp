@@ -31,6 +31,7 @@ use yapp_protocol::bot_gateway::close;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, CreateChannelResponse, LoginResponse};
+use yapp_protocol::keys::KeysResponse;
 use yapp_protocol::making::{LinkCodeDto, TradeCodeResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
@@ -233,7 +234,7 @@ async fn an_agents_app_is_nobodys_to_change(pool: PgPool) {
     }
     let shared = a.c.patch_app(&a.bob, app, json!({ "shared": true })).await;
     refused(shared, StatusCode::CONFLICT, "conflict").await;
-    let hook = json!({ "url": "https://example.com/hook" });
+    let hook = json!({ "url": "https://example.com/hook", "proof": { "password": support::PW } });
     let hook = a
         .ask(
             Method::PUT,
@@ -402,6 +403,42 @@ async fn agents_lose_their_computers(a: &Agents, way: Way) {
     assert_eq!(a.pages(&anew, &[page]).await, ["Plan"]);
 }
 
+/// Your agents are among the bots that can sign in, each with an end of its own: ending all of them
+/// ends exactly what the list shows.
+#[sqlx::test]
+async fn your_agents_are_among_what_can_sign_in(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (one, two) = (
+        a.linked(&a.alice, "claude").await,
+        a.linked(&a.alice, "codex").await,
+    );
+    let bobs = a.linked(&a.bob, "gemini").await;
+    let path = "/v1/account/keys";
+    let listed = async || {
+        let keys: KeysResponse = ok(a.c.get(&a.alice, path).await).await;
+        let bots = keys.bots.into_iter();
+        bots.map(|b| (b.installation_id, b.agent, b.computer))
+            .collect::<Vec<_>>()
+    };
+    let shown = |agent: &Linked| (agent.dto.installation_id, true, Some("ATTIC".to_owned()));
+    let works = async |agent: &Linked| a.c.bot_me(&agent.token).await.status() == StatusCode::OK;
+    let end = async |token: &str, which: &str| {
+        let path = format!("{path}{which}");
+        a.ask(Method::DELETE, token, &path, None).await.status()
+    };
+    assert_eq!(listed().await, [shown(&two), shown(&one)]);
+
+    let its = format!("/bots/{}", one.dto.installation_id);
+    assert_eq!(end(&a.bob, &its).await, StatusCode::NOT_FOUND);
+    assert_eq!(end(&a.alice, &its).await, StatusCode::NO_CONTENT);
+    assert_eq!((works(&one).await, works(&two).await), (false, true));
+    assert_eq!(listed().await, [shown(&two)]);
+
+    assert_eq!(end(&a.alice, "").await, StatusCode::NO_CONTENT);
+    assert_eq!((works(&two).await, works(&bobs).await), (false, true));
+    assert_eq!(listed().await, []);
+}
+
 /// An admin removes an agent in the moment its owner changes their password: both happen.
 #[sqlx::test]
 async fn a_new_password_as_an_admin_removes_the_agent(pool: PgPool) {
@@ -502,12 +539,13 @@ async fn only_its_owner_links_a_computer(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let path = format!("/v1/installations/{}/link", agent.dto.installation_id);
     // Alice owns the workspace, and manages its apps.
-    let r = a.c.post_json(&a.alice, &path, &json!({})).await;
+    let proof = json!({ "proof": { "password": support::PW } });
+    let r = a.c.post_json(&a.alice, &path, &proof).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
     let r = a.c.get(&a.alice, &path).await;
     refused(r, StatusCode::NOT_FOUND, "not_found").await;
-    // Nor does bob by the door for other apps, which asks for no password.
-    let r = a.c.post_json(&a.bob, &path, &json!({})).await;
+    // Nor does bob by the door for other apps.
+    let r = a.c.post_json(&a.bob, &path, &proof).await;
     refused(r, StatusCode::CONFLICT, "conflict").await;
     let r = a.code_for(&a.alice, agent.bot(), support::PW).await;
     refused(r, StatusCode::FORBIDDEN, "forbidden").await;

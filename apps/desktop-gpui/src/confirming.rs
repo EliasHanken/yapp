@@ -2,22 +2,55 @@
 //! it, above everything, and puts focus back where it was once answered.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, ScrollHandle,
+    Styled as _, Subscription, Window, div, px,
 };
 
 use crate::confirm::{Answer, ConfirmDialog, Confirmation};
+use crate::password_sheet::{Over, PasswordSheet};
 use crate::shell::Shell;
+use crate::ui::in_view;
+use crate::ui::scrollbar::Scrolls as _;
 
 /// A question on screen.
 pub(crate) struct Confirming {
-    pub(crate) dialog: Entity<ConfirmDialog>,
+    card: Card,
     confirmation: Confirmation,
     /// What had focus before it opened.
     restore: Option<FocusHandle>,
     _sub: Subscription,
 }
+
+enum Card {
+    Question(Entity<ConfirmDialog>),
+    /// It takes your password.
+    Password(Entity<PasswordSheet>, ScrollHandle),
+}
+
+#[cfg(test)]
+impl Confirming {
+    pub(crate) fn asks(&self) -> &crate::confirm::Ask {
+        &self.confirmation.ask
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// The open sheet that takes your password.
+    pub(crate) fn sheet_for_tests(&self) -> &Entity<PasswordSheet> {
+        match self.confirming.as_ref().map(|c| &c.card) {
+            Some(Card::Password(sheet, _)) => sheet,
+            _ => panic!("no sheet is open"),
+        }
+    }
+}
+
+/// How far down a question is.
+const TOP: f32 = 160.0;
+/// The least room over a sheet, and about how high one is.
+const LEAST_TOP: f32 = 16.0;
+const SHEET: f32 = 360.0;
 
 impl Shell {
     /// Ask `confirmation`'s question; its action runs only on yes. A question already
@@ -30,28 +63,56 @@ impl Shell {
     ) {
         self.card_gives_way(window, cx);
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
-        let other = confirmation.other.as_ref().map(|(label, _)| *label);
-        let (no, stay) = (confirmation.no, confirmation.stay);
-        let harmless = confirmation.harmless;
-        let dialog = cx.new(|cx| {
-            let dialog = ConfirmDialog::new(ask, theme, cx);
-            (dialog.or(other).or_not(no, stay)).harmless(harmless)
-        });
-        let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
-            this.answered(*answer, window, cx)
-        });
+        let (card, focus, sub) = match confirmation.on_password.clone() {
+            Some(on_password) => {
+                let (rt, client) = (self.rt.clone(), self.client.clone());
+                let sheet = cx.new(|cx| {
+                    PasswordSheet::new(ask, on_password, (&rt, &client), theme, window, cx)
+                });
+                let sub = cx.subscribe_in(&sheet, window, |this, _, _: &Over, window, cx| {
+                    this.answered(Answer::No, window, cx)
+                });
+                let focus = sheet.focus_handle(cx);
+                (Card::Password(sheet, ScrollHandle::new()), focus, sub)
+            }
+            None => {
+                let other = confirmation.other.as_ref().map(|(label, _)| *label);
+                let (no, stay) = (confirmation.no, confirmation.stay);
+                let harmless = confirmation.harmless;
+                let dialog = cx.new(|cx| {
+                    let dialog = ConfirmDialog::new(ask, theme, cx);
+                    (dialog.or(other).or_not(no, stay)).harmless(harmless)
+                });
+                let sub =
+                    cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
+                        this.answered(*answer, window, cx)
+                    });
+                let focus = dialog.focus_handle(cx);
+                (Card::Question(dialog), focus, sub)
+            }
+        };
         let restore = self
             .confirming
             .as_ref()
             .map_or_else(|| self.keys_to_give_back(window, cx), |c| c.restore.clone());
-        window.focus(&dialog.focus_handle(cx), cx);
+        window.focus(&focus, cx);
         self.confirming = Some(Confirming {
-            dialog,
+            card,
             confirmation,
             restore,
             _sub: sub,
         });
         cx.notify();
+    }
+
+    /// The open question goes along with the app's look.
+    pub(crate) fn retheme_question(&self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        match self.confirming.as_ref().map(|c| &c.card) {
+            Some(Card::Question(dialog)) => dialog.update(cx, |d, cx| d.set_theme(theme, cx)),
+            Some(Card::Password(sheet, _)) => sheet.update(cx, |s, cx| s.set_theme(theme, cx)),
+            None => {}
+        }
     }
 
     /// Close the question, and do what was answered.
@@ -77,33 +138,47 @@ impl Shell {
     }
 
     /// The open question over a dimmed app; a click beside it says no.
-    pub(crate) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_confirm(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let confirming = self.confirming.as_ref()?;
-        Some(
-            div()
-                .id("confirm-scrim")
+        let color = self.theme.colors.scrim;
+        let no = cx.listener(|this, _, window, cx| this.answered(Answer::No, window, cx));
+        let scrim = move |area: Div| {
+            area.id("confirm-scrim")
                 .absolute()
                 .inset_0()
-                .bg(self.theme.colors.scrim)
+                .bg(color)
                 .flex()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, no)
+        };
+        let card = div()
+            .id("confirm-card")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        Some(match &confirming.card {
+            Card::Question(dialog) => scrim(div())
                 .flex_col()
                 .items_center()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.answered(Answer::No, window, cx)),
-                )
                 // Lower down where there's room; in a low window its buttons come first.
-                .child(div().h(px(160.0)).flex_shrink(1.0))
-                .child(
-                    div()
-                        .id("confirm-card")
-                        .flex_shrink_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(confirming.dialog.clone()),
-                )
+                .child(div().h(px(TOP)).flex_shrink(1.0))
+                .child(card.flex_shrink_0().child(dialog.clone()))
                 .into_any_element(),
-        )
+            Card::Password(sheet, scroll) => {
+                let spare = (window.viewport_size().height - px(SHEET)) / 2.0;
+                // In a low window it scrolls, and follows the keys.
+                scrim(div().on_children_prepainted(in_view::follow(scroll)))
+                    .justify_center()
+                    .items_start()
+                    .pt(spare.clamp(px(LEAST_TOP), px(TOP)))
+                    .pb(px(LEAST_TOP))
+                    .child(card.child(sheet.clone()))
+                    .scrolls_with(scroll, &self.theme)
+                    .into_any_element()
+            }
+        })
     }
 }
 

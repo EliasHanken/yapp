@@ -837,6 +837,7 @@ impl ClientHandle {
         let deletion_cancelled = resp.deletion_cancelled;
         let two_factor_turned_off = resp.two_factor_turned_off;
         let passkeys_removed = resp.passkeys_removed;
+        let bots_and_webhooks_ended = resp.bots_and_webhooks_ended;
         let saved = SavedSession {
             token: resp.token,
             user: resp.user,
@@ -860,6 +861,10 @@ impl ClientHandle {
             .shared
             .two_factor_turned_off
             .store(two_factor_turned_off, std::sync::atomic::Ordering::Release);
+        handle.shared.bots_and_webhooks_ended.store(
+            bots_and_webhooks_ended,
+            std::sync::atomic::Ordering::Release,
+        );
         handle
             .shared
             .passkeys
@@ -1125,6 +1130,7 @@ impl ClientHandle {
             server_doc_search: Default::default(),
             server_agents: Default::default(),
             server_agents_write: Default::default(),
+            server_keys: Default::default(),
             server_live_docs: Default::default(),
             server_doc_comments: Default::default(),
             server_two_factor: Default::default(),
@@ -1163,6 +1169,7 @@ impl ClientHandle {
             landing: Default::default(),
             deletion_cancelled: Default::default(),
             two_factor_turned_off: Default::default(),
+            bots_and_webhooks_ended: Default::default(),
             recovery_code_made: Default::default(),
             directory_stored: Default::default(),
             recovery_codes_unsaved: Default::default(),
