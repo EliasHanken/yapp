@@ -2077,6 +2077,7 @@ async fn spawn_inner(
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
     crate::ai_tokens::spawn_sweeper(state.clone());
+    crate::old_sign_ins::spawn_sweeper(state.clone());
     crate::link_cards::spawn(state.clone());
     // Also with docs off: what people wrote isn't kept for longer than was said because of it.
     crate::docs::live::spawn(state.clone());

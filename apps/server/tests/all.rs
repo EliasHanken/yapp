@@ -89,6 +89,7 @@ mod migration_numbers;
 mod moderation;
 mod mutes;
 mod official_apps;
+mod old_sign_ins;
 mod onboarding;
 mod panels;
 mod picture_notes;

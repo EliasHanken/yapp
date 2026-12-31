@@ -246,7 +246,10 @@ the login limit for all, and a network one person signed in from would count as 
   its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
   again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
   `POST /v1/call-answers` says who answered about a call, and when, though not what: leave it out of the
-  access log altogether, in Caddy with `log_skip /v1/call-answers`.
+  access log altogether, in Caddy with `log_skip /v1/call-answers`. Give the logs an end too, as
+  IP addresses are personal data. A limit by size alone doesn't: on a quiet server the file is never full. That
+  Caddyfile's `roll_at` and `roll_keep_for` make it 14 days (Caddy 2.11 or later), and
+  `deployment/hetzner/systemd/journald-yapp.conf` does the same for journald.
 - Never trust an address that untrusted clients could connect from directly, or they can
   choose their own address. If the server is reachable only through the proxy, as with
   `--bind 127.0.0.1`, that holds.
@@ -687,9 +690,22 @@ checksums, into a new directory. It's safe to run while the server runs. It need
 0 3 * * * set -a; . /etc/yapp/yapp.env; /path/to/yapp/scripts/backup.sh /var/backups/yapp/$(date +\%F)
 ```
 
-Copy the backups off the machine, and delete old ones. Two things aren't in them, so keep them
-somewhere safe yourself: your settings (`/etc/yapp/yapp.env`, which holds passwords), and which
-version of the server you ran, since an older one refuses a newer one's database.
+Copy the backups off the machine, with their times (`rsync -a`), and give them an end, there
+too: what people delete stays in them. This line, beside the other, deletes those older than
+70 days:
+
+```sh
+30 3 * * * /path/to/yapp/scripts/clean-backups.sh /var/backups/yapp
+```
+
+It deletes nothing, and says so, if there's no whole backup from the last 3 days with the right
+checksums: were the nightly one to break unnoticed, your last good backup would go too. It
+leaves a folder alone that has anything else in it. On the other machine, run the same script
+over the copies.
+
+Two things aren't in the backups, so keep them somewhere safe yourself: your settings
+(`/etc/yapp/yapp.env`, which holds passwords), and which version of the server you ran, since
+an older one refuses a newer one's database.
 
 **The two-step sign-in key isn't in these backups, on purpose.** `two-factor.key` opens
 the two-step secrets in the database, so a stolen backup with both would hand them over.
@@ -743,6 +759,10 @@ And start the server:
 ```sh
 sudo systemctl daemon-reload && sudo systemctl enable --now yapp
 ```
+
+What people deleted after the backup was made is back, messages and accounts, so tell them. An
+account whose owner had asked before it goes again by itself. For the others, see "After a restore"
+in `deployment/hetzner/README.md`.
 
 Sign in and look around before you delete `yapp_old` (`sudo -u postgres dropdb yapp_old`) and
 `data.old`. If `restore.sh` stops half-way, drop the database and the data directory it began on

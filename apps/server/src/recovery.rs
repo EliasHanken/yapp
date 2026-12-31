@@ -10,7 +10,7 @@
 //! the old one may have made them. The app says so, and that new ones are needed. A wrong,
 //! used or unknown code and an unknown user all get the same `InvalidRecovery`. Codes
 //! never reach a log; a use is logged with the account only, and the code's row keeps
-//! when and from where.
+//! when, and for [`crate::old_sign_ins::KEEP_DAYS`] from where.
 //!
 //! Someone who has none left gets one from whoever runs the server ([`by_operator`]). Any
 //! recovery ends that one.
@@ -177,7 +177,7 @@ pub struct Recovered {
 /// were said to be lost, and the app asks for new ones once none are left. One of the
 /// person's own ends an unused one of those: somebody else may have asked for it. Any
 /// failure is `InvalidRecovery`.
-/// `from` is the client's network, kept on the code's row.
+/// `from` is the client's network, kept on the code's row for a while.
 pub async fn recover(
     pool: &PgPool,
     username: &str,
