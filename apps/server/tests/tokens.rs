@@ -9,6 +9,8 @@ mod app_support;
 mod bot_ws;
 #[path = "support/hooks.rs"]
 mod hooks;
+#[path = "support/peace.rs"]
+mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -21,14 +23,16 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, PW};
 use uuid::Uuid;
-use yapp_domain::{InstallationId, UserId, Username};
+use yapp_domain::{ChannelId, InstallationId, UserId, Username};
 use yapp_protocol::apps::{BotTokenResponse, InstallAppResponse};
 use yapp_protocol::bot_gateway::close;
 use yapp_protocol::gateway::close::SESSION_REVOKED;
-use yapp_protocol::http::AuditAction;
+use yapp_protocol::http::{AuditAction, AuditLogResponse};
 use yapp_protocol::making::{MadeBotResponse, MadePanelResponse, TradeCodeResponse};
 use yapp_protocol::webhooks::{WebhookCreatedResponse, WebhooksResponse};
+use yapp_server::app::Config;
 use yapp_server::recovery::by_operator;
+use yapp_server::testing::add_member;
 use yapp_server::{db, two_factor};
 
 /// How somebody gets their account back.
@@ -410,6 +414,446 @@ async fn the_operators_reset_ends_the_addresses_of_your_webhooks(pool: PgPool) {
     an_address_ends(pool, Back::Operator).await;
 }
 
+/// Whoever bans bob, and how.
+#[derive(Debug, Clone, Copy)]
+enum Ban {
+    Owner,
+    /// Bob is a member like any other by then.
+    Moderator,
+    /// The same, who may do nothing with bots, once bob has left.
+    AfterLeaving,
+    FromAReport,
+}
+
+impl Ctx {
+    async fn ban_bob(&self, alice: &str, how: Ban) {
+        let (bob, ws) = (self.s.bob, self.s.ws_a);
+        if let Ban::FromAReport = how {
+            let general = self.s.a_general;
+            let said = self.says(&self.login("bob").await, general, "fools").await;
+            let message = json!({ "channel_id": general, "message_id": said });
+            let body = json!({ "message": message, "reason": "harassment" });
+            let r = self.post_json(alice, "/v1/reports", &body).await;
+            assert_eq!(r.status(), StatusCode::NO_CONTENT);
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM reports")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            let path = format!("/v1/reports/{id}/resolve");
+            let body = json!({ "action": "ban", "reason": "" });
+            let r = self.post_json(alice, &path, &body).await;
+            assert_eq!(r.status(), StatusCode::NO_CONTENT);
+            return;
+        }
+        let by = match how {
+            Ban::Moderator => {
+                let role = "UPDATE memberships SET role = 'member' WHERE user_id = $1";
+                let role = sqlx::query(role).bind(bob.as_uuid());
+                role.execute(&self.pool).await.unwrap();
+                self.joined("mo", ws, "moderator").await.1
+            }
+            Ban::AfterLeaving => {
+                let path = format!("/v1/workspaces/{ws}/members/{bob}");
+                let theirs = self.login("bob").await;
+                // Only who has written here can be banned once they're gone.
+                self.says(&theirs, self.s.a_general, "bye").await;
+                let r = self.delete(&theirs, &path).await;
+                assert_eq!(r.status(), StatusCode::NO_CONTENT);
+                let mo = self.joined("mo", ws, "moderator").await.1;
+                let path = format!("/v1/workspaces/{ws}/apps");
+                let r = self.get(&mo, &path).await;
+                assert_eq!(
+                    r.status(),
+                    StatusCode::FORBIDDEN,
+                    "bots aren't theirs to manage"
+                );
+                mo
+            }
+            _ => alice.to_owned(),
+        };
+        let r = self.ban(&by).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// Bob, from workspace A.
+    async fn ban(&self, by: &str) -> Response {
+        let path = format!("/v1/workspaces/{}/bans/{}", self.s.ws_a, self.s.bob);
+        let ask = self.http.put(self.url(&path)).bearer_auth(by);
+        ask.json(&json!({ "reason": "" })).send().await.unwrap()
+    }
+
+    /// The bot with `token` writes a message there.
+    async fn bot_says(&self, token: &str, channel: ChannelId) -> StatusCode {
+        let path = format!("/v1/bot/channels/{channel}/messages");
+        let body = json!({ "client_message_id": Uuid::now_v7(), "body": "hi" });
+        self.post_json(token, &path, &body).await.status()
+    }
+
+    /// Bob may come back, and is an admin again.
+    async fn bob_is_back(&self, alice: &str) {
+        let path = format!("/v1/workspaces/{}/bans/{}", self.s.ws_a, self.s.bob);
+        let r = self.delete(alice, &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        add_member(&self.pool, self.s.ws_a, self.s.bob, "admin").await;
+    }
+}
+
+async fn a_ban_ends_a_token(pool: PgPool, how: Ban) {
+    let mut config = quick();
+    // The server itself ends the connection, and not its next look at the token.
+    config.delivery.poll = Duration::from_secs(3600);
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&bob).await;
+    let id = poll.installation.id;
+    let (_, others) = c
+        .hooked_app(&alice, "com.example.other", &SCOPES, "", None)
+        .await;
+    // The same app elsewhere, where bob is an admin too.
+    add_member(&c.pool, c.s.ws_b, c.s.bob, "admin").await;
+    let elsewhere = c.installed(&bob, c.s.ws_b, poll.installation.app_id).await;
+    let mut open = bot_ws::gateway(&c, &poll.token).await;
+    let general = c.s.a_general;
+    let said = c.bot_says(&poll.token, general).await;
+    assert_eq!(said, StatusCode::CREATED);
+
+    c.ban_bob(&alice, how).await;
+
+    let said = c.bot_says(&poll.token, general).await;
+    assert_eq!(said, StatusCode::UNAUTHORIZED, "{how:?}");
+    assert_eq!(bot_ws::closed_with(&mut open).await, close::REVOKED);
+    assert!(c.works(&others.token).await, "alice made that one");
+    assert!(c.works(&elsewhere.token).await, "nobody banned bob there");
+    assert!(c.installation(&alice, id).await.needs_token);
+    let log = c.audit(&alice, c.s.ws_a).await;
+    let ended = |(action, _): &&(AuditAction, String)| *action == AuditAction::AppTokenEnded;
+    let ended: Vec<_> = log.iter().filter(ended).collect();
+    assert_eq!(ended.len(), 1, "{log:?}");
+    assert_eq!(ended[0].1, "Poll", "and not why");
+    let sql = "SELECT count(*) FROM messages m JOIN app_installations i ON i.bot_id = m.author_id \
+               WHERE i.id = $1 AND m.deleted_at IS NULL";
+    let stay = sqlx::query_scalar::<_, i64>(sql).bind(id.as_uuid());
+    assert_eq!(stay.fetch_one(&c.pool).await.unwrap(), 1, "what it wrote");
+
+    c.bob_is_back(&alice).await;
+    assert!(
+        !c.works(&poll.token).await,
+        "lifting it brings nothing back"
+    );
+    let new = c.rotated(&alice, id).await;
+    assert!(c.works(&new).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_ends_the_tokens_they_made(pool: PgPool) {
+    a_ban_ends_a_token(pool, Ban::Owner).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_moderators_ban_ends_the_tokens_they_made(pool: PgPool) {
+    a_ban_ends_a_token(pool, Ban::Moderator).await;
+}
+
+/// Who may ban, and not touch bots, ends what an admin made who left before.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_moderators_ban_ends_what_an_admin_who_left_made(pool: PgPool) {
+    a_ban_ends_a_token(pool, Ban::AfterLeaving).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_from_a_report_ends_the_tokens_they_made(pool: PgPool) {
+    a_ban_ends_a_token(pool, Ban::FromAReport).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_ends_the_addresses_of_their_webhooks(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let bobs = c.webhook(&bob, "Builds").await;
+    let mine = c.webhook(&alice, "Alerts").await;
+    assert_eq!(c.posts(&bobs).await, StatusCode::NO_CONTENT);
+    c.ban_bob(&alice, Ban::Owner).await;
+    assert_eq!(c.posts(&bobs).await, StatusCode::NOT_FOUND);
+    assert_eq!(c.posts(&mine).await, StatusCode::NO_CONTENT);
+    let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
+    let list: WebhooksResponse = c.get(&alice, &path).await.json().await.unwrap();
+    let needs: Vec<_> = (list.webhooks.iter())
+        .map(|w| (w.name.as_str(), w.needs_address))
+        .collect();
+    assert_eq!(needs, [("Builds", true), ("Alerts", false)]);
+    let ended = (AuditAction::WebhookEnded, "Builds in #general".to_owned());
+    let log = c.audit(&alice, c.s.ws_a).await;
+    assert!(log.contains(&ended), "{log:?}");
+    c.bob_is_back(&alice).await;
+    assert_eq!(c.posts(&bobs).await, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_ends_their_codes_and_linked_computers(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let (linked, unused) = (c.panel(&bob).await, c.panel(&bob).await);
+    let computer = c.traded(&linked.link.code).await;
+    c.ban_bob(&alice, Ban::Owner).await;
+    assert!(!c.works(&computer.token).await);
+    let r = c.trade(&unused.link.code).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    c.bob_is_back(&alice).await;
+    let r = c.trade(&unused.link.code).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "nor once they're back");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_ends_what_their_apps_own_address_hears(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let reads = ["messages:read"];
+    let (hook, addr) = Hook::start(0).await;
+    c.hooked_app(
+        &bob,
+        "com.example.watch",
+        &reads,
+        MESSAGE_EVENTS,
+        Some(addr),
+    )
+    .await;
+    let (others, addr) = Hook::start(0).await;
+    c.hooked_app(
+        &alice,
+        "com.example.two",
+        &reads,
+        MESSAGE_EVENTS,
+        Some(addr),
+    )
+    .await;
+    let general = c.s.a_general;
+    c.says(&alice, general, "before").await;
+    hook.until("the first", |g| !g.is_empty()).await;
+    others.until("the first", |g| !g.is_empty()).await;
+    c.ban_bob(&alice, Ban::Owner).await;
+    c.says(&alice, general, "after").await;
+    others.until("the next", |g| g.len() >= 2).await;
+    c.drained("nothing waits").await;
+    assert_eq!(hook.received().len(), 1);
+}
+
+impl Ctx {
+    /// Bob's ban from workspace A, written straight into the database.
+    async fn bob_was_banned(&self) {
+        for sql in [
+            "DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2",
+            "INSERT INTO workspace_bans (workspace_id, user_id) VALUES ($1, $2)",
+        ] {
+            let sql = sqlx::query(sql).bind(self.s.ws_a.as_uuid());
+            let sql = sql.bind(self.s.bob.as_uuid());
+            sql.execute(&self.pool).await.unwrap();
+        }
+    }
+
+    /// What the update does about such bans, twice: the second time finds nothing.
+    async fn updated(&self) {
+        let sql = include_str!("../migrations/0121_bans_from_before.sql");
+        for _ in 0..2 {
+            sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+        }
+    }
+
+    async fn count(&self, what: &'static str) -> i64 {
+        let count = sqlx::query_scalar(what).fetch_one(&self.pool);
+        count.await.unwrap()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_ends_what_those_banned_before_made(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&bob).await;
+    let id = poll.installation.id;
+    let (linked, unused) = (c.panel(&bob).await, c.panel(&bob).await);
+    let computer = c.traded(&linked.link.code).await;
+    let hook = c.webhook(&bob, "Builds").await;
+    let mine = c.webhook(&alice, "Alerts").await;
+    let mut others = c.panel(&alice).await;
+    let alices = c.traded(&others.link.code).await;
+    others = c.panel(&alice).await;
+    // Banned from A alone.
+    add_member(&c.pool, c.s.ws_b, c.s.bob, "admin").await;
+    let elsewhere = c.installed(&bob, c.s.ws_b, poll.installation.app_id).await;
+    c.bob_was_banned().await;
+    assert!(c.works(&poll.token).await, "the update comes next");
+
+    c.updated().await;
+
+    assert!(!c.works(&poll.token).await);
+    assert!(!c.works(&computer.token).await);
+    assert_eq!(c.posts(&hook).await, StatusCode::NOT_FOUND);
+    assert!(c.works(&elsewhere.token).await);
+    assert!(c.works(&alices.token).await);
+    assert_eq!(c.posts(&mine).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.trade(&others.link.code).await.status(), StatusCode::OK);
+    assert!(c.installation(&alice, id).await.needs_token);
+    let path = format!("/v1/workspaces/{}/webhooks", c.s.ws_a);
+    let list: WebhooksResponse = c.get(&alice, &path).await.json().await.unwrap();
+    let needs: Vec<_> = (list.webhooks.iter())
+        .map(|w| (w.name.as_str(), w.needs_address))
+        .collect();
+    assert_eq!(needs, [("Builds", true), ("Alerts", false)]);
+
+    // Once each, and by nobody.
+    let path = format!("/v1/workspaces/{}/audit", c.s.ws_a);
+    let log: AuditLogResponse = c.get(&alice, &path).await.json().await.unwrap();
+    let ended = |action: AuditAction| -> Vec<_> {
+        let of = log.entries.iter().filter(|e| e.action == action);
+        of.map(|e| (e.actor.is_none(), e.detail.as_str())).collect()
+    };
+    let mut tokens = ended(AuditAction::AppTokenEnded);
+    tokens.sort_unstable();
+    assert_eq!(tokens, [(true, "Poll"), (true, "Thursday")]);
+    let hooks = ended(AuditAction::WebhookEnded);
+    assert_eq!(hooks, [(true, "Builds in #general")]);
+
+    // A code that wasn't used is gone, not only refused while bob is away.
+    let sql = "SELECT count(*) FROM app_link_codes c JOIN app_installations i \
+               ON i.id = c.installation_id JOIN apps a ON a.id = i.app_id \
+               JOIN users u ON u.id = a.developer_id WHERE u.username = 'bob'";
+    assert_eq!(c.count(sql).await, 0);
+    c.bob_is_back(&alice).await;
+    let r = c.trade(&unused.link.code).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(!c.works(&poll.token).await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_update_ends_nothing_of_those_whose_ban_was_lifted(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&bob).await;
+    let hook = c.webhook(&bob, "Builds").await;
+    c.bob_was_banned().await;
+    c.bob_is_back(&alice).await;
+    c.updated().await;
+    assert!(c.works(&poll.token).await);
+    assert_eq!(c.posts(&hook).await, StatusCode::NO_CONTENT);
+}
+
+/// A bot let into a private room after the ban, by somebody who may not know who had its token.
+async fn a_banned_holder_reads_no_private_room(pool: PgPool, before: bool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let poll = c.poll(&bob).await;
+    match before {
+        true => {
+            c.bob_was_banned().await;
+            c.updated().await;
+        }
+        false => c.ban_bob(&alice, Ban::Owner).await,
+    }
+    let room = c.s.a_private;
+    let path = format!("/v1/channels/{room}/members/{}", poll.installation.bot.id);
+    let ask = c.http.put(c.url(&path)).bearer_auth(&alice);
+    let r = ask.send().await.unwrap();
+    assert!(r.status().is_success(), "{:?}", r.text().await);
+    c.says(&alice, room, "between us").await;
+
+    let path = format!("/v1/bot/channels/{room}/messages");
+    let r = c.get(&poll.token, &path).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let new = c.rotated(&alice, poll.installation.id).await;
+    let r = c.get(&new, &path).await;
+    assert_eq!(r.status(), StatusCode::OK, "the bot itself is in it");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_banned_holder_reads_no_private_room_its_bot_is_let_into(pool: PgPool) {
+    a_banned_holder_reads_no_private_room(pool, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_holder_banned_before_reads_no_private_room_its_bot_is_let_into(pool: PgPool) {
+    a_banned_holder_reads_no_private_room(pool, true).await;
+}
+
+/// Bob makes a new token as he's banned. Whichever is first, none is left.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_token_made_as_theyre_banned_doesnt_outlast_it(pool: PgPool) {
+    let c = Ctx::on_pool(yapp_server::testing::server_pool_of(&pool, 12), quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.bob_admin().await;
+    let id = c.poll(&bob).await.installation.id;
+    for ban_first in [true, false] {
+        let account = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+        let held = c.hold(account, &[c.s.bob.as_uuid()]).await;
+        let (ban, new) = (c.ban(&alice), c.act(&bob, id, "token"));
+        let (ban, new) = if ban_first {
+            c.one_behind_the_other(held, ban, new).await
+        } else {
+            let (new, ban) = c.one_behind_the_other(held, new, ban).await;
+            (ban, new)
+        };
+        assert_eq!(ban.status(), StatusCode::NO_CONTENT);
+        assert_eq!(new.status() == StatusCode::OK, !ban_first);
+        assert!(c.installation(&alice, id).await.needs_token, "{ban_first}");
+        c.bob_is_back(&alice).await;
+    }
+}
+
+/// They, or whoever bans them, get their account back in the same moment. Neither waits for the
+/// other for ever, whoever made the app or its token.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ban_and_getting_back_at_once_both_end(pool: PgPool) {
+    let config = Config {
+        login_attempts: (1000, Duration::from_secs(60)),
+        ..quick()
+    };
+    let c = Ctx::on_pool(yapp_server::testing::server_pool_of(&pool, 12), config).await;
+    for (who, id) in [("bob", c.s.bob), ("alice", c.s.alice)] {
+        for ban_first in [true, false] {
+            let alice = c.login("alice").await;
+            let bob = c.bob_admin().await;
+            // One of alice's own making, whose token bob has.
+            let panel = c.panel(&alice).await.installation_id;
+            c.rotated(&bob, panel).await;
+            let hook = c.webhook(&bob, "Builds").await;
+            let app = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
+            let held = match ban_first {
+                true => c.hold(app, &[panel.as_uuid()]).await,
+                false => {
+                    let account = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+                    c.hold(account, &[id.as_uuid()]).await
+                }
+            };
+            let name = Username::parse(who).unwrap();
+            let (ban, back) = (
+                c.ban(&alice),
+                two_factor::turn_off_by_operator(&c.pool, &name),
+            );
+            let (ban, back) = if ban_first {
+                c.one_behind_the_other(held, ban, back).await
+            } else {
+                let (back, ban) = c.one_behind_the_other(held, back, ban).await;
+                (ban, back)
+            };
+            assert_eq!(ban.status(), StatusCode::NO_CONTENT, "{who} {ban_first}");
+            back.unwrap();
+            assert!(
+                c.installation(&c.login("alice").await, panel)
+                    .await
+                    .needs_token
+            );
+            assert_eq!(c.posts(&hook).await, StatusCode::NOT_FOUND);
+            c.bob_is_back(&c.login("alice").await).await;
+        }
+    }
+}
+
 /// Asked for with a session that ends while it waits for the account: nothing is made.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_session_that_ends_meanwhile_makes_nothing(pool: PgPool) {
@@ -571,15 +1015,29 @@ async fn getting_back_as_an_admin_removes_the_bot_both_happen(pool: PgPool) {
     assert!(back.unwrap().is_some());
 }
 
-/// The migration ends nothing: a server's bots and webhooks go on, and it knows whose they are as
-/// far as anything says so.
-#[sqlx::test(migrations = false)]
-async fn the_migration_ends_nothing(pool: PgPool) {
+/// A server from before a token said who made it.
+struct Before {
+    s: yapp_server::testing::Seeded,
+    /// GitHub's webhook, made by alice, its address renewed by bob.
+    hook: Uuid,
+    /// Each app: whether it's official, and whose its token is.
+    apps: [(&'static str, bool, Option<Uuid>); 5],
+}
+
+fn manifest_id(name: &str) -> String {
+    match name {
+        "official" => format!("yapp.{name}"),
+        _ => format!("com.example.{name}"),
+    }
+}
+
+async fn before_a_token_said_whose(pool: &PgPool) -> Before {
     const THIS: i64 = 120;
+    yapp_server::testing::empty_database(pool).await.unwrap();
     let mut before = sqlx::migrate!("./migrations");
     before.migrations.to_mut().retain(|m| m.version < THIS);
-    before.run(&pool).await.unwrap();
-    let s = yapp_server::testing::seed_basic(&pool).await;
+    before.run(pool).await.unwrap();
+    let s = yapp_server::testing::seed_basic(pool).await;
     // Each app: who holds its token, who rotated it, and who installed it.
     let (alice, bob) = (Some(s.alice.as_uuid()), Some(s.bob.as_uuid()));
     let apps = [
@@ -589,19 +1047,15 @@ async fn the_migration_ends_nothing(pool: PgPool) {
         ("unknown", false, None, None, None, None),
         ("official", true, None, None, alice, None),
     ];
-    let named = |name: &str| match name {
-        "official" => format!("yapp.{name}"),
-        _ => format!("com.example.{name}"),
-    };
     for (name, official, holder, rotated, installer, _) in apps {
         let (app, version, bot, id) = (
             Uuid::now_v7(),
             Uuid::now_v7(),
-            yapp_server::testing::insert_user(&pool, name, "!").await,
+            yapp_server::testing::insert_user(pool, name, "!").await,
             Uuid::now_v7(),
         );
         let bot = bot.as_uuid();
-        let named = named(name);
+        let named = manifest_id(name);
         let manifest = json!({
             "manifest": 1, "id": named, "name": name, "version": "1.0.0",
             "host_api": "^1", "scopes": ["messages:write"],
@@ -620,7 +1074,7 @@ async fn the_migration_ends_nothing(pool: PgPool) {
             for bind in binds {
                 query = query.bind(bind);
             }
-            query.execute(&pool).await.unwrap();
+            query.execute(pool).await.unwrap();
         }
         sqlx::query(
             "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret, official) \
@@ -630,7 +1084,7 @@ async fn the_migration_ends_nothing(pool: PgPool) {
         .bind(&named)
         .bind(alice)
         .bind(official)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
@@ -640,7 +1094,7 @@ async fn the_migration_ends_nothing(pool: PgPool) {
         .bind(version)
         .bind(app)
         .bind(manifest.to_string())
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
@@ -654,7 +1108,7 @@ async fn the_migration_ends_nothing(pool: PgPool) {
         .bind(version)
         .bind(installer)
         .bind(holder)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
@@ -663,7 +1117,7 @@ async fn the_migration_ends_nothing(pool: PgPool) {
         )
         .bind(id)
         .bind(name)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         if let Some(by) = rotated {
@@ -675,51 +1129,86 @@ async fn the_migration_ends_nothing(pool: PgPool) {
             .bind(by)
             .bind(bot)
             .bind(name)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
         }
     }
-    // GitHub's webhook, made by alice, its address renewed by bob.
-    let (hook, hooks_bot) = (
-        Uuid::now_v7(),
-        yapp_server::testing::insert_user(&pool, "github-hook", "!").await,
-    );
-    yapp_server::testing::add_member(&pool, s.ws_a, hooks_bot, "member").await;
-    sqlx::query(
-        "INSERT INTO webhooks (id, workspace_id, channel_id, bot_id, token_hash, secret_ct, \
-         secret_nonce, created_by, secrets_holder) \
-         VALUES ($1, $2, $3, $4, sha256($5::text::bytea), 'x', decode(repeat('00', 24), 'hex'), $6, $7)",
-    )
-    .bind(hook)
-    .bind(s.ws_a.as_uuid())
-    .bind(s.a_general.as_uuid())
-    .bind(hooks_bot.as_uuid())
-    .bind("address")
-    .bind(alice)
-    .bind(bob)
-    .execute(&pool)
-    .await
-    .unwrap();
-
+    let hooks = [
+        ("github-hook", bob, None),
+        ("renewed-hook", None, bob),
+        ("made-hook", None, None),
+    ];
+    let mut github = None;
+    for (name, holder, renewed) in hooks {
+        let bot = yapp_server::testing::insert_user(pool, name, "!").await;
+        yapp_server::testing::add_member(pool, s.ws_a, bot, "member").await;
+        let hook = Uuid::now_v7();
+        github = github.or(Some(hook));
+        sqlx::query(
+            "INSERT INTO webhooks (id, workspace_id, channel_id, bot_id, token_hash, secret_ct, \
+             secret_nonce, created_by, secrets_holder) VALUES ($1, $2, $3, $4, \
+             sha256($5::text::bytea), 'x', decode(repeat('00', 24), 'hex'), $6, $7)",
+        )
+        .bind(hook)
+        .bind(s.ws_a.as_uuid())
+        .bind(s.a_general.as_uuid())
+        .bind(bot.as_uuid())
+        .bind(if name == "github-hook" {
+            "address"
+        } else {
+            name
+        })
+        .bind(alice)
+        .bind(holder)
+        .execute(pool)
+        .await
+        .unwrap();
+        if let Some(by) = renewed {
+            sqlx::query(
+                "INSERT INTO audit_log (workspace_id, actor_id, action, target_user_id, detail) \
+                 VALUES ($1, $2, 'webhook_regenerated', $3, $4)",
+            )
+            .bind(s.ws_a.as_uuid())
+            .bind(by)
+            .bind(bot.as_uuid())
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
     // Something of every kind that the audit log may say by then.
     let kinds = "INSERT INTO audit_log (workspace_id, action) \
         SELECT $1, k[1] FROM pg_constraint c, \
           LATERAL regexp_matches(pg_get_constraintdef(c.oid), $$'([a-z_]+)'$$, 'g') k \
         WHERE c.conname = 'audit_log_action_check'";
     let kinds = sqlx::query(kinds).bind(s.ws_a.as_uuid());
-    assert!(kinds.execute(&pool).await.unwrap().rows_affected() >= 96);
+    assert!(kinds.execute(pool).await.unwrap().rows_affected() >= 96);
+
+    Before {
+        s,
+        hook: github.unwrap(),
+        apps: apps.map(|(name, official, .., whose)| (name, official, whose)),
+    }
+}
+
+/// The migration ends nothing: a server's bots and webhooks go on, and it knows whose they are as
+/// far as anything says so.
+#[sqlx::test(migrations = false)]
+async fn the_migration_ends_nothing(pool: PgPool) {
+    let Before { hook, apps, .. } = before_a_token_said_whose(&pool).await;
 
     db::MIGRATOR.run(&pool).await.unwrap();
 
     // As it is right after the update, before the server starts: that ends every token of an
     // official bot's, whose process asks for a new one.
-    for (name, .., whose) in apps {
+    for (name, _, whose) in apps {
         let by: Option<Uuid> = sqlx::query_scalar(
             "SELECT t.made_by FROM bot_tokens t JOIN app_installations i \
              ON i.id = t.installation_id JOIN apps a ON a.id = i.app_id WHERE a.manifest_id = $1",
         )
-        .bind(named(name))
+        .bind(manifest_id(name))
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -771,4 +1260,61 @@ async fn the_migration_ends_nothing(pool: PgPool) {
     assert!(works("unknown").await, "nothing says whose it is");
     assert_eq!(left().await, 2, "that one's and the official bot's");
     assert!(!posts().await);
+}
+
+/// What the operator's page says to ask before the update, for one of the two who's banned.
+async fn the_list_beforehand_is_what_ends(pool: PgPool, bob: bool, expected: &[(&str, &str)]) {
+    const PAGE: &str = include_str!("../../../docs/self-hosting.md");
+    let sql = PAGE.split("```sql\n").nth(1).unwrap();
+    let sql = sql.split("```").next().unwrap();
+    let Before { s, .. } = before_a_token_said_whose(&pool).await;
+    let (banned, other) = if bob {
+        (s.bob, s.alice)
+    } else {
+        (s.alice, s.bob)
+    };
+    // The other one is banned too, where none of these are.
+    for (ws, who) in [(s.ws_a, banned), (s.ws_b, other)] {
+        sqlx::query("INSERT INTO workspace_bans (workspace_id, user_id) VALUES ($1, $2)")
+            .bind(ws.as_uuid())
+            .bind(who.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let listed: Vec<(String, String, String)> = sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+
+    db::MIGRATOR.run(&pool).await.unwrap();
+
+    let ended: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.name, CASE l.action WHEN 'app_token_ended' THEN 'bot' ELSE 'webhook' END, \
+         u.display_name FROM audit_log l JOIN workspaces s ON s.id = l.workspace_id \
+         JOIN users u ON u.id = l.target_user_id \
+         WHERE l.action IN ('app_token_ended', 'webhook_ended') ORDER BY 1, 2, 3",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(listed, ended);
+    let short: Vec<_> = (listed.iter())
+        .map(|(_, what, name)| (what.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(short, expected);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_list_beforehand_is_what_ends_of_bobs(pool: PgPool) {
+    let bobs = [
+        ("bot", "Held"),
+        ("bot", "Rotated"),
+        ("webhook", "Github-hook"),
+        ("webhook", "Renewed-hook"),
+    ];
+    the_list_beforehand_is_what_ends(pool, true, &bobs).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_list_beforehand_is_what_ends_of_alices(pool: PgPool) {
+    let alices = [("bot", "Installed"), ("webhook", "Made-hook")];
+    the_list_beforehand_is_what_ends(pool, false, &alices).await;
 }

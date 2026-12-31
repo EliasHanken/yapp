@@ -199,7 +199,7 @@ async fn link(
 /// With them go the unused codes for the apps the server made for them, which nobody misses. What
 /// those have stays here ([`super::tokens`]).
 pub(crate) async fn unlink_all_of(tx: &mut PgConnection, owner: UserId) -> Result<u64, AppError> {
-    super::tokens::hold_all_of(&mut *tx, owner).await?;
+    super::tokens::hold_all_of(&mut *tx, owner, None).await?;
     let mut tokens = 0;
     for gone in [
         "DELETE FROM app_link_codes c USING app_installations i, apps a \

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yapp_domain::{InstallationId, UserId, WebhookId, WorkspaceId};
 use yapp_protocol::keys::{BotKeyDto, KeysResponse, WebhookKeyDto};
 
+use super::Ends;
 use crate::app::AppState;
 use crate::apps::tokens;
 use crate::auth::AuthedSession;
@@ -131,19 +132,21 @@ async fn end(
         let mut tx = state.pool.begin().await?;
         super::hold_signed_in(&mut tx, session.signed()).await?;
         let bots = match which {
-            Which::All => tokens::end_made_by(&mut tx, person, None).await?,
-            Which::Bot(id) => tokens::end_made_by(&mut tx, person, Some(id)).await?,
+            Which::All => tokens::end_made_by(&mut tx, person, Ends::All).await?,
+            Which::Bot(id) => tokens::end_made_by(&mut tx, person, Ends::Only(id)).await?,
             Which::Webhook(_) => Vec::new(),
         };
         // With them the codes that would make a new one, of a bot no computer has yet too.
         let codes = match which {
-            Which::All => tokens::end_codes_of(&mut tx, person, None).await?,
-            Which::Bot(id) => tokens::end_codes_of(&mut tx, person, Some(id)).await?,
+            Which::All => tokens::end_codes_of(&mut tx, person, Ends::All).await?,
+            Which::Bot(id) => tokens::end_codes_of(&mut tx, person, Ends::Only(id)).await?,
             Which::Webhook(_) => 0,
         };
         let webhooks = match which {
-            Which::All => webhooks::end_addresses_of(&mut tx, person, None).await?,
-            Which::Webhook(id) => webhooks::end_addresses_of(&mut tx, person, Some(id)).await?,
+            Which::All => webhooks::end_addresses_of(&mut tx, person, Ends::All).await?,
+            Which::Webhook(id) => {
+                webhooks::end_addresses_of(&mut tx, person, Ends::Only(id)).await?
+            }
             Which::Bot(_) => 0,
         };
         if !matches!(which, Which::All) && bots.is_empty() && codes + webhooks == 0 {

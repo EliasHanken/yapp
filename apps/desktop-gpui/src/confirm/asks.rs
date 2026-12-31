@@ -64,7 +64,9 @@ pub fn ban(name: &str, workspace: &str) -> Ask {
         title: format!("Ban {name} from {workspace}?"),
         detail: format!(
             "{name} is removed at once and can't join again, even with an invite, until \
-             someone unbans them. The ban is in the moderation log."
+             someone unbans them. Bots and webhooks they set up here may stop until an admin \
+             gives them a new token or URL, and their agents leave. Unbanning doesn't bring those \
+             back. The ban is in the moderation log."
         ),
         action: "Ban",
     }
@@ -898,6 +900,9 @@ mod tests {
         assert!(remove_member("Markus", "Gamers").title.contains("Markus"));
         assert!(remove_member("Markus", "Gamers").title.contains("Gamers"));
         assert!(ban("Markus", "Gamers").title.contains("Markus"));
+        let ends = "Bots and webhooks they set up here may stop until an admin gives them a new token \
+                    or URL, and their agents leave. Unbanning doesn't bring those back.";
+        assert!(ban("Markus", "Gamers").detail.contains(ends));
         let removes = remove_from_channel("Markus", "markus2", "secret").title;
         assert_eq!(removes, "Remove Markus (@markus2) from #secret?");
         assert!(block("Markus").title.contains("Markus"));
