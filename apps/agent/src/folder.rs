@@ -46,10 +46,17 @@ pub struct Around {
 }
 
 impl Around {
-    /// On this computer, with all agents' own folders in `agents`.
+    /// On this computer, with all agents' own folders in `agents`, for a Claude Code that this
+    /// terminal starts.
     pub fn here(agents: &Path) -> Result<Around> {
-        let home = dirs::home_dir().context("This computer names no home folder")?;
         let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        Around::with(agents, claude)
+    }
+
+    /// The same for one that's started with the settings folder `claude`, or the ordinary one,
+    /// **whatever this terminal names.**
+    pub fn with(agents: &Path, claude: Option<PathBuf>) -> Result<Around> {
+        let home = dirs::home_dir().context("This computer names no home folder")?;
         Ok(Around {
             claude: real(&claude.unwrap_or_else(|| home.join(".claude"))),
             agents: real(agents),
@@ -968,6 +975,20 @@ mod tests {
             &home.join(".claude-work/.claude.json"),
         ] {
             assert!(sign_ins.contains(file), "{}: {sign_ins:?}", file.display());
+        }
+    }
+
+    /// Claude Code makes it itself in a folder it works in, and the next order has to go in.
+    #[test]
+    fn what_claude_code_leaves_there_itself_is_no_setting() {
+        let home = Home::new();
+        fs::create_dir_all(home.at("agents/shop/.claude/.cc-writes")).unwrap();
+        home.check("agents/shop").unwrap();
+        for file in SETTINGS {
+            let at = home.at("agents/shop/.claude").join(file);
+            fs::write(&at, "").unwrap();
+            home.refused("agents/shop", &format!(".claude/{file}"));
+            fs::remove_file(&at).unwrap();
         }
     }
 

@@ -27,6 +27,7 @@ impl Empty {
 
 impl Drop for Empty {
     fn drop(&mut self) {
+        // It may have been moved to where it's kept.
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

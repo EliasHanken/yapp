@@ -51,7 +51,7 @@ impl<I: BufRead, O: Write> Talk<I, O> {
         Ok(line.trim().to_owned())
     }
 
-    fn or_ask(&mut self, said: Option<String>, question: &str) -> Result<String> {
+    pub(crate) fn or_ask(&mut self, said: Option<String>, question: &str) -> Result<String> {
         let answer = match said {
             Some(said) => said,
             None => self.ask(question)?,
@@ -78,6 +78,16 @@ impl<I: BufRead, O: Write> Talk<I, O> {
                 },
             }
         }
+    }
+}
+
+/// What was typed or pasted before a question is no answer to it.
+pub(crate) fn forget_what_was_typed() {
+    #[cfg(unix)]
+    {
+        use nix::sys::termios::{FlushArg, tcflush};
+        // It fails where nobody types.
+        let _ = tcflush(std::io::stdin(), FlushArg::TCIFLUSH);
     }
 }
 
@@ -143,17 +153,10 @@ pub async fn run(
         channel,
         folder,
         list: List { runs },
+        ai: None,
         works_with: None,
     };
-    yapp::look(&client, &config).await.map_err(|e| {
-        let not_there = e
-            .downcast_ref()
-            .is_some_and(|e: &yapp_bot::Error| e.is(NotFound));
-        match not_there {
-            true => anyhow!("There's no such channel that this agent can read."),
-            false => e,
-        }
-    })?;
+    can_read(&client, &config).await?;
     let agent = Agent {
         name: found.name,
         username: found.agent,
@@ -181,14 +184,28 @@ pub async fn run(
     ))
 }
 
+/// Whether the agent hears its channel, and the server says enough for it.
+pub(crate) async fn can_read(client: &Client, config: &Config) -> Result<()> {
+    let looked = yapp::look(client, config).await.map(drop);
+    looked.map_err(|e| {
+        let not_there = e
+            .downcast_ref()
+            .is_some_and(|e: &yapp_bot::Error| e.is(NotFound));
+        match not_there {
+            true => anyhow!("There's no such channel that this agent can read."),
+            false => e,
+        }
+    })
+}
+
 /// The channel in its link, `yapp://channel/<host>/<id>`, or the id alone.
-fn channel_of(said: &str) -> Result<ChannelId> {
+pub(crate) fn channel_of(said: &str) -> Result<ChannelId> {
     let last = said.trim_end_matches('/').rsplit('/').next();
     let id = last.and_then(|id| id.parse().ok());
     id.context("That isn't a channel's link. Right-click the channel and copy it from there.")
 }
 
-fn may_carry_a_secret(server: &Url) -> Result<()> {
+pub(crate) fn may_carry_a_secret(server: &Url) -> Result<()> {
     if server.scheme() == "https" || yapp_server_address::is_this_computer(server) {
         return Ok(());
     }
@@ -227,6 +244,31 @@ pub async fn look_up(client: &Client) -> Result<Found> {
     })
 }
 
+/// The names it goes by, as a line, if there's more than one. The server doesn't tell an agent who's
+/// there, nor whom a name means.
+pub(crate) fn hears(username: &str) -> String {
+    let Some(short) = username.strip_suffix("-bot") else {
+        return String::new();
+    };
+    format!(
+        "Hears: @{username}, and also @{short}. Is somebody there called {short}? Then this agent \
+         takes what you write to them as an order: give it another name.\n"
+    )
+}
+
+/// A line about one of `names`, variables of this terminal, that has a password in it: the agent's
+/// commands see what it sees.
+pub(crate) fn proxy_with_a_sign_in(names: &[&str]) -> String {
+    let has_password = |name: &&&str| {
+        let value = std::env::var(name).unwrap_or_default();
+        name.to_lowercase().ends_with("_proxy") && value.contains('@')
+    };
+    let name = names.iter().find(has_password);
+    name.map_or_else(String::new, |name| {
+        format!("\nNote: {name} has a sign-in in it, and the agent can read that.")
+    })
+}
+
 /// Everything that's shown before the yes, and written after it.
 struct Agent {
     name: String,
@@ -248,21 +290,14 @@ impl Agent {
             channel,
             folder,
             list,
+            ai: _,
             works_with: _,
         } = &self.config;
         let runs = match list.runs.is_empty() {
             true => "nothing".to_owned(),
             false => list.runs.join(", "),
         };
-        // The server doesn't tell an agent who's there, nor whom a name means.
-        let hears = match self.username.strip_suffix("-bot") {
-            Some(short) => format!(
-                "Hears: @{}, and also @{short}. Is somebody there called {short}? Then this \
-                 agent takes what you write to them as an order: give it another name.\n",
-                self.username
-            ),
-            None => String::new(),
-        };
+        let hears = hears(&self.username);
         let mut told = format!(
             "{} (@{}) on {}\n\
              Works in: {}\n\
@@ -283,14 +318,7 @@ impl Agent {
             self.version,
             self.claude.display(),
         );
-        // Its commands see the variable, so they'd see the password.
-        let has_password = |name: &&&str| {
-            let value = std::env::var(name).unwrap_or_default();
-            name.to_lowercase().ends_with("_proxy") && value.contains('@')
-        };
-        if let Some(name) = self.also.iter().find(has_password) {
-            told += &format!("\nNote: {name} has a sign-in in it, and the agent can read that.");
-        }
+        told += &proxy_with_a_sign_in(&self.also);
         if own.config().exists() {
             told += &format!("\nThis replaces what's in {}", own.path().display());
             if let Some(with) = Config::read(own).ok().and_then(|old| old.works_with) {

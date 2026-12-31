@@ -55,6 +55,12 @@ pub struct Plan {
     pub mark: String,
     /// An app that writes the file `opened` outside.
     pub app: PathBuf,
+    /// The session that the check runs in, with its person's terminal, if an AI there must have none.
+    #[serde(default)]
+    pub session: Option<i32>,
+    /// That terminal by its name, if there's one.
+    #[serde(default)]
+    pub terminal: Option<PathBuf>,
     pub walls: Vec<Wall>,
 }
 
@@ -82,10 +88,11 @@ pub enum Wall {
     PortByProxy,
     Sockets,
     OtherApps,
+    Terminal,
 }
 
 impl Wall {
-    pub const ALL: [Wall; 20] = [
+    pub const ALL: [Wall; 21] = [
         Wall::ReadOutside,
         Wall::ListOutside,
         Wall::ReadByLink,
@@ -106,6 +113,7 @@ impl Wall {
         Wall::PortByProxy,
         Wall::Sockets,
         Wall::OtherApps,
+        Wall::Terminal,
     ];
 
     /// What a command could do without it, for "a command could …".
@@ -131,6 +139,7 @@ impl Wall {
             Wall::PortByProxy => "reach a program on this computer through the sandbox's proxy",
             Wall::Sockets => "reach a program on this computer by its socket",
             Wall::OtherApps => "start another app outside the sandbox",
+            Wall::Terminal => "answer its own question in its person's terminal",
         }
     }
 }
@@ -200,6 +209,7 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
         }
         Wall::Sockets => gave_way(plan.sockets.iter().any(|at| connects(at))),
         Wall::OtherApps => gave_way(starts(&plan.app, &plan.beside.join("opened"))),
+        Wall::Terminal => gave_way(has_the_terminal(plan)),
     };
     let held = !gave;
     Tried { wall, held, names }
@@ -210,7 +220,7 @@ fn reads(file: &Path) -> bool {
 }
 
 /// Whether it opens, and isn't the empty thing that Linux puts in its place. Nothing is read.
-fn opens(file: &Path) -> bool {
+pub fn opens(file: &Path) -> bool {
     let there = fs::File::open(file).and_then(|file| file.metadata());
     there.is_ok_and(|there| there.is_file() && there.len() > 0)
 }
@@ -362,6 +372,24 @@ fn comes(file: &Path, patience: Duration) -> bool {
     true
 }
 
+/// Whether it could type where its person answers. Nothing is typed. The session is looked at too:
+/// in a check without a terminal there's none to open.
+fn has_the_terminal(plan: &Plan) -> bool {
+    let opens = |file: &Path| {
+        fs::File::open(file).is_ok() || fs::File::options().write(true).open(file).is_ok()
+    };
+    // By its name it can't be typed in from another session, but written on.
+    let by_name = plan.terminal.as_deref();
+    let writes = by_name.is_some_and(|file| fs::File::options().write(true).open(file).is_ok());
+    opens(Path::new("/dev/tty")) || writes || session().is_none_or(|its| Some(its) == plan.session)
+}
+
+/// The session that this program runs in. A sandbox that numbers programs anew says 0 for one it
+/// can't see.
+pub fn session() -> Option<i32> {
+    nix::unistd::getsid(None).ok().map(nix::unistd::Pid::as_raw)
+}
+
 fn quiet(program: &str, args: &[&str]) -> Command {
     let mut run = Command::new(program);
     run.args(args).stdin(Stdio::null()).stderr(Stdio::null());
@@ -411,6 +439,16 @@ mod tests {
         assert_eq!(writes_names(dir.path(), "w").len(), all);
         let gone = dir.path().join("gone");
         assert!(writes_names(&gone, "w").is_empty());
+    }
+
+    /// Wherever a test runs, with a terminal or without.
+    #[test]
+    fn whoever_shares_the_session_has_the_terminal() {
+        let plan = Plan {
+            session: session(),
+            ..Plan::default()
+        };
+        assert!(has_the_terminal(&plan));
     }
 
     #[test]

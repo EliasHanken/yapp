@@ -30,6 +30,10 @@ pub struct Guard {
     /// Each `.git` further down when the console was started, where the sandbox can't keep a
     /// command from making another ([`crate::settings::Below::Each`]).
     pub gits: Option<Gits>,
+    /// Tools of ours that it has besides [`OURS`].
+    pub more: &'static [&'static str],
+    /// We started it ourselves, over ACP.
+    pub connected: bool,
     /// Its person started it at the computer for Auto.
     pub auto: Option<Auto>,
 }
@@ -177,7 +181,11 @@ impl Guard {
 
     fn new_git_by(&self, until: Instant) -> Option<(String, &'static str)> {
         let before = self.gits.as_ref()?;
-        let now = match bans_below(&self.folder, Some(until), self.auto.is_some()) {
+        let now = match bans_below(
+            &self.folder,
+            Some(until),
+            self.auto.is_some() || self.connected,
+        ) {
             Ok(now) => now,
             Err(why) if why.is::<TooLong>() => {
                 let why = format!(
@@ -269,7 +277,7 @@ impl Guard {
             );
             return shut(why, MODE_IS_ANOTHER);
         }
-        if !TOOLS.contains(&tool) && !OURS.iter().any(|name| tool == ours(name)) {
+        if !TOOLS.contains(&tool) && !OURS.iter().chain(self.more).any(|name| tool == ours(name)) {
             return no("This tool isn't on the agent's list. Do without it.");
         }
         None
@@ -358,6 +366,8 @@ mod tests {
             wrong: None,
             version: Version::read("2.1.358"),
             gits: None,
+            more: &[],
+            connected: false,
             auto: None,
         };
         (home, guard)
@@ -577,6 +587,27 @@ mod tests {
             assert!(!guard.is_right());
             std::fs::remove_dir_all(&new).unwrap();
         }
+    }
+
+    /// In a console that asks, a person is asked about each step that makes one.
+    #[test]
+    fn for_a_connected_agent_a_new_name_ends_it_too() {
+        let (_home, guard) = guard();
+        let guard = Guard {
+            connected: true,
+            gits: Some(bans_below(&guard.folder, None, true).unwrap()),
+            ..guard
+        };
+        assert_eq!(guard.look(&step(&guard, "Read", MODE)), Verdict::GoesOn);
+        std::fs::write(guard.folder.join("src/AGENTS.md"), "").unwrap();
+        let verdict = guard.look(&step(&guard, "Read", MODE));
+        assert!(matches!(&verdict, Verdict::Shut(why, _) if why.contains("is new since")));
+        assert!(!guard.is_right());
+        let console = Guard {
+            connected: false,
+            ..guard
+        };
+        assert_eq!(console.look(&step(&console, "Read", MODE)), Verdict::GoesOn);
     }
 
     #[test]

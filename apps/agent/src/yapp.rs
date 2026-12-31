@@ -43,6 +43,14 @@ pub enum Heard {
     Closed(String),
 }
 
+impl Heard {
+    /// Whether a Stop would have come along with it. What became of our own posts says nothing of
+    /// that: it comes too while the server can't be reached, as a failure.
+    pub fn brings_words(&self) -> bool {
+        matches!(self, Heard::Open(..) | Heard::Words(_))
+    }
+}
+
 /// What the console wants of YAPP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wish {
@@ -276,6 +284,25 @@ mod tests {
     use serde_json::json;
     use yapp_domain::{ChannelId, UserId, WorkspaceId};
 
+    /// An agent that pauses without its server mustn't take its own failures for a sign of it.
+    #[test]
+    fn only_what_was_read_shows_that_a_stop_could_come() {
+        let id = MessageId::new();
+        let me = crate::words::tests::me();
+        for heard in [Heard::Open(me, Vec::new()), Heard::Words(Vec::new())] {
+            assert!(heard.brings_words(), "{heard:?}");
+        }
+        for heard in [
+            Heard::Posted(1, Err("no way there".into())),
+            Heard::Posted(1, Ok(id)),
+            Heard::Looked(id, Err("no way there".into())),
+            Heard::Page(1, Err("no way there".into())),
+            Heard::Closed("gone".into()),
+        ] {
+            assert!(!heard.brings_words(), "{heard:?}");
+        }
+    }
+
     #[test]
     fn a_server_that_says_too_little_gets_no_order_through() {
         let config = Config {
@@ -284,6 +311,7 @@ mod tests {
             channel: ChannelId::new(),
             folder: "/shop".into(),
             list: List::default(),
+            ai: None,
             works_with: None,
         };
         let person = |id: UserId| json!({ "id": id, "username": "mira", "display_name": "Mira" });

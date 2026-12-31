@@ -17,7 +17,7 @@ use yapp_server::app::{AppState, Config as Settings, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{seed_basic_with_hash, server_pool};
 
-const PW: &str = "pw-agent-setup-123";
+pub const PW: &str = "pw-agent-setup-123";
 
 /// A server with an agent of Alice's, and Alice's own computer.
 pub struct Env {
@@ -54,7 +54,7 @@ impl Env {
         let login = json!({ "username": "alice", "password": PW });
         let at = format!("http://{}", server.addr);
         let session = ask(&at, "", "/v1/sessions", &login).await;
-        let home = Home::new();
+        let home = Home::short();
         let mut env = Env {
             server,
             alice: seeded.alice.to_string(),
@@ -68,6 +68,17 @@ impl Env {
         };
         env.agent("Atlas").await;
         env
+    }
+
+    pub fn at(&self) -> String {
+        format!("http://{}", self.server.addr)
+    }
+
+    /// A new code for the agent that's there.
+    pub async fn code(&self) -> String {
+        let anew = format!("/v1/agents/{}/link", self.bot);
+        let link = self.ask(&anew, &json!({ "password": PW })).await;
+        link["code"].as_str().unwrap().to_owned()
     }
 
     /// Alice makes an agent, as `yapp-cli agent new` does. From here on it's the one to set up.

@@ -643,7 +643,8 @@ impl Channel {
             let text = match mode {
                 Mode::Auto => NO_AUTO,
                 Mode::AskMe => {
-                    "My console asks you already, about each step that isn't on my list."
+                    "My console asks you already, about each step that isn't on my list. Commands \
+                     that only look run without a question."
                 }
             };
             return vec![Do::Say(id, text.to_owned())];

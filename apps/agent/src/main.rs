@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::io::{stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -5,13 +7,17 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use panel_helper::terminal_safe;
+#[cfg(unix)]
+use yapp_agent::check::Way;
 use yapp_agent::claude::Version;
 use yapp_agent::folder::Around;
+use yapp_agent::keep::Place;
+use yapp_agent::line::Line;
 use yapp_agent::own::Own;
 use yapp_agent::settings::{AUTO, MODE};
 #[cfg(unix)]
-use yapp_agent::{check, claude};
-use yapp_agent::{look, mcp, setup, start, together};
+use yapp_agent::{alone, check, claude, config, tools, worker};
+use yapp_agent::{connect, look, mcp, setup, start, together};
 
 /// Joins your own Claude Code to YAPP, as your agent.
 #[derive(Parser)]
@@ -42,6 +48,45 @@ enum Todo {
         #[arg(long, value_name = "COMMAND")]
         runs: Vec<String>,
     },
+    /// Connect this computer to an agent that you made in YAPP, with the line from there. Run it in
+    /// the project's folder. After that, `yapp-agent run` starts the agent.
+    #[command(hide = true)]
+    Connect {
+        /// The line's last word, such as yapp.example/K7QM-4M2B
+        line: String,
+        /// The folder it works in, if it isn't the one you're in.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// The channel it listens and speaks in: its link, from a right click in YAPP.
+        #[arg(long)]
+        channel: Option<String>,
+        /// Keep its token and key in files that only you can read, and not in the keychain. For a
+        /// computer where nobody sits. Off a Mac it's always so.
+        #[arg(long)]
+        keep_in_a_file: bool,
+    },
+    /// Run an agent that you connected, until you end it with Ctrl+C.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Run {
+        /// Its name, as in @forge-bot. The only one there is, if you name none.
+        name: Option<String>,
+    },
+    /// For the AI tool that `run` starts: passes its calls on.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Tools {
+        #[arg(long)]
+        agent: PathBuf,
+    },
+    /// For `run` and `check`: becomes this program, away from the terminal.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Alone {
+        program: OsString,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
     /// Let two agents of yours on this computer ask each other, in the channel they both speak in.
     /// Close their consoles first.
     Together {
@@ -55,7 +100,11 @@ enum Todo {
     /// its versions. It takes a minute or two and a little of your plan. It says "clean", what
     /// gave way, or what couldn't be tried.
     #[cfg(unix)]
-    Check,
+    Check {
+        /// Try them for the agents that you connected, which `run` starts.
+        #[arg(long, hide = true)]
+        connected: bool,
+    },
     /// Before you run, commit or push what an agent made: list what could start a program or steer
     /// a tool for you. Git folders further down, links that lead out, and changes in files such as
     /// .github, .vscode and CLAUDE.md. It changes nothing.
@@ -130,6 +179,27 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         Todo::Apart { agent } => {
             println!("{}", together::part(&Own::of_all()?, &agent)?);
         }
+        Todo::Connect {
+            line,
+            folder,
+            channel,
+            keep_in_a_file,
+        } => {
+            let said = connect::Said {
+                line: Line::read(&line)?,
+                folder: folder.unwrap_or_else(|| PathBuf::from(".")),
+                channel,
+                secrets: match keep_in_a_file {
+                    true => Place::File,
+                    false => Place::usual(),
+                },
+            };
+            let mut talk = setup::Talk {
+                input: stdin().lock(),
+                out: stdout(),
+            };
+            connect::run(said, &Own::of_all()?, &mut talk).await?;
+        }
         Todo::Prepare {
             agent,
             claude,
@@ -161,7 +231,19 @@ async fn run(todo: Todo) -> Result<ExitCode> {
         }
         Todo::Mcp { agent } => return mcp::run(agent).await,
         #[cfg(unix)]
-        Todo::Check => return check::run(&Own::of_all()?, &mut stdout()).await,
+        Todo::Run { name } => worker::run(&config::one(&Own::of_all()?, name.as_deref())?).await?,
+        #[cfg(unix)]
+        Todo::Tools { agent } => tools::pipe(&agent).await?,
+        #[cfg(unix)]
+        Todo::Alone { program, args } => alone::becomes(&program, &args)?,
+        #[cfg(unix)]
+        Todo::Check { connected } => {
+            let way = match connected {
+                true => Way::Connected,
+                false => Way::Console,
+            };
+            return check::run(way, &Own::of_all()?, &mut stdout()).await;
+        }
         Todo::Look { folder } => {
             let folder = folder.unwrap_or_else(|| PathBuf::from("."));
             return look::run(&folder, &mut stdout());

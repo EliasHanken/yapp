@@ -18,6 +18,9 @@ yapp-server-address = { path = "../../crates/server-address" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
+keyring-core = "1"
+# The agent's own key, and fingerprints. The updater has it already.
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = "0.3"
@@ -27,6 +30,14 @@ toml = "1"
 url = { version = "2", features = ["serde"] }
 # The secret of each start.
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+# Starts an AI tool away from the terminal, ends it with all it started, and forgets what was typed before a question. A safe wrapper, so there's no `unsafe` here.
+nix = { version = "0.31", default-features = false, features = ["process", "signal", "term"] }
+
+# Where the app keeps its session, too.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [dev-dependencies]
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }

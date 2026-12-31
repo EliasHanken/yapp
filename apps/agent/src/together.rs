@@ -27,6 +27,9 @@ impl One {
         let own = find(agents, name)?;
         own.check_private()?;
         let config = Config::read(&own)?;
+        if config.ai.is_some() {
+            bail!("{name} is an agent that you connected. One like that can't ask another yet.");
+        }
         let client = Client::new(config.server.as_str(), BotToken::from_file(&own.token())?)?;
         let me = yapp::look(&client, &config).await?;
         // It's what the other one writes in the channel.

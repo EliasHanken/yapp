@@ -75,6 +75,8 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         // Where it isn't right nothing runs anyway.
         folder: folder.unwrap_or(here),
         version: None,
+        more: &[],
+        connected: false,
         auto: auto(&own),
     };
     let input = BufReader::new(tokio::io::stdin());
@@ -952,13 +954,7 @@ fn tools() -> [Value; 10] {
         ),
         read_page(),
         edit_page(),
-        ours_tool(
-            TAKE_TASK,
-            "Put your name on an open task in a page, such as `- [ ] Write the tests`, before you \
-             begin with it. If somebody has it already you're told, and leave it to them.",
-            json!({ "page": text("The page's id"),
-                "task": text("The task's words, without the box, on one line") }),
-        ),
+        take_task(),
         ours_tool(
             ASK,
             "Ask the other agent of your person something, or ask it to do a part of the work. One \
@@ -983,7 +979,17 @@ fn tools() -> [Value; 10] {
     ]
 }
 
-fn read_page() -> Value {
+pub(crate) fn take_task() -> Value {
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "name": TAKE_TASK,
+        "description": "Put your name on an open task in a page, such as `- [ ] Write the tests`, \
+            before you begin with it. If somebody has it already you're told, and leave it to them.",
+        "inputSchema": { "type": "object", "required": ["page", "task"],
+            "additionalProperties": false, "properties": { "page": text("The page's id"),
+                "task": text("The task's words, without the box, on one line") } } })
+}
+
+pub(crate) fn read_page() -> Value {
     json!({ "name": READ_PAGE,
         "description": "The pages in Docs that your person let you into, or what one of them says, \
              in Markdown. A long one comes in parts.",
@@ -994,7 +1000,7 @@ fn read_page() -> Value {
                 "description": "Go on from this character, as the part before said." } } } })
 }
 
-fn edit_page() -> Value {
+pub(crate) fn edit_page() -> Value {
     let object = |with: Value, needs: &[&str]| {
         json!({ "type": "object", "properties": with, "required": needs,
             "additionalProperties": false })
@@ -1027,7 +1033,7 @@ fn edit_page() -> Value {
     tool
 }
 
-fn the_hooks_tool() -> Value {
+pub(crate) fn the_hooks_tool() -> Value {
     let word = json!({ "type": "string" });
     json!({
         "name": HOOK,
@@ -1076,12 +1082,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
             folder: folder.clone(),
             wrong: None,
             version: None,
             gits: None,
+            connected: false,
             auto: None,
         };
         let mut out = Vec::new();
@@ -1172,12 +1180,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
             folder: folder.clone(),
             wrong: None,
             version: None,
             gits: None,
+            connected: false,
             auto: None,
         };
         let (from_yapp, heard) = mpsc::channel(4);
@@ -1307,12 +1317,14 @@ mod tests {
         let another = esc.replace('4', "77");
         for (ends, is_off) in [(esc, true), (&*by_hook, true), (&*another, false)] {
             let guard = Guard {
+                more: &[],
                 secret: "s3cret".into(),
                 home: folder.parent().unwrap().to_owned(),
                 folder: folder.clone(),
                 wrong: None,
                 version: None,
                 gits: None,
+                connected: false,
                 auto: None,
             };
             let (pages, mut asked) = mpsc::channel(4);

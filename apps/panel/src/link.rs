@@ -230,14 +230,15 @@ fn readable(code: &str) -> Result<String> {
 
 /// Neither the token nor a code, which is as good for ten minutes, crosses a network in the
 /// open.
-fn may_carry_a_secret(server: &Url) -> Result<()> {
+pub fn may_carry_a_secret(server: &Url) -> Result<()> {
     if server.scheme() == "https" || yapp_server_address::is_this_computer(server) {
         return Ok(());
     }
     bail!("The server's address has to start with https://. Copy the line from YAPP again.")
 }
 
-async fn trade(server: &Url, code: &str, computer: &str) -> Result<TradeCodeResponse> {
+/// Trade `code` for a token on `server`, one that [`may_carry_a_secret`]. The code is spent then.
+pub async fn trade(server: &Url, code: &str, computer: &str) -> Result<TradeCodeResponse> {
     let mut url = server.clone();
     url.path_segments_mut()
         .map_err(|()| anyhow!("That server address can't be used."))?
@@ -286,7 +287,7 @@ async fn trade(server: &Url, code: &str, computer: &str) -> Result<TradeCodeResp
             anyhow!("{said}. Wait {minutes} min and try again.")
         }
         (_, Ok(said)) => anyhow!("{said}"),
-        (404, Err(_)) => anyhow!("This server can't link panels yet. It needs an update."),
+        (404, Err(_)) => anyhow!("This server is too old for this line. It needs an update."),
         (status, Err(_)) => anyhow!("The server couldn't link this folder ({status}). {NEW_CODE}"),
     })
 }

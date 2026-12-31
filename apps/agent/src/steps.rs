@@ -32,6 +32,8 @@ enum How {
     Open,
     Done,
     Failed,
+    /// A command that only looks, and came back with an error: often there's just nothing there.
+    NoAnswer,
     /// Claude Code's check didn't let it run in Auto.
     Stopped,
     /// It's over, and nobody told us how: refused in the console, or cut off.
@@ -59,6 +61,8 @@ pub struct Steps {
     named: HashSet<String>,
     /// How many Auto stopped.
     stopped: u32,
+    /// Those that didn't only look, or weren't let: that can be known before the step itself is.
+    no_looks: HashSet<String>,
 }
 
 impl Steps {
@@ -115,6 +119,25 @@ impl Steps {
         // Of a step with a page we know better how it went.
         if let Some(step) = step.filter(|step| step.how != How::Failed) {
             step.how = how;
+        }
+    }
+
+    /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer. Or
+    /// something refused it.
+    pub fn is_no_look(&mut self, id: &str) {
+        self.no_looks.insert(id.to_owned());
+    }
+
+    /// The step `id` of an agent that we started failed. **Not for a console**, where a command on
+    /// its owner's list goes unasked too: here only those that look do.
+    pub fn failed(&mut self, id: &str) {
+        self.ended(id, false);
+        if self.no_looks.contains(id) {
+            return;
+        }
+        let step = self.steps.iter_mut().find(|step| step.id == id);
+        if let Some(step) = step.filter(|step| step.kind == Kind::Run) {
+            step.how = How::NoAnswer;
         }
     }
 
@@ -276,16 +299,34 @@ impl Step {
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };
+        if self.how == How::NoAnswer {
+            return "- Looks something up: no answer".to_owned();
+        }
         let how = match self.how {
             How::Open if self.asked => ": the console asked for a yes",
             How::Open => " …",
             How::Done => " ✓",
-            How::Failed => ": didn't work",
+            How::Failed | How::NoAnswer => ": didn't work",
             How::Stopped => ": Auto stopped it",
             How::Over => ": not finished",
         };
         format!("- {what}{how}")
     }
+}
+
+/// Whether what came of a step says that a wall, a ban or a person refused it. Else it failed by
+/// itself, or was cut off.
+pub fn names_a_refusal(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words = [
+        "operation not permitted",
+        "denied",
+        "was blocked",
+        "are blocked",
+        "permission settings",
+        "outsideworkingdirectories",
+    ];
+    words.iter().any(|word| text.contains(word))
 }
 
 /// The last part of `path`, if everybody may read it: short, plain signs, and nothing that looks
@@ -328,6 +369,25 @@ mod tests {
              - Writes a file: not finished"
         );
         assert!(!steps.is_open());
+    }
+
+    /// "Didn't work" would sound as if the job had failed.
+    #[test]
+    fn a_command_that_only_looked_and_failed_isnt_a_failure() {
+        let mut steps = Steps::default();
+        steps.begins("1", "Bash");
+        steps.failed("1");
+        // We were asked, so it could change something. That can come first.
+        steps.is_no_look("2");
+        steps.begins("2", "Bash");
+        steps.failed("2");
+        steps.begins("3", "Edit");
+        steps.failed("3");
+        assert_eq!(
+            steps.shown(),
+            "- Looks something up: no answer\n- Runs a command: didn't work\n\
+             - Changes a file: didn't work"
+        );
     }
 
     #[test]
