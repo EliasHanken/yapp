@@ -62,7 +62,7 @@ pub fn too_long(how_much: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let count = div()
         .id("too-long-by")
         .role(Role::Label)
-        .aria_label(how_much.clone());
+        .aria_value(how_much.clone());
     say::politely(made_here(Role::Status), "Too long")
         .text_color(t.colors.danger)
         .child(say::quiet(count).child(how_much))
