@@ -42,6 +42,8 @@ use gpui::{
 use unicode_segmentation::*;
 
 pub(crate) mod a11y;
+#[cfg(test)]
+mod caret_tests;
 mod dragging;
 pub(crate) mod history;
 #[cfg(test)]
@@ -1253,6 +1255,18 @@ struct PrepaintState {
 /// How wide the caret is.
 const CARET: f32 = 2.0;
 
+/// Where the caret is drawn, `at` being its place in the text and `origin` the text's: before
+/// a row's first letter it's in the margin beside it, not over it, as far as there's room
+/// within `seen`, what the things around the field let be seen.
+fn caret_place(at: Point<Pixels>, origin: Point<Pixels>, seen: Bounds<Pixels>) -> Point<Pixels> {
+    let place = origin + at;
+    if at.x > px(0.) {
+        return place;
+    }
+    let beside = (place.x - px(CARET)).max(seen.left()).min(place.x);
+    point(beside, place.y)
+}
+
 /// `at`, or the nearest place to it in a field this `size`.
 fn in_view(at: Point<Pixels>, size: Size<Pixels>) -> Point<Pixels> {
     point(
@@ -1456,10 +1470,8 @@ impl Element for TextElement {
             blocks.extend(code_quads(&layout, code, origin, fill));
         }
         let (selections, cursor) = if selected_range.is_empty() {
-            let quad = fill(
-                Bounds::new(origin + caret.origin, caret.size),
-                colors.cursor,
-            );
+            let place = caret_place(caret.origin, origin, window.content_mask().bounds);
+            let quad = fill(Bounds::new(place, caret.size), colors.cursor);
             (Vec::new(), Some(quad))
         } else {
             let quads = selection_quads(
@@ -1527,12 +1539,17 @@ impl Element for TextElement {
                     cx,
                 );
             }
-            if focus_handle.is_focused(window)
-                && let Some(cursor) = prepaint.cursor.take()
-            {
-                window.paint_quad(cursor);
-            }
         });
+        if focus_handle.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            // With the margin that [`caret_place`] may have put it in.
+            let margin = point(px(CARET), px(0.));
+            let bounds = Bounds::from_corners(bounds.origin - margin, bounds.bottom_right());
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(cursor);
+            });
+        }
 
         let height = prepaint.content_height;
         self.input.update(cx, |input, _cx| {

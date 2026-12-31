@@ -775,6 +775,7 @@ const EMPTIED: &[(&str, &str)] = &[
     ("temporary_rooms", "made_by"),
     // A panel stays for the channel, whoever added it.
     ("app_panels", "added_by"),
+    ("bot_voice_rooms", "allowed_by"),
     // That they were among those who wrote a doc's version. The version stays.
     ("workspace_doc_authors", "user_id"),
     // Who added a picture to a page, which only their export asks. The picture stays.
@@ -937,6 +938,15 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
     sqlx::query(
         "INSERT INTO app_panels (installation_id, panel_id, channel_id, added_by) \
          VALUES ($1, 'scores', $2, $3)",
+    )
+    .bind(app.installation.id.as_uuid())
+    .bind(c.s.a_general.as_uuid())
+    .bind(c.s.bob.as_uuid())
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO bot_voice_rooms (installation_id, channel_id, allowed_by) VALUES ($1, $2, $3)",
     )
     .bind(app.installation.id.as_uuid())
     .bind(c.s.a_general.as_uuid())

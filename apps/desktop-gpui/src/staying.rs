@@ -76,7 +76,7 @@ pub(crate) enum Press {
 pub(crate) struct Shows {
     /// Nobody is signed in any more, so nothing reaches you.
     pub signed_out: bool,
-    /// Unread messages to you, mentions of you, or a call ringing you.
+    /// Messages that wait for you in a conversation, mentions of you, or a call ringing you.
     pub news: bool,
     pub call: Option<InCall>,
 }
@@ -509,7 +509,7 @@ impl Shell {
         Shows {
             signed_out: false,
             news: channels.any(|c| c.mentions > 0)
-                || directs.any(|d| d.unread > 0 && !d.muted)
+                || directs.any(|d| self.waits_in(d))
                 || !self.client.incoming_calls().is_empty(),
             call: self.your_call(),
         }

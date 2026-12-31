@@ -188,8 +188,9 @@ stop_panels() {
 
 # ---- games ------------------------------------------------------------------------------
 
+# Add the game in the folder $1. What follows goes to `games add` too.
 add_game() {
-  target/debug/yapp-server admin games add "$1" --data-dir "$dir/server-data" >"$dir/games.log" ||
+  target/debug/yapp-server admin games add "$@" --data-dir "$dir/server-data" >"$dir/games.log" ||
     fail "couldn't add the game in $1 (log $dir/games.log)"
 }
 
@@ -203,7 +204,8 @@ add_games() {
   add_game examples/lantern
   for about in "${YAPP_SHOWCASE_GAMES:-/nowhere}"/*/yapp-game.toml; do
     [[ -f "$about" ]] || continue
-    add_game "$(dirname "$about")"
+    # Downloaded as they are, some with files that no page can use.
+    add_game "$(dirname "$about")" --leave-out
     game="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$about")"
     printf '\n[[things]]\nid = "play-%s"\ntitle = "Play %s with someone in the call"\nnote = "%s"\n' \
       "$(tr -cd '[:alnum:]' <<<"$game")" "$game" \

@@ -53,6 +53,7 @@ fn nobody_came(cx: &mut TestAppContext) -> Call<'_> {
             others,
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];

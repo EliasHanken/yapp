@@ -24,7 +24,8 @@ pub fn toolbar_shown(
 }
 
 /// May `me` edit `row`? Not a forwarded copy: its words are someone else's. Nor an
-/// event's message, which says what the event does: that's changed instead. Nor while they
+/// event's message, which says what the event does: that's changed instead; nor one that asks
+/// people to a game, whose text is the server's. Nor while they
 /// may not write there (`may_post`): an edit is new words.
 pub fn can_edit(row: &MessageView, me: UserId, may_post: bool) -> bool {
     may_post
@@ -33,6 +34,7 @@ pub fn can_edit(row: &MessageView, me: UserId, may_post: bool) -> bool {
         && !row.deleted
         && row.forwarded.is_none()
         && row.event.is_none()
+        && row.play.is_none()
 }
 
 /// Sent, so the server knows it (pending and failed rows aren't there yet). A deleted
@@ -80,6 +82,7 @@ pub fn can_forward(row: &MessageView, server_forwards: bool) -> bool {
         && row.call.is_none()
         && row.poll.is_none()
         && row.event.is_none()
+        && row.play.is_none()
         && row.attachments.iter().all(|a| a.sticker)
         && (!row.body.trim().is_empty() || row.gif.is_some() || !row.attachments.is_empty())
 }
@@ -176,6 +179,7 @@ mod tests {
             thread: None,
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,
@@ -232,6 +236,22 @@ mod tests {
             ..row(me, DeliveryState::Sent, "x")
         };
         assert!(!can_remind(&gone));
+    }
+
+    /// Its text is made of the game's name, and Play is for where it was asked.
+    #[test]
+    fn a_message_that_asks_to_a_game_is_only_deleted() {
+        let me = UserId::new();
+        let asks = MessageView {
+            play: Some(yapp_client_core::play_cards::testing::a_card(
+                "Chess",
+                Some(2),
+            )),
+            ..row(me, DeliveryState::Sent, "Wants to play Chess.")
+        };
+        assert!(!can_edit(&asks, me, true));
+        assert!(!can_forward(&asks, true));
+        assert!(can_delete(&asks, me, None, LevelHere::Unknown));
     }
 
     #[test]

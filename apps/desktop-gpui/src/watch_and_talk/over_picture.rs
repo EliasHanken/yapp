@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::your_microphone;
+use crate::call_button::Tip;
 use crate::keys;
 use crate::shell::Shell;
 use crate::stage::{TileAction, TileId, named};
@@ -246,10 +247,10 @@ impl Shell {
             .bg(c.bg.opacity(0.92))
             .shadow_md()
             .child(
-                self.render_microphone("full-screen-voice", cx)
+                self.render_microphone("full-screen-voice", Tip::Tooltip, cx)
                     .track_focus(&self.over_picture.first),
             )
-            .children(self.camera_button_in("full-screen-camera", cx))
+            .children(self.camera_button_in("full-screen-camera", Tip::Tooltip, cx))
             .children(theirs.map(|user| self.render_share_volume_button(user, cx)))
             .children(sound.map(|s| self.render_sound_switch("full-screen-sound", &s, cx)))
             .children(stop)

@@ -59,6 +59,28 @@ refuses somebody answers without `seat` then too, so an older app shows a card a
 | Search, pins, saved, For you, notifications, export | An ordinary message, by its words |
 | Blocks | With one between whoever presses and whoever asked, either way round, Play gives no place. The answer is the one for a game that's over, so it doesn't speak of the block |
 
+## In the app
+
+"Play a game…" in the + menu, `/play` and **Ask #channel…** in the list of games open one small dialog: which game, and what
+to say. `/play chess before dinner?` has both filled in. Once it's sent, whoever asked sits down by pressing their own card's
+Play, unless they play something else.
+
+| On the card | |
+|---|---|
+| **Play** | Whenever there's a place |
+| **Show** | Your board is on this computer |
+| **Play again** | It's over or too late: the dialog with that game chosen |
+| Why there's no button | Games are off, waiting or not made for this system, only some may write there, the game is gone, no place is free, or you play it on another device |
+
+Pressed while you're at another game, or with that game's own window open, Play asks for the place first. Only with one do
+you leave where you are. Without one, or without an answer, all stays as it was, and that's said.
+
+The foot is as high either way, so the messages don't move when somebody sits down. A card that was done before you came is
+one line; one that ends while you're there keeps its height until you open the channel again. A low one stays low without a
+connection, and grows only if somebody turns out to sit there. A right-click and ⋯ have the same in
+words, and **Take it back** for whoever asked. If Play came too late, the card shows what the server answered until there is
+news of it.
+
 ## Threats
 
 | | |

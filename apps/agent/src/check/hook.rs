@@ -33,8 +33,10 @@ pub async fn run(own: &Own) -> Result<()> {
             home: around.home,
             wrong: None,
             version: None,
+            connected: false,
             auto: None,
             gits: None,
+            more: &[],
         },
         heard: File::options().append(true).open(heard(own))?,
     };

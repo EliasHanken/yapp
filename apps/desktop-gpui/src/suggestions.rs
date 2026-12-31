@@ -5,7 +5,7 @@
 //! the highlight are the engine's. Commands follow #163's rules (`app_commands.rs`).
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -29,7 +29,7 @@ use crate::ui::shortcut;
 impl Shell {
     /// The sources the composers' lists draw on: who can read the open channel, emoji
     /// (the workspace's own too), the app's own commands, and the channel's apps'.
-    pub(crate) fn suggestion_sources(&self) -> Registry<'_> {
+    pub(crate) fn suggestion_sources(&self, cx: &App) -> Registry<'_> {
         let mut registry = Registry::new();
         if let Some(people) = self.channel.and_then(|c| self.channel_people.get(&c)) {
             registry = registry.with(People {
@@ -45,8 +45,13 @@ impl Shell {
             custom,
             tone: self.client.skin_tone(),
         });
+        let here = ComposeTarget::Channel;
+        let (events, games) = (
+            self.may_make_event_in(here),
+            self.may_ask_to_play_in(here, cx),
+        );
         registry = registry.with(BuiltinCommands {
-            commands: builtin_commands(false, self.may_make_event_in(ComposeTarget::Channel)),
+            commands: builtin_commands(false, events, games),
         });
         if let Some(commands) = self.commands_here() {
             registry = registry.with(AppCommands::new(commands));
@@ -98,7 +103,7 @@ impl Shell {
         model.edit(
             text,
             cursor,
-            &self.suggestion_sources(),
+            &self.suggestion_sources(cx),
             &action_cx,
             &self.suggestion_recents,
         );
@@ -193,7 +198,7 @@ impl Shell {
                 self.note_pick(action.key);
             }
             Effect::UseCommand(picked) => {
-                let found = Chosen::find(&picked, self.commands_in(target));
+                let found = Chosen::find(&picked, self.commands_in(target, cx));
                 if let Some(command) = found {
                     self.use_command(target, command, window, cx);
                 }

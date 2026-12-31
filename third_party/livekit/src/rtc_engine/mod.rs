@@ -615,14 +615,17 @@ impl EngineInner {
                     // of burning the remaining join attempts. Same classification
                     // as the reconnect loop (see `auth_failure_reason`).
                     if auth_failure_reason(&e).is_some() {
-                        log::warn!("authentication rejected during connect ({e}); not retrying");
+                        log::warn!(
+                            "authentication rejected during connect ({}); not retrying",
+                            ForLog(&e) // YAPP
+                        );
                         return Err(e);
                     }
                     let attempt_i = i + 1;
                     if i < max_retries {
                         log::warn!(
-                            "failed to connect: {:?}, retrying... ({}/{})",
-                            e,
+                            "failed to connect: {}, retrying... ({}/{})",
+                            ForLog(&e), // YAPP
                             attempt_i,
                             max_retries
                         );
@@ -658,7 +661,7 @@ impl EngineInner {
                     let (tx, rx) = oneshot::channel();
                     let task = tokio::spawn(async move {
                         if let Err(err) = inner.on_session_event(event).await {
-                            log::error!("failed to handle session event: {:?}", err);
+                            log::error!("failed to handle session event: {}", ForLog(&err)); // YAPP
                         }
                         let _ = tx.send(());
                     });
@@ -667,7 +670,7 @@ impl EngineInner {
                     tokio::select! {
                         _ = rx => {},
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            log::error!("session_event is taking too much time: {}", debug);
+                            log::error!("session_event is taking too much time: {}", kind_of(&debug)); // YAPP
                         }
                     }
 
@@ -1097,7 +1100,8 @@ impl EngineInner {
                         }
                         if let Some(reason) = auth_failure_reason(&err) {
                             log::warn!(
-                                "authentication rejected during restart ({err}); not retrying"
+                                "authentication rejected during restart ({}); not retrying",
+                                ForLog(&err) // YAPP
                             );
                             self.running_handle.write().can_reconnect = false;
                             self.close(reason).await;
@@ -1105,7 +1109,7 @@ impl EngineInner {
                                 "authentication failed during reconnect".into(),
                             ));
                         }
-                        log::error!("restarting connection failed: {}", err);
+                        log::error!("restarting connection failed: {}", ForLog(&err)); // YAPP
                     }
                 }
             } else {
@@ -1135,7 +1139,8 @@ impl EngineInner {
                         }
                         if let Some(reason) = auth_failure_reason(&err) {
                             log::warn!(
-                                "authentication rejected during resume ({err}); not retrying"
+                                "authentication rejected during resume ({}); not retrying",
+                                ForLog(&err) // YAPP
                             );
                             self.running_handle.write().can_reconnect = false;
                             self.close(reason).await;
@@ -1143,7 +1148,7 @@ impl EngineInner {
                                 "authentication failed during reconnect".into(),
                             ));
                         }
-                        log::error!("resuming connection failed: {}", err);
+                        log::error!("resuming connection failed: {}", ForLog(&err)); // YAPP
                         let mut running_handle = self.running_handle.write();
                         running_handle.full_reconnect = true;
                     }
@@ -1350,6 +1355,29 @@ fn leave_disconnect_reason(err: &EngineError) -> Option<DisconnectReason> {
         }
     }
     None
+}
+
+/// YAPP: an error for the log. What the server wrote in its refusal is left out: it can quote the
+/// access token. The status says enough.
+pub struct ForLog<'a>(pub &'a EngineError);
+
+impl std::fmt::Display for ForLog<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            EngineError::Signal(SignalError::Client(status, _)) => {
+                write!(f, "client error: {status}")
+            }
+            EngineError::Signal(SignalError::Server(status, _)) => {
+                write!(f, "server error: {status}")
+            }
+            other => std::fmt::Display::fmt(other, f),
+        }
+    }
+}
+
+/// YAPP: which event `debug` is of, without what's in it: one holds a new access token.
+pub(crate) fn kind_of(debug: &str) -> &str {
+    debug.split([' ', '(']).next().unwrap_or_default()
 }
 
 /// Inspect a reconnect-attempt error for a genuine authentication/authorization

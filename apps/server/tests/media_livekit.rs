@@ -19,7 +19,9 @@ use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
-use yapp_server::media::{Connection, MaySend, MediaBackend, Occupant, Pass, Present};
+use yapp_server::media::{
+    Connection, MaySend, MediaBackend, Occupant, Pass, Present, SPEAKS, SpeakerPass,
+};
 
 const KEY: &str = "test-key";
 const SECRET: &str = "test-secret-that-is-long-enough-for-hs256";
@@ -264,6 +266,74 @@ async fn a_pass_grants_its_own_room_and_nothing_wider() {
     );
 }
 
+/// T189: every grant is written out, as LiveKit allows what a token leaves out.
+#[tokio::test]
+async fn a_bots_pass_sends_one_sound_and_receives_nothing() {
+    let lk = livekit("http://127.0.0.1:9");
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let pass = SpeakerPass {
+        bot: UserId::new(),
+        room: ChannelId::new(),
+        not_before: now,
+        expires_at: now + time::Duration::minutes(1),
+    };
+    let claims = verified_claims(&lk.admit_speaker(&pass).token);
+    let expected = json!({
+        "iss": KEY,
+        "sub": pass.bot.to_string(),
+        "nbf": 1_800_000_000,
+        "exp": 1_800_000_060,
+        "video": {
+            "room": pass.room.to_string(),
+            "roomJoin": true,
+            "canSubscribe": false,
+            "canPublish": true,
+            "canPublishData": false,
+            "canUpdateOwnMetadata": false,
+            "canPublishSources": ["screen_share_audio"],
+        },
+    });
+    assert_eq!(claims, expected);
+}
+
+#[tokio::test]
+async fn who_may_receive_nothing_is_read_apart_from_those_who_hear() {
+    let (api, fake) = fake_livekit().await;
+    let there = ("r1".to_owned(), vec!["bot".to_owned()]);
+    fake.rooms.lock().unwrap().extend([there]);
+    let sends = |sources: &[MediaSource], data| {
+        let sources = sources.to_vec();
+        Some(MaySend { sources, data })
+    };
+    let cases = [
+        // By its pass. LiveKit leaves out what's false.
+        (
+            json!({ "can_publish": true, "can_publish_sources": ["SCREEN_SHARE_AUDIO"] }),
+            None,
+            sends(&[SPEAKS], false),
+        ),
+        (
+            json!({ "can_publish": true, "can_publish_data": true,
+                    "can_publish_sources": ["SCREEN_SHARE_AUDIO"] }),
+            None,
+            sends(&[SPEAKS], true),
+        ),
+        (
+            json!({ "can_subscribe": true, "can_publish": true,
+                    "can_publish_sources": ["SCREEN_SHARE_AUDIO"] }),
+            sends(&[SPEAKS], false),
+            None,
+        ),
+    ];
+    for (permission, may_send, only_sends) in cases {
+        let told = [("bot".to_owned(), permission.clone())];
+        fake.permissions.lock().unwrap().extend(told);
+        let seen = livekit(&api).occupants().await.unwrap();
+        assert_eq!(seen[0].may_send, may_send, "{permission}");
+        assert_eq!(seen[0].only_sends, only_sends, "{permission}");
+    }
+}
+
 #[tokio::test]
 async fn occupants_are_everyone_in_every_room_with_their_cameras() {
     let (api, fake) = fake_livekit().await;
@@ -281,6 +351,7 @@ async fn occupants_are_everyone_in_every_room_with_their_cameras() {
         },
         connection: Connection(format!("PA_{identity}")),
         may_send: None,
+        only_sends: None,
         sends: match camera {
             true => vec![MediaSource::Microphone, MediaSource::Camera],
             false => vec![MediaSource::Microphone],

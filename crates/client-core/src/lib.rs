@@ -12,6 +12,7 @@ mod appearance;
 mod apps;
 mod at_once;
 mod backlog;
+mod bot_voice;
 pub mod cache;
 pub mod call;
 mod call_answers;
@@ -75,11 +76,14 @@ mod peace;
 mod pictures;
 mod pinned_conversations;
 pub mod play_box;
+pub mod play_cards;
 pub mod polls;
 mod pop_out_prefs;
 mod presence;
 #[cfg(feature = "testing")]
 mod pretend;
+#[cfg(all(unix, feature = "testing"))]
+pub mod pretend_program;
 pub mod profile_extras;
 mod profiles;
 mod reads;
@@ -140,7 +144,7 @@ pub use docs::DocSaved;
 pub use doing::Doing;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::known::ProgramThere;
-pub use games::seats::{GameHere, GamePlace, NotShown};
+pub use games::seats::{GameHere, GamePlace, NotShown, PlaceAsked, PlaceGiven};
 pub use games::{
     GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,

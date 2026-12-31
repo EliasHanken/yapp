@@ -46,7 +46,7 @@ use crate::watching::what_it_is;
 
 mod in_sight;
 
-pub(crate) use in_sight::{InSight, LEAST};
+pub(crate) use in_sight::{InSight, LEAST, says_it_all};
 
 /// Something of yours that others can see or hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -718,7 +718,7 @@ impl Shell {
     }
 
     /// End `what` of yours, or call it off.
-    fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
+    pub(crate) fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
         match what {
             Yours::Screen(slot) => self.stop_share(slot, cx),
             Yours::Terminal => {

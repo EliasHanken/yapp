@@ -97,11 +97,7 @@ pub(crate) async fn add_in(
         return Err(AppError::NotFound);
     }
     agents::ensure_none(tx, &[target.as_uuid()]).await?;
-    if channel_bans::is_kept_out(tx, target, channel).await? {
-        return Err(AppError::Conflict(
-            "a moderator is keeping them out of this channel",
-        ));
-    }
+    channel_bans::ensure_not_kept_out(tx, &standing, target, channel).await?;
     sqlx::query(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )

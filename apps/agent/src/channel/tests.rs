@@ -1061,7 +1061,7 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     let now = Instant::now();
     let read = "mcp__yapp__read_page";
     let no = |channel: &mut Channel, when: &str| {
-        let why = channel.may_use("read_page", &[]).expect_err(when);
+        let why = channel.may_use("read_page").expect_err(when);
         assert!(why.contains("hook told us nothing"), "{when}: {why}");
     };
     let order = || said(&me, me.owner, "@atlas look");
@@ -1082,8 +1082,8 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     takes(&mut channel, &order(), now);
     no(&mut channel, "without a step");
     assert_eq!(step(&mut channel, "1", read, now), May::GoOn);
-    channel.may_use("take_task", &[]).expect_err("another tool");
-    assert_eq!(channel.may_use("read_page", &[]), Ok("1".to_owned()));
+    channel.may_use("take_task").expect_err("another tool");
+    assert_eq!(channel.may_use("read_page"), Ok("1".to_owned()));
     no(&mut channel, "twice");
 
     // Its step came to an end without a call, one way or the other.
@@ -1113,7 +1113,7 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     // A Stop, and then the order that lifts it.
     assert_eq!(step(&mut channel, "4", read, later), May::GoOn);
     stops(&mut channel, &me, MessageId::new(), later);
-    let why = channel.may_use("read_page", &[]).unwrap_err();
+    let why = channel.may_use("read_page").unwrap_err();
     assert!(why.contains("stopped you"), "{why}");
     ends(&mut channel, End::Interrupted, later);
     let next = order();
@@ -1133,7 +1133,7 @@ fn a_page_is_only_for_a_step_of_this_turn() {
     assert!(!channel.is_stopped());
     no(&mut channel, "after a Stop");
     assert_eq!(step(&mut channel, "5", read, later), May::GoOn);
-    assert_eq!(channel.may_use("read_page", &[]), Ok("5".to_owned()));
+    assert_eq!(channel.may_use("read_page"), Ok("5".to_owned()));
 }
 
 /// What waits to go into a page isn't wanted any more once its step is over, whoever ended it.
@@ -1147,7 +1147,7 @@ fn whats_asked_of_a_page_is_wanted_only_in_its_turn() {
         let mut channel = greeted(&me);
         takes(&mut channel, &order(), now);
         assert_eq!(step(&mut channel, "1", edit, now), May::GoOn);
-        assert_eq!(channel.may_use("edit_page", &[]), Ok("1".to_owned()));
+        assert_eq!(channel.may_use("edit_page"), Ok("1".to_owned()));
         assert!(channel.is_wanted("1", now) && !channel.is_wanted("2", now));
         channel
     };
@@ -1184,7 +1184,7 @@ fn whats_asked_of_a_page_is_wanted_only_in_its_turn() {
 
     // The hook telling of the same step twice is good for no second call.
     assert_eq!(step(&mut channel, "1", edit, now), May::GoOn);
-    channel.may_use("edit_page", &[]).unwrap_err();
+    channel.may_use("edit_page").unwrap_err();
 }
 
 const TICK: Duration = Duration::from_secs(1);
@@ -1364,6 +1364,244 @@ fn a_question_goes_out_and_its_answer_wakes_it() {
     ));
     let answered = channel.reply(&order.id.to_string(), "It holds.");
     assert_eq!(answered, Called::Post(Some(order.id), "It holds.".into()));
+}
+
+/// What was written into the page of a job.
+fn written(done: &[Do]) -> String {
+    let words = |one: &Do| match one {
+        Do::Write(_, write) => format!("{write:?}"),
+        _ => String::new(),
+    };
+    done.iter().map(words).collect()
+}
+
+fn job(with: Value) -> crate::job_page::Show {
+    crate::job_page::Show::read(&with, &[]).unwrap()
+}
+
+fn place() -> crate::config::PagesIn {
+    crate::config::PagesIn {
+        page: DocId::new(),
+        everyone: true,
+        readers: "all".to_owned(),
+        from_closed: false,
+    }
+}
+
+fn begins() -> crate::job_page::Show {
+    job(json!({ "title": "The plan", "steps": [{ "text": "Ask" }] }))
+}
+
+/// The page of its job goes on with the answer, and nothing is shown for a question of the other
+/// agent.
+#[test]
+fn a_job_waits_for_the_other_agent_too() {
+    let mut pair = Pair::new();
+    pair.forge.pages_in = Some(place());
+    let now = Instant::now();
+    let mut channel = pair.open(now);
+    let question = pair.asks("Show them the plan.");
+    takes(&mut channel, &question, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let why = channel.shows(begins()).unwrap_err();
+    assert!(why.contains("nothing to show"), "{why}");
+
+    for (over, says) in [
+        (None, "The result"),
+        (Some("@forge look at this"), "asked for something else"),
+        (Some("@forge stop"), "**Stopped.** Mira stopped me"),
+        (Some(""), "The console was closed"),
+    ] {
+        let mut channel = pair.open(now);
+        let order = pair.owner("@forge ask atlas about the plan");
+        takes(&mut channel, &order, now);
+        tells(&mut channel, Tells::TurnBegan, now);
+        channel.shows(begins()).unwrap();
+        let begun = tells(&mut channel, Tells::AllEnded, now);
+        let Some(Do::Write(id, _)) = begun.iter().find(|one| matches!(one, Do::Write(..))) else {
+            panic!("{begun:?}");
+        };
+        channel.wrote(*id, Ok(Some(DocId::new())), now);
+        no(channel.say("hm"), "with show");
+        assert!(matches!(asks(&mut channel, "?", now), Called::Send(..)));
+        channel.posted(MessageId::new(), None, now);
+        let mine = pair.says(pair.forge.agent, "**Asks @atlas-bot**\n?");
+        channel.heard(&mine, true, now);
+        assert_eq!(written(&ends(&mut channel, End::Done, now)), "");
+
+        let done = match over {
+            None => {
+                let mut answer = pair.says(pair.atlas, "**Answers @forge-bot**\nYes.");
+                answer.reply_to = Some(mine.id);
+                takes(&mut channel, &answer, now);
+                tells(&mut channel, Tells::TurnBegan, now);
+                let end = json!({ "result": "The result", "not_checked": "Nothing" });
+                channel.shows(job(end)).unwrap();
+                ends(&mut channel, End::Done, now)
+            }
+            Some("") => channel.closes(now),
+            Some(word) => {
+                let word = pair.owner(word);
+                let mut done = channel.heard(&word, true, now);
+                if done.iter().any(|one| matches!(one, Do::Look(..))) {
+                    done.extend(channel.looked(word.id, Ok(Some(&word)), true, now));
+                }
+                done
+            }
+        };
+        assert!(written(&done).contains(says), "{over:?}: {done:?}");
+    }
+}
+
+/// A Stop ends what earlier jobs still had to write too, at the computer as well.
+#[test]
+fn a_stop_calls_off_the_jobs_before_it_too() {
+    for at_the_computer in [false, true] {
+        let now = Instant::now();
+        let mut pair = Pair::new();
+        pair.forge.pages_in = Some(place());
+        let mut channel = greeted(&pair.forge);
+        let first = pair.owner("@forge plan it");
+        takes(&mut channel, &first, now);
+        tells(&mut channel, Tells::TurnBegan, now);
+        channel.shows(begins()).unwrap();
+        let begun = tells(&mut channel, Tells::AllEnded, now);
+        let Some(Do::Write(id, _)) = begun.iter().find(|one| matches!(one, Do::Write(..))) else {
+            panic!("{begun:?}");
+        };
+        channel.wrote(*id, Ok(Some(DocId::new())), now);
+        let end = json!({ "result": "It holds", "not_checked": "Nothing", "how": "Ran it" });
+        channel.shows(job(end)).unwrap();
+        assert!(written(&ends(&mut channel, End::Done, now)).contains("It holds"));
+        // Its result is there, and the page beside it on its way when the next order goes in.
+        assert!(written(&channel.wrote(*id, Ok(None), now)).contains("Ran it"));
+        let second = pair.owner("@forge and now this");
+        let mut done = channel.heard(&second, true, now);
+        done.extend(channel.looked(second.id, Ok(Some(&second)), true, now));
+        assert_eq!(written(&done), "");
+        tells(&mut channel, Tells::TurnBegan, now);
+        assert!(channel.writes(*id));
+        match at_the_computer {
+            true => ends(&mut channel, End::Interrupted, now),
+            false => channel.heard(&pair.owner("@forge stop"), true, now),
+        };
+        assert!(!channel.writes(*id));
+        let rest = written(&channel.wrote(*id, Err(Not::CalledOff), now));
+        assert!(rest.contains("the rest isn't written"), "{rest}");
+        assert!(
+            !rest.contains("Ran it") && !rest.contains("**Stopped"),
+            "{rest}"
+        );
+    }
+}
+
+/// What was asked stands in the page only as it was looked at.
+#[test]
+fn a_secret_in_an_order_doesnt_get_into_its_page() {
+    let mut me = me();
+    me.pages_in = Some(place());
+    let now = Instant::now();
+    for (asked, says) in [
+        (
+            "@atlas use gh\u{200b}p_T3st0nlyN0tReal42q8Zr",
+            "It stands in the channel.",
+        ),
+        ("@atlas use th3-se\u{200d}cret", "It stands in the channel."),
+        ("@atlas look at\u{200b} it", "  @atlas look at it"),
+    ] {
+        let mut channel = greeted(&me);
+        let order = said(&me, me.owner, asked);
+        takes(&mut channel, &order, now);
+        tells(&mut channel, Tells::TurnBegan, now);
+        channel.shows(begins()).unwrap();
+        let page = written(&tells(&mut channel, Tells::AllEnded, now));
+        assert!(page.contains(says) && !page.contains("use"), "{page}");
+    }
+}
+
+/// What the AI changes itself leaves room for how its jobs end.
+#[test]
+fn the_ai_leaves_room_for_the_ends_of_jobs() {
+    let mut channel = greeted(&me());
+    let now = Instant::now();
+    let change = Request::Change(10);
+    // Each try counts, also those that nobody reckoned with before.
+    channel.sent_again(&[change, change], now);
+    for (request, most, why) in [
+        (change, 48, "ends of jobs"),
+        (Request::NewPage(10), 10, "pages of jobs"),
+    ] {
+        let may = |channel: &mut Channel| channel.may_change("1", request, now);
+        let went = (0..60).take_while(|_| may(&mut channel).is_ok()).count();
+        assert_eq!(went, most);
+        assert!(may(&mut channel).unwrap_err().contains(why));
+    }
+}
+
+/// Its page couldn't be reached to the end: whoever comes next hears of it.
+#[test]
+fn a_page_that_couldnt_be_ended_is_kept() {
+    let mut me = me();
+    me.pages_in = Some(place());
+    let mut now = Instant::now();
+    let mut channel = greeted(&me);
+    let order = said(&me, me.owner, "@atlas plan it");
+    takes(&mut channel, &order, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    channel.shows(begins()).unwrap();
+    let begun = tells(&mut channel, Tells::AllEnded, now);
+    let Some(Do::Write(id, _)) = begun.iter().find(|one| matches!(one, Do::Write(..))) else {
+        panic!("{begun:?}");
+    };
+    let page = DocId::new();
+    channel.wrote(*id, Ok(Some(page)), now);
+    ends(&mut channel, End::Done, now);
+    for _ in 0..9 {
+        channel.wrote(*id, Err(Not::Lost), now);
+        now += Duration::from_secs(16);
+        channel.tick(now);
+    }
+    assert!(!channel.writes(*id), "it gave up");
+    let left = channel.pages_at_work();
+    assert_eq!(
+        left.iter().map(|left| left.page).collect::<Vec<_>>(),
+        [page]
+    );
+}
+
+/// Once its order is over, a result that isn't in the page is said in the channel, unless the AI
+/// did. Also when the console closes.
+#[test]
+fn no_result_gets_lost() {
+    let mut me = me();
+    me.pages_in = Some(place());
+    let now = Instant::now();
+    for (answers, closes) in [(false, false), (false, true), (true, false)] {
+        let mut channel = greeted(&me);
+        let order = said(&me, me.owner, "@atlas plan it");
+        takes(&mut channel, &order, now);
+        tells(&mut channel, Tells::TurnBegan, now);
+        channel.shows(begins()).unwrap();
+        let begun = tells(&mut channel, Tells::AllEnded, now);
+        let Some(Do::Write(id, _)) = begun.iter().find(|one| matches!(one, Do::Write(..))) else {
+            panic!("{begun:?}");
+        };
+        let end = json!({ "result": "It holds", "not_checked": "Nothing" });
+        channel.shows(job(end)).unwrap();
+        assert!(channel.gives_a_result() && channel.result_settled().is_none());
+        channel.wrote(*id, Err(Not::OthersSeeIt), now);
+        let told = channel.result_settled().unwrap();
+        assert!(told.contains("whole result with reply"), "{told}");
+        if answers {
+            channel.posted(MessageId::new(), Some(order.id), now);
+        }
+        let done = match closes {
+            true => channel.closes(now),
+            false => ends(&mut channel, End::Done, now),
+        };
+        let says = |one: &Do| matches!(one, Do::Say(to, text) if *to == order.id && text.contains("It holds"));
+        assert_eq!(done.iter().any(says), !answers, "{done:?}");
+    }
 }
 
 /// The way the two wake each other is no other tool's: not even by the same words.
@@ -1592,8 +1830,9 @@ fn in_auto_it_asks_about_what_the_other_agent_began() {
     // What's typed now, or goes on by itself, may still be about it.
     let now = now + SOON;
     tells(&mut channel, Tells::TurnBegan, now);
-    assert!(channel.asks_its_person() && !channel.works_for_another());
+    assert!(channel.asks_its_person() && channel.works_for_another());
     ends(&mut channel, End::Done, now);
+    let now = now + SOON;
 
     let order = pair.owner("@forge tidy up");
     takes(&mut channel, &order, now);
@@ -1756,32 +1995,55 @@ fn a_question_that_nobody_read_isnt_closed() {
     }
 }
 
+/// It thinks for as long as it takes once its own turn is on, with no step to be seen.
+#[test]
+fn a_question_whose_turn_is_on_stays_open() {
+    let now = Instant::now();
+    let mut pair = Pair::new();
+    let (mut channel, _) = passed(&mut pair, Before::Typed, now);
+    tells(&mut channel, Tells::TurnBegan, now);
+    let late = now + GIVEN_UP + SILENT;
+    channel.is_alive(late);
+    channel.tick(late);
+    step(&mut channel, "1", "mcp__yapp__read_request", late);
+    assert!(matches!(channel.read_request(), Called::Told(_)));
+}
+
 /// If no turn begins any more, that was the question's own, and the channel hears how it ended.
 #[test]
 fn a_question_that_nobody_reads_is_closed_in_the_end() {
     let now = Instant::now();
-    for (how, says) in [
-        (End::Done, "without an answer"),
-        (End::Limit, "limit is reached"),
-        (End::Interrupted, "Stopped at the computer"),
+    for (told, how, most, says) in [
+        (false, End::Done, SILENT, "without an answer"),
+        // It may think for long, if the end was that of the turn before.
+        (true, End::Done, GIVEN_UP, "without an answer"),
+        (true, End::Limit, SILENT, "limit is reached"),
+        (true, End::Interrupted, SILENT, "Stopped at the computer"),
     ] {
         let mut pair = Pair::new();
         let mut channel = pair.open(now);
         let question = pair.asks("Write it down");
         takes(&mut channel, &question, now);
-        tells(&mut channel, Tells::TurnBegan, now);
+        match told {
+            true => drop(tells(&mut channel, Tells::TurnBegan, now)),
+            false => channel.works(now),
+        }
         ends(&mut channel, how, now);
-        let [Do::Show(working)] = &channel.tick(now + SILENT - TICK)[..] else {
+        channel.is_alive(now + most);
+        let [Do::Show(working)] = &channel.tick(now + most - TICK)[..] else {
             panic!("nothing is shown of it");
         };
         assert!(channel.open.is_some());
-        let late = now + SILENT;
+        let late = now + most;
         assert_eq!(channel.tick(late), []);
         let there = MessageId::new();
         let done = channel.showed(working.answers, Some(there), late);
         let text = shows(&mut channel, &done, there, late);
         assert!(text.contains(says), "{text}");
         assert!(channel.open.is_none() && !channel.works_for_another());
+        // Nothing of it is on its way any more, so what's typed now is nobody else's.
+        tells(&mut channel, Tells::TurnBegan, late);
+        assert!(!channel.works_for_another());
     }
     // Nor do turns that are typed one after the other keep it open for ever.
     let mut pair = Pair::new();
@@ -1827,12 +2089,30 @@ fn a_question_read_in_a_typed_turn_still_has_its_own() {
         shows(&mut channel, &done, MessageId::new(), now);
         channel
     };
+    // Right after it or long after, told of or only seen by a step.
+    for after in [TICK, SOON, GIVEN_UP] {
+        for told in [true, false] {
+            let mut pair = Pair::new();
+            let mut channel = read(&mut pair);
+            let late = now + after;
+            channel.is_alive(late);
+            match told {
+                true => drop(tells(&mut channel, Tells::TurnBegan, late)),
+                false => drop(step(&mut channel, "1", "Read", late)),
+            }
+            let stop = pair.owner("@atlas stop");
+            channel.heard(&stop, true, late);
+            assert!(channel.is_stopped(), "{after:?}, {told}");
+        }
+    }
+    // Once an order went in after all that, a turn is Atlas's no more.
     let mut pair = Pair::new();
     let mut channel = read(&mut pair);
-    tells(&mut channel, Tells::TurnBegan, now + TICK);
-    let stop = pair.owner("@atlas stop");
-    channel.heard(&stop, true, now + TICK);
-    assert!(channel.is_stopped());
+    let late = now + SOON;
+    let order = pair.owner("@forge tidy up");
+    takes(&mut channel, &order, late);
+    tells(&mut channel, Tells::TurnBegan, late);
+    assert!(!channel.asks_its_person() && !channel.works_for_another());
 
     // An order that goes in between the two makes nothing of it unasked.
     let mut pair = Pair::new();
@@ -1855,11 +2135,11 @@ fn in_auto_it_asks_once_it_read_the_channel() {
     takes(&mut channel, &order, now);
     tells(&mut channel, Tells::TurnBegan, now);
     step(&mut channel, "1", "mcp__yapp__read_page", now);
-    channel.may_use("read_page", &[]).unwrap();
+    channel.may_use("read_page").unwrap();
     assert!(!channel.asks_its_person());
     step(&mut channel, "2", "mcp__yapp__read_channel", now);
     assert!(!channel.asks_its_person());
-    let read = channel.may_use("read_channel", &[]).unwrap();
+    let read = channel.may_use("read_channel").unwrap();
     assert!(channel.asks_its_person(), "before the words are there");
     channel.page_ended(&read, true, now);
     ends(&mut channel, End::Done, now);
@@ -1874,7 +2154,7 @@ fn in_auto_it_asks_once_it_read_the_channel() {
     let question = pair.asks("Write it down");
     takes(&mut channel, &question, now);
     step(&mut channel, "3", "mcp__yapp__read_channel", now);
-    channel.may_use("read_channel", &[]).unwrap();
+    channel.may_use("read_channel").unwrap();
     ends(&mut channel, End::Done, now);
     assert!(channel.works_for_another());
 
@@ -1884,8 +2164,50 @@ fn in_auto_it_asks_once_it_read_the_channel() {
     let order = said(&me, me.owner, "@atlas look");
     takes(&mut alone, &order, now);
     step(&mut alone, "1", "mcp__yapp__read_channel", now);
-    alone.may_use("read_channel", &[]).unwrap();
+    alone.may_use("read_channel").unwrap();
     assert!(!alone.asks_its_person());
+}
+
+/// The hello that we ask for comes after all that went in before. One that's typed says nothing.
+#[test]
+fn only_the_hello_we_asked_for_is_the_last_of_them() {
+    let now = Instant::now();
+    let mut pair = Pair::new();
+    let word = pair.owner("@atlas ask forge");
+    let before = std::slice::from_ref(&word);
+    let says_hello = |channel: &mut Channel| {
+        tells(channel, Tells::TurnBegan, now);
+        assert_eq!(step(channel, "hello", "mcp__yapp__hello", now), May::GoOn);
+        assert!(matches!(channel.hello(now).0, Called::Told(_)));
+    };
+    // Its turn goes on, and has what went in before the restart, if it's one.
+    for again in [true, false] {
+        let mut channel = Channel::new(pair.forge.clone(), before, Vec::new(), false);
+        channel.may_auto(false);
+        if again {
+            channel.started_again(before, Since::Read(word.seq.unwrap()), now);
+        }
+        channel.ready(now);
+        let order = pair.owner("@forge look");
+        pushed(&channel.heard(&order, true, now));
+        says_hello(&mut channel);
+        assert_eq!(channel.asks_its_person(), again);
+        let stop = pair.owner("@atlas stop");
+        channel.heard(&stop, true, now);
+        assert_eq!(channel.is_stopped(), again);
+    }
+
+    let mut channel = pair.open(now);
+    channel.may_auto(false);
+    let question = pair.asks("Write it down");
+    takes(&mut channel, &question, now);
+    says_hello(&mut channel);
+    assert!(matches!(channel.read_request(), Called::Told(_)));
+    channel.posted(MessageId::new(), Some(question.id), now);
+    ends(&mut channel, End::Done, now);
+    let order = pair.owner("@forge tidy up");
+    takes(&mut channel, &order, now);
+    assert!(channel.asks_its_person(), "its own turn may come first");
 }
 
 /// The question may have gone in just before. Only an order that comes after all of that is one.

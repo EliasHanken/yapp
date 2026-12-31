@@ -36,6 +36,8 @@ pub(crate) enum MenuPlace {
     Conversation(ChannelId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
+    /// Their face in the box of your call.
+    CallBox(UserId),
     /// The author's name on a message, or where it would be.
     Author(ComposeTarget, i64),
     /// The author's name at the top of the open thread.
@@ -53,9 +55,10 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
-                Some(Part::Sidebar)
-            }
+            MenuPlace::Conversation(_)
+            | MenuPlace::VoiceList(_)
+            | MenuPlace::CallBox(_)
+            | MenuPlace::Listening(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) | MenuPlace::SmallFace(_) => Some(Part::Shell),
@@ -397,6 +400,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == VoiceAction::SendOut {
+            return self.chose_to_send_out(user, window, cx);
+        }
         let Some(room) = self.guest(user.id).map(|guest| guest.room) else {
             return;
         };
@@ -408,8 +414,8 @@ impl Shell {
             VoiceAction::Disconnect => self.ask_to_disconnect(user, room, window, cx),
             VoiceAction::MuteFor(minutes) => self.mute_for_everyone(user, workspace, minutes, cx),
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
-            // They have submenus.
-            VoiceAction::MoveTo | VoiceAction::Mute => {}
+            // They have submenus, or it's done above.
+            VoiceAction::MoveTo | VoiceAction::Mute | VoiceAction::SendOut => {}
         }
     }
 
@@ -466,6 +472,10 @@ impl Shell {
             Some(MenuPlace::Stage(user) | MenuPlace::SmallFace(user)) => !self.is_on_stage(user),
             Some(MenuPlace::Listening(user)) => {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
+            }
+            Some(MenuPlace::CallBox(user)) => {
+                let call = self.client.my_voice_channel();
+                call.is_none() || self.client.voice_channel_of(user) != call
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {

@@ -45,7 +45,7 @@ fn talking_applies(client: &ClientHandle) -> bool {
 impl Shell {
     pub(crate) fn talk_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         // Settings may be waiting for a new key, which must reach it.
-        if (self.settings_page()).is_some_and(|settings| settings.read(cx).waits_for_a_key()) {
+        if (self.settings_popup()).is_some_and(|settings| settings.read(cx).waits_for_a_key()) {
             return;
         }
         if talking_applies(&self.client) && is_talk_key(&self.client, &ev.keystroke) {

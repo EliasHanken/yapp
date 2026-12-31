@@ -3,12 +3,13 @@
 //! buttons, and close it with the keys going back where they were. An app's card opens,
 //! floats and closes the same way, in its place (`app`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Subscription, Window,
+    SharedString, Stateful, Styled as _, Subscription, Window, canvas, point, px,
 };
 use yapp_client_core::profile_extras::device_utc_offset;
 use yapp_client_core::{ClientError, ConnectionState};
@@ -25,6 +26,7 @@ use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::remote::Known;
 use crate::room_row::join_word;
 use crate::shell::Shell;
+use crate::sidebar::Sits;
 use crate::status_sentence::{EndTimer, next_minute};
 use crate::theme::Theme;
 use crate::ui::menu::{self, UnderButton};
@@ -54,6 +56,8 @@ pub(crate) struct ProfileCards {
     status: Option<(Entity<StatusLine>, Subscription)>,
     /// What's being asked about people.
     asks: asking::Asks,
+    /// The top left of the sidebar's foot, for your card that rises above it.
+    foot: Rc<Cell<Point<Pixels>>>,
 }
 
 impl ProfileCards {
@@ -74,6 +78,15 @@ impl ProfileCards {
     /// Whether a card is open that `opener` opened.
     pub(crate) fn opened_by(&self, opener: Opener) -> bool {
         self.open.as_ref().is_some_and(|card| card.opener == opener)
+    }
+
+    /// Put in the foot of the sidebar, it tells where that is.
+    pub(crate) fn watch_foot(&self) -> impl IntoElement + use<> {
+        let foot = self.foot.clone();
+        let tell = move |at: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            foot.set(at.origin + point(Theme::space(2), Theme::space(1)));
+        };
+        canvas(tell, |_, _, _, _| {}).absolute().inset_0()
     }
 
     /// Take the open card away, and stop waiting to redraw it.
@@ -233,19 +246,27 @@ impl Shell {
         }
     }
 
-    /// Your own card (you're `me`), from the top left of the window, unless the press at
-    /// `pressed` just closed it.
-    pub(crate) fn toggle_card_under_your_name(
+    /// Your own card, from your picture or your bar, unless the press at `pressed` just
+    /// closed it.
+    pub(crate) fn toggle_your_card(
         &mut self,
-        me: UserDto,
-        at: Point<Pixels>,
+        opener: Opener,
         pressed: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let me = self.client.user();
         if !(self.profile_card.closed_by).closed_it(pressed, &me.id) {
-            self.open_profile_card(me, Opener::YourName, at, window, cx);
+            self.open_your_card(opener, window, cx);
         }
+    }
+
+    fn open_your_card(&mut self, opener: Opener, window: &mut Window, cx: &mut Context<Self>) {
+        let at = match opener {
+            Opener::ProfileBar => self.profile_card.foot.get(),
+            _ => point(px(self.theme.layout.rail_width) + Theme::space(2), px(0.0)),
+        };
+        self.open_profile_card(self.client.user(), opener, at, window, cx);
     }
 
     /// Whom `mention` (`@alice`) names, if this device knows them.
@@ -436,8 +457,12 @@ impl Shell {
     pub(crate) fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = self.client.user();
         if self.card_of(me.id).is_none() {
-            let at = self.your_card_at_the_top();
-            self.open_profile_card(me, Opener::YourName, at, window, cx);
+            // Your bar is away with the sidebar.
+            let opener = match self.sidebar_is() {
+                Sits::Away => Opener::YourPicture,
+                Sits::Beside | Sits::Over => Opener::ProfileBar,
+            };
+            self.open_your_card(opener, window, cx);
         }
         if let Some(status) = self.status_on_card() {
             status.update(cx, |status, cx| status.write(window, cx));

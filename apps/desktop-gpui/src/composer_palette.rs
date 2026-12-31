@@ -389,7 +389,7 @@ impl Shell {
     ) {
         match action.effect {
             Effect::UseCommand(picked) => {
-                if let Some(command) = Chosen::find(&picked, self.commands_in(target)) {
+                if let Some(command) = Chosen::find(&picked, self.commands_in(target, cx)) {
                     self.use_command(target, command, window, cx);
                 }
             }

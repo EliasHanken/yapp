@@ -21,13 +21,17 @@ pub struct Computer {
 
 impl Computer {
     pub fn this() -> Computer {
-        let name = whoami::hostname().unwrap_or_default();
         // A folder that stays here: Windows takes the other one along to a work computer.
         let own = dirs::data_local_dir().map(|data| data.join("yapp-panel"));
         Computer {
-            name: fitting_name(name.strip_suffix(".local").unwrap_or(&name)),
+            name: Computer::name_of_this(),
             id: own.and_then(|own| id_in(&own)),
         }
+    }
+
+    pub fn name_of_this() -> String {
+        let name = whoami::hostname().unwrap_or_default();
+        fitting_name(name.strip_suffix(".local").unwrap_or(&name))
     }
 }
 

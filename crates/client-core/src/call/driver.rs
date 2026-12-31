@@ -679,6 +679,9 @@ impl Driver {
                         Some(CallEvent::ShareSwitched(slot, target, started)) => {
                             self.share_switched(slot, target, started);
                         }
+                        Some(CallEvent::CameraFinding(finding)) => {
+                            self.sh.calls.lock().camera_finding = Some(finding);
+                        }
                         Some(CallEvent::CameraEffect(fallback)) => {
                             // From the camera up or coming up; a late word from one
                             // turned off is no news.

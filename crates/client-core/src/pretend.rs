@@ -35,6 +35,7 @@ impl ClientHandle {
         self.pretend_tone(workspace, Tone::Mixed);
         self.pretend_events(Some(Vec::new()), &[workspace]);
         self.pretend_game_seats(Vec::new());
+        self.pretend_play_cards(true);
     }
 
     /// The repository of `channel` is this one.

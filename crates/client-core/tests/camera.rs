@@ -26,11 +26,11 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BackgroundError, BlurStrength, BoxFuture, BuiltinBackground, Call,
     CallControls, CallEnd, CallEngine, CallError, CallEvent, CallEvents, CallState, CameraEffect,
-    CameraEffectFallback, CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality,
-    CameraSetup, CameraStop, CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind,
-    DeviceSelection, MOST_PICTURES, MeasuredStats, MediaPass, OpenCamera, PersonVolumes, Picture,
-    PictureId, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest, PreviewSize, SelfView,
-    ShareFrame, ShareFrames, TileSize, TileSizes, YourCamera,
+    CameraEffectFallback, CameraError, CameraFinder, CameraFinding, CameraHold, CameraLook,
+    CameraPreview, CameraQuality, CameraSetup, CameraStop, CameraView, CaptureEnd, ChosenCamera,
+    Connected, DeviceKind, DeviceSelection, MOST_PICTURES, MeasuredStats, MediaPass, OpenCamera,
+    PersonVolumes, Picture, PictureId, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
+    PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, TileSizes, YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -86,6 +86,10 @@ impl MediaBackend for FakeMediaServer {
             url: "wss://media.example.test".into(),
             token: format!("pass-for-{}", pass.user),
         }
+    }
+
+    fn admit_speaker(&self, _: &yapp_server::media::SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
     }
 
     fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Present>>> {
@@ -796,7 +800,23 @@ async fn the_camera_effect_is_strong_blur_until_changed_applied_during_a_call_an
     );
     let reduced = || async { alice.camera_effect_fallback().is_some() };
     assert!(eventually(T, reduced).await);
+    let went = CameraFinding {
+        finder: CameraFinder::Yapp,
+        pictures: 90,
+        in_time: 0,
+        to_beside: 1,
+        to_yapp: 1,
+        median_wait: Duration::ZERO,
+        most_wait: Duration::from_millis(20),
+        strength: None,
+        size: (1280, 720),
+        rate: 30,
+    };
+    assert_eq!(alice.camera_finding(), None);
+    engine.report(0, CallEvent::CameraFinding(went));
+    assert!(eventually(T, || async { alice.camera_finding() == Some(went) }).await);
     alice.stop_camera().await;
+    assert_eq!(alice.camera_finding(), Some(went), "to be read afterwards");
     assert_eq!(
         alice.camera_effect_fallback(),
         None,

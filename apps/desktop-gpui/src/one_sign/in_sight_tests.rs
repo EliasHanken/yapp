@@ -424,6 +424,20 @@ fn what_may_not_be_as_you_think_is_on_the_tile_then(cx: &mut TestAppContext) {
     assert!(said(&mut o));
 }
 
+/// Put away and small, it has no room for that beside its name: the line says it.
+#[gpui::test]
+fn a_small_tile_put_away_leaves_the_warning_to_the_line(cx: &mut TestAppContext) {
+    let mut o = sharing(cx, true);
+    o.shell(|s, _, cx| s.hide_your_share(ShareSlot::First, true, cx));
+    assert!(!line(&mut o));
+    assert!(o.cx.debug_bounds("said-on-tile").is_some(), "on the tile");
+    others_come(&mut o, 2);
+    is(&mut o, 780.0, 450.0);
+    assert!(line(&mut o));
+    assert!(o.cx.debug_bounds("sharing-yapp").is_some(), "in the line");
+    assert!(o.cx.debug_bounds("said-on-tile").is_none());
+}
+
 /// That others don't see YAPP is no news: it's in the menu of the tile, as in the line's.
 #[gpui::test]
 fn the_tiles_menu_says_all_the_lines_does(cx: &mut TestAppContext) {

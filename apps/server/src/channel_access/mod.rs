@@ -34,7 +34,8 @@ use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{name_in_log, record_in_channel};
 use crate::profiles::user_dto;
-use crate::{channel_bans, rooms, standing};
+use crate::standing::{self, Standing};
+use crate::{channel_bans, rooms};
 
 /// How `channel_roles` spells that a role sees the channel. No [`ChannelUse`]: those are for
 /// who sees it already.
@@ -71,7 +72,8 @@ pub(crate) struct Done {
 }
 
 impl Done {
-    /// Make it count at once: in open apps, in the channel's call and in its games.
+    /// Make it count at once: in open apps, in the channel's call, for people and for bots that
+    /// play there, and in its games.
     async fn take_hold(self, state: &AppState, channel: ChannelId, as_of: Instant) {
         self.moved.for_them(state, as_of).await;
         self.moved.count_events(state).await;
@@ -79,7 +81,8 @@ impl Done {
         state.hub.directory_changed_in_turns(self.stayed);
         let seats = state.hub.voice_seats().into_iter();
         let seated = seats.filter(|s| s.1 == channel).map(|s| s.0);
-        let seated: Vec<UserId> = seated.chain(state.hub.players_in(channel)).collect();
+        let seated = seated.chain(state.hub.players_in(channel));
+        let seated: Vec<UserId> = seated.chain(state.hub.speakers_in(channel)).collect();
         state.recheck_seats(&seated).await;
     }
 }
@@ -136,7 +139,7 @@ async fn set(
         false => {
             let mut add: BTreeSet<UserId> = req.add.iter().copied().collect();
             for person in &add {
-                ensure_may_be_added(&mut tx, workspace, channel, *person).await?;
+                ensure_may_be_added(&mut tx, &standing, (workspace, channel), *person).await?;
             }
             if now.everyone() {
                 close(&mut tx, channel).await?;
@@ -261,8 +264,8 @@ async fn ensure_known_roles(
 /// person ([`crate::channel_members::add`]).
 async fn ensure_may_be_added(
     tx: &mut PgConnection,
-    workspace: WorkspaceId,
-    channel: ChannelId,
+    standing: &Standing,
+    (workspace, channel): (WorkspaceId, ChannelId),
     person: UserId,
 ) -> Result<(), AppError> {
     // Their membership stays until this commits, or their place here would outlive it.
@@ -274,12 +277,7 @@ async fn ensure_may_be_added(
     .fetch_optional(&mut *tx)
     .await?;
     member.ok_or(AppError::NotFound)?;
-    match channel_bans::is_kept_out(tx, person, channel).await? {
-        true => Err(AppError::Conflict(
-            "a moderator is keeping them out of this channel",
-        )),
-        false => Ok(()),
-    }
+    channel_bans::ensure_not_kept_out(tx, standing, person, channel).await
 }
 
 /// None of those `losing` the channel stands above `level`, whoever takes it from them: they

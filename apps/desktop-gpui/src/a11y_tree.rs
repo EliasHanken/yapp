@@ -29,6 +29,8 @@ pub struct A11yNode {
     pub disabled: bool,
     /// Whether it's the chosen one, for what can be chosen.
     pub selected: Option<bool>,
+    /// Whether what it opens is open, for what opens something.
+    pub expanded: Option<bool>,
     /// Which one it is from 1, of how many, where it says so.
     pub nth: Option<(u64, u64)>,
     pub actions: Vec<String>,
@@ -106,13 +108,18 @@ impl A11yTree {
         notes.iter().copied().filter(said_twice).collect()
     }
 
-    /// The names of the buttons right in the node labelled `label`, in order.
+    /// The names of the buttons right in the node labelled `label`, in order. A part of the
+    /// window can have the name of its title and of the button that leads there: those have none.
     pub fn buttons_in(&self, label: &str) -> Vec<String> {
-        let inside = self.children_of(self.labelled(label)).into_iter();
-        inside
-            .filter(|n| n.role == "Button")
-            .filter_map(|n| n.label.clone())
-            .collect()
+        self.labelled(label);
+        let named = self.nodes.iter();
+        let named = named.filter(|n| n.label.as_deref() == Some(label));
+        let mut buttons = named.map(|n| {
+            let inside = self.children_of(n).into_iter();
+            let buttons = inside.filter(|n| n.role == "Button");
+            buttons.filter_map(|n| n.label.clone()).collect::<Vec<_>>()
+        });
+        buttons.find(|all| !all.is_empty()).unwrap_or_default()
     }
 }
 
@@ -190,6 +197,7 @@ fn parse(json: &str) -> A11yTree {
                 toggled: text(aria, "toggled"),
                 disabled: text(aria, "role_description").as_deref() == Some(DISABLED),
                 selected: aria.get("selected").and_then(Value::as_bool),
+                expanded: aria.get("expanded").and_then(Value::as_bool),
                 nth: number(aria, "position_in_set").zip(number(aria, "size_of_set")),
                 actions: list(aria.get("on_action")),
                 children: list(node.get("children")),

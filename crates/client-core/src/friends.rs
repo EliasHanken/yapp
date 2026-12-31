@@ -34,7 +34,7 @@ use crate::fetching::fetch_until_held;
 pub const REFUSED: &str =
     "No request went to that username. Check the spelling; they may not take friend requests.";
 
-/// What reporting a request that's no longer waiting says (cancelled, answered on
+/// What answering or reporting a request that's no longer waiting says (cancelled, answered on
 /// another device, or expired meanwhile). The lists are read again first, so it's
 /// gone from them too.
 pub const REQUEST_GONE: &str = "That request is gone.";
@@ -282,9 +282,12 @@ impl ClientHandle {
     }
 
     /// Your friends (by username), the requests waiting on you and the ones you sent
-    /// (newest first), as last heard.
+    /// (newest first), as last heard; no requests from someone you blocked.
     pub fn friend_lists(&self) -> FriendsResponse {
-        self.shared.friends.lock().clone()
+        let mut lists = self.shared.friends.lock().clone();
+        let blocked = self.shared.blocks.all();
+        lists.incoming.retain(|r| !blocked.contains(&r.user.id));
+        lists
     }
 
     /// Where you stand with `user`, from the lists held.
@@ -340,23 +343,30 @@ impl ClientHandle {
         Ok(r.outcome)
     }
 
-    /// Accept `from`'s request: you're friends when this returns.
+    /// Accept `from`'s request: you're friends when this returns. One that's no longer waiting
+    /// is refused with [`REQUEST_GONE`], once the lists have been read again.
     pub async fn accept_friend_request(&self, from: UserId) -> Result<()> {
-        self.need_friends()?;
-        let path = format!("/v1/friends/requests/{from}/accept");
-        self.shared.api.send(reqwest::Method::POST, &path).await?;
-        self.shared.friends_after_change().await;
-        Ok(())
+        self.answer_friend_request(from, "accept").await
     }
 
     /// Decline `from`'s request. They're never told; to them it still shows as sent
-    /// until it expires.
+    /// until it expires. One that's no longer waiting is refused as by
+    /// [`accept_friend_request`](Self::accept_friend_request).
     pub async fn decline_friend_request(&self, from: UserId) -> Result<()> {
+        self.answer_friend_request(from, "decline").await
+    }
+
+    async fn answer_friend_request(&self, from: UserId, answer: &str) -> Result<()> {
         self.need_friends()?;
-        let path = format!("/v1/friends/requests/{from}/decline");
-        self.shared.api.send(reqwest::Method::POST, &path).await?;
+        let path = format!("/v1/friends/requests/{from}/{answer}");
+        let sent = self.shared.api.send(reqwest::Method::POST, &path).await;
+        let done = match sent.map_err(ClientError::from) {
+            Err(ClientError::NotFound) => Err(ClientError::Refused(REQUEST_GONE.into())),
+            Err(e) => return Err(e),
+            Ok(_) => Ok(()),
+        };
         self.shared.friends_after_change().await;
-        Ok(())
+        done
     }
 
     /// Cancel a request you sent, by its id (`OutgoingFriendRequestDto::id`).

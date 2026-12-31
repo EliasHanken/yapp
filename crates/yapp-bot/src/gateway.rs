@@ -23,6 +23,8 @@
 //! - **Live lines.** `panel.watching` says that somebody looks at a live sheet of the bot's, or
 //!   nobody any more ([`crate::panel::live`]). It's no event and isn't acked: a new connection
 //!   hears of every sheet somebody looks at.
+//! - **Voice rooms.** So are `voice.room` and `voice.ended`, for a bot that plays sound in one
+//!   ([`crate::voice`]).
 //! - **Out.** A refused or revoked token, or another connection taking over, ends
 //!   [`run`] with an error: reconnecting wouldn't help, and two copies of a bot would
 //!   take turns throwing each other out.
@@ -46,6 +48,7 @@ use yapp_protocol::events::EventEnvelope;
 use crate::api::Client;
 use crate::bot::Bot;
 use crate::error::{Error, Result};
+use crate::voice::VoiceNews;
 
 /// How the gateway client waits.
 #[derive(Debug, Clone)]
@@ -192,6 +195,21 @@ fn took(
                 on,
             }) => bot.looked_at(channel_id, &panel_id, &sheet, on),
             Ok(BotServerFrame::Ready { .. }) => {}
+            Ok(BotServerFrame::VoiceRoom {
+                channel_id: channel,
+                allowed,
+                anyone,
+                listened,
+            }) => bot.heard(VoiceNews::Room {
+                channel,
+                allowed,
+                anyone,
+                listened,
+            }),
+            Ok(BotServerFrame::VoiceEnded {
+                channel_id: channel,
+                why,
+            }) => bot.heard(VoiceNews::Ended { channel, why }),
             // A frame a newer server sends: skip it.
             Ok(BotServerFrame::Unknown) => {
                 tracing::debug!("gateway: skipped a frame it doesn't know");

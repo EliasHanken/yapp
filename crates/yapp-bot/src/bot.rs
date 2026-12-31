@@ -45,6 +45,7 @@ use crate::interaction::Interaction;
 use crate::message::split_custom_id;
 use crate::panel::keeper::{Keeper, NOT_KEPT};
 use crate::panel::{Bell, LiveLines, Panel};
+use crate::voice::{HearsVoice, VoiceNews};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
 pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -65,6 +66,7 @@ pub struct Bot {
     panels: Vec<Panel>,
     bell: Arc<Bell>,
     live_lines: Vec<LiveLines>,
+    voice: Option<Arc<dyn HearsVoice>>,
     /// Rings when the server said where somebody looks at them.
     looked_at: Arc<Notify>,
     /// Something keeps the panels, or the log said that nothing does.
@@ -96,6 +98,7 @@ impl Bot {
             panels: Vec::new(),
             bell: Arc::default(),
             live_lines: Vec::new(),
+            voice: None,
             looked_at: Arc::default(),
             kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
@@ -161,6 +164,14 @@ impl Bot {
         self
     }
 
+    /// Tell `voice` (`yapp-bot-voice`'s `Voice`) what happens in the voice rooms the bot plays
+    /// in: that somebody listens, or that it was sent out. Only while the bot
+    /// [runs](Self::run): behind webhooks it hears none of it.
+    pub fn voice(mut self, voice: &(impl HearsVoice + Clone + 'static)) -> Bot {
+        self.voice = Some(Arc::new(voice.clone()));
+        self
+    }
+
     /// Handle every other event: messages, reactions, members joining, the app being
     /// installed, and interactions no route above takes (answer those through
     /// [`Client::answer`]).
@@ -211,6 +222,7 @@ impl Bot {
         for lines in &self.live_lines {
             lines.heard_nothing();
         }
+        self.heard(VoiceNews::Connected);
     }
 
     /// The server said that somebody looks at a live sheet of the bot's, or nobody any more.
@@ -219,6 +231,13 @@ impl Bot {
         match self.live_lines.iter().find(its) {
             Some(lines) => lines.heard(channel, on),
             None => tracing::debug!(panel, sheet, "somebody looks at a sheet nothing writes"),
+        }
+    }
+
+    /// The server said something of a voice room.
+    pub(crate) fn heard(&self, news: VoiceNews) {
+        if let Some(voice) = &self.voice {
+            voice.heard(news);
         }
     }
 

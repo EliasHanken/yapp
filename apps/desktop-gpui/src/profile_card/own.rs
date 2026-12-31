@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, Div, Entity, InteractiveElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{Presence, Status};
+use yapp_domain::Presence;
 
 use super::head;
 use super::status_line::StatusLine;
@@ -60,7 +60,7 @@ fn show_me_as(own: &Own, on: OnAction, t: &Theme) -> impl gpui::IntoElement + us
         } else {
             t.colors.sidebar
         };
-        let shape = status::badge(shape(presence), SHAPE, behind, t);
+        let shape = status::badge(status::shape(presence), SHAPE, behind, t);
         let hint = status::choice_hint(presence);
         shape_segment(label, shape, label, hint, chosen, t)
             .debug_selector(move || format!("show-me-{presence:?}"))
@@ -74,12 +74,4 @@ fn show_me_as(own: &Own, on: OnAction, t: &Theme) -> impl gpui::IntoElement + us
         .max_w_full()
         .when(!connected, |d| d.opacity(0.5))
         .children(choices)
-}
-
-/// How someone who chose `presence` looks to others.
-fn shape(presence: Presence) -> Status {
-    match presence {
-        Presence::Invisible => Status::Offline,
-        presence => presence.shown(true),
-    }
 }

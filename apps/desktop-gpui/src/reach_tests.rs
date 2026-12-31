@@ -551,6 +551,14 @@ openings! {
             .pretend_games(vec![crate::games::shell_tests::game("2048")]);
         s.open_games(window, cx)
     },
+    AskToPlay => |s, window, cx| {
+        crate::games::pretend_window(cx);
+        let games = ["Chess", "2048"].map(crate::games::shell_tests::game);
+        s.client.pretend_games(games.to_vec());
+        s.client.pretend_game_seats(vec![]);
+        s.client.pretend_play_cards(true);
+        s.ask_to_play("", window, cx)
+    },
     Play => crate::play::tests::pretend,
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
@@ -640,7 +648,7 @@ fn rows_walked(tree: &A11yTree, walked: &[String]) -> Vec<String> {
 /// What can be pressed in the dialog of `tree` and isn't among `reached`, by id, or has no
 /// name.
 fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
-    let dialogs = covering(tree).into_iter();
+    let dialogs = tree.with_role("Dialog").into_iter();
     let mut found: Vec<String> = dialogs
         .flat_map(|d| pressable(tree, d))
         .filter(|n| n.role != "Dialog")
@@ -652,16 +660,6 @@ fn dead_ends(tree: &A11yTree, reached: &[String]) -> Vec<String> {
     found.sort();
     found.dedup();
     found
-}
-
-/// The dialogs, and the settings: a page, which says its name and theirs.
-fn covering(tree: &A11yTree) -> Vec<&A11yNode> {
-    let settings = |n: &&A11yNode| {
-        let name = n.label.as_deref();
-        name.is_some_and(|name| name.starts_with("Settings, "))
-    };
-    let pages = tree.with_role("Region").into_iter().filter(settings);
-    tree.with_role("Dialog").into_iter().chain(pages).collect()
 }
 
 /// `key` for its name too. It can be pressed, unless it holds something.
@@ -678,6 +676,7 @@ fn plain_node(key: &str, role: &str, children: &[&str]) -> A11yNode {
         disabled: false,
         selected: None,
         nth: None,
+        expanded: None,
         actions: (children.is_empty().then(|| "Click".into()))
             .into_iter()
             .collect(),
@@ -738,7 +737,7 @@ pub(crate) fn wrongs(cx: &mut VisualTestContext) -> Vec<String> {
         tree = a11y_tree::tree(cx);
         reached.extend(rows_walked(&tree, &walked));
     }
-    if covering(&tree).is_empty() {
+    if tree.with_role("Dialog").is_empty() {
         wrong.push("it isn't called a dialog".into());
     }
     wrong.extend(dead_ends(&tree, &reached));
@@ -808,12 +807,10 @@ fn with_a_status<'a>(cx: &'a mut TestAppContext, text: Option<&str>) -> Opened<'
     o
 }
 
-/// Your card, opened from your name by keyboard; `bar` is what that says after it.
+/// Your card, opened from your bar by keyboard; `bar` is what that says after your name.
 fn open_your_card(o: &mut Opened<'_>, bar: &str) {
     let name = o.shell(|s, _, _| s.client.user().display_name.clone());
-    // In a community it's a press more: your picture, then your name.
-    o.shell(|s, window, cx| s.open_your_place(window, cx));
-    o.tab_to(&format!("{name}{bar}, your profile and status"));
+    o.tab_to(&format!("{name}, Online{bar}. Your profile"));
     o.press("enter");
     o.cx.run_until_parked();
     assert!(o.shell(|s, _, _| s.profile_card.is_open()));
@@ -888,9 +885,9 @@ fn every_card_can_be_walked_and_left(cx: &mut TestAppContext) {
         let tree = a11y_tree::tree(o.cx);
         let back = match name {
             "someone's" => is_writing(&mut o),
-            // On your name, where you pressed.
+            // On your bar, where you pressed.
             _ => (focused(&tree).and_then(|n| n.label.as_ref()))
-                .is_some_and(|label| label.ends_with(", your profile and status")),
+                .is_some_and(|label| label.ends_with(". Your profile")),
         };
         if !back {
             wrong.push(format!("{name}: the keys aren't back where they were"));
@@ -937,12 +934,12 @@ fn the_icons_are_one_stop_and_walked_by_arrows(cx: &mut TestAppContext) {
 /// The bar under the channels, in a call: Tab reaches all that can be pressed on it, each by
 /// its name, and goes on.
 #[gpui::test]
-fn your_picture_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
+fn home_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
     let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
     home.channels[1].medium = ChannelMedium::Voice;
     let lounge = home.channels[1].id;
     let mut o = open(cx, vec![home], Vec::new());
-    let name = o.shell(|s, window, cx| {
+    o.shell(|s, window, cx| {
         s.client.pretend_online();
         s.connection = yapp_client_core::ConnectionState::Online;
         let me = s.client.user();
@@ -951,11 +948,9 @@ fn your_picture_and_your_call_are_reached_and_left(cx: &mut TestAppContext) {
         (s.client).pretend_in_call(lounge, vec![seat], YourCamera::Off);
         s.focus_composer(window, cx);
         cx.notify();
-        me.display_name.clone()
     });
-    let you = format!("Your place, {name}, online");
     let passed = round(o.cx);
-    for wanted in ["Mute", "Deafen", "Leave voice", &you] {
+    for wanted in ["Mute", "Deafen", "Leave voice", "Home"] {
         assert!(
             passed.iter().any(|name| name == wanted),
             "{wanted}: {passed:#?}"

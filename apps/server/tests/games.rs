@@ -15,7 +15,7 @@ use support::{Ctx, error_code};
 use yapp_domain::MAX_GAMES;
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_server::app::Config;
-use yapp_server::games::operator;
+use yapp_server::games::operator::{self, NoUse};
 use yapp_server::storage::ObjectStore;
 use yapp_web_game::package::{Package, digest};
 use yapp_web_game::page::RULES;
@@ -42,7 +42,7 @@ impl Here {
     }
 
     async fn add(&self, folder: &Path) -> anyhow::Result<operator::Added> {
-        operator::add(&self.c.pool, &self.store, folder).await
+        operator::add(&self.c.pool, &self.store, folder, NoUse::Refuse).await
     }
 
     async fn get(&self, token: &str, path: &str) -> Response {
@@ -89,7 +89,11 @@ async fn everyone_gets_the_approved_game(pool: PgPool) {
 
     let folder = game("Snake", "1", "<p>one");
     std::fs::write(folder.path().join("setup.sh"), "x").unwrap();
-    let added = here.add(folder.path()).await.unwrap();
+    let e = here.add(folder.path()).await.unwrap_err();
+    assert!(e.to_string().contains("can't use setup.sh"), "{e}");
+    assert_eq!(here.games(&bob).await, []);
+    let added = operator::add(&here.c.pool, &here.store, folder.path(), NoUse::LeaveOut);
+    let added = added.await.unwrap();
     assert_eq!((added.files, added.instead_of), (1, None));
     assert_eq!(added.left_out, ["setup.sh"], "the note isn't news");
 
@@ -214,6 +218,168 @@ async fn what_makes_no_game_changes_nothing(pool: PgPool) {
         assert!(here.add(folder.path()).await.is_err());
     }
     assert_eq!(here.kept(), 0);
+}
+
+/// Bytes as a gzip file.
+fn gz(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    to.write_all(bytes).unwrap();
+    to.finish().unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_packed_by_its_engine_arrives_unpacked(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    let folder = game("Blocks", "1", "<p>one");
+    std::fs::write(folder.path().join("a.wasm.gz"), gz(&[7; 5000])).unwrap();
+    // This one the page unpacks itself, so nothing may say that it's all unpacked.
+    std::fs::write(folder.path().join("a.js.unityweb"), gz(b"1")).unwrap();
+    let added = here.add(folder.path()).await.unwrap();
+    let said = operator::describe_added(&added);
+    assert!(
+        said.starts_with("Blocks 1: 3 files, 6 KB stored, "),
+        "{said}"
+    );
+    let blocks = here.games(&bob).await.remove(0);
+    assert!(blocks.size > 5000, "its size is what's unpacked");
+    let bytes = here.fetch(&bob, &blocks).await.bytes().await.unwrap();
+    assert_eq!(digest(&bytes), added.digest);
+    let package = Package::read(bytes.to_vec(), &RULES).unwrap();
+    assert_eq!(package.file("a.wasm.gz"), Some(&[7; 5000][..]));
+}
+
+impl Here {
+    /// The package of `game` for an app that says this of the ways it takes.
+    async fn fetch_as(&self, token: &str, game: &GameDto, takes: &str) -> Response {
+        let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
+        let request = self.c.http.get(self.c.url(&path)).bearer_auth(token);
+        let request = request.header("yapp-features", "games.v1");
+        let request = request.header("accept-encoding", takes);
+        request.send().await.unwrap()
+    }
+
+    /// Where the packed copy of the only game is.
+    async fn copy(&self) -> std::path::PathBuf {
+        let package = sqlx::query_scalar("SELECT package FROM games");
+        let package: uuid::Uuid = package.fetch_one(&self.c.pool).await.unwrap();
+        self.store.path(&format!("{package}.gz"))
+    }
+}
+
+/// A game large enough to be worth packing.
+fn large(version: &str) -> tempfile::TempDir {
+    game("Blocks", version, &"<p>one ".repeat(1000))
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_package_travels_packed_to_an_app_that_takes_it(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(large("1").path()).await.unwrap();
+    let blocks = here.games(&bob).await.remove(0);
+
+    let plain = here.fetch(&bob, &blocks).await;
+    assert_eq!(plain.headers().get("content-encoding"), None);
+    assert_eq!(plain.headers()["vary"], "accept-encoding");
+    let plain = plain.bytes().await.unwrap();
+    assert_eq!(
+        (plain.len() as u64, digest(&plain)),
+        (blocks.size, blocks.digest.to_string())
+    );
+
+    let packed = here.fetch_as(&bob, &blocks, "br, gzip").await;
+    assert_eq!(packed.status(), StatusCode::OK);
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
+    assert_eq!(packed.headers()["vary"], "accept-encoding");
+    let length = packed.headers()["content-length"].to_str().unwrap();
+    let length: usize = length.parse().unwrap();
+    let packed = packed.bytes().await.unwrap();
+    assert_eq!(packed.len(), length, "of what is sent");
+    assert!(length < plain.len() / 2);
+    let mut unpacked = Vec::new();
+    let mut from = flate2::read::GzDecoder::new(&packed[..]);
+    std::io::Read::read_to_end(&mut from, &mut unpacked).unwrap();
+    assert_eq!(unpacked, plain, "the very same package");
+
+    for no in ["gzip;q=0", "*", "br", "identity"] {
+        let answer = here.fetch_as(&bob, &blocks, no).await;
+        assert_eq!(answer.headers().get("content-encoding"), None, "{no}");
+        assert_eq!(answer.bytes().await.unwrap(), plain, "{no}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_copy_that_can_be_read_the_package_goes_out_as_it_is(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(large("1").path()).await.unwrap();
+    let blocks = here.games(&bob).await.remove(0);
+    let copy = here.copy().await;
+    let goes_out_plain = async |why: &str| {
+        let answer = here.fetch_as(&bob, &blocks, "gzip").await;
+        assert_eq!(answer.status(), StatusCode::OK, "{why}");
+        assert_eq!(answer.headers().get("content-encoding"), None, "{why}");
+        let bytes = answer.bytes().await.unwrap();
+        assert_eq!(digest(&bytes), blocks.digest.as_str(), "{why}");
+    };
+    // One half written, as after a crash, is under another name.
+    let incoming = here.objects.path().join("incoming");
+    let half = copy.file_name().unwrap().to_str().unwrap().to_owned() + ".part";
+    std::fs::rename(&copy, incoming.join(half)).unwrap();
+    goes_out_plain("half written").await;
+    std::fs::create_dir(&copy).unwrap();
+    goes_out_plain("something else").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_comes_and_goes_with_its_package(pool: PgPool) {
+    let here = Here::new(pool).await;
+    here.add(large("1").path()).await.unwrap();
+    let first = here.copy().await;
+    assert!(first.is_file());
+    assert_eq!(here.kept(), 2);
+
+    here.add(large("2").path()).await.unwrap();
+    assert!(!first.exists() && here.copy().await.is_file());
+    assert_eq!(here.kept(), 2);
+
+    let other = large("3");
+    let note = other.path().join(operator::NOTE);
+    let text = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, text.replace("Ada", "Eve")).unwrap();
+    here.add(other.path()).await.unwrap_err();
+    assert_eq!(here.kept(), 2, "nothing of the one refused");
+    let incoming = here.objects.path().join("incoming");
+    assert_eq!(std::fs::read_dir(incoming).unwrap().count(), 0);
+
+    let removed = operator::remove(&here.c.pool, &here.store, &[], "Blocks").await;
+    assert!(removed.unwrap().is_some());
+    assert_eq!(here.kept(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_export_leaves_nothing_and_the_version_before_stays(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Blocks", "1", "<p>one").path())
+        .await
+        .unwrap();
+    let before = here.games(&bob).await;
+    let bomb = gz(&vec![0; usize::try_from(RULES.max_bytes).unwrap() + 1]);
+    let cut_off = &gz(b"game")[..12];
+    for (name, bytes) in [
+        ("a.data.gz", &bomb[..]),
+        ("a.js.gz", cut_off),
+        ("a.js.br", b"x"),
+    ] {
+        let folder = game("Blocks", "2", "<p>two");
+        std::fs::write(folder.path().join(name), bytes).unwrap();
+        assert!(here.add(folder.path()).await.is_err(), "{name}");
+        assert_eq!(here.games(&bob).await, before, "{name}");
+        assert_eq!(here.kept(), 1, "{name}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -59,8 +59,8 @@ impl Shell {
 
     /// "Restart to update" from ⌘K. What comes of it has to be seen somewhere.
     pub(crate) fn restart_from_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The notice is in the sidebar, and over settings their list is there instead.
-        if self.sidebar_is() == Sits::Away || self.settings_page().is_some() {
+        // The notice is in the sidebar, which the settings lie over.
+        if self.sidebar_is() == Sits::Away || self.settings_popup().is_some() {
             self.open_setting(Found::on(SettingsTab::About, "Updates"), window, cx);
         }
         self.ask_to_restart(window, cx);

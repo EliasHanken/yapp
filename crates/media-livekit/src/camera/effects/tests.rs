@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
-use yapp_client_core::call::{BlurStrength, CameraHold};
+use yapp_client_core::call::{BlurStrength, CameraFinder, CameraHold};
 
 use super::masks::{Outline, Segmenter};
 use super::model::{MASK_H, MASK_W};
@@ -709,6 +709,28 @@ mod by_the_system {
             assert_ne!(out, fully(&frame, &BLURRED));
             assert_eq!(effects.mask.as_ref().unwrap().of.framing, framing + 1);
         }
+    }
+
+    #[test]
+    fn the_app_hears_how_the_effect_goes() {
+        let system = System::new(2);
+        let (effects, _, at) = started(&system, Fake::Slow(Duration::ZERO));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let tell = heard.clone();
+        let mut effects = effects.telling_finding(move |how| tell.lock().unwrap().push(how));
+        system.takes(ERRS);
+        let from = Instant::now();
+        let mut n = 2;
+        while effects.finder.by() != By::Ours {
+            sent(&mut effects, n, at(n));
+            assert!(from.elapsed() < HUNG);
+            n += 1;
+        }
+        let heard = heard.lock().unwrap();
+        let last = heard.last().expect("it changed hands");
+        assert_eq!((last.finder, last.to_yapp), (CameraFinder::Yapp, 1));
+        assert_eq!(last.strength, Some(BlurStrength::STRONG.get()));
+        assert_eq!(last.size, (W as u32, H as u32));
     }
 
     /// Stuck, broken or failing: ours finds the person from then on, and in between the
