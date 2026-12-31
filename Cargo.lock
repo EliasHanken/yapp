@@ -13008,6 +13008,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-agent-orders"
+version = "0.0.1"
+dependencies = [
+ "p256",
+ "proptest",
+ "ring",
+ "thiserror 2.0.21",
+ "uuid",
+ "yapp-domain",
+ "zeroize",
+]
+
+[[package]]
 name = "yapp-app-content"
 version = "0.0.1"
 dependencies = [

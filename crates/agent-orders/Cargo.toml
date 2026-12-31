@@ -1,0 +1,28 @@
+[package]
+name = "yapp-agent-orders"
+version = "0.0.1"
+description = "What an agent's owner signs on their own device, and how the agent's computer checks it. Pure logic: no network, disk, clock or randomness."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# For the client core (Apache-2.0 OR MIT, ADR-0001), so the same.
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+# Reads the two spellings of a P-256 signature and brings it to its one "low S" form. Only
+# public values go through it: signing and checking are ring's, as this crate's arithmetic was
+# never audited.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+# ed25519, checking P-256, and SHA-256, from the crypto library TLS already uses here.
+ring = "0.17"
+thiserror = "2"
+uuid = "1"
+yapp-domain = { path = "../domain" }
+zeroize = "1"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

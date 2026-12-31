@@ -47,6 +47,7 @@ Two documents can disagree. This is the one to trust, and the one to change:
 | [research/](research/) | What we tried before deciding |
 | [benchmarks/](benchmarks/README.md) | How fast it is, and how that was measured |
 | [security/threat-model.md](security/threat-model.md) | What could go wrong, and what we do about it |
+| [security/signed-orders.md](security/signed-orders.md) | How an agent's owner signs orders: the format, the checks and their limits |
 
 ## Keeping this up to date
 
