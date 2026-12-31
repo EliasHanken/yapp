@@ -281,16 +281,25 @@ jobs:
     name: Windows tests (app)
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
+    uses: ./.github/workflows/windows-tests.yml
+    with:
+      part: app
+      machines: 2
+      files: ${{ needs.changes.outputs.files }}
+      cached: ${{ needs.changes.outputs.cached == 'true' }}
+      save: true
+
+  # They need cargo itself.
+  windows-documentation:
+    name: Windows documentation tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 50 || 75 }}
-    env:
-      PARTS: app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Postgres
-        uses: ./.github/actions/windows-postgres
       # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
       # here with +crt-static (GPUI's own home, Zed, does the same).
       - name: libwebrtc download (cached by its tag)
@@ -305,35 +314,7 @@ jobs:
         uses: ./.github/actions/cargo-setup
         with:
           cache: windows
-          save: "true"
-      - name: Tests to run, for a pull request those its changes can break
-        id: tests
-        shell: bash
-        env:
-          FILES: ${{ needs.changes.outputs.files }}
-        run: scripts/tests-to-run.sh $PARTS
-      # The app's tests make thousands of small databases there. TEMP is on C:, where they
-      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
-      - name: Temporary files on the fast disk
-        shell: pwsh
-        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
-      # No tests means this part has none the change can break. Cargo would run them all.
-      - name: Build the tests
-        if: env.TESTS != ''
-        shell: bash
-        run: cargo test --workspace $TESTS --no-run
-      # Half of a database test's time went to the migrations
-      # (apps/server/tests/new_databases.rs).
-      - name: New databases start out migrated
-        if: env.TESTS != ''
-        run: cargo test --workspace --test new_databases -- --ignored
-      # Run every test binary, so one failure does not hide the others.
-      - name: Run the tests
-        if: env.TESTS != ''
-        # Below the job's own limit: a job stopped at that leaves no log.
-        timeout-minutes: ${{ needs.changes.outputs.cached == 'true' && 25 || 40 }}
-        shell: bash
-        run: cargo test --workspace --no-fail-fast $TESTS
+          save: "false"
       - name: Run the tests in the documentation
         run: cargo test --workspace --doc
 
@@ -355,6 +336,7 @@ jobs:
       - windows-media
       - windows-server
       - windows-app
+      - windows-documentation
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -368,7 +350,7 @@ jobs:
             more: linux-window
           - name: Windows (clippy, test)
             system: windows
-            more: windows-app # nothing more
+            more: windows-documentation
     steps:
       - env:
           DRAFT: ${{ github.event.pull_request.draft }}
@@ -381,7 +363,7 @@ jobs:
           APP: ${{ needs[format('{0}-app', matrix.system)].result }}
           MORE: ${{ needs[matrix.more].result }}
         run: |
-          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP, $MORE"
+          echo "draft: ${DRAFT:-false}, what changed: $CHANGES (code: $CODE), lint: $LINT, media: $MEDIA, server: $SERVER, app: $APP, more: $MORE"
           if [ "$DRAFT" = true ]; then exit 0; fi
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$CODE" = false ]; then exit 0; fi
