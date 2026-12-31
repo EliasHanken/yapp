@@ -12,7 +12,7 @@ mod menu;
 mod room_members;
 
 pub(crate) use dragging::{Carried, PersonDrag, PersonDragging, far, landing_words};
-pub(crate) use menu::{VoiceAction, item, voice_actions};
+pub(crate) use menu::{VoiceAction, item, send_out, voice_actions};
 pub(crate) use room_members::RoomMembers;
 
 use yapp_client_core::HeldBack;
@@ -143,6 +143,8 @@ pub(crate) struct Guest {
     pub powers: yapp_client_core::VoicePowers,
     /// A moderator muted them for everyone.
     pub muted: bool,
+    /// A bot that plays there, without a seat: it can only be sent out.
+    pub bot: bool,
 }
 
 #[cfg(test)]

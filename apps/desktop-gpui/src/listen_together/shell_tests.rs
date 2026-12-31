@@ -663,3 +663,88 @@ fn a_long_name_gives_way_to_the_badge(cx: &mut TestAppContext) {
         c.o.cx.run_until_parked();
     }
 }
+
+/// You're a `role` where the call is, and it's known how high `bot` stands there.
+fn as_role(c: &mut Call<'_>, role: yapp_domain::Role, bot: UserId) {
+    c.o.shell(|s, _, cx| {
+        let home = s.workspaces[0].id;
+        let me = yapp_domain::Standing::before_roles(role);
+        s.workspaces[0].standing = me;
+        s.client.pretend_hosting(home, me, false);
+        (s.member_roles).arrived_for_tests(home, &[(bot, yapp_domain::Level::Member)]);
+        cx.notify();
+    });
+}
+
+const SEND_OUT: &str = "Send Music out of the call…";
+
+#[gpui::test]
+fn who_may_disconnect_people_sends_a_bot_out_by_keyboard_too(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", Some("Night Drive"), true);
+    as_role(&mut c, yapp_domain::Role::Moderator, music);
+    c.o.tab_to("Listen to Night Drive from the bot Music");
+    c.o.press("shift-f10");
+    let rows = c.rows();
+    assert!(rows.contains(&SEND_OUT.to_owned()), "{rows:?}");
+    for row in ["Move to", "Mute for everyone", "Disconnect…"] {
+        assert!(!rows.iter().any(|r| r == row), "{row} is for people");
+    }
+    let at = rows.iter().position(|row| row == SEND_OUT).expect("there");
+    c.o.cx.simulate_keystrokes("home");
+    for _ in 0..at {
+        c.o.cx.simulate_keystrokes("down");
+    }
+    c.o.cx.simulate_keystrokes("enter");
+    assert!(c.says("Send Music out of lounge?"));
+    let tree = c.tree();
+    let mut told = tree.nodes.iter().filter_map(|n| n.description.as_deref());
+    assert!(told.any(|says| says.contains("can't come back to this room for 10 minutes")));
+    c.o.press("enter");
+    assert!(c.o.shell(|s, _, _| s.confirming.is_none()), "asked once");
+    // Nobody answers this app: that's said.
+    let mut refused = false;
+    for _ in 0..50 {
+        c.o.run_jobs();
+        refused = c.says("Music wasn't sent out. ");
+        if refused {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(refused);
+}
+
+#[gpui::test]
+fn the_list_sends_a_bot_out_too_and_no_person(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    let music = c.plays("Music", None, true);
+    as_role(&mut c, yapp_domain::Role::Moderator, music);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Music's sound", SEND_OUT]);
+    c.o.cx.simulate_keystrokes("end enter");
+    assert!(c.says("Send Music out of lounge?"));
+    assert_eq!(c.heard(), None);
+    c.o.press("escape");
+
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Ada's Player"]);
+}
+
+#[gpui::test]
+fn who_may_not_disconnect_people_isnt_offered_it(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", None, true);
+    as_role(&mut c, yapp_domain::Role::Member, music);
+    c.click(format!("sharer-{music}"), MouseButton::Right);
+    let rows = c.rows();
+    assert!(
+        !rows.is_empty() && !rows.contains(&SEND_OUT.to_owned()),
+        "{rows:?}"
+    );
+    c.o.press("escape");
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Music's sound"]);
+}

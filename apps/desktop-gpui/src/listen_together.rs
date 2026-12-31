@@ -13,6 +13,7 @@ use crate::icons::Icon;
 use crate::only_sound::the_sound_of;
 use crate::shell::Shell;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
+use crate::voice_host::send_out;
 use crate::watchers::{Doing, Watchers, YOU, listed};
 
 mod drawn;
@@ -106,6 +107,8 @@ pub(crate) struct Hearing {
 pub(crate) enum ListenChoice {
     Listen(UserId),
     Stop,
+    /// This bot, out of the call.
+    SendOut(UserId),
 }
 
 /// The list, for as long as it's open.
@@ -131,6 +134,12 @@ impl Shell {
             bot: sound.bot,
         };
         others.map(sharer).collect()
+    }
+
+    /// The bots that play in your call.
+    pub(crate) fn bots_that_play(&self) -> Vec<UserId> {
+        let bots = self.client.only_sounds().into_iter().filter(|s| s.bot);
+        bots.map(|sound| sound.user_id).collect()
     }
 
     /// Hear what `user` shares, or no longer.
@@ -211,6 +220,18 @@ impl Shell {
             let stop = MenuItem::new(ListenChoice::Stop, STOP).icon(Icon::Silent);
             menu = menu.separator().item(stop);
         }
+        // For whoever may take people out of the call.
+        let out = sharers.iter().filter(|sharer| {
+            let guest = self.guest(sharer.user);
+            guest.is_some_and(|guest| guest.bot && guest.powers.disconnect)
+        });
+        for (nth, bot) in out.enumerate() {
+            let row = MenuItem::new(ListenChoice::SendOut(bot.user), send_out(&bot.name));
+            if nth == 0 {
+                menu = menu.separator();
+            }
+            menu = menu.item(row.icon(Icon::LeaveVoice).danger());
+        }
         self.listen_menu.render(
             menu,
             |this: &mut Self| &mut this.listen_menu,
@@ -221,6 +242,12 @@ impl Shell {
                         this.hear_sound_of(user, true, cx)
                     }
                     MenuEvent::Chose(ListenChoice::Stop) => this.stop_hearing(cx),
+                    MenuEvent::Chose(ListenChoice::SendOut(user)) => {
+                        if let Some(guest) = this.guest(user) {
+                            let bot = this.person_in_call(user);
+                            this.ask_to_send_out(&bot, guest.room, window, cx);
+                        }
+                    }
                     _ => {}
                 }
                 cx.notify();
