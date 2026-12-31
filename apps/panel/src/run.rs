@@ -6,6 +6,7 @@
 //! says to people. Only what the program itself writes as errors, or instead of an answer,
 //! is shown.
 
+use std::io::{IsTerminal as _, Write as _, stdin};
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -26,11 +27,12 @@ use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::InteractionAction;
 
 use super::check::{self, FOR_A_PAGE};
-use super::computer::Computer;
+use super::computer::{self, Computer};
 use super::contract::{self, Answer, Asked, By, Press, Why};
 use super::folder::Panel;
 use super::link::{
-    Folder, Link, is_refused, is_switched_off, is_unknown, no_longer_linked, not_linked,
+    Folder, Link, NEW_CODE, Origin, is_refused, is_switched_off, is_unknown, no_longer_linked,
+    not_linked,
 };
 use super::program::{Failure, Program, Stop};
 use super::turns::{Awake, Places, Turn};
@@ -72,20 +74,21 @@ pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> 
     });
     let panel = Panel::in_folder(folder)?;
     let held = Folder::hold(folder, Computer::this())?;
+    let held = held.with_token_in(computer::own_folder().as_deref());
     // Asked before Ctrl-C is ours: nobody would hear it while this waits for an answer.
     let may = match link {
-        Some(_) => may_link_anew(&held).await?,
-        None => may_go_on(&held)?,
+        Some((server, code)) => (may_link_anew(&held).await?).then_some(Way::Anew(server, code)),
+        None => may_go_on(&held, &out)?,
     };
-    if !may {
+    let Some(way) = may else {
         out("Nothing was changed.".to_owned());
         return Ok(ExitCode::FAILURE);
-    }
+    };
     let mut interrupts = Interrupts::new()?;
     let stop = Stop::default();
     let going = async {
         tokio::select! {
-            ended = keep_going(folder, &panel, &held, link, Arc::clone(&out), &stop) => ended,
+            ended = keep_going(folder, &panel, &held, way, Arc::clone(&out), &stop) => ended,
             never = newer::tell(Arc::clone(&out)) => match never {},
         }
     };
@@ -102,40 +105,90 @@ async fn may_link_anew(held: &Folder) -> Result<bool> {
     if !held.may_still_work(&link).await {
         return Ok(true);
     }
-    let (name, server) = (&link.name, shown(&link.server));
+    let (name, server) = (quoted(&link.name), shown(&link.server));
     let already = format!("This folder is linked to {name} on {server} already.");
     is_yes(&already, "Link it anew?", "Start it without --link.")
 }
 
-/// A folder that came from another computer may be somebody else's: their panel would run
-/// here, as them.
-fn may_go_on(held: &Folder) -> Result<bool> {
+/// A folder that came from elsewhere may be somebody else's: their panel would run here, as
+/// them, or their program as yours.
+fn may_go_on(held: &Folder, out: &Output) -> Result<Option<Way<'static>>> {
     let link = held.link()?.ok_or_else(not_linked)?;
-    if held.is_from_here(&link) {
-        return Ok(true);
+    if !held.has_token(&link) {
+        bail!(
+            "What opens {} isn't here: it stays on the computer that was linked, {}. {NEW_CODE}",
+            link.name,
+            link.computer
+        );
     }
-    let (name, server) = (&link.name, shown(&link.server));
-    let elsewhere = format!(
-        "This folder was linked to {name} on {server} by a computer called {}, and this one \
-         doesn't look like the same.",
-        link.computer
-    );
+    let (name, server) = (quoted(&link.name), shown(&link.server));
+    let mut why = match held.origin(&link) {
+        Origin::Here => return Ok(Some(Way::On(link, Token::Moves))),
+        // One from before that starts by itself, such as at login: it goes on as it did.
+        Origin::Unsure if !stdin().is_terminal() => {
+            return Ok(Some(Way::On(link, Token::Stays)));
+        }
+        Origin::Unsure => format!(
+            "This folder is linked to {name} on {server}. What opens {name} is still in the \
+             folder, as it was in YAPP before, so this can't tell whether it's yours or somebody \
+             gave it to you: then their program would run here."
+        ),
+        Origin::Elsewhere => format!(
+            "This folder was linked to {name} on {server} in another place or by another \
+             computer, called {}. If somebody gave it to you, their program would run here.",
+            quoted(&link.computer)
+        ),
+    };
+    if let Some(e) = held.why_it_stays() {
+        why += &format!(
+            " What opens {name} can't be kept in a folder of YAPP's own ({e}), so this is asked at \
+             every start."
+        );
+    }
     let yes = is_yes(
-        &elsewhere,
-        "Keep it going from this one?",
+        &why,
+        "Is it yours, and should it go on from here?",
         "Start it in a terminal to say that it's yours, or get a new code in YAPP.",
     )?;
-    if yes {
-        held.bring_here(link)?;
+    if !yes {
+        return Ok(None);
     }
-    Ok(yes)
+    let brought = held.bring_here(&link).unwrap_or_else(|e| {
+        out(format!(
+            "This couldn't be written down, so it's asked again at the next start ({e:#}). All else \
+             goes on as before."
+        ));
+        link
+    });
+    Ok(Some(Way::On(brought, Token::Moves)))
+}
+
+/// A name from a folder, as it's said in a question about it.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "'"))
+}
+
+/// How the folder comes to its link.
+#[derive(Debug)]
+enum Way<'a> {
+    /// With a code, on this server.
+    Anew(&'a Url, &'a str),
+    /// It has this one: the same that was asked about, whatever is in the folder by now.
+    On(Link, Token),
+}
+
+/// What becomes of a token that's still in its folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    /// Out of it.
+    Moves,
+    /// It's left there: nobody was there to say whose the folder is.
+    Stays,
 }
 
 /// Ask `question` about what `is`. Where nobody can answer, `otherwise` says what to do. What
 /// was typed or pasted before the question is no answer to it.
 fn is_yes(is: &str, question: &str, otherwise: &str) -> Result<bool> {
-    use std::io::{IsTerminal as _, Write as _, stdin};
-
     if !stdin().is_terminal() {
         bail!("{is} {otherwise}");
     }
@@ -162,12 +215,12 @@ async fn keep_going(
     folder: &Path,
     panel: &Panel,
     held: &Folder,
-    link: Option<(&Url, &str)>,
+    way: Way<'_>,
     out: Output,
     stop: &Stop,
 ) -> Result<ExitCode> {
-    let (program, link) = match link {
-        Some((server, code)) => {
+    let (program, link) = match way {
+        Way::Anew(server, code) => {
             let (program, report) = check::try_out(panel, folder, None, stop).await;
             let Some(program) = program.filter(|_| report.ok) else {
                 out(report.words());
@@ -176,7 +229,7 @@ async fn keep_going(
             };
             let link = held.link_to(server, code).await?;
             out(format!("Linked to {}.", link.name));
-            if held.looks_shared() {
+            if held.token_is_in_it() && held.looks_shared() {
                 out(
                     "This folder looks synced or shared. Whoever gets its .yapp folder can speak \
                      as your panel, so better move it to one only you have."
@@ -185,8 +238,35 @@ async fn keep_going(
             }
             (program, link)
         }
-        None => {
-            let link = held.link()?.ok_or_else(not_linked)?;
+        Way::On(link, token) => {
+            let moved = match token {
+                Token::Moves => held.move_token_out(&link),
+                Token::Stays => {
+                    out(format!(
+                        "What opens {} is still in this folder, in .yapp, and whoever gets the \
+                         folder gets that. Start this once in a terminal to move it out.",
+                        link.name
+                    ));
+                    Ok(None)
+                }
+            };
+            match &moved {
+                Ok(None) => {}
+                Ok(Some(_)) => out(format!(
+                    "What opens {} was in this folder. It's in a folder of YAPP's own on this \
+                     computer now, so whoever gets this one doesn't get that. If you ever gave \
+                     this folder to anybody, get a new code in YAPP: what's in their copy still \
+                     works.",
+                    link.name
+                )),
+                Err(e) => out(format!(
+                    "What opens {} is still in this folder, in .yapp: it couldn't be moved to a \
+                     folder of YAPP's own ({e:#}). All else goes on as before. Don't give .yapp to \
+                     anybody.",
+                    link.name
+                )),
+            }
+            let link = moved.ok().flatten().unwrap_or(link);
             let program = Program::find(panel.run.clone(), folder).await;
             let program = program.map_err(|e| anyhow!("{e}"))?;
             (program.stopped_by(stop), link)
@@ -856,6 +936,7 @@ mod tests {
                 maker: UserId::new(),
                 computer: String::new(),
                 computer_id: None,
+                kept: None,
             },
             out: Arc::new(|_| {}),
             presses: waiting,

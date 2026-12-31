@@ -171,10 +171,10 @@ impl Program {
         let (_alone, limit) = match asked.press {
             Some(_) => {
                 let alone = timeout(limit, self.alone()).await;
-                let alone = alone.map_err(|_| Failure::NoTurn(limit))?;
+                let alone = alone.map_err(|_| Failure::NoTurn(limit))??;
                 (alone, limit.saturating_sub(started.elapsed()))
             }
-            None => (self.alone().await, limit),
+            None => (self.alone().await?, limit),
         };
         let busy = self.stop.busy.lock().await;
         let mut command = self.command();
@@ -248,15 +248,25 @@ impl Program {
 
     /// Until no other helper is at it: the maker's AI checks the page while the panel runs, and
     /// both would be at the same notes. Only a folder that was linked has runs to wait for.
-    async fn alone(&self) -> Option<File> {
-        let turn = secrets::dir(&self.folder).join("turn");
-        let mut how = File::options();
-        let turn = how.create(true).truncate(false).write(true).open(turn);
-        let turn = turn.ok()?;
+    async fn alone(&self) -> Result<Option<File>, Failure> {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
+        let turn = match secrets::open_lock(&self.folder, "turn") {
+            Ok(turn) => turn,
+            Err(e) if matches!(e.kind(), NotFound | PermissionDenied | ReadOnlyFilesystem) => {
+                return Ok(None);
+            }
+            Err(e) => {
+                let turn = secrets::dir(&self.folder).join("turn");
+                return Err(Failure::DidntStart(format!(
+                    "{} can't be used: {e}.",
+                    turn.display()
+                )));
+            }
+        };
         while let Err(TryLockError::WouldBlock) = turn.try_lock() {
             sleep(LOOK_AGAIN).await;
         }
-        Some(turn)
+        Ok(Some(turn))
     }
 
     fn command(&self) -> Command {

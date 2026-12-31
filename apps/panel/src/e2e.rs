@@ -123,6 +123,7 @@ impl Env {
             maker: self.s.alice,
             computer: String::new(),
             computer_id: None,
+            kept: None,
         };
         let token = BotToken::new(self.app.token.clone()).unwrap();
         let client = Client::new(link.server.as_str(), token).unwrap();
