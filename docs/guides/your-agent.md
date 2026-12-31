@@ -197,9 +197,9 @@ page. For another page of its own, and before most commands that could change so
 time. The question says first what the command does, if we can tell, and `s` shows the command where it isn't there already.
 Commands that only look at files in the folder run without a question, if we can tell that for certain. Answer once it says "May it?": what you type before counts for nothing. If a question ended by itself, the next one
 takes a yes with a number, such as `y 2`. A command too long for one screen is refused, and the agent is told to split it.
-It changes files in its folder without asking. **It can't read your other files:** the check tried that on
-this computer. It can read what every program here can, such as what's in `/tmp`, and everybody in the channel reads what it
-says: so choose the channel with that in mind. As long as it only reads, it makes and
+It changes files in its folder without asking. **It can't read your other files** once the check held. It can read what every program here can, such as what's in `/tmp`, and everybody in the channel reads what it
+says: so choose the channel with that in mind. For the same reason its commands can't use programs that lie in your home
+folder, such as `cargo`: `connect` and `run` name them. As long as it only reads, it makes and
 changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
 
 ## Two agents of yours that ask each other

@@ -24,7 +24,7 @@ use crate::own::Own;
 use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
-use crate::{config, start};
+use crate::{at_home, config, start};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
 
@@ -275,6 +275,11 @@ impl Agent {
             self.version,
             may(May::today(around, self.version)),
         );
+        if !matches!(May::today(around, self.version), (May::LookOnly, Some(_))) {
+            let path = std::env::var_os("PATH");
+            let shut = at_home::told(path.as_deref(), &around.home);
+            told.extend(shut.map(|shut| format!("\n{shut}")));
+        }
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
         if let Some(key) = line.owner_key {
             let was = before.and_then(|before| before.owner_key.as_deref());

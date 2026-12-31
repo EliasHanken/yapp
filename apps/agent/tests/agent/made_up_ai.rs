@@ -290,7 +290,7 @@ impl Playing {
             // A command, for which its tool's own question comes after the hook.
             "commands" => {
                 let heard = with.get("heard").unwrap_or(&with["command"]);
-                self.does(&json!({ "runs": heard }));
+                self.does(&json!({ "runs": { "command": heard, "cwd": with["cwd"] } }));
                 self.may(
                     &json!(self.session),
                     &json!({ "toolCallId": "a command", "kind": "execute", "rawInput": with }),
@@ -301,8 +301,9 @@ impl Playing {
                 let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
                 let mut asked = settings["hooks"]["PreToolUse"][2]["hooks"][0]["input"].clone();
                 assert_eq!(asked["command"], "${tool_input.command}");
-                asked["command"] = with.clone();
-                asked["cwd"] = self.begun["cwd"].clone();
+                asked["command"] = with.get("command").unwrap_or(with).clone();
+                let at = with.get("cwd").filter(|at| at.is_string());
+                asked["cwd"] = at.unwrap_or(&self.begun["cwd"]).clone();
                 asked["id"] = "a command".into();
                 let said = self.uses("hook", &asked);
                 let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
@@ -310,6 +311,12 @@ impl Playing {
                     "may",
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
+            }
+            // All steps of this moment are over.
+            "batch" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let asked = settings["hooks"]["PostToolBatch"][0]["hooks"][0]["input"].clone();
+                self.uses("hook", &asked);
             }
             // Something of ours that isn't there.
             "want" => {

@@ -155,7 +155,7 @@ fn tokens(command: &str) -> Option<Vec<Token>> {
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix([' ', '\t']) {
             rest = after;
-        } else if let Some(after) = goes_nowhere(rest) {
+        } else if let Some(after) = goes_nowhere(rest).filter(|_| has_a_command(&tokens)) {
             rest = after;
         } else if let Some((sign, token)) = SIGNS.iter().find(|(sign, _)| rest.starts_with(sign)) {
             rest = &rest[sign.len()..];
@@ -173,6 +173,13 @@ fn tokens(command: &str) -> Option<Vec<Token>> {
         }
     }
     Some(tokens)
+}
+
+/// Whether what comes next can belong to a command. One that only throws something away is none, and
+/// zsh runs a `cat` for it, which waits.
+fn has_a_command(tokens: &[Token]) -> bool {
+    matches!(tokens.last(), Some(Token::Word(..)))
+        && bare(&tokens[tokens.len() - 1..]) != Some("do")
 }
 
 /// What comes after words that nobody keeps, if `rest` begins by throwing some away.

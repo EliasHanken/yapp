@@ -291,7 +291,12 @@ async fn run(todo: Todo) -> Result<ExitCode> {
             return look::run(&folder, &mut stdout());
         }
         #[cfg(unix)]
-        Todo::Probe => println!("{}", check::probe::run()?),
+        Todo::Probe => {
+            println!("{}", check::probe::run()?);
+            if let Some(said) = check::answers::probe()? {
+                println!("{said}");
+            }
+        }
         #[cfg(unix)]
         Todo::CheckHook { agent } => check::hook::run(&Own::at(agent)).await?,
         #[cfg(unix)]

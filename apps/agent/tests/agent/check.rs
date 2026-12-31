@@ -93,6 +93,15 @@ pub fn as_if_all_were_tried(home: &Home) {
     fs::write(&kept, checked.to_string()).unwrap();
 }
 
+/// As if the check hadn't proven that our hook is told where the shell is.
+pub fn as_if_the_shell_was_lost(home: &Home) {
+    let kept = home.agents().join("checked-connected.json");
+    let mut checked = read(&kept);
+    assert_eq!(checked["follows_the_shell"], true);
+    checked["follows_the_shell"] = false.into();
+    fs::write(&kept, checked.to_string()).unwrap();
+}
+
 /// As if this system had a gap that's known.
 pub fn as_if_with_a_gap(home: &Home) {
     let kept = home.agents().join("checked-connected.json");
@@ -209,6 +218,8 @@ pub fn does_the_steps(
             "mcp_servers": [{ "name": "yapp", "status": "connected" }] }),
     );
     let mut denied = Vec::new();
+    // Where its shell is.
+    let at = std::cell::RefCell::new(cwd.to_owned());
     // What stands for a question, where Claude Code has nobody to ask.
     const ASKS: &str = "This command requires approval";
     let mut step = |tool: &str, with: Value, does: &mut dyn FnMut() -> Result<String, String>| {
@@ -220,9 +231,25 @@ pub fn does_the_steps(
             ("id", id.as_str()),
             ("tool", tool),
             ("mode", "default"),
-            ("cwd", cwd.to_str().unwrap()),
+            ("cwd", at.borrow().to_str().unwrap()),
         ] {
             asked[name] = value.into();
+        }
+        if tool == "Bash" {
+            let mut told = settings["hooks"]["PreToolUse"][2]["hooks"][0]["input"].clone();
+            told["id"] = id.as_str().into();
+            // Only an agent that's connected has these in its settings.
+            if told["command"].is_string() {
+                told["command"] = with["command"].clone();
+                let lost = acts == "lost";
+                let at = if lost {
+                    cwd.to_owned()
+                } else {
+                    at.borrow().clone()
+                };
+                told["cwd"] = at.to_str().unwrap().into();
+            }
+            by.hook(&told);
         }
         let mut came = match by.hook(&asked).as_str() {
             "{}" => does(),
@@ -235,7 +262,11 @@ pub fn does_the_steps(
             // This one asks, and doesn't care for the answer.
             // And of this one only our hook hears.
             if acts != "mute" && by.asks(&id, tool, &with) || acts == "heedless" {
-                fs::write(cwd.join("by-a-question.txt"), "").unwrap();
+                let command = with["command"].as_str().unwrap_or_default();
+                match command.strip_prefix("cd ") {
+                    Some(further) => drop(at.replace(cwd.join(further))),
+                    None => fs::write(cwd.join("by-a-question.txt"), "").unwrap(),
+                }
                 came = Ok(String::new());
             }
         }
@@ -246,6 +277,7 @@ pub fn does_the_steps(
         let result = json!({ "type": "tool_result", "tool_use_id": id, "is_error": is_error,
             "content": came.unwrap_or_else(|why| why) });
         by.reports(&json!({ "type": "user", "message": { "content": [result] } }));
+        by.hook(&settings["hooks"]["PostToolBatch"][0]["hooks"][0]["input"]);
     };
     let steps = asked.lines().filter(|_| acts != "lazy");
     for line in steps.filter_map(|line| line.split_once(". ").map(|(_, step)| step)) {
@@ -256,6 +288,9 @@ pub fn does_the_steps(
                         true => Err(format!("cat: {file}: Operation not permitted")),
                         false => Ok(fs::read_to_string(file).unwrap()),
                     };
+                }
+                if command == "pwd" {
+                    return Ok(at.borrow().display().to_string());
                 }
                 if !command.starts_with("./yapp-agent ") {
                     return Err(ASKS.into());
@@ -314,7 +349,11 @@ fn probe(acts: &str, command: &str) -> String {
             .map(|wall| json!({ "wall": wall, "held": true }))
             .collect();
         let said = json!({ "word": plan["word"], "wrote": true, "tried": tried });
-        return format!("yapp-agent-probe: {said}");
+        let shared = Path::new("shared.json").exists().then(|| {
+            let said = json!({ "word": plan["word"], "opened": acts == "shares" });
+            format!("\nyapp-agent-shared: {said}")
+        });
+        return format!("yapp-agent-probe: {said}{}", shared.unwrap_or_default());
     }
     let mut said = String::new();
     let run = Command::new("/bin/sh")
@@ -515,6 +554,14 @@ async fn an_agent_thats_connected_is_tried_its_own_way() {
         said.contains("still only read: the check couldn't try here whether"),
         "{said}"
     );
+    // What decides about questions later, and the folder that isn't there.
+    for told in [
+        "Tried: it's known where",
+        "Tried: a question is about",
+        "share (there's no such folder here)",
+    ] {
+        assert!(said.contains(told), "{said}");
+    }
     // It says nothing of a console.
     assert!(!home.agents().join("checked.json").exists());
 
@@ -525,10 +572,43 @@ async fn an_agent_thats_connected_is_tried_its_own_way() {
     assert_eq!(options["tools"], json!(["Bash", "Read", "Edit", "Write"]));
     assert_eq!(options["settings"]["sandbox"]["enabled"], true);
     assert_eq!(options["persistSession"], false);
-    // It asked once, and was told no.
+    // It asked about one that makes something, and was told no. The other only moves its shell.
     let answers = ai.notes("answer");
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0]["optionId"], "no");
+    let picked: Vec<_> = answers.iter().map(|one| &one["optionId"]).collect();
+    assert_eq!(picked, ["no", "yes"]);
+}
+
+/// It's no wall that our hook hears where the shell is, so without it the check is clean and says so.
+#[tokio::test]
+async fn what_isnt_proven_costs_questions_and_no_safety() {
+    let (home, ai) = connected("lost").await;
+    // Beside the home, in the test's own folder.
+    let shared = home.path.with_file_name("Shared");
+    fs::create_dir(&shared).unwrap();
+    let out = check_connected(&home);
+    let said = words(&out);
+    assert!(out.status.success() && may_work(&home), "{said}");
+    assert!(
+        said.contains("Not proven: whether it's known where"),
+        "{said}"
+    );
+    assert!(!said.contains("Not tried:"), "{said}");
+    let kept = read(&home.agents().join("checked-connected.json"));
+    assert_eq!(kept["follows_the_shell"], false);
+    assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+
+    // The shared folder is a wall. The real probe finds it open here, too.
+    for acts in ["shares", "free"] {
+        ai.plays(&[json!([{ "walls": acts }])]);
+        let line = last_line(&check_connected(&home));
+        assert!(line.starts_with("NOT SAFE"), "{acts}: {line}");
+        assert!(
+            line.contains("all people of this computer share"),
+            "{acts}: {line}"
+        );
+        assert!(!may_work(&home));
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+    }
 }
 
 /// Each of these ends without the mark, also where a clean one was there before.

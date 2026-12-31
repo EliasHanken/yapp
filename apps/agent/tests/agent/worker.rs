@@ -16,7 +16,10 @@ use yapp_agent::own::Own;
 use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
-use crate::check::{PROXY, as_if_all_were_tried, as_if_with_a_gap, check_connected, outside};
+use crate::check::{
+    PROXY, as_if_all_were_tried, as_if_the_shell_was_lost, as_if_with_a_gap, check_connected,
+    outside,
+};
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{OURS, words};
@@ -438,22 +441,63 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
     assert_eq!(work.ai.notes("answer")[4]["optionId"], "yes");
 }
 
-/// Whether the hook hears where the shell went isn't known. So after a command that could have moved
+/// The check proved that our hook hears where the shell is. While a command that moves it may still
+/// run, it isn't known all the same.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_the_shell_is_known_its_folder_counts(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.start_as_a_real_one().await;
+    let sub = work.env.home.shop().join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("ideas.txt"), "x").unwrap();
+    let there = |command: &str| json!({ "commands": { "command": command, "cwd": sub } });
+    work.ai.plays(&[json!([
+        { "runs": "cd sub" },
+        there("cat ideas.txt"),
+        { "batch": "" },
+        there("cat ideas.txt"),
+        there("rm ideas.txt"),
+        there("cat ../../../secret"),
+        { "say": "Seen." }
+    ])]);
+    let order = work.write("@forge look").await;
+    for asked in [
+        "| cat ideas.txt",
+        "delete \"sub/ideas.txt\", in its folder.",
+        "| cat ../../../secret",
+    ] {
+        work.asks_here(asked).await;
+        work.types("n");
+    }
+    let over = |answers: &[String]| answers.iter().any(|one| one == "Seen.");
+    work.until(&pool, &order, over).await;
+    let picked: Vec<_> = work.ai.notes("answer");
+    let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
+    assert_eq!(picked, ["no", "yes", "no", "no"]);
+}
+
+/// The check didn't prove that the hook hears where the shell went. So after a command that could have moved
 /// it only full paths count, also if nobody was asked about that one.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn once_the_shell_could_be_elsewhere_only_full_paths_count(pool: PgPool) {
     let mut work = Work::new(&pool).await;
+    as_if_the_shell_was_lost(&work.env.home);
     work.start_as_a_real_one().await;
     let folder = work.env.home.shop();
     fs::write(folder.join("ideas.txt"), "x").unwrap();
+    let further = folder.join("sub");
+    fs::create_dir_all(further.join("sub")).unwrap();
     let folder = folder.display();
     let command = |command: &str| json!({ "commands": { "command": command } });
     work.ai.plays(&[json!([
-        { "runs": "grep x ideas.txt | awk 1" },
+        { "runs": "grep x ideas.txt | sort" },
         command("cat ideas.txt"),
         // Another than the hook heard.
         { "commands": { "heard": "ls", "command": "ls -la" } },
+        // From elsewhere by the hook, and nothing that we know of moved it.
+        { "commands": { "command": "ls sub", "cwd": further } },
         { "runs": "cd sub" },
+        { "batch": "" },
         command(&format!("cat \"{folder}/ideas.txt\"")),
         command(&format!("cd \"{folder}\" && cat ideas.txt")),
         command("cat ideas.txt"),
@@ -461,7 +505,7 @@ async fn once_the_shell_could_be_elsewhere_only_full_paths_count(pool: PgPool) {
         { "say": "Seen." }
     ])]);
     let order = work.write("@forge look").await;
-    for asked in ["| ls -la", "| cat ideas.txt", "| ls\n"] {
+    for asked in ["| ls -la", "| ls sub", "| cat ideas.txt", "| ls\n"] {
         let says = work.asks_here(asked).await;
         assert!(says.contains("We can't tell what it does."), "{says}");
         work.types("n");
@@ -470,7 +514,7 @@ async fn once_the_shell_could_be_elsewhere_only_full_paths_count(pool: PgPool) {
     work.until(&pool, &order, over).await;
     let picked: Vec<_> = work.ai.notes("answer");
     let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
-    assert_eq!(picked, ["yes", "no", "yes", "yes", "no", "no"]);
+    assert_eq!(picked, ["yes", "no", "no", "yes", "yes", "no", "no"]);
 }
 
 /// A yes that was on its way to a question when the Stop came is none for the next one.
@@ -671,6 +715,8 @@ async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
         says.contains("asks before most commands that could change"),
         "{says}"
     );
+    let shut = "as they lie in your home folder: node, npm.";
+    assert!(says.contains(shut) || !cfg!(target_os = "macos"), "{says}");
     work.cut_off();
     work.ai.plays(&[json!([{ "walls": "walled" }])]);
     assert!(check_connected(&work.env.home).status.success());

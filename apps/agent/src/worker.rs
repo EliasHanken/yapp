@@ -11,7 +11,7 @@ mod docs;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -51,7 +51,7 @@ use crate::steps::Steps;
 use crate::tools::{Call, Desk};
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
-use crate::{place, settings, setup, start, tool};
+use crate::{at_home, place, settings, setup, start, tool};
 use docs::Docs;
 
 const TICK: Duration = Duration::from_millis(500);
@@ -93,6 +93,8 @@ struct Begun {
     session: String,
     version: Version,
     today: (May, Option<String>),
+    /// [`May::follows_its_shell`].
+    follows: bool,
 }
 
 /// Where its AI is.
@@ -116,8 +118,8 @@ struct Now {
     question: Option<Open>,
     /// The last commands that our hook told of.
     commands: VecDeque<ToldOf>,
-    /// One of them could have moved the shell. Whether the hook says where it is after that isn't
-    /// known, so from then on it isn't known at all.
+    /// One of them could have moved the shell, and where it is by now isn't known. It is again after
+    /// all steps of that moment, if the check proved that our hook is told ([`Setup::follows`]).
     has_moved: bool,
     /// The words since its last step.
     last_words: String,
@@ -137,7 +139,11 @@ impl Now {
         let heard = heard.find(|heard| heard.step == step);
         let heard = heard.filter(|heard| heard.command == command);
         heard.map_or(Does::Unclear, |heard| {
-            setup.does(command, heard.is_there && !self.has_moved)
+            let at = heard.at.as_deref().filter(|at| {
+                let counts = setup.follows || *at == setup.folder;
+                counts && !self.has_moved
+            });
+            setup.does(command, at)
         })
     }
 }
@@ -146,8 +152,8 @@ impl Now {
 struct ToldOf {
     step: String,
     command: String,
-    /// By the hook the shell is in the agent's folder.
-    is_there: bool,
+    /// Where the shell is by the hook, if that's in the agent's folder.
+    at: Option<PathBuf>,
 }
 
 /// A question that waits for its person.
@@ -219,6 +225,8 @@ struct Setup {
     walls: Value,
     /// What it may do, and what its owner has to know of that.
     today: (May, Option<String>),
+    /// [`May::follows_its_shell`].
+    follows: bool,
     guard: Guard,
     /// Never part of a message.
     secrets: Vec<String>,
@@ -389,34 +397,40 @@ impl Setup {
             empty,
             walls,
             today: May::today(&around, version),
+            follows: May::follows_its_shell(&around, version),
             around,
             guard,
             secrets: vec![secret, token],
         })
     }
 
-    /// What `command` does. The shell `is_there`, in the agent's folder, or somewhere.
-    fn does(&self, command: &str, is_there: bool) -> Does {
+    /// What `command` does with the shell `at` a place in the folder, or somewhere.
+    fn does(&self, command: &str, at: Option<&Path>) -> Does {
         let path = std::env::var_os("PATH");
-        command::does(command, self.here(is_there, path.as_deref()))
+        command::does(command, self.here(at, path.as_deref()))
     }
 
     fn may_move(&self, command: &str) -> bool {
         let path = std::env::var_os("PATH");
-        command::may_move(command, self.here(false, path.as_deref()))
+        command::may_move(command, self.here(None, path.as_deref()))
     }
 
-    fn here<'a>(&'a self, is_there: bool, path: Option<&'a OsStr>) -> command::Here<'a> {
+    fn here<'a>(&'a self, at: Option<&'a Path>, path: Option<&'a OsStr>) -> command::Here<'a> {
         command::Here {
             folder: &self.folder,
-            is_there,
+            at,
             path,
         }
     }
 
     fn at_the_start(&self) -> String {
         let may = match &self.today {
-            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS} {READS}"),
+            (May::WorkInItsFolder, _) => {
+                let path = std::env::var_os("PATH");
+                let shut = at_home::told(path.as_deref(), &self.around.home);
+                let shut = shut.map_or(String::new(), |shut| format!("\n{shut}"));
+                format!("It works in that folder. {ASKS} {READS}{shut}")
+            }
             (May::LookOnly, Some(why)) => {
                 format!("It only reads for now, there and in Docs: {why}")
             }
@@ -445,6 +459,7 @@ impl Setup {
             let empty = Empty::new(own.all())?;
             let version = tool::version(tool, &program, &empty).await?;
             let today = May::today(&around, version);
+            let follows = May::follows_its_shell(&around, version);
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
             let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
             let mut ai = Ai::start(command).await?;
@@ -454,6 +469,7 @@ impl Setup {
                 session,
                 version,
                 today,
+                follows,
             })
         }))
     }
@@ -775,6 +791,7 @@ impl Worker {
         let Some(now) = &mut self.now else { return };
         let begun = began.and_then(|mut begun| {
             let was = std::mem::replace(&mut self.setup.today, begun.today);
+            self.setup.follows = begun.follows;
             self.setup.guard.version = Some(begun.version);
             if was != self.setup.today {
                 tell(&self.setup.at_the_start());
@@ -1176,12 +1193,21 @@ impl Worker {
 
     /// Keep a command that our hook tells of, and where the shell is for it.
     fn hears_of_a_command(&mut self, asked: &Value) {
-        let is_ours = asked["event"] == COMMAND && self.setup.guard.is_the_hook(asked);
+        let is_ours = self.setup.guard.is_the_hook(asked);
         let Some(now) = self.now.as_mut().filter(|_| is_ours) else {
             return;
         };
+        if asked["event"] == "PostToolBatch" && self.setup.follows {
+            now.has_moved = false;
+        }
+        if asked["event"] != COMMAND {
+            return;
+        }
         let said = |name: &str| asked[name].as_str().unwrap_or_default().to_owned();
         let (at, command) = (PathBuf::from(said("cwd")), said("command"));
+        // One that isn't whole would count from where we are.
+        let at = at.is_absolute().then(|| at.canonicalize().ok()).flatten();
+        let at = at.filter(|at| at.starts_with(&self.setup.folder));
         now.has_moved |= self.setup.may_move(&command);
         if now.commands.len() >= HEARD {
             now.commands.pop_front();
@@ -1189,8 +1215,7 @@ impl Worker {
         now.commands.push_back(ToldOf {
             step: said("id"),
             command,
-            // One that isn't whole would count from where we are.
-            is_there: at.is_absolute() && at.canonicalize().is_ok_and(|at| at == self.setup.folder),
+            at,
         });
     }
 
