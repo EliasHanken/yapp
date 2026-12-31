@@ -509,11 +509,16 @@ mod tests {
         return if path.is_dir() { 0o700 } else { 0o600 };
     }
 
-    /// Every file under `folder`, as text.
+    /// Every file under `folder`, as text. The lock of a folder that's held can't be read on
+    /// Windows: it has to be empty, so nothing hides in it.
     fn all_in(folder: &Path) -> String {
         let mut all = String::new();
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
+            if path.ends_with(".yapp/running") {
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+                continue;
+            }
             all += &match path.is_dir() {
                 true => all_in(&path),
                 false => std::fs::read_to_string(&path).unwrap(),
