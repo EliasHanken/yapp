@@ -88,6 +88,10 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
+    fn admit_speaker(&self, _: &yapp_server::media::SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
+    }
+
     fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async { Ok(Vec::new()) })
     }

@@ -177,6 +177,8 @@ pub enum SeatChange {
     /// It was taken back after a restart, and what its person may send is read: what the
     /// media server lets them send isn't known here.
     TakenBack,
+    /// No seat: a bot's place to play there ended ([`super::places`]).
+    PlaceEnded,
 }
 
 /// What became of a change of mute or deafen ([`Hub::update_voice`]).
@@ -451,6 +453,8 @@ pub(super) struct Outbox {
     pub(super) changed: Vec<(UserId, ChannelId, SeatChange)>,
     /// Calls in conversations that ended.
     pub(super) calls_ended: Vec<CallEnded>,
+    /// Who is in a room, or listens there, may have changed.
+    pub(super) rooms_moved: bool,
 }
 
 impl Inner {
@@ -1130,6 +1134,9 @@ impl Hub {
             for call in out.calls_ended {
                 let _ = tx.send(call);
             }
+        }
+        if out.rooms_moved {
+            self.for_bots.moved.send_replace(());
         }
         self.finish(out.stats, out.dead);
     }
