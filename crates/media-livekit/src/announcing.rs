@@ -9,9 +9,10 @@
 //! who may have it.
 //!
 //! The SDK (0.13) sends a track unannounced when one reconnect cuts short what another began
-//! ([`crate::reception`]). So before what's for a few goes into a track, it's made sure that
-//! it has its own place ([`crate::call`]'s `aside`). That can only be told while no other
-//! sound is announced, which is counted here.
+//! ([`crate::reception`]). Our copy doesn't any more, and nothing here relies on that:
+//! before what's for a few goes into a track, it's made sure that it has its own place
+//! ([`crate::call`]'s `aside`). That can only be told while no other sound is announced,
+//! which is counted here.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

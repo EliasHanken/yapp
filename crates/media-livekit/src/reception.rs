@@ -3,7 +3,9 @@
 //! What the SDK holds for published says nothing of that. It publishes in two steps, and
 //! if a full reconnect comes in between (0.13, and still in 0.15), it told the session
 //! before of the track and sends it in the new one: the server drops what comes, nobody
-//! gets it, and nothing says so. But the server reports on every stream it receives,
+//! gets it, and nothing says so. Our copy tells the new one too (`third_party/README.md`);
+//! this stays for whatever else has a track go unheard of. It can't find one that was given
+//! another's place ([`crate::announcing`]), as the server does receive that. But the server reports on every stream it receives,
 //! about once a second (RTCP receiver reports), and never on one it drops.
 //!
 //! When in doubt, a track is left alone: taking out one that works silences somebody. No
