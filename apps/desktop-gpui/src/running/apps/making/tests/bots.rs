@@ -1,13 +1,16 @@
 use yapp_protocol::interactions::CommandDto;
 
 use super::*;
+use crate::running::apps::making::bot::Standing;
+use crate::running::apps::status::State;
 use crate::running::apps::tests::poll;
 
 /// The page to make one, on a server that makes bots too, with the bot chosen.
 fn to_make_a_bot(cx: &mut TestAppContext, server: Server) -> Opened<'_> {
     let mut o = open(cx, server, |here, cx| {
         here.client.pretend_server_makes_bots(true);
-        Making::new(here, places_to_go(), None, cx)
+        let places = places_to_go(&here);
+        Making::new(here, places, None, cx)
     });
     o.press("A bot that answers");
     o
@@ -106,9 +109,9 @@ fn made_tried_and_let_out_by_keyboard(cx: &mut TestAppContext) {
     o.comes_to_say("--link K7QM-4M2B");
     let asked = o.server.asked("POST", "/bots/make");
     assert_eq!(asked, [r#"{"name":"Plants","writes":true}"#]);
-    assert!(o.says("Step 3: Try it"));
-    assert!(o.says("Waiting for your computer…") && !o.says("Try it in"));
-    assert!(o.says("Only you can use it."));
+    assert!(o.says("Step 3: Try it in #volleyball"));
+    assert!(o.says("Waiting for your computer…") && !o.offers("Try it"));
+    assert!(o.says("Only you can use it, and only you see what it answers."));
 
     o.press("Copy for your AI");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
@@ -162,6 +165,77 @@ fn one_that_may_not_answer_says_why_whether_it_runs_or_not(cx: &mut TestAppConte
     let mut o = made_before(cx, server);
     o.comes_to_say("You no longer manage apps here, so it answers nobody.");
     assert!(!o.says("It's running.") && !o.says("Let everyone use it"));
+    assert!(o.says("Nobody can use it while you don't manage apps here."));
+    assert!(!o.says("Only you can use it"));
+}
+
+#[gpui::test]
+fn while_its_switched_off_nobody_is_said_to_use_it(cx: &mut TestAppContext) {
+    for (trying, says) in [
+        (false, "Everyone in Friends can use it once it's on again."),
+        (true, "Only you can use it, once it's on again."),
+    ] {
+        let mut o = made_before(cx, is(Some(OffsetDateTime::now_utc()), trying));
+        o.comes_to_say("It's running.");
+        o.page.update(o.cx, |page, cx| {
+            let Step::Start(start) = &mut page.step else {
+                panic!("it's made")
+            };
+            start.bot.as_mut().unwrap().standing = Standing::Off(State::Off);
+            page.pause();
+            cx.notify();
+        });
+        assert!(o.says(says) && o.says("so it answers nobody"), "{says}");
+        assert!(!o.says("Let everyone use it") && !o.says("To stop it for a while"));
+    }
+}
+
+/// Another page is on screen: what's asked for there still comes, and no more.
+#[gpui::test]
+fn its_not_asked_about_while_another_page_is_on_screen(cx: &mut TestAppContext) {
+    let mut o = made_before(cx, is(Some(OffsetDateTime::now_utc()), true));
+    o.comes_to_say("It's running.");
+    o.page.update(o.cx, |page, cx| {
+        page.pause();
+        page.open_bot(cx);
+        page.watch(cx);
+    });
+    o.comes_to_say("Everyone in Friends can use it.");
+    let asked = o.server.asked("GET", "/bot").len();
+    for _ in 0..5 {
+        o.cx.executor().advance_clock(ASK_EVERY);
+        run_jobs(&o.rt, o.cx);
+    }
+    assert_eq!(o.server.asked("GET", "/bot").len(), asked);
+    o.page.update(o.cx, |page, cx| page.resume(cx));
+    let server = o.server.clone();
+    let more = run_jobs_until(&o.rt, o.cx, |_| server.asked("GET", "/bot").len() > asked);
+    assert!(more, "it's asked again once it's back");
+}
+
+/// It may not be in the private channels you see.
+#[gpui::test]
+fn without_an_open_channel_it_says_where_to_try_it(cx: &mut TestAppContext) {
+    let mut o = made_before(cx, is(Some(OffsetDateTime::now_utc()), true));
+    // One where you see no channel at all.
+    (o.page).update(o.cx, |page, _| page.workspace = WorkspaceId::new());
+    o.comes_to_say("It's running.");
+    assert!(o.says("There's no open channel here to try it in."));
+    assert!(o.cx.debug_bounds("making-try").is_none());
+}
+
+#[gpui::test]
+fn a_yes_while_a_code_is_made_isnt_lost(cx: &mut TestAppContext) {
+    let mut o = made_before(cx, is(Some(OffsetDateTime::now_utc()), true));
+    o.comes_to_say("It's running.");
+    o.page.update(o.cx, |page, cx| {
+        page.new_code(cx);
+        page.open_bot(cx);
+    });
+    assert!(o.says("Letting everyone use it…"));
+    o.comes_to_say("Everyone in Friends can use it.");
+    assert_eq!(o.server.asked("POST", "/link").len(), 1);
+    assert_eq!(o.server.asked("POST", "/open").len(), 1);
 }
 
 #[gpui::test]
@@ -174,5 +248,7 @@ fn while_the_server_is_away_it_isnt_said_to_run(cx: &mut TestAppContext) {
     });
     assert!(o.says("Can't reach the server now."));
     assert!(o.says("It isn't known now whether it's running."));
-    assert!(!o.says("It's running.") && !o.says("Try it in"));
+    assert!(!o.says("It's running.") && !o.offers("Try it"));
+    assert!(o.says("It isn't known now who can use it."));
+    assert!(!o.says("Only you can use it") && !o.says("Let everyone use it"));
 }

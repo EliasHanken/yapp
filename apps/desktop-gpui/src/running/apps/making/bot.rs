@@ -13,7 +13,7 @@ use yapp_protocol::interactions::CommandDto;
 use yapp_protocol::making::{AppLinkDto, MadeBotDto, MakeBotRequest};
 
 use super::naming::{self, NoCommand};
-use super::{Making, MakingEvent, Start, Step, line, places};
+use super::{Making, MakingEvent, Place, Start, Step, line, places};
 use crate::confirm::{Confirmation, asks};
 use crate::running::apps::status::State;
 
@@ -284,15 +284,10 @@ impl Making {
 
     // ---- once it's made ------------------------------------------------------------
 
-    /// Where it's tried: the channel it was made for. If that isn't known any more, the one behind
-    /// this page if it's an open one, where every bot is, else the first that is.
+    /// Where it's tried, if there's a place for it.
     pub(super) fn tried_in(&self, bot: &Bot) -> Option<ChannelId> {
-        bot.channel.or_else(|| {
-            let places = places(&self.client, self.workspace);
-            let behind = (places.iter()).find(|p| !p.private && Some(p.channel) == self.behind);
-            // The open ones are first.
-            behind.or(places.first()).map(|place| place.channel)
-        })
+        let places = places(&self.client, self.workspace);
+        where_to_try(&places, bot.channel, self.behind)
     }
 
     pub(super) fn try_bot(&mut self, cx: &mut Context<Self>) {
@@ -325,6 +320,11 @@ impl Making {
         let Some(installation) = self.installation() else {
             return;
         };
+        if self.is_asking() {
+            // They said yes: it's done as soon as the other thing is.
+            self.yes_waits = true;
+            return cx.notify();
+        }
         let client = self.client.clone();
         self.ask(
             async move { client.open_bot(installation).await },
@@ -347,6 +347,21 @@ impl Making {
             cx.emit(MakingEvent::Remove(start.installation, start.name.clone()));
         }
     }
+}
+
+/// The channel it was `made_for`, while you see that. Else the one `behind` the page if it's an
+/// open one, where every bot is, or the first that is. A private one it may not be in.
+fn where_to_try(
+    places: &[Place],
+    made_for: Option<ChannelId>,
+    behind: Option<ChannelId>,
+) -> Option<ChannelId> {
+    let mut there = places.iter().filter(|p| Some(p.channel) == made_for);
+    let open = || places.iter().filter(|place| !place.private);
+    let place = (there.next())
+        .or_else(|| open().find(|place| Some(place.channel) == behind))
+        .or_else(|| open().next());
+    place.map(|place| place.channel)
 }
 
 impl super::Say {
@@ -415,6 +430,28 @@ mod tests {
         bot.heard(made(Some(later)), None, now);
         assert_eq!(bot.runs(now, wrong), Runs::Now);
         assert_eq!(bot.runs(now + GRACE, wrong), Runs::Since(later));
+    }
+
+    #[test]
+    fn its_tried_where_it_is() {
+        let place = |name: &str, private| Place {
+            channel: ChannelId::new(),
+            name: name.into(),
+            private,
+        };
+        let places = [
+            place("#a", false),
+            place("#b", false),
+            place("secret", true),
+        ];
+        let [a, b, secret] = [0, 1, 2].map(|i| Some(places[i].channel));
+        let gone = Some(ChannelId::new());
+        assert_eq!(where_to_try(&places, secret, b), secret);
+        assert_eq!(where_to_try(&places, None, b), b);
+        assert_eq!(where_to_try(&places, gone, b), b);
+        // It may not be in a private one that it wasn't made for just now.
+        assert_eq!(where_to_try(&places, None, secret), a);
+        assert_eq!(where_to_try(&places[2..], None, secret), None);
     }
 
     #[test]

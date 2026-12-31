@@ -139,7 +139,7 @@ impl Making {
                         "making-asker",
                         Icon::PrivateChannel,
                         "Whoever asked",
-                        "Nobody else sees that they asked. You can change this later.",
+                        "The others there don't see it. You can change this later.",
                         false,
                     ))
                     .child(card(
@@ -156,7 +156,8 @@ impl Making {
     pub(super) fn what_a_bot_gets(&self, called: &str) -> String {
         format!(
             "This adds a bot{called} to {}. It can't read the chat: it only gets what people write \
-             to it. At first nobody but you can use it.",
+             to it, and who wrote it. Your program can keep both. At first nobody but you can use \
+             it.",
             self.workspace_name
         )
     }
@@ -203,7 +204,16 @@ impl Making {
             true => t.colors.success,
             false => t.colors.text,
         };
-        let try_it = now.then(|| {
+        let channel = self.tried_in(bot);
+        let nowhere = match (&bot.made, now && channel.is_none()) {
+            (Some(made), true) => Some(format!(
+                "There's no open channel here to try it in. In the private one you made it for, \
+                 write /{}.",
+                made.command
+            )),
+            _ => None,
+        };
+        let try_it = (now && channel.is_some()).then(|| {
             primary_button("making-try", "Try it", true, &t)
                 .debug_selector(|| "making-try".into())
                 .on_click(cx.listener(|this, _, _, cx| this.try_bot(cx)))
@@ -224,6 +234,7 @@ impl Making {
             )
             .children(command)
             .children(try_it)
+            .children(nowhere.map(|line| status("making-nowhere", line)))
             .child(helper_text(
                 "While its computer is off or asleep, it doesn't answer.",
                 &t,
@@ -232,35 +243,58 @@ impl Making {
     }
 
     /// Its step to let everyone use it.
-    pub(super) fn render_who(&self, bot: &Bot, cx: &mut Context<Self>) -> (String, bool, Div) {
+    pub(super) fn render_who(
+        &self,
+        start: &Start,
+        bot: &Bot,
+        cx: &mut Context<Self>,
+    ) -> (String, bool, Div) {
         let t = self.theme;
-        let everyone = bot.made.as_ref().is_some_and(|made| !made.trying);
-        let body = div().flex().flex_col().items_start().gap(Theme::space(2));
-        let body = match (everyone, &bot.made) {
-            (true, _) => body
-                .child(status(
-                    "making-who",
-                    format!("Everyone in {} can use it.", self.workspace_name),
-                ))
-                .child(helper_text(
-                    "To stop it for a while, disable it on its card in Apps.",
-                    &t,
-                )),
-            (false, None) => body.child("Looking who can use it…"),
-            (false, Some(_)) => {
-                let waits = self.is_asking();
-                let open = secondary_button("making-everyone-uses", LET_EVERYONE, &t)
-                    .debug_selector(|| "making-everyone-uses".into())
-                    .opacity(if waits { 0.6 } else { 1.0 })
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_to_open(cx)));
-                let body = body.child(status("making-who", "Only you can use it.".to_owned()));
-                match bot.standing {
-                    Standing::May => body.child(open),
-                    Standing::Off(_) | Standing::NotYours => body,
-                }
+        let everyone = bot.made.as_ref().map(|made| !made.trying);
+        let place = &self.workspace_name;
+        // What's in its way comes first, as in the step to try it.
+        let line = match (start.asked, bot.standing, everyone) {
+            (Asked::NoAnswer | Asked::Gone, ..) => "It isn't known now who can use it.".to_owned(),
+            (_, Standing::NotYours, _) => {
+                "Nobody can use it while you don't manage apps here.".to_owned()
+            }
+            (_, _, None) => "Looking who can use it…".to_owned(),
+            (_, Standing::Off(_), Some(true)) => {
+                format!("Everyone in {place} can use it once it's on again.")
+            }
+            (_, Standing::Off(_), Some(false)) => {
+                "Only you can use it, once it's on again.".to_owned()
+            }
+            (_, Standing::May, Some(true)) => format!("Everyone in {place} can use it."),
+            (_, Standing::May, Some(false)) if self.yes_waits => {
+                "Letting everyone use it…".to_owned()
+            }
+            (_, Standing::May, Some(false)) => {
+                "Only you can use it, and only you see what it answers.".to_owned()
             }
         };
-        ("Let others use it".to_owned(), everyone, body)
+        let clear = start.asked == Asked::Fine && bot.standing == Standing::May;
+        let everyone = everyone.filter(|_| clear);
+        let stop = (everyone == Some(true)).then(|| {
+            helper_text(
+                "To stop it for a while, disable it on its card in Apps.",
+                &t,
+            )
+        });
+        let open = (everyone == Some(false) && !self.yes_waits).then(|| {
+            secondary_button("making-everyone-uses", LET_EVERYONE, &t)
+                .debug_selector(|| "making-everyone-uses".into())
+                .on_click(cx.listener(|this, _, _, cx| this.ask_to_open(cx)))
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(status("making-who", line))
+            .children(stop)
+            .children(open);
+        ("Let others use it".to_owned(), everyone == Some(true), body)
     }
 
     pub(super) fn render_remove(&self, start: &Start, cx: &mut Context<Self>) -> AnyElement {

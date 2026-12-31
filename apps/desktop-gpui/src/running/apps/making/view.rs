@@ -231,7 +231,7 @@ impl Making {
             }
             Some(bot) => {
                 let trying = self.render_trying(start, bot, cx);
-                let who = self.render_who(bot, cx);
+                let who = self.render_who(start, bot, cx);
                 match start.just_made {
                     true => vec![write, begin, trying, who],
                     // They come back to see how it is: that's first.
@@ -331,7 +331,10 @@ impl Making {
                             .child(self.render_new_code(cx)),
                     )
                     .child(helper_text(
-                        format!("The code in it works once, until {}.", self.clock(until)),
+                        format!(
+                            "The code in it works once, until {}. After that, press New code.",
+                            self.clock(until)
+                        ),
                         &t,
                     ))
                     .child(helper_text(
@@ -367,8 +370,9 @@ impl Making {
                     (None, None) => div().child(format!("{linked} {ELSEWHERE}")),
                     (None, Some(line)) => div()
                         .child(format!(
-                            "{linked} To start it there again, open a terminal in its folder and \
-                             paste this line, from YAPP on that computer."
+                            "{linked} To start it there again, open this page on that computer. \
+                             {} Then paste this line.",
+                            self.system.terminal_in_folder()
                         ))
                         .child(line_box("making-again", line.clone(), &t))
                         .child(buttons().child(self.render_copy(&line, cx))),

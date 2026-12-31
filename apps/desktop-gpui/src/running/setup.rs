@@ -222,7 +222,9 @@ impl RunPanel {
             }
             RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Look => (setup.look.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
-            RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
+            RunPage::Apps => {
+                (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.came_on_screen(cx)))
+            }
             RunPage::Webhooks => {
                 (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
             }

@@ -86,6 +86,10 @@ pub(super) struct Making {
     focus: FocusHandle,
     keys_here: bool,
     asking: Option<Asking>,
+    /// Everyone may use the bot, they said while something else was being asked.
+    yes_waits: bool,
+    /// Another page is on screen: nothing is asked again until this one is back.
+    paused: bool,
 }
 
 enum Helper {
@@ -221,6 +225,8 @@ impl Making {
             focus: cx.focus_handle(),
             keys_here: false,
             asking: None,
+            yes_waits: false,
+            paused: false,
         }
     }
 
@@ -348,6 +354,12 @@ impl Making {
                         this.problem = Some(errors::sentence(&why));
                     }
                     Err(e) => this.problem = Some(e.to_string()),
+                }
+                if std::mem::take(&mut this.yes_waits) {
+                    // What went wrong before is still to be read.
+                    let problem = this.problem.take();
+                    this.open_bot(cx);
+                    this.problem = problem;
                 }
                 cx.notify();
             });
@@ -557,6 +569,9 @@ impl Making {
 
     /// Ask the server how it goes, now and again and again, until [`Self::pause`].
     pub(super) fn watch(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            return;
+        }
         let Step::Start(start) = &mut self.step else {
             return;
         };
@@ -579,8 +594,15 @@ impl Making {
         }));
     }
 
-    /// The page isn't on screen.
+    /// The page is on screen again.
+    pub(super) fn resume(&mut self, cx: &mut Context<Self>) {
+        self.paused = false;
+        self.watch(cx);
+    }
+
+    /// The page isn't on screen, until [`Self::resume`].
     pub(super) fn pause(&mut self) {
+        self.paused = true;
         if let Step::Start(start) = &mut self.step {
             start.watching = None;
         }

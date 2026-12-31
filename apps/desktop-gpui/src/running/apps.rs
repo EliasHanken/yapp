@@ -380,6 +380,14 @@ impl AppsPage {
         cx.notify();
     }
 
+    /// It's on screen again, as it was left.
+    pub(super) fn came_on_screen(&mut self, cx: &mut Context<Self>) {
+        if let Some((making, _)) = &self.making {
+            making.update(cx, |making, cx| making.resume(cx));
+        }
+        self.reload(cx);
+    }
+
     /// Another page is on screen.
     pub(super) fn left(&mut self, cx: &mut Context<Self>) {
         if let Some((making, _)) = &self.making {

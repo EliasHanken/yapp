@@ -332,6 +332,8 @@ impl AppsPage {
                             Kind::Bot => "Open its page",
                         };
                         secondary_button(("apps-start", ix), label, &t)
+                            // Each card has one.
+                            .aria_label(format!("{label}: {name}"))
                             .when_some(self.start_buttons.get(&id), |d, keys| d.track_focus(keys))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start(id, name.clone(), kind, cx)

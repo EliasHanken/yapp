@@ -13,6 +13,7 @@ use super::AppsPage;
 use super::handover::Handover;
 use super::review::Review;
 use crate::a11y_tree;
+use crate::form::testing::ClosesWindow;
 use crate::remote::Remote;
 use crate::theme::Theme;
 
@@ -91,11 +92,13 @@ fn page(
         fill(&mut page);
         page
     });
-    (view, cx, Held(rt, dir))
+    let held = Held(ClosesWindow::of(cx), rt, dir);
+    (view, cx, held)
 }
 
 /// What a page needs for as long as it's there.
 struct Held(
+    #[allow(dead_code)] ClosesWindow,
     #[allow(dead_code)] tokio::runtime::Runtime,
     #[allow(dead_code)] tempfile::TempDir,
 );
@@ -369,7 +372,7 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     let me = view.read_with(cx, |p, _| p.client.user_id());
     let ticked = |on: &str| Some((super::making::WRITES.to_owned(), on.to_owned()));
     let theirs = "Disable, New token, Uninstall".to_owned();
-    let yours = "Disable, How to start it, Uninstall".to_owned();
+    let yours = "Disable, How to start it: Poll, Uninstall".to_owned();
     assert_eq!(made_by(cx, None, &["widgets"]), (theirs.clone(), None));
     let other = Some(UserId::new());
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
