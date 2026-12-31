@@ -13067,6 +13067,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-bot-voice"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "fastrand",
+ "futures-util",
+ "hmac",
+ "livekit",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+]
+
+[[package]]
 name = "yapp-box-game"
 version = "0.0.1"
 dependencies = [

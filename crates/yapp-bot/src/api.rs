@@ -592,7 +592,7 @@ impl Client {
     }
 
     /// `/v1/bot/` and `segments`, each percent-encoded.
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(crate) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.inner.base.clone();
         url.set_query(None);
         url.path_segments_mut()
@@ -621,7 +621,7 @@ impl Client {
         self.url(&segments)
     }
 
-    async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<T> {
         decode(
             self.send(Method::GET, self.url(segments), None::<&()>)
                 .await?,
@@ -634,7 +634,7 @@ impl Client {
         request.bearer_auth(self.inner.token.expose())
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: Method,
         url: Url,
@@ -694,7 +694,7 @@ async fn check(resp: Response) -> Result<Response> {
     })
 }
 
-async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
+pub(crate) async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
     serde_json::from_slice(&body(resp).await?).map_err(|e| Error::Decode(e.to_string()))
 }
 
