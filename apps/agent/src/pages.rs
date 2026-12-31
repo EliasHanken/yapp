@@ -304,7 +304,7 @@ pub async fn serve(
             What::Change(page, changes) => change(gate, page, changes, &mut lost, goes_on).await,
             What::Make(page) => make(gate, page, &mut lost, goes_on).await,
             What::Whose(page) => {
-                let told = Ok(whose(client, page, &sent, goes_on).await);
+                let told = whose(client, page, &sent, goes_on).await;
                 if heard
                     .send(Heard::Page(id, told, sent.again()))
                     .await
@@ -445,21 +445,43 @@ async fn read(
     Ok(format!("The page {}. {may}{more}\n{text}", page.doc.id))
 }
 
-/// What `page` is called and who sees it, as far as the server says it.
-async fn whose(client: &Client, page: DocId, sent: &Sent, goes_on: impl Fn() -> bool) -> Got {
+/// What `page` is called and who sees it. Without both nobody is asked about a page inside: whoever
+/// could keep the server from saying it would have a yes to something that its person wasn't told.
+async fn whose(
+    client: &Client,
+    page: DocId,
+    sent: &Sent,
+    goes_on: impl Fn() -> bool,
+) -> Result<Got, String> {
     let looks = || sent.one(Request::Look);
+    let not_asked = |left: Left| {
+        format!(
+            "Your person wasn't asked about this page. {}",
+            not_read(&left)
+        )
+    };
     looks();
-    let found = answer(goes_on, || client.doc(page)).await.ok();
-    let readers = place::of_page(client, page, &looks).await.ok();
-    Got {
+    let found = answer(goes_on, || client.doc(page))
+        .await
+        .map_err(not_asked)?;
+    let readers = match place::of_page(client, page, &looks).await {
+        Ok(readers) => Some(readers),
+        // The page is there, so the server is too old to say it.
+        Err(Left::Refused {
+            why: Error::Api { status: 404, .. },
+            ..
+        }) => None,
+        Err(left) => return Err(not_asked(left)),
+    };
+    Ok(Got {
         inside: Some(Inside {
             page,
-            title: found.map(|found| found.doc.title),
+            title: found.doc.title,
             who: readers.as_ref().map(place::who_they_are),
         }),
         told: readers.as_ref().map(Told::of),
         ..String::new().into()
-    }
+    })
 }
 
 /// The requests that nobody answered. Asked for again, each is still the same one.

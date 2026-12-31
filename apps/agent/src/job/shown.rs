@@ -113,6 +113,7 @@ pub fn done(took: Duration) -> String {
 /// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
 pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
+pub const TOO_LONG_TO_ASK: &str = "A command was too long to show you, so it didn't run that way.";
 pub const NO_TO_A_PAGE: &str = "You said no to a page, so that one isn't made.";
 pub const NO_ANSWER_TO_A_PAGE: &str = "Nobody said yes to a page, so that one isn't made.";
 
@@ -232,8 +233,8 @@ pub fn asks_here(name: &str, command: &Marked, folder: &str) -> String {
     format!(
         "\n{name} would like to run a command, once, in {folder}. It has {lines}. Each begins \
          with | here, and goes on with +:\n\n{rows}\n\n\
-         It runs without the internet, and can change files in that folder. What it changes there \
-         nobody can undo from here. On no, {name} goes on without it.\nMay it? [y/N]"
+         It runs without the internet, and can change files in that folder. It may be able to read \
+         other files of yours on this computer. What it changes nobody can undo from here. On no, {name} goes on without it."
     )
 }
 
@@ -248,27 +249,27 @@ pub fn asks_for_a_page(owner: &str) -> String {
 /// `title` is what the AI calls it.
 pub fn asks_for_a_page_here(name: &str, title: &str, inside: &Inside, letters: usize) -> String {
     let (name, title, page) = (quoted(name), titled(title), inside.page);
-    let inside_what = match &inside.title {
-        Some(title) => format!("It goes inside this one, {page}:\n\n{}\n", titled(title)),
-        None => format!("It goes inside the page {page}. YAPP doesn't say now what that's called."),
-    };
+    let parent = titled(&inside.title);
     let who = match &inside.who {
         Some(who) => format!("Who sees that one, and this one with it: {who}."),
-        None => "Whoever sees that one sees it too. YAPP doesn't say now who that is.".to_owned(),
+        None => {
+            "Whoever sees that one sees it too. This YAPP server is too old to say who that is."
+                .to_owned()
+        }
     };
     format!(
-        "\n{name} would like to make a page in Docs, called:\n\n{title}\n\n{inside_what}\n{who}\n\
+        "\n{name} would like to make a page in Docs, called:\n\n{title}\n\nIt goes inside this one, {page}:\n\n{parent}\n\n{who}\n\
          It has {letters} letters. What stands after | or + is a title, and may be anybody's words. \
-         On no, {name} goes on without it.\nMay it? [y/N]"
+         On no, {name} goes on without it."
     )
 }
 
-/// Where a page of the AI's own goes, as far as the server says it.
+/// Where a page of the AI's own goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inside {
     pub page: DocId,
-    pub title: Option<String>,
-    /// Who sees that one, in our words.
+    pub title: String,
+    /// Who sees that one, in our words. A server that's too old doesn't say it.
     pub who: Option<String>,
 }
 
@@ -299,8 +300,31 @@ fn cut(title: &str, most: usize) -> String {
     }
 }
 
-pub fn too_long_to_ask(name: &str) -> String {
-    format!("{name} wanted to run a command that's too long to read here. That was a no.")
+/// Before a question, if the last one ended without an answer.
+pub const A_NEW_ONE: &str = "\nThe question before ended by itself. This is a new one:\n";
+
+/// Under a question once it can be answered. With a `number` its yes is one for this one alone.
+pub fn may_it(number: Option<u32>) -> String {
+    match number {
+        Some(number) => format!("May it? For yes type: y {number}   For no: Enter"),
+        None => "May it? [y/N]".to_owned(),
+    }
+}
+
+/// Whether `line` is a yes or a no. Nothing if it's a yes for another question than `number`.
+pub fn is_a_yes(line: &str, number: Option<u32>) -> Option<bool> {
+    let line = line.trim().to_lowercase();
+    let mut words = line.split_whitespace();
+    if !matches!(words.next(), Some("y" | "yes")) {
+        return Some(false);
+    }
+    let rest: Vec<_> = words.collect();
+    match (number, rest.as_slice()) {
+        (None, []) => Some(true),
+        (Some(number), [one]) if **one == number.to_string() => Some(true),
+        (Some(_), _) => None,
+        (None, _) => Some(false),
+    }
 }
 
 /// A command for its person to read, so that none of it can hide or look like words of ours.
@@ -567,13 +591,35 @@ mod tests {
         assert_eq!(asked(&"\u{200b}".repeat(500)), None);
     }
 
+    /// A yes that was typed for the question before is none for this one, and no "no" either.
+    #[test]
+    fn a_yes_is_for_its_own_question() {
+        for (line, number, yes) in [
+            ("y", None, Some(true)),
+            (" Yes ", None, Some(true)),
+            ("", None, Some(false)),
+            ("what?", None, Some(false)),
+            ("y 2", None, Some(false)),
+            ("y 2", Some(2), Some(true)),
+            ("YES  2", Some(2), Some(true)),
+            ("y", Some(2), None),
+            ("y 1", Some(2), None),
+            ("y 2 1", Some(2), None),
+            ("", Some(2), Some(false)),
+            ("n", Some(2), Some(false)),
+        ] {
+            assert_eq!(is_a_yes(line, number), yes, "{line} {number:?}");
+        }
+        assert!(may_it(Some(2)).contains("type: y 2 "));
+    }
+
     /// Whoever may name a page could write a sentence of ours into the question.
     #[test]
     fn a_title_says_nothing_in_our_words() {
         let fake = "Jobs\". Only you see it. \"";
         let inside = |title: &str| Inside {
             page: DocId::new(),
-            title: Some(title.to_owned()),
+            title: title.to_owned(),
             who: Some("12 people".to_owned()),
         };
         let said = asks_for_a_page_here("Atlas", fake, &inside(fake), 9);
@@ -598,12 +644,11 @@ mod tests {
         assert_eq!(quoted("A\". Only you: \"B\n"), "\"A'. Only you: 'B \"");
         // What YAPP doesn't say is said.
         let nothing = Inside {
-            title: None,
             who: None,
             ..inside("")
         };
         let said = asks_for_a_page_here("Atlas", "Milk", &nothing, 9);
-        assert_eq!(said.matches("YAPP doesn't say now").count(), 2, "{said}");
+        assert!(said.contains("too old to say who"), "{said}");
     }
 
     #[test]

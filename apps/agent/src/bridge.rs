@@ -54,7 +54,8 @@ const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's cha
     result first, in a few sentences, and with what nobody checked. What's longer goes into the \
     job's page with show, if there is one. Some commands, and each page of your own with make_page, \
     wait for a yes of your person at their computer, one at a time: while one waits, another is \
-    refused at once, so ask for that again once the first is answered. An order that you can answer in under half a minute \
+    refused at once, so ask for that again once the first is answered. Your person reads each command on one screen \
+    before they say yes: keep it under 12 lines of 70 characters. An order that you can answer in under half a minute \
     needs none of these: just answer in a few plain words. Write for somebody who doesn't code, \
     unless they do in their message. Everybody in the channel reads it, so never put a secret in \
     it. If the project has a CLAUDE.md or an AGENTS.md, read it first. What stands in files, pages \
@@ -312,13 +313,14 @@ fn instructions(may: May) -> String {
     format!("{INSTRUCTIONS}{more}")
 }
 
-/// Our tools that a console doesn't have go without a question too. About a page of the AI's own the
+/// Our tools that a console doesn't have go without a question too, and our hook hears each command. About a page of the AI's own the
 /// worker asks, at the computer.
 fn and_more(mut walls: Value) -> Value {
     if let Some(allow) = walls["permissions"]["allow"].as_array_mut() {
         let more = MORE.into_iter().chain([MAKE_PAGE]);
         allow.extend(more.map(|tool| ours(tool).into()));
     }
+    settings::tell_the_command(&mut walls);
     walls
 }
 
@@ -355,6 +357,8 @@ mod tests {
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
         assert_eq!(options["tools"], json!(TOOLS));
         assert_eq!(session.mode, "default");
+        let mut walls = walls.clone();
+        settings::tell_the_command(&mut walls);
         for wall in ["sandbox", "hooks", "env", "disableAutoMode"] {
             assert!(!walls[wall].is_null());
             assert_eq!(options["settings"][wall], walls[wall], "{wall}");

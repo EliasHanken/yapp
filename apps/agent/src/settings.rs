@@ -423,9 +423,12 @@ pub fn is_listed(command: &str, runs: &[String]) -> bool {
     })
 }
 
+/// As Claude Code fills it in.
+const ITS_COMMAND: &str = "${tool_input.command}";
+
 /// What Claude Code asks and tells us as it works. Of a step we hear the tool, and a file's path.
 /// Never what's in a file, or what came out. The command only in Auto, where our hook asks about it
-/// and not Claude Code.
+/// and not Claude Code, and with [`tell_the_command`].
 fn hooks(secret: &str, auto: bool) -> Value {
     let hook = |event: &str, more: &[(&str, &str)]| {
         let mut input = json!({ "secret": secret, "event": event });
@@ -454,7 +457,7 @@ fn hooks(secret: &str, auto: bool) -> Value {
     let mut command = hook(COMMAND, &[id, background]);
     command["onFailure"] = "block".into();
     if auto {
-        command["input"]["command"] = "${tool_input.command}".into();
+        command["input"]["command"] = ITS_COMMAND.into();
         // Here this one asks too, so without its answer nothing is written.
         file["input"]["tool"] = "${tool_name}".into();
         file["onFailure"] = "block".into();
@@ -480,6 +483,15 @@ fn hooks(secret: &str, auto: bool) -> Value {
         all[STOPPED] = always(hook(STOPPED, &[id]));
     }
     all
+}
+
+/// Our hook hears each command as well, in the settings of an agent that we start ourselves: one that's
+/// too long to be shown is refused with the reason, which a no to Claude Code's question can't have.
+pub fn tell_the_command(settings: &mut Value) {
+    let hook = settings.pointer_mut("/hooks/PreToolUse/2/hooks/0/input");
+    if let Some(input) = hook {
+        input["command"] = ITS_COMMAND.into();
+    }
 }
 
 /// What Claude Code calls our `tool`.
@@ -531,6 +543,19 @@ mod tests {
         let written = shop(&Below::Anywhere);
         let pretty = serde_json::to_string_pretty(&written).unwrap();
         assert_eq!(written, like_this, "{pretty}");
+    }
+
+    #[test]
+    fn the_command_is_told_to_the_hook_for_commands() {
+        let mut settings = shop(&Below::Anywhere);
+        tell_the_command(&mut settings);
+        let hook = &settings["hooks"]["PreToolUse"][2];
+        assert_eq!(hook["matcher"], "Bash");
+        let input = &hook["hooks"][0]["input"];
+        assert_eq!(
+            (&input["event"], &input["command"]),
+            (&json!(COMMAND), &json!(ITS_COMMAND))
+        );
     }
 
     /// Taken back what's named here, it's the same as without.

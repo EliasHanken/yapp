@@ -77,7 +77,11 @@ pub async fn run(
 
     talk.say(&agent.told(&own, &around, &line, before.as_ref()))?;
     setup::forget_what_was_typed();
-    let answer = talk.ask("Go on? [y/N]")?.to_lowercase();
+    let mut answer = talk.ask("Go on? [y/N, m for more]")?.to_lowercase();
+    if matches!(answer.as_str(), "m" | "more") {
+        talk.say(&agent.more(&own, &line))?;
+        answer = talk.ask("Go on? [y/N]")?.to_lowercase();
+    }
     if !matches!(answer.as_str(), "y" | "yes") {
         bail!("Nothing was set up. {USED_UP} for another try.");
     }
@@ -89,32 +93,28 @@ pub async fn run(
     }
     let key = agent.write(&own, before, line.owner_key)?;
     talk.say(&format!(
-        "{} is connected.\nIts own key: {key}. YAPP doesn't show that one yet. Once it does, the \
-         two have to be the same.",
+        "{} is connected.\nIts own key: {key}. YAPP doesn't show it yet.",
         agent.found.name
     ))
 }
 
-/// When somebody is asked about a command, and when not.
-pub const ASKS: &str = "It asks you before a command that could change something. Commands that \
-    only look can run without a question, inside the sandbox, and can put what they found in a \
-    file in that folder, also in place of what's in it.";
+/// What it does without asking, and what not. Commands that only look go by a list of Claude Code's.
+pub const ASKS: &str = "It changes files there without asking you, and asks before it runs a command \
+    that could change something. No internet.";
+/// What no wall stops yet. Its words go where others read them.
+pub const READS: &str = "Its commands may be able to read other files of yours on this computer.";
 
 /// What it may do there today, for its person's yes, and what they have to know of it.
 fn may((today, word): (May, Option<String>)) -> String {
     match (today, word) {
         (May::LookOnly, None) => format!(
-            "For now it only reads, in that folder and in Docs. Once you tried its walls on this \
-             computer (yapp-agent check --connected), it can also write in both, and run commands \
-             in that folder without the internet. {ASKS} It can't commit."
+            "For now it only reads, in that folder and in Docs. Once you tried its walls (yapp-agent \
+             check --connected) it works in both. {ASKS}\n{READS}"
         ),
         (May::LookOnly, Some(why)) => {
             format!("For now it only reads, in that folder and in Docs: {why}")
         }
-        (May::WorkInItsFolder, _) => format!(
-            "It may read and write in that folder and in Docs, and run commands in the folder \
-             without the internet. {ASKS} It can't commit."
-        ),
+        (May::WorkInItsFolder, _) => format!("It works there and in Docs. {ASKS}\n{READS}"),
     }
 }
 
@@ -250,6 +250,7 @@ impl Agent {
         Ok(())
     }
 
+    /// What its person has to know before their yes. The rest is [`more`](Self::more).
     fn told(&self, own: &Own, around: &Around, line: &Line, before: Option<&Trust>) -> String {
         let Config {
             server,
@@ -259,19 +260,15 @@ impl Agent {
         } = &self.config;
         let found = &self.found;
         let mut told = format!(
-            "{} (@{}) on {}\n\
-             Works for: {} (@{})\n\
-             {}\
-             In the folder: {}\n\
-             With: {} {}\n\
-             Listens and speaks in: channel {channel}, where everybody reads what it says\n\
+            "{} (@{}) for {} (@{}), on {}\n\
+             Folder: {}, with {} {}\n\
+             Channel: {channel}. Everybody there reads what it says.\n\
              {}",
             found.name,
             found.agent,
-            shown(server),
             found.owner_name,
             found.owner_username,
-            setup::hears(&found.agent),
+            shown(server),
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
@@ -279,23 +276,43 @@ impl Agent {
         );
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
         if let Some(key) = line.owner_key {
-            told += &format!(
-                "\nYour key, by the line: {key}. The server can't show it yet, so nothing was \
-                 compared. It's kept for when it can."
-            );
             let was = before.and_then(|before| before.owner_key.as_deref());
             if was.is_some_and(|was| was != key.to_string()) {
-                told += "\nCareful: that's another key than the last time. Go on only if you know \
-                         why.";
+                told += "\nCareful: the line has another key of yours than the last time. Go on only \
+                         if you know why.";
             }
         }
         if !bridge::is_here(own.all()) {
-            told += &format!("\nFetches once: {}", bridge::WHAT);
+            told += "\nFetches once: what lets YAPP speak to Claude Code, 22 MB.";
         }
         if own.config().exists() {
             told += &format!("\nThis replaces what's in {}", own.path().display());
         }
         told
+    }
+
+    /// For those who want to know it all.
+    fn more(&self, own: &Own, line: &Line) -> String {
+        let mut more = format!(
+            "{}Commands that only look can run without a question, inside the sandbox, and can put \
+             what they found in a file in the folder, also in place of what's in it. It can't \
+             commit.\nIts token and key: {}",
+            setup::hears(&self.found.agent),
+            match self.secrets {
+                Place::File => "in a file that only you can read",
+                _ => "in the keychain",
+            }
+        );
+        if let Some(key) = line.owner_key {
+            more += &format!(
+                "\nYour key, by the line: {key}. The server can't show it yet, so nothing was \
+                 compared. It's kept for when it can."
+            );
+        }
+        if !bridge::is_here(own.all()) {
+            more += &format!("\nFetches once: {}", bridge::WHAT);
+        }
+        more
     }
 
     /// The fingerprint of the key that it made.
@@ -340,7 +357,7 @@ mod tests {
     fn what_it_may_do_is_said_as_it_is() {
         for today in [May::LookOnly, May::WorkInItsFolder] {
             let said = may((today, None));
-            assert!(said.contains(ASKS), "{said}");
+            assert!(said.contains(ASKS) && said.contains(READS), "{said}");
             assert!(!said.contains("before each command"), "{said}");
         }
         assert!(may((May::LookOnly, None)).starts_with("For now it only reads"));

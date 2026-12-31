@@ -759,7 +759,8 @@ impl Job {
             Some(_) if self.has_its_result() => {
                 format!("The result is at the top of `{title}` in Docs.")
             }
-            Some(_) if self.finished => format!("The result isn't in `{title}` in Docs yet."),
+            // True also if nothing is written any more, after a Stop or the end of the program.
+            Some(_) if self.finished => format!("The result may not be in `{title}` in Docs."),
             Some(_) => format!("It's in Docs: `{title}`."),
         })
     }

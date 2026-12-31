@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use yapp_domain::{DocEditId, DocId, MessageId};
 
-use super::{ASKS_FOR, Open, TWICE, Waits, Worker, tell};
+use super::{TWICE, Waits, Worker};
 use crate::bridge::May;
 use crate::checked::Checked;
 use crate::job::shown::{self, Inside};
@@ -21,7 +21,6 @@ use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{Asked, AtWork, Job, Made, Not, REST, Show};
 use crate::own::Own;
 use crate::pages::{Ask, Got, NewPage, Off, What};
-use crate::setup;
 use crate::tools::Call;
 use crate::yapp::Heard;
 
@@ -374,26 +373,19 @@ impl Worker {
     /// Words that the AI read somewhere may be behind a page of its own, so its person is asked.
     pub(super) fn asks_for_a_page(&mut self, wanted: Wanted) {
         let Wanted { call, page, inside } = wanted;
-        // Meanwhile another one may have come first, or nobody waits for it any more.
+        // It gave up while we looked where the page goes.
+        if call.is_given_up() {
+            return;
+        }
+        // Meanwhile another one may have come first, or nobody is there any more.
         if !self.may_ask(shown::NO_ANSWER_TO_A_PAGE) {
             return call.say(Err(self.why_not_asked()));
         }
         let owner = self.owner();
-        let Some(now) = &mut self.now else { return };
-        setup::forget_what_was_typed();
-        while self.typed.try_recv().is_ok() {}
-        tell(&shown::asks_for_a_page_here(
-            &self.setup.name,
-            &page.title,
-            &inside,
-            page.text.chars().count(),
-        ));
-        now.question = Some(Open {
-            what: Waits::Page(call, What::Make(page)),
-            until: Instant::now() + ASKS_FOR,
-        });
-        let answers = now.order.id();
-        self.says(answers, shown::asks_for_a_page(&owner));
+        let letters = page.text.chars().count();
+        let here = shown::asks_for_a_page_here(&self.setup.name, &page.title, &inside, letters);
+        let what = Waits::Page(call, What::Make(page));
+        self.opens(what, &here, shown::asks_for_a_page(&owner));
     }
 
     /// What the AI is told if [`may_ask`](Self::may_ask) said no.

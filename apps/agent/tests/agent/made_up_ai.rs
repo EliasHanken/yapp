@@ -287,6 +287,19 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
+            // The hook for commands asks about this one.
+            "runs" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][2]["hooks"][0]["input"].clone();
+                assert_eq!(asked["command"], "${tool_input.command}");
+                asked["command"] = with.clone();
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
             // Something of ours that isn't there.
             "want" => {
                 let answer = self.asks(with.as_str().unwrap(), json!({ "path": "/etc/hosts" }));

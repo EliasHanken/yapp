@@ -30,7 +30,7 @@ use crate::board::Board;
 use crate::bridge::{self, Bridge, May};
 use crate::claude::Version;
 use crate::config::{self, Config};
-use crate::connect::ASKS;
+use crate::connect::{ASKS, READS};
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around};
@@ -60,6 +60,11 @@ const QUICK: Duration = Duration::from_secs(30);
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How long a question waits for its person. Then it's a no.
 const ASKS_FOR: Duration = Duration::from_mins(10);
+/// How long a question can't be answered at first.
+const SHUT_FOR: Duration = Duration::from_secs(2);
+/// What the AI hears of a command that its person couldn't read on one screen.
+const SPLIT_IT: &str = "That command is too long to show your person, so it didn't run. Split it into \
+    shorter ones, or write it to a file in your folder and run that.";
 /// How often the channel hears of something to look at. In between it stands in the message that
 /// changes.
 const READY_EVERY: Duration = Duration::from_mins(60);
@@ -120,6 +125,16 @@ struct Now {
 struct Open {
     what: Waits,
     until: Instant,
+    /// The keys are shut at first, or what's typed for another question would count for this one.
+    shut_until: Option<Instant>,
+    /// The one before ended by itself, so somebody may be typing its yes: this one's has a number.
+    number: Option<u32>,
+}
+
+impl Open {
+    fn prompt(&self) -> String {
+        shown::may_it(self.number)
+    }
 }
 
 /// What waits for a yes.
@@ -188,6 +203,9 @@ struct Worker {
     typed: mpsc::Receiver<String>,
     /// Somebody may still type.
     somebody: bool,
+    /// How many questions there were, and whether the last one ended without an answer.
+    questions: u32,
+    ended_by_itself: bool,
     clock: Interval,
     me: Option<Me>,
     /// Its own messages.
@@ -252,6 +270,8 @@ pub async fn run(own: &Own) -> Result<()> {
         asks,
         typed: typed(),
         somebody: true,
+        questions: 0,
+        ended_by_itself: false,
         clock,
         me: None,
         ours: HashSet::new(),
@@ -346,7 +366,7 @@ impl Setup {
 
     fn at_the_start(&self) -> String {
         let may = match &self.today {
-            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS}"),
+            (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS}\n{READS}"),
             (May::LookOnly, Some(why)) => {
                 format!("It only reads for now, there and in Docs: {why}")
             }
@@ -357,7 +377,7 @@ impl Setup {
             }
         };
         let (name, folder) = (&self.name, self.folder.display());
-        format!("{name} is there, in {folder}. {may}\nEnd it with Ctrl+C.")
+        format!("{name} is there, in {folder}. {may}\nCtrl+C ends it.")
     }
 
     /// Start the AI, and go on with the session before if there's one. Claude Code renews itself
@@ -799,8 +819,13 @@ impl Worker {
             }
             Ok(Tells::Asks(question)) => self.is_asked(question),
             Ok(Tells::Withdrawn(id)) => {
-                now.question
+                let withdrawn = now
+                    .question
                     .take_if(|open| matches!(&open.what, Waits::Step(step) if *step == id));
+                if withdrawn.is_some() {
+                    self.ended_by_itself = true;
+                    tell(shown::GIVEN_UP);
+                }
             }
             // The first that waits is the one. If it didn't get in, it has its own turn later.
             Ok(Tells::Steered(true)) => {
@@ -831,20 +856,48 @@ impl Worker {
             return;
         }
         let Some(command) = Marked::new(&command) else {
+            // Our hook has told the AI already, so it only comes here if that gave way.
             let _ = ai.may(&question.id, false);
-            return tell(&shown::too_long_to_ask(&self.setup.name));
+            now.no.get_or_insert(shown::TOO_LONG_TO_ASK);
+            return;
         };
-        setup::forget_what_was_typed();
-        while self.typed.try_recv().is_ok() {}
         let folder = self.setup.folder.display().to_string();
-        tell(&shown::asks_here(&self.setup.name, &command, &folder));
+        let here = shown::asks_here(&self.setup.name, &command, &folder);
+        let there = shown::asks(&self.owner());
+        self.opens(Waits::Step(question.id), &here, there);
+    }
+
+    /// Ask its person about `what`: the words `here`, at the computer, and those `there`, in the
+    /// channel. It can be answered in a moment.
+    fn opens(&mut self, what: Waits, here: &str, there: String) {
+        let Some(now) = &mut self.now else { return };
+        self.questions += 1;
+        let number = self.ended_by_itself.then_some(self.questions);
+        let first = number.map_or("", |_| shown::A_NEW_ONE);
+        tell(&format!("{first}{here}"));
+        let begins = Instant::now();
         now.question = Some(Open {
-            what: Waits::Step(question.id),
-            until: Instant::now() + ASKS_FOR,
+            what,
+            until: begins + ASKS_FOR,
+            shut_until: Some(begins + SHUT_FOR),
+            number,
         });
         let answers = now.order.id();
         // Each one, however soon: its person is waited for, and only a new message tells them.
-        self.says(answers, shown::asks(&self.owner()));
+        self.says(answers, there);
+    }
+
+    /// From now on the question that waits can be answered. What was typed before counts for none.
+    fn takes_answers(&mut self) {
+        let open = self.now.as_mut().and_then(|now| now.question.as_mut());
+        let over = |open: &&mut Open| open.shut_until.is_some_and(|until| until <= Instant::now());
+        let Some(open) = open.filter(over) else {
+            return;
+        };
+        setup::forget_what_was_typed();
+        while self.typed.try_recv().is_ok() {}
+        open.shut_until = None;
+        tell(&open.prompt());
     }
 
     /// Whether its person can be asked something now: one question at a time. Where nobody is there
@@ -862,9 +915,17 @@ impl Worker {
     /// Somebody typed `line` here, or nobody can any more.
     fn is_answered(&mut self, line: Option<String>) {
         self.somebody = line.is_some();
-        let yes =
-            line.is_some_and(|line| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"));
-        self.answers(yes, self.somebody);
+        let open = self.now.as_ref().and_then(|now| now.question.as_ref());
+        let (Some(line), Some(open)) = (line, open) else {
+            return self.answers(false, self.somebody);
+        };
+        if open.shut_until.is_some() {
+            return;
+        }
+        match shown::is_a_yes(&line, open.number) {
+            Some(yes) => self.answers(yes, true),
+            None => tell(&open.prompt()),
+        }
     }
 
     /// After a no the job isn't told as done. It's one that somebody `answered`, or not.
@@ -874,6 +935,7 @@ impl Worker {
             let open = now.question.take()?;
             if open.what.is_given_up() {
                 now.no.get_or_insert(open.what.no(false));
+                self.ended_by_itself = true;
                 tell(shown::GIVEN_UP);
                 return None;
             }
@@ -883,6 +945,7 @@ impl Worker {
         let (Some(open), At::Works(ai)) = (open, &mut self.at) else {
             return;
         };
+        self.ended_by_itself = !answered;
         match open.what {
             // If it doesn't listen any more, that shows by itself.
             Waits::Step(id) => drop(ai.may(&id, yes)),
@@ -929,6 +992,7 @@ impl Worker {
         let Some(mut now) = self.now.take() else {
             return;
         };
+        self.ended_by_itself |= now.question.is_some();
         now.steps.all_over();
         self.steps = now.steps.shown();
         let how = how(now.began.elapsed());
@@ -1014,7 +1078,13 @@ impl Worker {
         let guard = &self.setup.guard;
         let event = asked["event"].as_str().unwrap_or_default();
         if event == COMMAND {
-            return guard.look_at_command(asked, false);
+            let command = asked["command"].as_str();
+            return match guard.look_at_command(asked, false) {
+                Verdict::GoesOn if command.is_some_and(|it| Marked::new(it).is_none()) => {
+                    Verdict::No(SPLIT_IT.to_owned())
+                }
+                verdict => verdict,
+            };
         }
         if event != "PreToolUse" {
             return Verdict::GoesOn;
@@ -1040,6 +1110,9 @@ impl Worker {
         let Some(now) = self.now.as_mut().filter(|_| refused) else {
             return;
         };
+        if *verdict == Verdict::No(SPLIT_IT.to_owned()) {
+            now.no.get_or_insert(shown::TOO_LONG_TO_ASK);
+        }
         now.steps
             .is_no_look(asked["id"].as_str().unwrap_or_default());
         if let Verdict::Shut(why, told) = verdict
@@ -1069,6 +1142,7 @@ impl Worker {
                 self.answers(false, false);
             }
         }
+        self.takes_answers();
         self.takes_up();
     }
 

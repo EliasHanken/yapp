@@ -131,6 +131,20 @@ impl Work {
         writeln!(input, "{line}").unwrap();
     }
 
+    /// A question with `part` in it is there, and can be answered.
+    pub async fn asks_here(&self, part: &str) -> String {
+        let begun = Instant::now();
+        loop {
+            let says = self.says.lock().unwrap().clone();
+            let asked = says.rsplit_once(part).map_or("", |(_, after)| after);
+            if asked.contains("\nMay it? ") {
+                return says;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(30), "{part}: {says}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn write_as(&self, who: &str, body: &str) -> String {
         let message = json!({ "client_message_id": ClientMessageId::new(), "body": body });
         let channel = format!("/v1/channels/{}/messages", self.env.general);
@@ -333,15 +347,18 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     // Typed before anybody asked.
     work.types("y");
     let order = work.write("@forge make it").await;
-    work.says_here("make one").await;
+    work.asks_here("make one").await;
     let asked = |answers: &[String]| answers.iter().any(|one| one.contains("I need a yes"));
     let told = work.until(&pool, &order, asked).await;
     assert!(!told.iter().any(|one| one.contains("make one")), "{told:?}");
     assert_eq!(work.ai.notes("answer").len(), 1);
     work.types("y");
-    work.says_here("make two").await;
+    work.asks_here("make two").await;
     work.types("what?");
+    // Typed before the next one can be answered: it counts for none.
     work.says_here("make three").await;
+    work.types("y");
+    work.asks_here("make three").await;
     // Nobody can answer any more.
     work.nobody_is_here();
     let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
@@ -349,6 +366,26 @@ async fn a_command_is_asked_about_at_the_computer(pool: PgPool) {
     let picked: Vec<_> = work.ai.notes("answer");
     let picked: Vec<_> = picked.iter().map(|one| one["optionId"].clone()).collect();
     assert_eq!(picked, ["no", "yes", "no", "no"]);
+}
+
+/// It's refused before anybody is asked, the AI hears why, and the job isn't told as done.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_command_too_long_to_show_is_to_be_split(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let long = "make it\n".repeat(20);
+    work.ai
+        .plays(&[json!([begin(), { "runs": "make it" }, { "runs": long }, finish("Made.")])]);
+    let order = work.write("@forge make it").await;
+    let over = |answers: &[String]| {
+        answers
+            .iter()
+            .any(|one| one.contains("too long to show you"))
+    };
+    let said = work.until(&pool, &order, over).await;
+    assert!(!said.iter().any(|one| one.contains("Done")), "{said:?}");
+    let may = work.ai.notes("may");
+    assert_eq!(may[0], Value::Null);
+    assert!(may[1].as_str().unwrap().contains("Split it"), "{may:?}");
 }
 
 /// "Didn't work" is for one that its person was asked about. One that only looks often finds nothing.
@@ -367,7 +404,7 @@ async fn a_look_that_finds_nothing_is_no_failure(pool: PgPool) {
     let play = json!([ask, failed("1"), itself, failed("2"), { "say": "Not made." }]);
     work.ai.plays(&[play]);
     let order = work.write("@forge make it").await;
-    work.says_here("make it").await;
+    work.asks_here("make it").await;
     work.types("y");
     let over = |answers: &[String]| answers.iter().any(|one| one.contains("Not made."));
     work.until(&pool, &order, over).await;
@@ -505,7 +542,7 @@ async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
     let mut work = Work::new(&pool).await;
     let says = work.says_here("It works in that folder").await;
     assert!(
-        says.contains("only look can run without a question"),
+        says.contains("asks before it runs a command that could change"),
         "{says}"
     );
     work.cut_off();
@@ -603,7 +640,7 @@ async fn after_a_no_it_never_says_done(pool: PgPool) {
         asks.count() == times
     };
     for (times, command) in [(1, "make one"), (2, "make two")] {
-        work.says_here(command).await;
+        work.asks_here(command).await;
         work.until(&pool, &order, |answers| asked(answers, times))
             .await;
         work.types("n");
