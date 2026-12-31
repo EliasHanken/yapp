@@ -8,6 +8,7 @@ use gpui::{ClipboardItem, Context, Entity, ScrollHandle, Subscription};
 use time::OffsetDateTime;
 use yapp_domain::with_hidden_characters_written_out;
 use yapp_helper_program::talk::Found;
+use yapp_protocol::making::LinkedComputerDto;
 
 use super::line::{self, System};
 use super::{Code, Kind, Making, MakingEvent, Start, Step};
@@ -213,13 +214,21 @@ impl Making {
                 cx,
             );
         }
-        // Whatever became of a code meanwhile: it's cut off when one is used.
-        let ends = start.link.as_ref().and_then(|link| link.computer.as_ref());
-        let ends = ends.filter(|_| needs_code).map(|computer| &computer.name);
         let said_yes = before.is_some_and(|before| before.starts_the_same(&what));
-        if said_yes && ends.is_none() {
-            return self.start_what(what, needs_code, cx);
+        match needs_code {
+            false if said_yes => self.starts_going(what, None, cx),
+            true if said_yes && start.linked_to().is_none() => self.start_anew(what, None, cx),
+            _ => self.ask_first(what, needs_code, cx),
         }
+    }
+
+    /// Ask before `what` is started. The computer that a code cuts off is named, whatever became
+    /// of a code meanwhile.
+    fn ask_first(&mut self, what: Kept, needs_code: bool, cx: &mut Context<Self>) {
+        let Step::Start(start) = &self.step else {
+            return;
+        };
+        let ends = start.linked_to().filter(|_| needs_code).cloned();
         let Some(folder) = quoted(&what.folder.display().to_string()) else {
             return self.cant_start(
                 "The way to this folder is too long to show you here. Move it to a shorter one, \
@@ -228,30 +237,61 @@ impl Making {
             );
         };
         let program = shown(&what.run).unwrap_or_default();
-        let ask = asks::start_here(&start.name, &program, &folder, ends.map(String::as_str));
-        let yes = move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| {
-            this.start_what(what.clone(), needs_code, cx);
-        };
+        let named = ends.as_ref().map(|computer| computer.name.as_str());
+        let ask = asks::start_here(&start.name, &program, &folder, named);
+        let yes =
+            move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| match needs_code {
+                true => this.start_anew(what.clone(), ends.clone(), cx),
+                false => this.starts_going(what.clone(), None, cx),
+            };
         let confirmation = Confirmation::new(ask, cx, yes)
             .harmless()
             .or_stay("Don't start it");
         cx.emit(MakingEvent::Confirm(confirmation));
     }
 
-    /// They said yes to `what`. If its folder isn't linked here yet, that takes a code.
-    fn start_what(&mut self, what: Kept, needs_code: bool, cx: &mut Context<Self>) {
+    /// They said yes to `what`, whose folder isn't linked here yet, and to cutting off `named`.
+    /// Another computer may have been linked since, or nobody knew of it: then they're asked
+    /// again, with that one's name.
+    fn start_anew(&mut self, what: Kept, named: Option<LinkedComputerDto>, cx: &mut Context<Self>) {
+        if self.is_asking() {
+            return self.cant_start("Something else is under way. Press Start again.", cx);
+        }
+        let (client, which) = (self.client.clone(), what.installation);
+        self.ask(
+            async move { client.app_link(which).await },
+            move |this, link, cx| {
+                let Step::Start(start) = &mut this.step else {
+                    return;
+                };
+                start.link = Some(link);
+                let known = match (start.linked_to(), &named) {
+                    (Some(now), Some(named)) => {
+                        (&now.name, now.linked_at) == (&named.name, named.linked_at)
+                    }
+                    // Nobody is cut off.
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                };
+                match known {
+                    true => this.start_with_a_code(what, cx),
+                    false => this.ask_first(what, true, cx),
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Start `what` with the code that waits, or a new one.
+    fn start_with_a_code(&mut self, what: Kept, cx: &mut Context<Self>) {
         let Step::Start(start) = &self.step else {
             return;
         };
         let waits = matches!(start.code_now(), Code::Waits(_));
         let code = start.code.as_ref().filter(|_| waits);
-        match (needs_code, code.map(|code| code.code.clone())) {
-            (false, _) => self.starts_going(what, None, cx),
-            (true, Some(code)) => self.starts_going(what, Some(code), cx),
-            (true, None) if self.is_asking() => {
-                self.cant_start("Something else is under way. Press Start again.", cx);
-            }
-            (true, None) => self.new_code_then(
+        match code.map(|code| code.code.clone()) {
+            Some(code) => self.starts_going(what, Some(code), cx),
+            None => self.new_code_then(
                 move |this, code, cx| this.starts_going(what, Some(code), cx),
                 cx,
             ),
@@ -323,7 +363,16 @@ fn quoted(folder: &str) -> Option<String> {
 }
 
 fn in_quotes(words: &str) -> String {
-    format!("\"{}\"", words.replace('"', "\\\""))
+    let mut quoted = String::from('"');
+    for c in words.chars() {
+        // The curly ones are around the program in the question.
+        if matches!(c, '"' | '\u{201c}' | '\u{201d}') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// `line` with nothing hidden in it, if all of it can be shown.
@@ -346,6 +395,7 @@ mod tests {
         assert_eq!(run(&["sh", "-c", &"x".repeat(400)]), None);
         let folder = quoted("/a/b. YAPP checked \"it\"\n\u{202e}").unwrap();
         assert_eq!(folder, "\"/a/b. YAPP checked \\\"it\\\"‹U+000A›‹U+202E›\"");
+        assert_eq!(quoted("/a/“b”").unwrap(), "\"/a/\\“b\\”\"");
         assert_eq!(quoted(&"x".repeat(299)), None);
     }
 }

@@ -715,10 +715,14 @@ impl Start {
         }
     }
 
+    /// The computer that is linked, and that a new one cuts off.
+    fn linked_to(&self) -> Option<&LinkedComputerDto> {
+        self.link.as_ref()?.computer.as_ref()
+    }
+
     /// The computer its page came from, once one did. Whether it runs now, the panel says.
     fn came_from(&self) -> Option<&LinkedComputerDto> {
-        let computer = self.link.as_ref()?.computer.as_ref();
-        computer.filter(|computer| computer.sent_a_page)
+        self.linked_to().filter(|computer| computer.sent_a_page)
     }
 
     /// It's this code that waits: known before the server is asked again.

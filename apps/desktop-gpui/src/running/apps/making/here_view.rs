@@ -35,7 +35,7 @@ impl Making {
         let goes = state.as_ref().is_some_and(|state| !state.is_over());
         let folder = here.folder(start, cx);
         let was_here = here.going.read(cx).yes_to(start.installation).is_some();
-        let computer = start.link.as_ref().and_then(|link| link.computer.as_ref());
+        let computer = start.linked_to();
         let linked = computer.filter(|_| !goes && !was_here).map(|computer| {
             status(
                 "making-linked",

@@ -272,6 +272,64 @@ fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
     assert_eq!(m.told().len(), 1);
 }
 
+/// Somebody links another computer while the question is open. That one wasn't named, so the yes
+/// isn't one to cutting it off.
+#[gpui::test]
+fn a_computer_linked_during_the_question_is_asked_about(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    m.picks("/bots/plants");
+    m.starts();
+    assert!(!m.asked().1.contains("ADA-LAPTOP"));
+    m.o.server.link.lock().unwrap().computer = Some(laptop(90, false));
+    m.says_yes();
+    let (times, question) = m.asked();
+    assert_eq!(times, 2);
+    assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    // Another one of that name since: not the one they said yes to.
+    m.o.server.link.lock().unwrap().computer = Some(laptop(80, false));
+    m.says_yes();
+    assert_eq!(m.asked().0, 3);
+    assert!(m.o.server.asked("POST", "/link").is_empty());
+    assert_eq!(m.wrote("told"), "");
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    assert_eq!((m.asked().0, m.told().len()), (3, 1));
+}
+
+/// They got a code before the server said who is linked: that isn't known then, though a code is.
+#[gpui::test]
+fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) {
+    let mut m = made(cx, Server::default(), Kind::Bot);
+    m.picks("/bots/plants");
+    m.starts();
+    m.says_yes();
+    m.o.comes_to_say("Running");
+    m.o.press("Stop");
+    m.until("stopped", |m| m.wrote("stopped") == "\n");
+    m.o.comes_to_say("Start");
+
+    {
+        let mut link = m.o.server.link.lock().unwrap();
+        link.computer = Some(laptop(90, false));
+        link.code_runs_out_at = Some(RUNS_OUT);
+    }
+    m.o.page.update(m.o.cx, |page, _| {
+        page.pause();
+        if let Step::Start(start) = &mut page.step {
+            start.link = None;
+            start.waits_for(a_code("K7QM-4M2B"));
+        }
+    });
+    m.starts();
+    let (times, question) = m.asked();
+    assert_eq!(times, 2);
+    assert!(question.contains("ADA-LAPTOP was linked"), "{question}");
+    assert_eq!(m.told().len(), 1);
+    m.says_yes();
+    m.until("started", |m| m.told().len() == 2);
+    assert_eq!(m.told()[1]["code"], "K7QM-4M2B");
+}
+
 #[gpui::test]
 fn a_folder_that_doesnt_fit_isnt_started(cx: &mut TestAppContext) {
     let mut m = made(cx, Server::default(), Kind::Bot);
