@@ -51,6 +51,7 @@ members = [
     "examples/machine",
     "examples/minecraft",
     "examples/mission-control",
+    "examples/music",
     "examples/server-watch",
     "examples/tour",
     "examples/workshop",

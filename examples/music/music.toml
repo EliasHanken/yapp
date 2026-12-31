@@ -1,0 +1,15 @@
+# What the bot plays. Only you can change this: people in the room choose from it.
+
+# A folder with MP3 and WAV files. Folders in it are albums or moods: `/play calm` plays "Calm".
+folder = "songs"
+
+# The voice room that the page beside a chat shows. Everybody who can read that chat then sees the
+# room's name and what plays there, also if they can't see the room. Without this line the page
+# shows no room.
+# room = "Lounge"
+
+# Radio, with the addresses you write here. Nobody can type one in the chat. MP3 only.
+# [[stations]]
+# name = "Harbour FM"
+# address = "https://radio.example/harbour.mp3"
+# at_home = true   # only for one in your own network
