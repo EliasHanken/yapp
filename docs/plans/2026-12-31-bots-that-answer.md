@@ -37,7 +37,7 @@ any bot's messages do.
 
 **One person can't use it up.** The server lets a bot say 30 things a minute and 5,000 a day, to everybody together. The
 helper answers each person 12 times a minute and 300 times a day, and everybody 20 times a minute. Who writes more is told
-once a minute, and otherwise gets no words. A program that takes longer than 105 seconds is stopped.
+once a minute, and otherwise gets no words. A program that takes longer than 30 seconds is stopped.
 
 ## Routes
 
@@ -52,15 +52,16 @@ once a minute, and otherwise gets no words. A program that takes longer than 105
 the bot is named it says what people will write, and if that's YAPP's own word, another bot's or long. Another bot's is
 known only if you may use it. Then its page has the text for the AI, the line that starts it, whether it's running, **Try it**,
 **Let everyone use it** (asked once), a new code for another computer, and **Uninstall**. It's opened again from the bot's
-card.
+card. While it's switched off, no longer its maker's to manage or the server is away, it says so instead of who can use it.
 
 It's said to be running if the server heard of it in the last two and a half minutes, so one that stops is noticed only
 then. **Try it** never touches what's in the message box already.
 
 ## Limits to know
 
-- When its page is opened again, **Try it** goes to the open channel behind it or, where that isn't known, the first one. It
-  may not be the one it was made in: the server doesn't say which that was.
+- When its page is opened again, **Try it** goes to the open channel behind it or, where that isn't known, the first open one.
+  It may not be the one it was made in: the server doesn't say which that was. Where all are private, the page says what to
+  write instead.
 
 - Two bots may have the same command: people pick by the bot's name.
 - A second bot of one name gets a username with a number, which hints that there's another.
