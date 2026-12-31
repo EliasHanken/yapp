@@ -286,6 +286,7 @@ fn job_page() -> JobPage {
                 why: Some("Asks which look you want".into()),
             }],
             more: 2,
+            others: true,
         }),
     }
 }

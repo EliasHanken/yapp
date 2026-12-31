@@ -13,7 +13,8 @@
           "name": "src/settings.js",
           "why": "Asks which look you want"
         }
-      ]
+      ],
+      "others": true
     },
     "how": "working",
     "sentence": "Customers can pick Light or Dark.",

@@ -40,6 +40,13 @@ pub fn mentions(text: &str, username: &str) -> bool {
     mentioned(text).any(|name| name.eq_ignore_ascii_case(username))
 }
 
+/// Whether `text` mentions the bot `username`: `@atlas-bot`, or that without the ending that every
+/// bot gets.
+pub fn mentions_bot(text: &str, username: &str) -> bool {
+    let short = username.strip_suffix("-bot");
+    mentions(text, username) || short.is_some_and(|name| mentions(text, name))
+}
+
 /// `text`, in which nobody is mentioned but `username`: the other names stay, without their `@`.
 pub fn mentioning_only(text: &str, username: &str) -> String {
     let mut quiet = String::with_capacity(text.len());

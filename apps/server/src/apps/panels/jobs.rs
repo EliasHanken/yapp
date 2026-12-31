@@ -6,9 +6,11 @@
 //! - **Asked at each word of the agent's, in the transaction that stores it** ([`hold`]): its token,
 //!   that it may run at all, that it may post there, that its owner reads the channel, and that yes.
 //!   Taking its token, switching it off, uninstalling it and taking back the yes wait for one that's
-//!   under way, so nothing lands after they were answered.
-//! - **Which tab:** its own alone, by the message that began the job. That has to be its owner's, in
-//!   that channel.
+//!   under way, so nothing lands after they were answered. The yes ends when the agent leaves the
+//!   channel ([`left`]).
+//! - **Which tab:** its own alone, by the message that began the job. That has to be an order of its
+//!   owner's, in that channel, since the yes ([`ensure_an_order`]). Once somebody took the tab out,
+//!   there's none for that order any more.
 //! - **What stands on it** the server writes ([`page`]).
 //! - **How long:** once the job is over nothing changes any more. A week later the tab goes, or when
 //!   another job needs the room, unless somebody kept it.
@@ -22,7 +24,7 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{ChannelId, InstallationId, MessageId, UserId};
+use yapp_domain::{ChannelId, InstallationId, MessageId, UserId, mentions_bot};
 use yapp_protocol::agent_tabs::{
     AllowTabsRequest, EndTabRequest, JobHow, JobPage, KeepTabRequest, MakeTabRequest, PanelJobDto,
     TabAgentDto, TabAgentsResponse,
@@ -51,14 +53,19 @@ use page::Of;
 
 /// Of the [`MOST`] panels in a channel, so many can be agents'.
 const MOST_OF_AGENTS: usize = 3;
-/// How long one stays once its job is over.
+/// While others may have some there too, one agent has so many at most.
+const MOST_OF_ONE: usize = 2;
+/// How long one stays once its job is over, and how old an order may be that gets one.
 const STAYS: time::Duration = time::Duration::days(7);
 /// One that says nothing for so long doesn't hold up another job: its program is gone.
 const GIVEN_UP: time::Duration = time::Duration::hours(1);
+/// How long people have to read what another agent has finished, before a new job may take its place.
+const TO_READ: time::Duration = time::Duration::hours(1);
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
 const NO_ROOM: &str = "there's no room for another tab in this channel";
 const IS_OVER: &str = "this job is over";
+const TAKEN_OUT: &str = "this job's tab was taken out";
 
 /// The job of a panel's `row`, if it's one.
 pub(super) fn of(row: &Row) -> Option<PanelJobDto> {
@@ -131,7 +138,7 @@ pub(crate) async fn make(
     let is_new = !there.iter().any(is_there);
     let mut gone = Vec::new();
     if is_new {
-        ensure_its_owners(&mut tx, &owner, channel, req.order).await?;
+        ensure_an_order(&mut tx, bot, &owner, channel, req.order).await?;
         gone = make_room(&mut tx, bot, channel, there).await?;
         sqlx::query(
             "INSERT INTO app_panels (installation_id, panel_id, channel_id, job_title, job_order) \
@@ -145,6 +152,11 @@ pub(crate) async fn make(
         .execute(&mut *tx)
         .await
         .map_err(db::not_found_if_gone)?;
+        sqlx::query("INSERT INTO agent_tab_orders (installation_id, order_id) VALUES ($1, $2)")
+            .bind(bot.installation.as_uuid())
+            .bind(req.order.as_uuid())
+            .execute(&mut *tx)
+            .await?;
     }
     let answer = says(state, &mut tx, bot, (channel, &id), &owner, &req.page).await?;
     let placed = Placed::one(&mut tx, channel, bot.installation, &id).await?;
@@ -157,30 +169,58 @@ pub(crate) async fn make(
     Ok(answer)
 }
 
-/// A job begins with a message of the agent's owner, there in the channel.
-async fn ensure_its_owners(
+/// `order` begins a job of `bot`'s: its owner wrote it to the agent in the channel after somebody said
+/// yes to its tabs there, not long ago, and it had no tab yet.
+///
+/// It's `yapp-agent`'s own rule for an order, but for one that was changed: it may well have been
+/// after the job began.
+async fn ensure_an_order(
     tx: &mut PgConnection,
+    bot: &BotPrincipal,
     owner: &Owned,
     channel: ChannelId,
     order: MessageId,
 ) -> Result<(), AppError> {
-    let theirs: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND channel_id = $2 \
-         AND author_id = $3 AND deleted_at IS NULL)",
+    let had_one: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_tab_orders \
+         WHERE installation_id = $1 AND order_id = $2)",
+    )
+    .bind(bot.installation.as_uuid())
+    .bind(order.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    if had_one {
+        return Err(AppError::Conflict(TAKEN_OUT));
+    }
+    #[derive(FromRow)]
+    struct Order {
+        body: String,
+        answers_it: bool,
+        username: String,
+    }
+    let order: Option<Order> = sqlx::query_as(
+        "SELECT m.body, coalesce(r.author_id = b.id, false) AS answers_it, b.username \
+         FROM messages m JOIN agent_tab_channels t ON t.channel_id = m.channel_id \
+         JOIN agents g ON g.installation_id = t.installation_id JOIN users b ON b.id = g.bot_id \
+         LEFT JOIN messages r ON r.id = m.reply_to \
+         WHERE m.id = $1 AND m.channel_id = $2 AND m.author_id = $3 AND t.installation_id = $4 \
+         AND m.deleted_at IS NULL AND m.forwarded IS NULL \
+         AND m.created_at > t.allowed_at AND m.created_at > $5",
     )
     .bind(order.as_uuid())
     .bind(channel.as_uuid())
     .bind(owner.id.as_uuid())
-    .fetch_one(tx)
+    .bind(bot.installation.as_uuid())
+    .bind(OffsetDateTime::now_utc() - STAYS)
+    .fetch_optional(tx)
     .await?;
-    match theirs {
-        true => Ok(()),
-        false => Err(AppError::NotFound),
-    }
+    let is_to_it = |o: &Order| o.answers_it || mentions_bot(&o.body, &o.username);
+    order.filter(is_to_it).map(|_| ()).ok_or(AppError::NotFound)
 }
 
 /// Take out what has to go so that another tab fits beside those that are `there`: first the agent's
-/// own, then the oldest. Only what's over, and what nobody kept.
+/// own, then the oldest. Only what nobody kept, and what's over, another agent's for a while, or
+/// silent for long.
 async fn make_room(
     tx: &mut PgConnection,
     bot: &BotPrincipal,
@@ -191,27 +231,51 @@ async fn make_room(
     struct MayGo {
         installation_id: Uuid,
         panel_id: String,
+        order: Uuid,
+        is_over: bool,
     }
-    let agents = there.iter().filter(|p| p.job.is_some()).count();
-    let most = usize::try_from(MOST).unwrap_or(0);
-    let over = |have: usize, most: usize| (have + 1).saturating_sub(most);
-    let needed = over(agents, MOST_OF_AGENTS).max(over(there.len(), most));
-    if needed == 0 {
-        return Ok(Vec::new());
-    }
-    let may_go: Vec<MayGo> = sqlx::query_as(
-        "SELECT installation_id, panel_id FROM app_panels WHERE channel_id = $1 \
-         AND job_order IS NOT NULL AND NOT job_kept \
-         AND (job_ended_at IS NOT NULL OR sent_at < $3) \
-         ORDER BY installation_id <> $2, added_at LIMIT $4 FOR UPDATE",
+    let is_own = |installation: Uuid| installation == bot.installation.as_uuid();
+    let jobs = there.iter().filter(|p| p.job.is_some());
+    let agents = jobs.clone().count();
+    let own = jobs.filter(|p| is_own(p.to.installation.as_uuid())).count();
+    let has_others: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_tab_channels \
+         WHERE channel_id = $1 AND installation_id <> $2)",
     )
     .bind(channel.as_uuid())
     .bind(bot.installation.as_uuid())
-    .bind(OffsetDateTime::now_utc() - GIVEN_UP)
+    .fetch_one(&mut *tx)
+    .await?;
+    let most = usize::try_from(MOST).unwrap_or(0);
+    let over = |have: usize, most: usize| (have + 1).saturating_sub(most);
+    let of_its_own = if has_others {
+        over(own, MOST_OF_ONE)
+    } else {
+        0
+    };
+    let needed = over(agents, MOST_OF_AGENTS)
+        .max(over(there.len(), most))
+        .max(of_its_own);
+    if needed == 0 {
+        return Ok(Vec::new());
+    }
+    let now = OffsetDateTime::now_utc();
+    let may_go: Vec<MayGo> = sqlx::query_as(
+        "SELECT installation_id, panel_id, job_order AS order, job_ended_at IS NOT NULL AS is_over \
+         FROM app_panels WHERE channel_id = $1 AND job_order IS NOT NULL AND NOT job_kept \
+         AND (sent_at < $3 OR job_ended_at < $4 \
+              OR (job_ended_at IS NOT NULL AND installation_id = $2)) \
+         ORDER BY installation_id <> $2, added_at LIMIT $5 FOR UPDATE",
+    )
+    .bind(channel.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .bind(now - GIVEN_UP)
+    .bind(now - TO_READ)
     .bind(i64::try_from(needed).unwrap_or(i64::MAX))
     .fetch_all(&mut *tx)
     .await?;
-    if may_go.len() < needed {
+    let own_go = may_go.iter().filter(|m| is_own(m.installation_id)).count();
+    if may_go.len() < needed || own_go < of_its_own {
         return Err(AppError::Conflict(NO_ROOM));
     }
     let goes = |p: &Placed| {
@@ -221,6 +285,14 @@ async fn make_room(
     let gone: Vec<_> = there.into_iter().filter(goes).collect();
     for one in &gone {
         take_out(tx, one).await?;
+    }
+    // Its computer may only have slept: nobody took that one out.
+    for silent in may_go.iter().filter(|m| !m.is_over) {
+        sqlx::query("DELETE FROM agent_tab_orders WHERE installation_id = $1 AND order_id = $2")
+            .bind(silent.installation_id)
+            .bind(silent.order)
+            .execute(&mut *tx)
+            .await?;
     }
     Ok(gone)
 }
@@ -288,11 +360,19 @@ async fn says(
         owner: &owner.name,
     };
     let page = page::page(of, job)?;
-    if is_over && !kept.has(&page)? {
-        return Err(AppError::Conflict(IS_OVER));
+    if is_over {
+        // An answer that got lost. It doesn't count as news, or the tab would never go.
+        return match kept.has(&page)? {
+            true => Ok(SetPanelResponse {
+                rev: unsigned(kept.rev),
+                changed: false,
+                mended: page.mended,
+            }),
+            false => Err(AppError::Conflict(IS_OVER)),
+        };
     }
     let (rev, changed) = kept.takes(state, tx, bot, (channel, id), &page).await?;
-    if job.how.is_over() && !is_over {
+    if job.how.is_over() {
         end(tx, &tab).await?;
     }
     Ok(SetPanelResponse {
@@ -428,7 +508,8 @@ pub(in crate::apps) async fn stop_all(
 
 // ---- People ----
 
-/// The agents in `channel`, or `only` that one, by name, and whether each may make tabs there.
+/// The agents that are in `channel` and may run, by name, and whether each may make tabs there. Or
+/// `only` that one: also if it's outside or switched off, but was allowed to.
 async fn agents_in(
     conn: &mut PgConnection,
     channel: ChannelId,
@@ -455,11 +536,12 @@ async fn agents_in(
          FROM channels c JOIN app_installations i ON i.workspace_id = c.workspace_id \
          JOIN agents g ON g.installation_id = i.id JOIN apps a ON a.id = i.app_id \
          JOIN users u ON u.id = g.bot_id JOIN users o ON o.id = g.owner_id \
-         WHERE c.id = $1 AND ($2::uuid IS NULL OR i.id = $2) AND ",
+         WHERE c.id = $1 AND ($2::uuid IS NULL OR i.id = $2) AND ((",
         app_live!(),
         " AND ",
         readable_predicate!("i.bot_id"),
-        " ORDER BY lower(u.display_name), i.id"
+        ") OR ($2 IS NOT NULL AND EXISTS (SELECT 1 FROM agent_tab_channels t \
+         WHERE t.installation_id = i.id AND t.channel_id = c.id))) ORDER BY lower(u.display_name), i.id"
     ))
     .bind(channel.as_uuid())
     .bind(only.map(|installation| installation.as_uuid()))
@@ -560,6 +642,27 @@ pub(crate) async fn allow(
     })
 }
 
+/// These `people` can't read these `channels` any more, in this `tx`: the yes to those of them that are
+/// agents ends, or it would hold again when somebody lets them back in. Their tabs stay, as other
+/// panels do.
+pub(crate) async fn left(
+    tx: &mut PgConnection,
+    people: &[UserId],
+    channels: &[ChannelId],
+) -> Result<(), AppError> {
+    let people: Vec<Uuid> = people.iter().map(|p| p.as_uuid()).collect();
+    let channels: Vec<Uuid> = channels.iter().map(|c| c.as_uuid()).collect();
+    sqlx::query(
+        "DELETE FROM agent_tab_channels t USING agents g WHERE g.installation_id = t.installation_id \
+         AND g.bot_id = ANY($1) AND t.channel_id = ANY($2)",
+    )
+    .bind(&people)
+    .bind(&channels)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// `PUT /v1/channels/{id}/panels/{installation}/{panel_id}/kept`: for the agent's owner, and who may
 /// manage the channel.
 pub(crate) async fn keep(
@@ -596,7 +699,7 @@ pub(crate) async fn keep(
 
 // ---- By themselves ----
 
-/// Take out the tabs whose time is over at `now`. How many.
+/// Take out the tabs whose time is over at `now`, and forget orders that old. How many tabs.
 pub async fn sweep(state: &AppState, now: OffsetDateTime) -> Result<usize, AppError> {
     let mut conn = state.pool.acquire().await?;
     let rows: Vec<Row> = sqlx::query_as(OLD_JOBS)
@@ -611,6 +714,11 @@ pub async fn sweep(state: &AppState, now: OffsetDateTime) -> Result<usize, AppEr
             gone.push(tab);
         }
     }
+    // Those orders are too old for a tab by now.
+    sqlx::query("DELETE FROM agent_tab_orders WHERE made_at < $1")
+        .bind(now - STAYS)
+        .execute(&mut *conn)
+        .await?;
     drop(conn);
     let how_many = gone.len();
     tell_gone(state, gone, PanelGone::Removed);

@@ -136,6 +136,9 @@ pub struct JobFiles {
     pub named: Vec<JobFile>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u32,
+    /// Others may have changed, in folders where it isn't sure what's private. How many isn't said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub others: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

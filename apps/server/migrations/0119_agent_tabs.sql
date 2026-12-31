@@ -15,6 +15,17 @@ CREATE INDEX agent_tab_channels_channel ON agent_tab_channels (channel_id);
 CREATE INDEX agent_tab_channels_allowed_by ON agent_tab_channels (allowed_by)
     WHERE allowed_by IS NOT NULL;
 
+-- The orders that had a tab, so that one that was taken out doesn't come back. It goes once such an
+-- order is too old to get one.
+CREATE TABLE agent_tab_orders (
+    installation_id uuid NOT NULL REFERENCES agents (installation_id) ON DELETE CASCADE,
+    -- The message. Without a reference: it may be deleted, and doesn't count anew then.
+    order_id        uuid NOT NULL,
+    made_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (installation_id, order_id)
+);
+CREATE INDEX agent_tab_orders_made_at ON agent_tab_orders (made_at);
+
 ALTER TABLE app_panels
     -- What the job is called. NULL: a panel of an app's manifest, which has its title there.
     ADD COLUMN job_title text,

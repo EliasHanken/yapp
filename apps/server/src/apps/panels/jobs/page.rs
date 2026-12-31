@@ -26,7 +26,9 @@ const CHANGED: &str = "What changed";
 const NOTHING_YET: &str = "What changes shows here, file by file.";
 const NOTHING: &str = "No file changed.";
 const CANT_COMPARE: &str = "Which files change can't be shown here: there are too many in that \
-    folder, or some can't be read.";
+    folder, or it isn't sure which are private.";
+const OTHERS: &str = "Others may have changed, where it isn't sure what's private.";
+const SOME: &str = "Files may have changed where it isn't sure what's private.";
 const NOT_KNOWN: &str = "If files changed, it isn't known which.";
 pub(super) const PROGRAM_ENDED: &str = "Its program ended in the middle";
 const NOT_FINISHED: &str = "Not finished";
@@ -47,6 +49,17 @@ fn fits(what: &str, text: &str, most: usize) -> Result<(), AppError> {
         )));
     }
     Ok(())
+}
+
+/// Whether `name` can be a file in the agent's folder: no other place on its computer, which could say
+/// who somebody is, and no address.
+fn is_in_a_folder(name: &str) -> bool {
+    let has_a_drive = matches!(name.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
+    !(name.starts_with(['/', '~'])
+        || has_a_drive
+        || name.contains('\\')
+        || name.contains("://")
+        || name.split('/').any(|part| part == ".."))
 }
 
 pub(super) fn check_title(title: &str) -> Result<(), AppError> {
@@ -76,6 +89,11 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
     let mut names = HashSet::new();
     for file in named {
         fits("files.name", &file.name, NAME_CHARS)?;
+        if !is_in_a_folder(&file.name) {
+            return Err(AppError::InvalidRequest(
+                "files.name: where it is in the agent's folder, with / between".into(),
+            ));
+        }
         if !names.insert(&file.name) {
             return Err(AppError::InvalidRequest("files: one is named twice".into()));
         }
@@ -127,7 +145,7 @@ pub(super) fn ended(content: &mut [WidgetNode], of: Of, how: JobHow, why: &str) 
             WidgetNode::Rows { rows } => {
                 for row in rows {
                     if std::mem::take(&mut is_first) {
-                        let (value, tone) = stands(of, how);
+                        let (value, tone) = stands(how);
                         (row.value, row.tone) = (Some(value), Some(tone));
                         row.note = Some(asked(of, why));
                     } else if row.tone == Some(RowTone::Busy) {
@@ -145,7 +163,7 @@ pub(super) fn ended(content: &mut [WidgetNode], of: Of, how: JobHow, why: &str) 
 }
 
 fn top(of: Of, job: &JobPage) -> PanelRow {
-    let (value, tone) = stands(of, job.how);
+    let (value, tone) = stands(job.how);
     let (done, all) = (past(job), job.steps.len());
     let more = match (job.how, job.took_s) {
         (JobHow::Waiting, _) => format!("The question is at {}'s computer", of.owner),
@@ -174,10 +192,11 @@ fn asked(of: Of, more: &str) -> String {
     }
 }
 
-fn stands(of: Of, how: JobHow) -> (String, RowTone) {
+fn stands(how: JobHow) -> (String, RowTone) {
     let (value, tone) = match how {
         JobHow::Working | JobHow::Unknown => ("Working", RowTone::Busy),
-        JobHow::Waiting => return (format!("Waits for {}", of.owner), RowTone::Warning),
+        // Not by name: that would be cut.
+        JobHow::Waiting => ("Waits for its owner", RowTone::Warning),
         JobHow::Done => ("Done", RowTone::Good),
         JobHow::Stopped => ("Stopped", RowTone::Off),
         JobHow::CutOff => ("Cut off", RowTone::Bad),
@@ -222,6 +241,7 @@ fn files(files: Option<&JobFiles>, is_over: bool) -> Vec<WidgetNode> {
         nodes.push(rows(named.map(|(n, file)| changed(n, file)).collect()));
     }
     let more = match (files.named.len(), files.more) {
+        (0, 0) if files.others => None,
         (0, 0) if is_over => Some(NOTHING.to_owned()),
         (0, 0) => Some(NOTHING_YET.to_owned()),
         (_, 0) => None,
@@ -231,6 +251,8 @@ fn files(files: Option<&JobFiles>, is_over: bool) -> Vec<WidgetNode> {
         (_, more) => Some(format!("And {more} more files.")),
     };
     nodes.extend(more.map(small));
+    let others = if nodes.is_empty() { SOME } else { OTHERS };
+    nodes.extend(files.others.then(|| small(others)));
     nodes
 }
 
@@ -326,6 +348,7 @@ mod tests {
                     file("logo.png", FileIs::New, None),
                 ],
                 more: 1,
+                others: false,
             }),
         }
     }
@@ -341,7 +364,7 @@ mod tests {
             (JobHow::Working, "Working", "Mira asked for it"),
             (
                 JobHow::Waiting,
-                "Waits for Mira",
+                "Waits for its owner",
                 "Mira asked for it. The question is at Mira's computer",
             ),
             (JobHow::Done, "Done", "Mira asked for it. It took 6 minutes"),
@@ -391,6 +414,17 @@ mod tests {
     }
 
     #[test]
+    fn where_its_not_sure_it_says_no_number() {
+        let mut job = job(JobHow::Done);
+        job.files = Some(JobFiles {
+            others: true,
+            ..JobFiles::default()
+        });
+        let done = said(&job);
+        assert!(done.contains(SOME) && !done.contains(NOTHING), "{done}");
+    }
+
+    #[test]
     fn one_that_ends_without_a_word_says_so_and_keeps_the_rest() {
         let mut content = page(OF, &job(JobHow::Working)).unwrap().content;
         ended(&mut content, OF, JobHow::CutOff, PROGRAM_ENDED);
@@ -415,6 +449,14 @@ mod tests {
             "a\u{7}b",
             &"a".repeat(81),
             "logo.png",
+            "/srv/shop/a.js",
+            "~/a.js",
+            "../a.js",
+            "a/../../b.js",
+            "c:\\a.js",
+            "C:a.js",
+            "a\\b.js",
+            "file://a.js",
         ] {
             let mut job = job(JobHow::Working);
             job.files.as_mut().unwrap().named[0].name = name.into();
@@ -460,6 +502,7 @@ mod tests {
         job.files = Some(JobFiles {
             named,
             more: u32::MAX,
+            others: true,
         });
         check(&job).unwrap();
         page(OF, &job).unwrap();

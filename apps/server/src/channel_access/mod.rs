@@ -30,6 +30,7 @@ use yapp_protocol::http::{AuditAction, UserDto};
 
 use self::reach::Moved;
 use crate::app::AppState;
+use crate::apps::panels::jobs;
 use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{name_in_log, record_in_channel};
@@ -164,6 +165,7 @@ async fn set(
     let gained = after.difference(&before).copied().collect();
     let lost: Vec<UserId> = before.difference(&after).copied().collect();
     ensure_none_above(&mut tx, workspace, standing.level(), &lost).await?;
+    jobs::left(&mut tx, &lost, &[channel]).await?;
     let access = response(&mut tx, actor, channel).await?;
     let detail = in_words(&mut tx, channel, &access).await?;
     let changed = match now.everyone() && !req.everyone {

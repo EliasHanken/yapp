@@ -376,6 +376,8 @@ impl Placed {
         let channel = moderation::name_in_log(conn, self.channel).await?;
         let sheet = sheet.map_or_else(String::new, |title| format!("\"{title}\" on "));
         let detail = match (action, self.trying) {
+            // Some who read the log can't read the channel, and what a job is called is the AI's word.
+            _ if self.job.is_some() => format!("a tab in {channel}"),
             (AuditAction::PanelAdded, true) => format!("{} in {channel}, to try", self.title),
             _ => format!("{sheet}{} in {channel}", self.title),
         };

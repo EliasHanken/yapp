@@ -71,8 +71,15 @@ impl Agents {
         self.bob_is_staff(&["manage_apps"]).await;
     }
 
+    /// A message to the agents here.
     async fn order(&self, person: &str, channel: ChannelId) -> MessageId {
-        let body = json!({ "client_message_id": ClientMessageId::new(), "body": "A dark theme" });
+        let to_them = json!({ "body": "@skipper @forge a dark theme" });
+        self.says(person, channel, to_them).await
+    }
+
+    async fn says(&self, person: &str, channel: ChannelId, message: Value) -> MessageId {
+        let mut body = message;
+        body["client_message_id"] = json!(ClientMessageId::new());
         let r = self.c.post(person, channel, body).await;
         assert!(r.status().is_success(), "{}", r.status());
         let sent: Value = r.json().await.unwrap();
@@ -337,8 +344,8 @@ async fn an_agent_makes_no_tab_until_its_allowed(pool: PgPool) {
         a.linked(&a.alice, "Skipper").await,
         a.linked(&a.bob, "Forge").await,
     );
-    let order = a.order(&a.alice, general).await;
-    is(a.make_tab(&first, general, order).await, NO).await;
+    let before = a.order(&a.alice, general).await;
+    is(a.make_tab(&first, general, before).await, NO).await;
     // Yes to one isn't yes to another, nor for another channel.
     a.allowed(&first, general).await;
     let theirs = a.order(&a.bob, general).await;
@@ -346,7 +353,9 @@ async fn an_agent_makes_no_tab_until_its_allowed(pool: PgPool) {
     let there = a.order(&a.alice, other).await;
     is(a.make_tab(&first, other, there).await, NO).await;
     assert!(a.tabs(&a.alice, general).await.is_empty());
-    a.made_tab(&first, general, order).await;
+    // Nor to what was asked for before it.
+    is(a.make_tab(&first, general, before).await, NOT_THERE).await;
+    a.a_tab(&a.alice, &first, general).await;
 }
 
 #[sqlx::test]
@@ -362,9 +371,39 @@ async fn a_tab_is_only_for_its_owners_order(pool: PgPool) {
     let path = format!("/v1/channels/{general}/messages/{deleted}");
     let r = a.ask(Method::DELETE, &a.bob, &path, None).await;
     assert!(r.status().is_success());
-    for order in [not_theirs, elsewhere, deleted, MessageId::new()] {
+    let body = json!({ "body": "Who wants lunch?" });
+    let to_nobody = a.says(&a.bob, general, body).await;
+    let answer = json!({ "body": "And a dark one", "reply_to": not_theirs });
+    let to_alice = a.says(&a.bob, general, answer).await;
+    let old = a.order(&a.bob, general).await;
+    let then = "UPDATE messages SET created_at = now() - interval '8 days' WHERE id = $1";
+    a.run(then, old.as_uuid()).await;
+    let yes = "UPDATE agent_tab_channels SET allowed_at = now() - interval '9 days' \
+               WHERE installation_id = $1";
+    a.run(yes, agent.dto.installation_id.as_uuid()).await;
+    let passed_on = a.order(&a.bob, general).await;
+    let on = "UPDATE messages SET forwarded = '{\"from\": {}}' WHERE id = $1";
+    a.run(on, passed_on.as_uuid()).await;
+    for order in [
+        not_theirs,
+        elsewhere,
+        deleted,
+        to_nobody,
+        to_alice,
+        old,
+        passed_on,
+        MessageId::new(),
+    ] {
         is(a.make_tab(&agent, general, order).await, NOT_THERE).await;
     }
+    // An answer to the agent is to it, without its name.
+    let body = json!({ "client_message_id": ClientMessageId::new(), "body": "Which colours?" });
+    let path = format!("/v1/bot/channels/{general}/messages");
+    let asked = a.ask(Method::POST, &agent.token, &path, Some(body)).await;
+    let asked: Value = asked.json().await.unwrap();
+    let answer = json!({ "body": "Dark ones", "reply_to": asked["id"] });
+    let order = a.says(&a.bob, general, answer).await;
+    a.made_tab(&agent, general, order).await;
 }
 
 /// Two agents of two owners, and a bot of an app: each has its own tabs alone.
@@ -425,7 +464,7 @@ async fn a_closed_channels_tab_shows_nothing_outside(pool: PgPool) {
     is(a.make_tab(&agent, private, order).await, NOT_THERE).await;
     add_channel_member(&a.c.pool, private, agent.bot()).await;
     a.allowed(&agent, private).await;
-    a.made_tab(&agent, private, order).await;
+    let order = a.a_tab(&a.alice, &agent, private).await;
 
     let path = Agents::tab_path(private, &agent, order);
     let (_, cy) = a.c.joined("cy", a.ws(), "member").await;
@@ -522,6 +561,113 @@ async fn taking_back_the_yes_takes_the_tabs(pool: PgPool) {
     .await;
 }
 
+/// Alice changes something that's there only for apps that know of it.
+async fn in_a_new_app(a: &Agents, method: Method, path: &str, body: &Value) {
+    let ask =
+        a.c.http
+            .request(method, a.c.url(path))
+            .bearer_auth(&a.alice);
+    let ask = ask.header("yapp-features", yapp_protocol::version::FEATURES.join(","));
+    let r = ask.json(body).send().await.unwrap();
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+}
+
+/// The yes goes with the agent, by whichever door, and can be taken back while it's outside.
+#[sqlx::test]
+async fn an_agent_that_left_the_channel_needs_a_new_yes(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let private = a.c.s.a_private;
+    let agent = a.linked(&a.alice, "Skipper").await;
+    let bot = agent.bot();
+    add_channel_member(&a.c.pool, private, bot).await;
+    let says_yes = async || {
+        a.allowed(&agent, private).await;
+        a.a_tab(&a.alice, &agent, private).await;
+    };
+    let is_gone = async || {
+        let yes = "SELECT count(*) FROM agent_tab_channels WHERE channel_id = $1";
+        let yes = sqlx::query_scalar::<_, i64>(yes).bind(private.as_uuid());
+        assert_eq!(yes.fetch_one(&a.c.pool).await.unwrap(), 0);
+        // Let in again.
+        let is_in = "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) \
+                     ON CONFLICT DO NOTHING";
+        let is_in = sqlx::query(is_in).bind(private.as_uuid());
+        is_in.bind(bot.as_uuid()).execute(&a.c.pool).await.unwrap();
+        let order = a.order(&a.alice, private).await;
+        is(a.make_tab(&agent, private, order).await, NO).await;
+    };
+
+    // Taken out of it.
+    says_yes().await;
+    let path = format!("/v1/channels/{private}/members/{bot}");
+    let r = a.ask(Method::DELETE, &a.alice, &path, None).await;
+    assert!(r.status().is_success(), "{}", r.status());
+    is_gone().await;
+
+    // Kept out, for some minutes only.
+    says_yes().await;
+    let bans = format!("/v1/channels/{private}/bans/{bot}");
+    let body = json!({ "minutes": 10 });
+    in_a_new_app(&a, Method::PUT, &bans, &body).await;
+    in_a_new_app(&a, Method::DELETE, &bans, &json!({})).await;
+    is_gone().await;
+
+    // Outside, and the yes still there, whatever let it be.
+    says_yes().await;
+    let out = "DELETE FROM channel_members WHERE user_id = $1";
+    a.run(out, bot.as_uuid()).await;
+    let now: TabAgentDto = ok(a.allow(&a.alice, &agent, private, false).await).await;
+    assert!(!now.allowed);
+    assert!(a.tabs(&a.alice, private).await.is_empty());
+    is_gone().await;
+    // Without a yes there's nothing to say of one that's outside.
+    a.run(out, bot.as_uuid()).await;
+    is(a.allow(&a.alice, &agent, private, false).await, NOT_THERE).await;
+}
+
+/// A public channel that closes shuts out the agents that nobody lets in.
+#[sqlx::test]
+async fn a_channel_that_closes_ends_the_yes(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (outside, inside) = (
+        a.linked(&a.alice, "Skipper").await,
+        a.linked(&a.alice, "Forge").await,
+    );
+    add_channel_member(&a.c.pool, general, inside.bot()).await;
+    a.allowed(&outside, general).await;
+    a.allowed(&inside, general).await;
+    let from = "SELECT access_version FROM channels WHERE id = $1";
+    let from = sqlx::query_scalar::<_, i32>(from).bind(general.as_uuid());
+    let from = from.fetch_one(&a.c.pool).await.unwrap();
+    let body = json!({ "from": from, "everyone": false, "add": [] });
+    let path = format!("/v1/channels/{general}/access");
+    in_a_new_app(&a, Method::PUT, &path, &body).await;
+    let yes = "SELECT installation_id FROM agent_tab_channels";
+    let yes: Vec<Uuid> = sqlx::query_scalar(yes).fetch_all(&a.c.pool).await.unwrap();
+    assert_eq!(yes, [inside.dto.installation_id.as_uuid()]);
+}
+
+/// The log is read by some who can't read the channel. What the AI calls its job stays there.
+#[sqlx::test]
+async fn the_log_doesnt_say_what_a_job_is_called(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let private = a.c.s.a_private;
+    let agent = a.linked(&a.alice, "Skipper").await;
+    add_channel_member(&a.c.pool, private, agent.bot()).await;
+    a.allowed(&agent, private).await;
+    let order = a.a_tab(&a.alice, &agent, private).await;
+    let path = Agents::tab_path(private, &agent, order);
+    let r = a.ask(Method::DELETE, &a.alice, &path, None).await;
+    assert!(r.status().is_success());
+    let all = "SELECT coalesce(string_agg(l::text, ' '), '') FROM audit_log l";
+    let all: String = sqlx::query_scalar(all).fetch_one(&a.c.pool).await.unwrap();
+    assert!(!all.contains("Dark theme"), "{all}");
+    let removed = a.log(AuditAction::PanelRemoved).await;
+    assert_eq!(removed.len(), 1);
+    assert!(removed[0].starts_with("a tab in "), "{removed:?}");
+}
+
 /// A word that's on its way when the yes is taken back lands before that's answered, or not at all.
 #[sqlx::test]
 async fn no_word_lands_after_the_yes_is_gone(pool: PgPool) {
@@ -567,8 +713,59 @@ async fn an_agent_thats_switched_off_has_stopped(pool: PgPool) {
 
 // ---- Room, and how long ----
 
+/// The orders of the tabs that are in the channel.
+async fn there(a: &Agents, channel: ChannelId) -> Vec<MessageId> {
+    let tabs = a.tabs(&a.alice, channel).await.into_iter();
+    tabs.map(|tab| tab.job.unwrap().order).collect()
+}
+
+async fn is_over(a: &Agents, agent: &Linked, channel: ChannelId, job: MessageId) {
+    let r = a.end_tab(agent, channel, job, "unfinished").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+const SILENT: &str =
+    "UPDATE app_panels SET sent_at = now() - interval '61 minutes' WHERE job_order = $1";
+const LONG_OVER: &str =
+    "UPDATE app_panels SET job_ended_at = now() - interval '61 minutes' WHERE job_order = $1";
+
 #[sqlx::test]
 async fn at_most_three_are_agents(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.alice, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let first = a.a_tab(&a.alice, &agent, general).await;
+    let second = a.a_tab(&a.alice, &agent, general).await;
+    let third = a.a_tab(&a.alice, &agent, general).await;
+    let order = a.order(&a.alice, general).await;
+    is(a.make_tab(&agent, general, order).await, NOT_NOW).await;
+
+    is_over(&a, &agent, general, second).await;
+    a.made_tab(&agent, general, order).await;
+    assert_eq!(there(&a, general).await, [first, third, order]);
+
+    // One that's kept doesn't go, and one that nobody heard of for an hour does.
+    is_over(&a, &agent, general, third).await;
+    let r = a.keep(&a.alice, general, &agent, third, true).await;
+    assert!(ok::<PanelDto>(r).await.job.unwrap().goes_at.is_none());
+    let next = a.order(&a.alice, general).await;
+    is(a.make_tab(&agent, general, next).await, NOT_NOW).await;
+    a.run(SILENT, first.as_uuid()).await;
+    a.made_tab(&agent, general, next).await;
+    assert_eq!(there(&a, general).await, [third, order, next]);
+
+    // Its computer only slept, so it comes back once there's room. One that was over doesn't.
+    is_over(&a, &agent, general, order).await;
+    a.made_tab(&agent, general, first).await;
+    assert_eq!(there(&a, general).await, [third, next, first]);
+    is_over(&a, &agent, general, next).await;
+    is(a.make_tab(&agent, general, order).await, NOT_NOW).await;
+}
+
+/// Nobody's agent takes all the room, nor what another's has just finished.
+#[sqlx::test]
+async fn one_agent_leaves_room_for_the_others(pool: PgPool) {
     let a = Agents::with(pool, quick()).await;
     let general = a.c.s.a_general;
     let (mine, theirs) = (
@@ -577,35 +774,90 @@ async fn at_most_three_are_agents(pool: PgPool) {
     );
     a.allowed(&mine, general).await;
     a.allowed(&theirs, general).await;
-    let oldest = a.a_tab(&a.bob, &theirs, general).await;
     let first = a.a_tab(&a.alice, &mine, general).await;
     let second = a.a_tab(&a.alice, &mine, general).await;
     let order = a.order(&a.alice, general).await;
     is(a.make_tab(&mine, general, order).await, NOT_NOW).await;
-
-    // Its own that's over goes before another's that's older.
-    for (agent, job) in [(&theirs, oldest), (&mine, second)] {
-        let r = a.end_tab(agent, general, job, "unfinished").await;
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    }
+    let other = a.a_tab(&a.bob, &theirs, general).await;
+    is_over(&a, &theirs, general, other).await;
+    a.run(LONG_OVER, other.as_uuid()).await;
+    is(a.make_tab(&mine, general, order).await, NOT_NOW).await;
+    is_over(&a, &mine, general, first).await;
     a.made_tab(&mine, general, order).await;
-    let there = async || {
-        let tabs = a.tabs(&a.alice, general).await;
-        let orders = tabs.into_iter().map(|tab| tab.job.unwrap().order);
-        orders.collect::<Vec<_>>()
-    };
-    assert_eq!(there().await, [oldest, first, order]);
+    assert_eq!(there(&a, general).await, [second, other, order]);
 
-    // One that's kept doesn't go, and one that nobody heard of for an hour does.
-    let r = a.keep(&a.bob, general, &theirs, oldest, true).await;
-    assert!(ok::<PanelDto>(r).await.job.unwrap().goes_at.is_none());
-    let next = a.order(&a.alice, general).await;
-    is(a.make_tab(&mine, general, next).await, NOT_NOW).await;
-    let silent =
-        "UPDATE app_panels SET sent_at = now() - interval '61 minutes' WHERE job_order = $1";
-    a.run(silent, first.as_uuid()).await;
-    a.made_tab(&mine, general, next).await;
-    assert_eq!(there().await, [oldest, order, next]);
+    // Another's goes only an hour after its end.
+    let again = a.a_tab(&a.bob, &theirs, general).await;
+    assert_eq!(there(&a, general).await, [second, order, again]);
+    is_over(&a, &mine, general, order).await;
+    let next = a.order(&a.bob, general).await;
+    is(a.make_tab(&theirs, general, next).await, NOT_NOW).await;
+    a.run(LONG_OVER, order.as_uuid()).await;
+    a.made_tab(&theirs, general, next).await;
+    assert_eq!(there(&a, general).await, [second, again, next]);
+}
+
+/// Who took it out meant it, whether the job was over or not.
+#[sqlx::test]
+async fn one_that_was_taken_out_doesnt_come_back(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    for is_done in [false, true] {
+        let order = a.a_tab(&a.bob, &agent, general).await;
+        if is_done {
+            is_over(&a, &agent, general, order).await;
+        }
+        let path = Agents::tab_path(general, &agent, order);
+        let r = a.ask(Method::DELETE, &a.alice, &path, None).await;
+        assert!(r.status().is_success(), "{}", r.status());
+        is(a.make_tab(&agent, general, order).await, NOT_NOW).await;
+        assert!(a.tabs(&a.alice, general).await.is_empty());
+        // Nor by a later yes.
+        ok::<TabAgentDto>(a.allow(&a.alice, &agent, general, false).await).await;
+        a.allowed(&agent, general).await;
+        assert!(
+            !a.make_tab(&agent, general, order)
+                .await
+                .status()
+                .is_success()
+        );
+    }
+    // It's known for as long as such an order would count.
+    let state = a.c.srv.state();
+    let known = "SELECT count(*) FROM agent_tab_orders";
+    let known = async || -> i64 {
+        let known = sqlx::query_scalar(known).fetch_one(&a.c.pool);
+        known.await.unwrap()
+    };
+    let after = |days| OffsetDateTime::now_utc() + time::Duration::days(days);
+    jobs::sweep(state, after(6)).await.unwrap();
+    assert_eq!(known().await, 2);
+    jobs::sweep(state, after(8)).await.unwrap();
+    assert_eq!(known().await, 0);
+}
+
+/// Said again, the last word of a job doesn't hold its tab there.
+#[sqlx::test]
+async fn an_over_job_isnt_kept_by_saying_it_again(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let done = async || -> SetPanelResponse {
+        ok(a.set_tab(&agent, general, order, page("done")).await).await
+    };
+    let rev = done().await.rev;
+    let ago = "UPDATE app_panels SET job_ended_at = now() - interval '8 days', \
+               sent_at = now() - interval '8 days' WHERE job_order = $1";
+    a.run(ago, order.as_uuid()).await;
+    let again = done().await;
+    assert!(!again.changed);
+    assert_eq!(again.rev, rev);
+    let now = OffsetDateTime::now_utc();
+    assert_eq!(jobs::sweep(a.c.srv.state(), now).await.unwrap(), 1);
 }
 
 #[sqlx::test]
@@ -679,6 +931,11 @@ async fn a_tab_takes_no_more_than_it_shows(pool: PgPool) {
         ("/sentence", json!("a\u{202e}b")),
         ("/sentence", json!("a".repeat(301))),
         ("/files/named/0/name", json!("a\nb")),
+        ("/files/named/0/name", json!("/home/mira/shop/a.js")),
+        ("/files/named/0/name", json!("src/../../a.js")),
+        ("/files/named/0/name", json!("C:/shop/a.js")),
+        ("/files/named/0/name", json!("src\\a.js")),
+        ("/files/named/0/name", json!("https://a.example/a.js")),
         ("/files/named/0/text", json!("let a = 1;")),
         ("/content", json!([{ "type": "button", "label": "Yes" }])),
         (
