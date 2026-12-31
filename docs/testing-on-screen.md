@@ -338,6 +338,8 @@ key escape
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
 | `picture menu.png` | A picture at twice the size, as on a Mac's own screen |
+| `desktop tiles.png` | A made-up display, 1440x900, with the popped-out tiles where they stand on it, without the app's own window. With `YAPP_LOOK_NO_POP_OUT=1` nothing pops out, as on Windows |
+| `pictures-come` | A picture of each share of others (`call 4 theirs`) that you watch by now, and of their cameras |
 
 A point is counted from the top left and is half of what it is in the picture. A selector is
 what the code calls something for its tests (`debug_selector`). After each step the app has

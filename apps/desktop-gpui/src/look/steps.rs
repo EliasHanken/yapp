@@ -47,6 +47,9 @@ pub(super) enum Step {
     NoGames,
     /// `call-over`: you leave the made-up call, which took long enough to be asked about.
     CallOver,
+    /// `pictures-come`: a picture of each share of others that you watch by now, and
+    /// of their cameras.
+    PicturesCome,
     /// `games-inside`: a game you play from now on stands in YAPP's window, as a stand-in.
     GamesInside,
     /// `wait 500`, in milliseconds.
@@ -57,6 +60,8 @@ pub(super) enum Step {
     Names,
     /// `picture settings.png`.
     Picture(String),
+    /// `desktop tiles.png`: a made-up display with the popped-out tiles on it.
+    Desktop(String),
     /// `frames glide 8 click @tab`: the step, and a picture of each of the frames after it.
     Frames(String, usize, Box<Step>),
 }
@@ -185,6 +190,8 @@ fn step(line: &str) -> Result<Step, String> {
         "no-games" => return Err("no-games takes nothing".into()),
         "call-over" if rest.is_empty() => Step::CallOver,
         "call-over" => return Err("call-over takes nothing".into()),
+        "pictures-come" if rest.is_empty() => Step::PicturesCome,
+        "pictures-come" => return Err("pictures-come takes nothing".into()),
         "games-inside" if rest.is_empty() => Step::GamesInside,
         "games-inside" => return Err("games-inside takes nothing".into()),
         "wait" => match rest.parse() {
@@ -195,6 +202,7 @@ fn step(line: &str) -> Result<Step, String> {
         "names" if rest.is_empty() => Step::Names,
         "names" => return Err("names takes nothing".into()),
         "picture" => Step::Picture(picture(rest)?),
+        "desktop" => Step::Desktop(picture(rest)?),
         "frames" => frames(rest)?,
         _ => return Err(format!("there's no step {what:?}")),
     })
@@ -275,9 +283,12 @@ fn frames(text: &str) -> Result<Step, String> {
     let count = count.filter(|n| (1..=MOST_FRAMES).contains(n));
     picture(&format!("{name}.png"))?;
     match step(then.trim())? {
-        Step::Wait(_) | Step::Until(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
-            Err("frames wants a step that does something to the app".into())
-        }
+        Step::Wait(_)
+        | Step::Until(_)
+        | Step::Names
+        | Step::Picture(_)
+        | Step::Desktop(_)
+        | Step::Frames(..) => Err("frames wants a step that does something to the app".into()),
         step => Ok(Step::Frames(
             name.to_owned(),
             count.ok_or_else(how)?,
