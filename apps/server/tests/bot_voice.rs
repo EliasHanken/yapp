@@ -29,7 +29,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
-use yapp_domain::{AppId, ChannelId, ChannelUse, InstallationId, RoleId, UserId};
+use yapp_domain::{AppId, ChannelId, ChannelUse, InstallationId, RoleId, Switch, UserId};
 use yapp_protocol::apps::InstallAppResponse;
 use yapp_protocol::bot_gateway::BotServerFrame;
 use yapp_protocol::bot_voice::{
@@ -179,15 +179,19 @@ impl Lounge {
 
     /// Have the lounge seen and used as `wanted` says, from how it is now.
     async fn open_to(&self, wanted: Value) {
+        self.open(self.room, wanted).await;
+    }
+
+    async fn open(&self, room: ChannelId, wanted: Value) {
         let version = "SELECT access_version FROM channels WHERE id = $1";
         let from: i32 = sqlx::query_scalar(version)
-            .bind(self.room.as_uuid())
+            .bind(room.as_uuid())
             .fetch_one(&self.c.pool)
             .await
             .unwrap();
         let mut wanted = wanted;
         wanted["from"] = json!(from);
-        let path = format!("/v1/channels/{}/access", self.room);
+        let path = format!("/v1/channels/{}/access", room);
         let r = self.c.ask(&self.alice, Method::PUT, &path, &wanted).await;
         assert_eq!(r.status(), StatusCode::OK);
     }
@@ -1304,6 +1308,94 @@ async fn the_list_says_why_a_bot_cant_play(pool: PgPool) {
     l.open_to(open()).await;
     assert!(c.lock_down(&l.alice, ws).await.status().is_success());
     assert_eq!(why(l.room).await, Some(CantPlay::Lockdown));
+}
+
+/// Who is kept out of a room or banned is for those who may see both. Somebody else who manages
+/// apps is told only that the bot can't play, as when its roles keep it from that: a word for bans
+/// alone would tell of them.
+#[sqlx::test]
+async fn the_list_tells_of_a_ban_only_who_may_see_bans(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let (c, ws, bob) = (&l.c, l.c.s.ws_a, l.c.s.bob);
+    let (adam, admin) = c.joined("adam", ws, "admin").await;
+    let radio = c.bot_app(&admin, "com.example.radio", SPEAK, "").await;
+    let radio: Bot = radio.into();
+    let studio = c.room(&l.alice, ws, "studio", "public").await;
+    let den = c.room(&l.alice, ws, "den", "private").await;
+    sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
+        .bind(den.as_uuid())
+        .bind(bob.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let list = async |who: &str, bot: &Bot| {
+        let path = format!("/v1/installations/{}/voice-rooms", bot.installation);
+        let r = c.get(who, &path).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<AppVoiceRoomsResponse>().await.unwrap()
+    };
+    let rooms = |said: &AppVoiceRoomsResponse| -> Vec<_> {
+        let each = said.rooms.iter();
+        each.map(|r| (r.channel_id, r.bot_can_enter, r.why_not))
+            .collect()
+    };
+    let gone = |said: &AppVoiceRoomsResponse| said.token_holder_gone.as_ref().map(|who| who.id);
+
+    let apps = c.role(&l.alice, "Apps", &[Switch::ManageApps]).await;
+    assert!(c.give(&l.alice, bob, apps).await.is_success());
+    for room in [studio, den] {
+        l.keep_out(room, l.bot.id).await;
+    }
+    let ban = format!("/v1/workspaces/{ws}/bans/{adam}");
+    let body = json!({ "reason": "" });
+    let r = c.ask(&l.alice, Method::PUT, &ban, &body).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+
+    let hall = c.room(&l.alice, ws, "hall", "public").await;
+    let dj = c.role(&l.alice, "DJ", &[]).await;
+    l.open(hall, only(ChannelUse::Speak, &[dj])).await;
+
+    // The room it isn't in is still that; of the others it's only said that it can't.
+    let private = (den, false, Some(CantPlay::Private));
+    let unsaid = |room| (room, false, None);
+    let music = [private, unsaid(hall), (l.room, true, None), unsaid(studio)];
+    let radios = [private, unsaid(hall), unsaid(l.room), unsaid(studio)];
+    let extra = [Switch::KeepOut, Switch::RemovePeople];
+    for more in [None, Some(extra[0]), Some(extra[1])] {
+        let on: Vec<Switch> = [Switch::ManageApps].into_iter().chain(more).collect();
+        let change = json!({ "switches": on });
+        assert!(c.edit_role(&l.alice, apps, change).await.is_success());
+        assert_eq!(rooms(&list(&l.bob, &l.bot).await), music, "{more:?}");
+        let said = list(&l.bob, &radio).await;
+        assert_eq!(rooms(&said), radios, "{more:?}");
+        assert_eq!(gone(&said), None, "beside those rooms that says who");
+    }
+    // Saying yes is answered as for any room.
+    for room in [studio, l.room, den] {
+        let r = l.set(Method::PUT, &l.bob, &radio, room).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    // Who may see both is told.
+    let on = [Switch::ManageApps, Switch::KeepOut, Switch::RemovePeople];
+    let change = json!({ "switches": on });
+    assert!(c.edit_role(&l.alice, apps, change).await.is_success());
+    for who in [&l.alice, &l.bob] {
+        let said = list(who, &radio).await;
+        let kept_out = |room| (room, false, Some(CantPlay::KeptOut));
+        assert_eq!(rooms(&said), [den, hall, l.room, studio].map(kept_out));
+        assert_eq!(gone(&said), Some(adam));
+        let said = rooms(&list(who, &l.bot).await);
+        assert_eq!(said[1], (hall, false, Some(CantPlay::Role)));
+    }
+
+    // A lockdown everybody hears of, so it's named to anybody, whatever else there is.
+    let change = json!({ "switches": [Switch::ManageApps] });
+    assert!(c.edit_role(&l.alice, apps, change).await.is_success());
+    assert!(c.lock_down(&l.alice, ws).await.status().is_success());
+    let held = |room| (room, false, Some(CantPlay::Lockdown));
+    let said = rooms(&list(&l.bob, &radio).await);
+    assert_eq!(said, [private, held(hall), held(l.room), held(studio)]);
 }
 
 /// A version that wants more has to be approved, and the yes in a room comes after that.

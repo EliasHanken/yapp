@@ -130,7 +130,8 @@ pub enum PlaceEnded {
 pub struct AppVoiceRoomsResponse {
     pub rooms: Vec<AppVoiceRoomDto>,
     /// Whoever holds the bot's token, if they aren't in the workspace any more. They can still use
-    /// the bot with it, until it gets a new one.
+    /// the bot with it, until it gets a new one. Only for those who may see both who is kept out of
+    /// rooms and who is banned: beside the rooms, it would tell the others of a ban.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_holder_gone: Option<UserDto>,
 }
@@ -143,7 +144,9 @@ pub struct AppVoiceRoomDto {
     /// Its bot may enter the room and speak there. Allowed or not, it plays nothing in one where
     /// it may not.
     pub bot_can_enter: bool,
-    /// What keeps it from that. `None` while it may, and from a server that doesn't say.
+    /// What keeps it from that. `None` while it may, and where the server doesn't say: to somebody
+    /// who may not see both who is kept out of rooms and who is banned, it names only
+    /// [`CantPlay::Private`] and [`CantPlay::Lockdown`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_not: Option<CantPlay>,
 }

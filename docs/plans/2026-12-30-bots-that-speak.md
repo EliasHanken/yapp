@@ -54,7 +54,7 @@ they talk. So the app says so before anyone approves the scope.
 | It does more than play its one sound | The same |
 | The admin takes the yes back, or turns the app off | Out at once |
 | Whoever holds its token, or made the app, is banned | Out at once. **Make a new token too:** the old one still does whatever else the app may |
-| They leave, or are removed without a ban | It plays on. The admin's list says that whoever holds the token isn't here any more |
+| They leave, or are removed without a ban | It plays on. The admin's list says that whoever holds the token isn't here any more, to those who may see bans |
 
 **Who can stop it.** You, for yourself: Stop listening. Whoever may take people out of a call sends it out, which is in the
 audit log. An admin takes the yes back.
