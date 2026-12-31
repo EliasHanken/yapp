@@ -163,6 +163,7 @@ mod tests {
             components: Vec::new(),
             poll: None,
             event: None,
+            play: None,
             silent: false,
             link_cards: None,
         }

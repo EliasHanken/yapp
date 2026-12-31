@@ -1431,6 +1431,14 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::add_reaction).delete(http::remove_reaction),
         )
         .route(
+            "/v1/channels/{id}/play-cards",
+            post(crate::games::play_cards::send),
+        )
+        .route(
+            "/v1/channels/{id}/messages/{message_id}/play",
+            post(crate::games::play_cards::play),
+        )
+        .route(
             "/v1/channels/{id}/messages/{message_id}/poll",
             axum::routing::patch(crate::polls::edit_poll),
         )

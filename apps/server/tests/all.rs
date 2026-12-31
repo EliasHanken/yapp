@@ -91,6 +91,7 @@ mod onboarding;
 mod panels;
 mod picture_notes;
 mod pins;
+mod play_cards;
 mod polls;
 mod presence;
 mod profile_extras;

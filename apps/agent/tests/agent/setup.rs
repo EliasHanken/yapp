@@ -66,15 +66,19 @@ impl Env {
             home,
             bot: String::new(),
         };
-        // As `yapp-cli agent new` does.
-        let made = json!({ "name": "Atlas", "password": PW,
-            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
-        let agents = format!("/v1/workspaces/{}/agents", env.ws);
-        let made = env.ask(&agents, &made).await;
-        env.bot = made["agent"]["bot"]["id"].as_str().unwrap().to_owned();
-        let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
-        env.keep(&env.ask("/v1/app-links", &trade).await["token"]);
+        env.agent("Atlas").await;
         env
+    }
+
+    /// Alice makes an agent, as `yapp-cli agent new` does. From here on it's the one to set up.
+    pub async fn agent(&mut self, name: &str) {
+        let made = json!({ "name": name, "password": PW,
+            "scopes": ["docs:read", "docs:write", "messages:read", "messages:write"] });
+        let agents = format!("/v1/workspaces/{}/agents", self.ws);
+        let made = self.ask(&agents, &made).await;
+        self.bot = made["agent"]["bot"]["id"].as_str().unwrap().to_owned();
+        let trade = json!({ "code": made["link"]["code"], "computer": "ATTIC" });
+        self.keep(&self.ask("/v1/app-links", &trade).await["token"]);
     }
 
     pub async fn ask(&self, path: &str, body: &Value) -> Value {
@@ -172,7 +176,7 @@ impl Env {
 }
 
 /// What `run` says, with `answers` on the keyboard.
-async fn typed(mut run: Command, answers: String) -> Output {
+pub async fn typed(mut run: Command, answers: String) -> Output {
     run.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

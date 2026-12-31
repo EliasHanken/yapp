@@ -85,20 +85,20 @@ impl Shell {
         self.author_keyed(row.author, place, window, cx);
     }
 
-    /// `face`, someone in a call, reached with Tab: the Menu key, ⇧F10 or Enter opens
-    /// their menu.
+    /// `face`, someone in a call at `place`, reached with Tab: the Menu key, ⇧F10 or Enter
+    /// opens their menu.
     pub(crate) fn face_with_menu(
         &self,
         face: Stateful<Div>,
         person: &UserDto,
+        place: MenuPlace,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let person = person.clone();
-        self.face_with_menu_key(reachable(face), &person, cx)
+        self.face_with_menu_key(reachable(face), &person, place, cx)
             .on_click(cx.listener(move |this, click, window, cx| {
                 // A click does nothing, as before: the pointer has the right-click.
                 if pressed_at(click).is_none() {
-                    let place = MenuPlace::Stage(person.id);
                     this.person_keyed(person.clone(), place, window, cx)
                 }
             }))
@@ -110,9 +110,9 @@ impl Shell {
         &self,
         face: Stateful<Div>,
         person: &UserDto,
+        place: MenuPlace,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let place = MenuPlace::Stage(person.id);
         let person = person.clone();
         face.relative()
             .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {

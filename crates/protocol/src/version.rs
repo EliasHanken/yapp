@@ -288,6 +288,11 @@ pub const GAMES_TABLE: &str = "games.table.v1";
 /// and gets no seat at one: their programs would know its guests again.
 pub const GAMES_PROGRAM: &str = "games.program.v1";
 
+/// Asking people in a channel to a game ([`crate::play_cards`]): the routes there, `play` on
+/// messages, and the `play_card.changed` frame. A server without it has no such routes; an app
+/// without it is answered as on an unknown route, and shows such a message as its text.
+pub const GAMES_CARD: &str = "games.card.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -560,6 +565,7 @@ pub const FEATURES: &[&str] = &[
     TERMINAL_WATCHING,
     DOING,
     VOICE_REACT,
+    GAMES_CARD,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -569,7 +575,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `games.card.v1`: the app shows such a message as its text until its part is in.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, GAMES_CARD];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

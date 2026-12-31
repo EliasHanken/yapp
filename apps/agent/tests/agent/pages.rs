@@ -4,8 +4,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use yapp_agent::pages::{Ask, Off, What, serve};
+use yapp_agent::words::Me;
 use yapp_agent::yapp::Heard;
 use yapp_bot::types::{DocEditId, DocId, MakePageRequest};
+use yapp_domain::{ChannelId, UserId};
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::plain;
 
@@ -299,7 +301,16 @@ async fn done(env: &Env, what: What) -> Result<String, String> {
     let (id, off) = (1, Off::default());
     asks.send(Ask { id, off, what }).await.unwrap();
     drop(asks);
-    serve(&env.client(), &heard, &mut asked).await;
+    // Only what's said in a channel goes by who it is.
+    let me = Me {
+        agent: UserId::new(),
+        username: "atlas-bot".to_owned(),
+        owner: UserId::new(),
+        owner_name: "Alice".to_owned(),
+        channel: ChannelId::new(),
+        partner: None,
+    };
+    serve(&env.client(), &me, &heard, &mut asked).await;
     match hears.recv().await {
         Some(Heard::Page(1, came)) => came,
         other => panic!("{other:?}"),

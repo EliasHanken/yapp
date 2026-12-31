@@ -141,7 +141,8 @@ async fn is_there(
 ) -> anyhow::Result<bool> {
     let package: Option<Uuid> = sqlx::query_scalar(
         "SELECT package FROM games WHERE app_id = $1 AND digest = $2 AND name = $3 \
-         AND maker = $4 AND version = $5 AND licence = $6 AND by_keyboard = $7",
+         AND maker = $4 AND version = $5 AND licence = $6 AND by_keyboard = $7 \
+         AND places IS NOT DISTINCT FROM $8",
     )
     .bind(app)
     .bind(digest)
@@ -150,6 +151,7 @@ async fn is_there(
     .bind(note.version.as_str())
     .bind(note.licence.as_str())
     .bind(note.by_keyboard)
+    .bind(note.places.map(i16::from))
     .fetch_optional(pool)
     .await?;
     Ok(match package {

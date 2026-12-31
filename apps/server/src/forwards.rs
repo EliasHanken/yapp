@@ -25,6 +25,7 @@ struct Original {
     gif: Option<sqlx::types::Json<GifDto>>,
     call_record: bool,
     poll: bool,
+    play: bool,
     files: sqlx::types::Json<Vec<File>>,
     /// Its channel's name; `None` for a conversation, which has none to give.
     place: Option<String>,
@@ -50,7 +51,11 @@ pub async fn forward(
         let mut conn = state.pool.acquire().await?;
         let original = read(&mut conn, user, from, message).await?;
         authz::ensure_can_post(&mut conn, user, to).await?;
-        if original.call_record || original.poll || original.files.iter().any(|f| !f.sticker) {
+        if original.call_record
+            || original.poll
+            || original.play
+            || original.files.iter().any(|f| !f.sticker)
+        {
             return Err(AppError::InvalidRequest(
                 "only text, GIFs and stickers can be forwarded".into(),
             ));
@@ -93,6 +98,7 @@ async fn read(
     let found: Option<Original> = sqlx::query_as(
         "SELECT m.body, m.gif, m.call IS NOT NULL AS call_record, \
          EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id) AS poll, \
+         EXISTS (SELECT 1 FROM play_cards p WHERE p.message_id = m.id) AS play, \
          coalesce((SELECT json_agg(json_build_object('id', a.id, 'name', a.name, \
              'sticker', a.sticker) ORDER BY a.position) \
              FROM attachments a WHERE a.message_id = m.id), '[]') AS files, \

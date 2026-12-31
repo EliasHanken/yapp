@@ -32,6 +32,7 @@ fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
             id: place.game,
             name: GameLabel::parse("Lantern").unwrap(),
             kind: GameKind::Web,
+            places: None,
         },
         since: at(second),
         table: None,
