@@ -3789,7 +3789,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
-                this.escape(window, cx);
+                this.escape_or_leave_page(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &crate::tabbing::NextControl, window, cx| {

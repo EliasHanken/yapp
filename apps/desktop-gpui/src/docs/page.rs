@@ -496,6 +496,11 @@ impl DocsPage {
         self.for_you != ForYou::No && self.writing.is_none()
     }
 
+    /// Around all of it that can have the keys.
+    pub(crate) fn scope(&self) -> &FocusHandle {
+        &self.scope
+    }
+
     /// Whether `doc` is what's open, also while it's on its way.
     pub(crate) fn is_in(&self, doc: DocId) -> bool {
         let inside = self.inside.as_ref().filter(|_| self.writing.is_none());

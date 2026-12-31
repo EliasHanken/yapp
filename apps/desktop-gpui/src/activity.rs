@@ -375,6 +375,20 @@ impl Shell {
         }
     }
 
+    /// Escape. From Docs, Events and the message requests it leads back to For you, if you came
+    /// from there and they've nothing left to close themselves. What waits in the channel under
+    /// them isn't seen, and stays as it is.
+    pub(crate) fn escape_or_leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let docs = self.docs_page().map(|page| page.read(cx).scope());
+        let events = self.events_page().map(|page| page.read(cx).scope());
+        let page = docs.or(events).or_else(|| self.requests_scope(cx));
+        let has_keys = page.is_some_and(|page| page.contains_focused(window, cx));
+        match has_keys && self.activity_waits() && !self.window_covered() {
+            true => self.leave_page(window, cx),
+            false => _ = self.escape(window, cx),
+        }
+    }
+
     /// The list you put aside, in the place it was in.
     pub(crate) fn back_to_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_activity(window, cx);
