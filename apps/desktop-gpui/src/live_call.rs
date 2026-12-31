@@ -10,9 +10,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    relative,
+    AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, relative,
 };
 use time::OffsetDateTime;
 use yapp_client_core::call::{ShareFrame, ShareId};
@@ -71,22 +71,32 @@ impl Shell {
     /// Which share the card shows: the one you had large, else the first you watch. None while
     /// the sidebar, which has the card, is away.
     pub(crate) fn share_on_card(&self) -> Option<ShareId> {
-        if self.sidebar_is() == Sits::Away {
+        self.call_elsewhere()?;
+        // The corner of the page has it then (`call_in_view.rs`).
+        if self.sidebar_is() == Sits::Away || self.call_is_in_corner() {
             return None;
         }
-        let people = self.client.voice_in(self.call_elsewhere()?);
+        let shares = self.shares_you_watch();
+        let large = (self.enlarged_share).filter(|share| shares.contains(share));
+        large.or_else(|| shares.first().copied())
+    }
+
+    /// The shares of others that you watch in your call, while that isn't on screen.
+    pub(crate) fn shares_you_watch(&self) -> Vec<ShareId> {
+        let Some(call) = self.call_elsewhere() else {
+            return Vec::new();
+        };
         let watched = self.client.watched_shares();
-        let mut shares = people
-            .iter()
-            .flat_map(|p| {
-                let both = ShareId::both(p.user_id).into_iter();
-                both.filter(|share| p.share(share.slot).is_some())
-            })
-            .filter(|share| watched.contains(share))
+        let people = self.client.voice_in(call);
+        let shares = people.iter().flat_map(|p| {
+            let both = ShareId::both(p.user_id).into_iter();
+            both.filter(|share| p.share(share.slot).is_some())
+        });
+        shares
+            .filter(|share| watched.contains(share) && share.user != self.client.user_id())
             // One that is popped out is drawn there.
-            .filter(|share| !self.popped_out(crate::pop_out::Target::Share(*share)));
-        let large = (self.enlarged_share).filter(|share| shares.clone().any(|s| s == *share));
-        large.or_else(|| shares.next())
+            .filter(|share| !self.popped_out(crate::pop_out::Target::Share(*share)))
+            .collect()
     }
 
     /// The waiting picture of `share`, if it goes on the card and is due.
@@ -211,7 +221,7 @@ impl Shell {
     }
 
     /// "Ines's screen".
-    fn whose_share(&self, share: ShareId) -> String {
+    pub(crate) fn whose_share(&self, share: ShareId) -> String {
         let kind = self.shared(share).and_then(|shared| shared.kind);
         share_name(&self.name_in_call(share.user), kind, share.slot)
     }
@@ -373,7 +383,7 @@ impl Shell {
             .overflow_hidden()
             .bg(c.rail)
             .child(video)
-            .children(rounded_off(t.radius.md, &t))
+            .children(rounded_off(t.radius.md, c.panel, &t))
             .child(whose)
             .child(div().absolute().top(px(4.0)).right(px(4.0)).child(fold));
         Some(
@@ -408,13 +418,13 @@ fn key(share: ShareId) -> String {
     format!("{}-{:?}", share.user, share.slot)
 }
 
-/// Over a video with `corner`s: the system draws one with square ones, so the box's colour
+/// Over a video with `corner`s: the system draws one with square ones, so what's `under` it
 /// covers them, and a line goes round it.
-fn rounded_off(corner: f32, t: &Theme) -> [Div; 2] {
+pub(crate) fn rounded_off(corner: f32, under: Hsla, t: &Theme) -> [Div; 2] {
     const COVER: f32 = 4.0;
     let over = || div().absolute();
     let cover = (over().inset(px(-COVER)).border(px(COVER)))
-        .border_color(t.colors.panel)
+        .border_color(under)
         .rounded(px(corner + COVER));
     let line = (over().inset_0().border_1())
         .border_color(t.colors.line)

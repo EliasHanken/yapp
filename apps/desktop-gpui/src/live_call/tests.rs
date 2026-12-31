@@ -44,6 +44,8 @@ fn in_call(cx: &mut TestAppContext) -> InCall<'_> {
     let (lounge, plans) = (home.channels[1].id, work.channels[0].id);
     let mut o = open(cx, vec![home, work], Vec::new());
     let ada = UserId::new();
+    // The box's own picture: the corner has it otherwise (`call_in_view.rs`).
+    o.shell(|s, _, _| s.client.set_keeps_call_in_view(false));
     o.shell(|s, _, cx| {
         let me = s.client.user_id();
         let seats = vec![seat(lounge, ada, true), seat(lounge, me, false)];

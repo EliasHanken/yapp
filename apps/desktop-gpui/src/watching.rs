@@ -420,8 +420,11 @@ impl Shell {
         );
         let frame = match in_view {
             true => self.client.share_frame(share),
-            // The card of your call takes one now and then while you look elsewhere.
-            false => self.picture_for_card(share, cx),
+            // Elsewhere it's in the corner of the page, or now and then in your call's box.
+            false => match self.picture_for_corner(share, cx) {
+                Ok(frame) => frame,
+                Err(()) => self.picture_for_card(share, cx),
+            },
         };
         let Some(frame) = frame else {
             return false;

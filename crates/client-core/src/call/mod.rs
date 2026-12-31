@@ -43,6 +43,7 @@ mod direct;
 mod driver;
 mod effects;
 mod even_voices;
+mod in_view;
 mod listening;
 mod microphone;
 mod noise;
@@ -832,6 +833,8 @@ struct CallsInner {
     quieter_shares: Option<bool>,
     /// Whether this app is left out of a whole screen you share, likewise.
     hides_app_in_shares: Option<bool>,
+    /// Whether a share you watch stays in view while you read, likewise.
+    keeps_in_view: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
     /// Your own shares, by [`ShareSlot::index`].

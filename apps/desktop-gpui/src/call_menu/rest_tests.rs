@@ -388,6 +388,8 @@ const LEAVE: &str = "voice-leave";
 /// their faces and the picture are in the box.
 fn with_faces_and_a_picture(o: &mut Opened<'_>) {
     let ada = UserId::new();
+    // In the box, not in the corner (`call_in_view.rs`).
+    o.shell(|s, _, _| s.client.set_keeps_call_in_view(false));
     o.shell(|s, _, cx| {
         let lounge = s.channel.expect("the lounge");
         let seats = s.client.voice_in(lounge).into_iter();
