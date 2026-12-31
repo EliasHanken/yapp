@@ -257,8 +257,13 @@ fn what_hung_in_it_closes_with_it(cx: &mut TestAppContext) {
     assert!(writing(&mut o));
 
     o.press(HIDE);
-    click(&mut o, "your-picture");
-    click(&mut o, "your-name");
+    click(&mut o, "your-status");
+    assert!(o.shell(|s, _, _| s.status_menu.target().is_some()));
+    o.press(HIDE);
+    assert!(o.shell(|s, _, _| s.status_menu.target().is_none()));
+
+    o.press(HIDE);
+    click(&mut o, "your-profile");
     assert!(o.shell(|s, _, cx| s.is_open(Layer::ProfileCard, cx)));
     o.press(HIDE);
     assert_eq!(sits(&mut o), Sits::Away);

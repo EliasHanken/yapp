@@ -286,8 +286,10 @@ impl Shell {
         self.settle_event_menu(window, cx);
         self.header.settle(window, cx);
         self.settle_call_bar(window, cx);
+        self.settle_call_faces(window, cx);
         self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
+        self.status_menu.settle(window, cx);
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
         self.settle_panel_menu(window, cx);

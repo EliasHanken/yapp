@@ -21,8 +21,7 @@ use crate::ui::button::{ghost_button, primary_button};
 /// The file in the data folder that says it was told; what's in it means nothing.
 const TOLD: &str = "your-place-told";
 const TITLE: &str = "Your friends and messages are here";
-const MORE: &str =
-    "Press your picture for friends, messages, For you, saved messages and Settings.";
+const MORE: &str = "Press your picture for friends, messages, For you and saved messages. Your status and Settings are at the bottom.";
 const WIDTH: f32 = 288.0;
 
 /// Whether this device has told it, in the data folder; nowhere if there's none.

@@ -24,6 +24,7 @@ use crate::settings::SettingsPanel;
 use crate::shell::{ModalKind, Shell};
 use crate::sidebar::Sits;
 use crate::theme::Theme;
+use crate::voice::CallBox;
 
 impl Shell {
     /// Your settings, while they're open: also under a dialog that was opened over them.
@@ -136,7 +137,7 @@ impl Shell {
     ) -> AnyElement {
         let there = self.settings_page().is_some() && self.sidebar_is() == Sits::Beside;
         let call = there
-            .then(|| self.render_call_on_bar(None, window, cx))
+            .then(|| self.render_call_on_bar(CallBox::Settings, None, window, cx))
             .flatten();
         let t = self.theme;
         div()

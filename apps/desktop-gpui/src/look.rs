@@ -251,6 +251,7 @@ impl Looking<'_> {
     }
 
     fn picture(&mut self, name: &str) -> Result<(), String> {
+        call::keep_up(&mut self.hands);
         let saved = self.hands.picture()?.save(self.out.join(name));
         saved.map_err(|e| format!("{name}: {e}"))
     }

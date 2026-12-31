@@ -255,6 +255,8 @@ pub struct Shell {
     pub(crate) thread_composer_focus: FocusHandle,
     /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
     pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
+    /// How you're shown, from the badge on your picture (`profile_bar.rs`).
+    pub(crate) status_menu: crate::ui::menu::ContextMenu<()>,
     pub(crate) rail: crate::rail::Rail,
     /// The channel's header: its ⋯, and how wide it is.
     pub(crate) header: crate::channel_header::ChannelHeader,
@@ -575,10 +577,16 @@ pub struct Shell {
     pub(crate) side_panel: crate::small_moves::SidePanel,
     /// The sidebar beside the page, away or over it (`sidebar.rs`).
     pub(crate) sidebar: crate::sidebar::Sidebar,
-    /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
-    /// was last a new one.
+    /// The box of your call (`live_call.rs`) has no picture of a share now, and when that was
+    /// last a new one.
     pub(crate) call_card_folded: bool,
     pub(crate) call_card_pictured: Option<Instant>,
+    /// Whether you folded or opened the picture in the box of your call, and of which share.
+    pub(crate) call_share_fold: Option<(crate::live_call::Begun, bool)>,
+    /// The keys on the button that does.
+    pub(crate) call_fold_keys: FocusHandle,
+    /// Who's in your call, in its box.
+    pub(crate) call_faces: crate::call_faces::CallFaces,
     /// Holds the keys where the notice of a new version was put away (`update_notice.rs`).
     pub(crate) update_notice: FocusHandle,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
@@ -793,6 +801,7 @@ impl Shell {
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
+            status_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: crate::rail::Rail::new(cx),
             header: crate::channel_header::ChannelHeader::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -965,6 +974,9 @@ impl Shell {
             side_panel: Default::default(),
             sidebar: crate::sidebar::Sidebar::new(cx),
             call_card_folded: false,
+            call_share_fold: None,
+            call_fold_keys: cx.focus_handle(),
+            call_faces: Default::default(),
             call_card_pictured: None,
             update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
@@ -3109,8 +3121,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let call = self.render_your_call(window, cx);
-        let run = self.render_run_row(cx);
+        let foot = self.render_foot(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
         let start_room = self.render_start_room(cx);
@@ -3277,8 +3288,7 @@ impl Shell {
                     .scrolls(&t),
             )
             .children(update_notice)
-            .children(call)
-            .children(run)
+            .child(foot)
             .into_any_element()
     }
 

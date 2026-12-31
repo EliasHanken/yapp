@@ -390,8 +390,11 @@ mod tests {
         let both = ["Home", "Work"].map(|name| workspace(name, Role::Admin, &["general"]));
         let mut o = open(cx, both.into(), vec![]);
         right_click(&mut o, "ws-1");
-        assert_eq!(rows(&mut o)[..2], ["Invite people", "New channel"]);
-        o.cx.simulate_keystrokes("home down enter");
+        assert_eq!(
+            rows(&mut o)[..3],
+            ["Run Work…", "Invite people", "New channel"]
+        );
+        o.cx.simulate_keystrokes("home down down enter");
         let dialog = o.shell(|s, _, _| s.modal_view::<NewItemDialog>(ModalKind::NewItem));
         let item = dialog
             .expect("open")

@@ -252,7 +252,8 @@ impl Shell {
         self.call_details.close();
         self.pointed_room = None;
         self.card_beside = Default::default();
-        if self.profile_card.opened_by(Opener::YourName) {
+        self.status_menu.dismiss();
+        if self.profile_card.opened_by(Opener::ProfileBar) {
             self.card_gives_way(window, cx);
         }
         // They give their keys back to what they hung from, which goes now.

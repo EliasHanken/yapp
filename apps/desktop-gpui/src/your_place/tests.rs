@@ -290,7 +290,6 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
     assert_eq!(
         rows,
         [
-            &format!("{name}, Connecting…, your profile and status"),
             "Sidebar, shown",
             &format!("Search ({})", shortcut::spoken("mod-k")),
             "For you, open",
@@ -299,11 +298,13 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
             "Saved messages",
             "Reminders",
             "New message",
+            &format!("{name}, Connecting…. Your profile"),
+            "Your status: Offline",
             "Settings",
         ]
     );
     assert_eq!(listed(&mut o), ["Mira"]);
-    let settings = at(&mut o, "your-settings");
+    let settings = at(&mut o, "open-settings");
     assert!(settings.bottom() > px(880.0), "{settings:?}");
 
     for (row, kind) in [
@@ -312,7 +313,7 @@ fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContex
         ("your-saved", ModalKind::Saved),
         ("your-reminders", ModalKind::Reminders),
         ("new-direct", ModalKind::NewDirect),
-        ("your-settings", ModalKind::Settings),
+        ("open-settings", ModalKind::Settings),
     ] {
         click(&mut o, row);
         assert!(o.shell(|s, _, _| s.modal_is(kind)), "{row}");
@@ -336,7 +337,7 @@ fn friends_are_one_row_however_many(cx: &mut TestAppContext) {
     });
     let lists = serde_json::from_value(lists).expect("friends");
     o.press(THERE);
-    let before = at(&mut o, "your-settings");
+    let before = at(&mut o, "open-settings");
     let rows = a11y_tree::tree(o.cx).buttons_in("Your place").len();
     o.shell(|s, _, cx| {
         for (n, friend) in friends.iter().enumerate() {
@@ -353,7 +354,7 @@ fn friends_are_one_row_however_many(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(o.cx);
     tree.labelled("Friends, 14 online");
     assert_eq!(tree.buttons_in("Your place").len(), rows);
-    assert_eq!(at(&mut o, "your-settings"), before);
+    assert_eq!(at(&mut o, "open-settings"), before);
     o.shell(|s, _, cx| {
         s.client.pretend_wave(friends[3].id);
         cx.notify();
@@ -476,7 +477,7 @@ fn the_next_conversation_is_the_next_one_listed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn your_name_and_a_right_click_on_your_picture_open_your_card(cx: &mut TestAppContext) {
+fn a_right_click_on_your_picture_opens_your_card_beside_it(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &names(["Mira"]));
     let picture = at(&mut o, "your-picture").center();
     for _ in 0..2 {
@@ -488,23 +489,6 @@ fn your_name_and_a_right_click_on_your_picture_open_your_card(cx: &mut TestAppCo
         assert!(!drawn(&mut o, "profile-card"));
     }
     assert!(!in_your_place(&mut o), "it only opened the card");
-
-    click(&mut o, "your-picture");
-    click(&mut o, "your-name");
-    let (card, name) = (at(&mut o, "profile-card"), at(&mut o, "your-name"));
-    assert!(card.top() >= name.bottom(), "{card:?} under {name:?}");
-    click(&mut o, "your-name");
-    assert!(!drawn(&mut o, "profile-card"), "a second press closes it");
-
-    // As "Set your status" does, with no bar to rise from.
-    o.shell(|s, window, cx| s.write_status(window, cx));
-    assert!(at(&mut o, "profile-card").top() >= name.bottom());
-    // Nothing of the sidebar is left open once it's away.
-    o.press("escape");
-    o.press("escape");
-    click(&mut o, "your-name");
-    o.shell(|s, window, cx| s.toggle_sidebar(window, cx));
-    assert!(!drawn(&mut o, "profile-card"));
 }
 
 #[gpui::test]
@@ -564,7 +548,7 @@ fn your_call_is_at_the_bottom_there_too(cx: &mut TestAppContext) {
     o.shell(|s, _, cx| s.on_event(Some(ClientEvent::InboxChanged), cx));
     o.press(THERE);
     assert!(in_your_place(&mut o));
-    let (call, settings) = (at(&mut o, "your-call"), at(&mut o, "your-settings"));
+    let (call, settings) = (at(&mut o, "your-call"), at(&mut o, "open-settings"));
     assert!(call.bottom() <= settings.top());
     let tree = a11y_tree::tree(o.cx);
     assert!(
@@ -578,7 +562,7 @@ fn your_call_is_at_the_bottom_there_too(cx: &mut TestAppContext) {
 fn settings_go_over_it_and_lead_back_to_it(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx, &names(["Mira"]));
     o.press(THERE);
-    click(&mut o, "your-settings");
+    click(&mut o, "open-settings");
     assert!(drawn(&mut o, "settings") && !drawn(&mut o, "your-place"));
     a11y_tree::tree(o.cx).labelled("Back to For you");
     o.press("escape");
@@ -645,26 +629,6 @@ fn a_community_without_channels_still_takes_the_window(cx: &mut TestAppContext) 
         o.shell(|s, _, cx| s.switch_workspace(1, cx));
         assert!(o.shell(|s, _, _| !s.page_open() && !s.in_your_place()));
     }
-}
-
-#[gpui::test]
-fn your_place_says_when_there_is_no_connection(cx: &mut TestAppContext) {
-    let (mut o, _) = home(cx, &[]);
-    o.press(THERE);
-    let name = o.shell(|s, _, _| s.client.user().display_name);
-    let row = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).buttons_in("Your place")[0].clone();
-    let without = row(&mut o);
-    assert!(drawn(&mut o, "under-your-name"), "{without}");
-    assert_ne!(without, format!("{name}, your profile and status"));
-    o.shell(|s, _, cx| {
-        s.client.pretend_online();
-        s.connection = yapp_client_core::ConnectionState::Online;
-        cx.notify();
-    });
-    assert!(!drawn(&mut o, "under-your-name"));
-    // Only now is it known.
-    a11y_tree::tree(o.cx).labelled("Friends, nobody online");
-    assert_eq!(row(&mut o), format!("{name}, your profile and status"));
 }
 
 #[gpui::test]

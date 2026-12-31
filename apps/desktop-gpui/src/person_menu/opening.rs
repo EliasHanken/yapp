@@ -36,6 +36,8 @@ pub(crate) enum MenuPlace {
     Conversation(ChannelId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
+    /// Their face in the box of your call.
+    CallBox(UserId),
     /// The author's name on a message, or where it would be.
     Author(ComposeTarget, i64),
     /// The author's name at the top of the open thread.
@@ -51,9 +53,10 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
-                Some(Part::Sidebar)
-            }
+            MenuPlace::Conversation(_)
+            | MenuPlace::VoiceList(_)
+            | MenuPlace::CallBox(_)
+            | MenuPlace::Listening(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
@@ -464,6 +467,10 @@ impl Shell {
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
             Some(MenuPlace::Listening(user)) => {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
+            }
+            Some(MenuPlace::CallBox(user)) => {
+                let call = self.client.my_voice_channel();
+                call.is_none() || self.client.voice_channel_of(user) != call
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
