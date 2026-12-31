@@ -94,12 +94,16 @@ PR 4. Where it differs from what's above, this holds.
 - **No loop:** only the one that works on its owner's order asks, or on the answer to a question for it.
   Who's asked can only answer. Nothing else that an agent says wakes anybody. If both ask at once there can
   be a seventh message, which is for nobody.
-- **Stop for one is the end of the talk for both**, and of what the other does for it. "Stop" with more
-  after it is one only while something runs or a question is open. "Stop using tabs" is a wish else.
+- **Stop for one is the end of the talk for both**, and of what the other does for it. After a turn with a
+  letter each new one counts as such, until an order of the owner goes in: nobody tells us which turn is the
+  letter's own. "Stop" with more after it is one only while something runs or a question is open. "Stop
+  using tabs" is a wish else.
 - **`ask` isn't there for what's typed in the console**, as `say` isn't. That waits for `start_job`.
 - **A letter that the AI didn't read stays open** when a turn ends: that was the one before, or one that was
-  typed. If no other turn begins within 30 seconds, it was the letter's own, and the channel hears how it
-  ended. After an hour it's over with the next end in any case.
+  typed. If nothing comes within 30 seconds, it was the letter's own, and the channel hears how it ended.
+  It's 5 minutes if a turn was told of since the letter went in: that can be its own, told of before the end
+  of the one before, and the AI may think for long before its first step. After an hour it's over with the
+  next end in any case.
 - **In Auto the console asks its person about what the other agent began**, as in "Ask me": about commands
   and files alike, also on the answer to its own question. A question comes before the AI as a line of ours,
   and may count as a wish of the person. It holds from when it goes in until that turn is over **and** an
