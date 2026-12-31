@@ -18,7 +18,7 @@ use yapp_client_core::call::{Aside as Wish, AsideWay, NoiseSuppression, ShareSou
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone_tests::{keep, send_it_unasked};
+use super::microphone_tests::{keep, publish_across_a_reconnect, send_it_unasked};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_through, turn};
 use super::relay::Relay;
 use super::*;
@@ -949,7 +949,7 @@ async fn who_may_not_speak_any_more_doesnt_talk_aside_either() {
     scene.ends().await;
 }
 
-/// Two reconnects so close together that the SDK sends your ordinary microphone over a
+/// Two reconnects so close together that upstream's SDK sends your ordinary microphone over a
 /// connection where it never announced it. LiveKit gives that one the place of the next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after() {
@@ -986,6 +986,36 @@ async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after(
         }
     }
     scene.no_leaks();
+    scene.ends().await;
+}
+
+/// The same, and you share a window with its sound before anyone finds that your microphone
+/// isn't received. It must not end up in the place of that sound: the media server would say
+/// that it receives it, and the room would never hear you again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_two_reconnects_and_a_share_the_room_hears_you_when_you_let_go() {
+    let Some(relay) = Relay::start().await else {
+        return;
+    };
+    let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
+    publish_across_a_reconnect(&scene.you, &relay, std::future::ready(())).await;
+    let you = &scene.you.call;
+    you.share(ShareSlot::First, WINDOW, true).await.unwrap();
+    you.share_sound(true, 0);
+    let shared = |you: &Placed| !you.sids(TrackSource::ScreenshareAudio).is_empty();
+    scene.you.wait(shared).await;
+    let (keeper, _said) = keep(&scene.you);
+    scene.choose(&["Bo"]).await;
+    let down = scene.hold().await;
+    let hears = scene.heard("Bo").comes(down, true).await;
+    assert!(hears.is_some(), "{:?}", scene.listeners[0].gets().await);
+    let up = scene.let_go().await;
+    for (who, heard) in scene.all() {
+        let again = heard.comes(up + AGAIN, false).await;
+        assert!(again.is_some(), "{who} again");
+    }
+    scene.no_leaks();
+    keeper.abort();
     scene.ends().await;
 }
 

@@ -35,7 +35,7 @@ use self::only_for::OnlyFor;
 use self::row::{HERE, ONLY_FOR, WHEN, WHO};
 use self::sections::{Entry, Section};
 use super::view::{KEYS, TREE_KEYS};
-use super::{DocsPage, FindDoc, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
+use super::{DocsPage, FindDoc, ForYou, NewDoc, NewDocFolder, OVERVIEW_CONTEXT, Place, RenameDoc};
 use crate::call_in_view::{ROOM_WIDE, beside_call};
 use crate::docs::{Spot, Whose};
 use crate::icons::{Icon, icon};
@@ -383,20 +383,30 @@ impl DocsPage {
             .into_any_element()
     }
 
-    /// The name of the page, the field, folders or latest, the bin, and New.
+    /// The name of the page, after the way back if you came from For you. Then the field, folders or
+    /// latest, the bin, and New.
     fn render_top(&self, room: Room, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let narrow = room == Room::Narrow;
+        let has_way = self.for_you != ForYou::No;
+        // The way back takes the room of the field.
+        let narrow = match room {
+            Room::Narrow => true,
+            Room::Middle => has_way,
+            Room::Wide => false,
+        };
         let has_field = !narrow || self.overview.is_finding() || self.overview.shows_field;
         let top = self.header().gap(Theme::space(2));
+        let top = top.children(has_way.then(|| self.render_way_out(narrow && has_field, cx)));
         let top = match (narrow, has_field) {
             (false, _) => top
-                .child(self.heading("Docs".into()).flex_none())
-                .child(div().flex_1())
+                .when(!has_way, |d| {
+                    d.child(self.heading("Docs".into()).flex_none())
+                        .child(div().flex_1())
+                })
                 .child(self.render_field(window, cx).w(px(FIELD)).min_w(px(96.0)))
                 .child(self.render_ways(window, cx)),
             (true, true) => top.child(self.render_field(window, cx).flex_1().min_w_0()),
             (true, false) => top
-                .child(self.heading("Docs".into()))
+                .when(!has_way, |d| d.child(self.heading("Docs".into())))
                 .child(self.render_find_button(cx))
                 .child(self.render_latest_button(cx)),
         };

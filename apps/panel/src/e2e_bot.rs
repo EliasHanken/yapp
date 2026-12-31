@@ -218,30 +218,30 @@ async fn one_person_cant_use_up_the_bot(pool: PgPool) {
     let used = alice.use_command(channel, &commands[0], "hello", Vec::new(), 0);
     used.await.unwrap();
     eventually("Alice hears", async || told(&alice, channel) == "Hi").await;
-    // Bob is told so once. It may be early, as only two of his wait at a time, with answers after it.
+    // Bob is told each at most once: that two of his wait, which may be early with answers after it,
+    // and that it's enough for a minute.
     let waits = "SELECT count(*) FROM app_interactions WHERE answered_at IS NULL";
     eventually("all are answered", async || {
         let waiting: i64 = sqlx::query_scalar(waits).fetch_one(&pool).await.unwrap();
         waiting == 0
     })
     .await;
-    let mut all = Vec::new();
-    let too_many = |all: &[String]| {
-        all.iter()
-            .filter(|s| s.contains("Too many right now"))
-            .count()
-    };
+    let mut all: Vec<String> = Vec::new();
+    let says = |all: &[String], words| all.iter().filter(|said| said.contains(words)).count();
+    let told = |all: &[String]| (says(all, "Two of yours"), says(all, "in a minute"));
     let started = std::time::Instant::now();
-    while too_many(&all) == 0 || !env.bob.answer_cards(channel, true).is_empty() {
+    while told(&all) == (0, 0) || !env.bob.answer_cards(channel, true).is_empty() {
         // Only the newest few show: those before them once these are gone.
-        for card in env.bob.answer_cards(channel, true) {
+        let cards = env.bob.answer_cards(channel, true);
+        for card in &cards {
             env.bob.dismiss_ephemeral(card.interaction_id);
-            all.push(card.message.body);
         }
+        all.splice(0..0, cards.into_iter().map(|card| card.message.body));
         assert!(started.elapsed() < Duration::from_secs(20), "{all:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(too_many(&all), 1, "{all:?}");
+    let (waiting, enough) = told(&all);
+    assert!(waiting <= 1 && enough <= 1, "{all:?}");
     running.abort();
 }
 

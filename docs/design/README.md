@@ -105,7 +105,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
   last is the heading. It's there once, at the top. With less room the middle names go behind "…",
   which has them in a menu, then a long last name is cut. The button and what's at the right end
-  never give way. By Tab: back, the names, the rest.
+  never give way. By Tab: back, the names, the rest. A page in Docs opened from For you says "For
+  you / Raids / Bosses" in that one row, and back leads to For you.
 - Beside an open page in Docs stands the tree of pages (`docs/page/side_tree.rs`): 240 wide on the
   page's own ground with a line at its right, the list's rows with only their names, each level 12
   further in. The open page has the ground of a chosen row; in a closed folder, the folder has it. A
