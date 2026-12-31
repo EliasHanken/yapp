@@ -163,6 +163,12 @@ impl Checked {
         })
     }
 
+    /// This file with a sign-in wasn't tried.
+    fn is_new(&self, file: &Path) -> bool {
+        let real = file.canonicalize();
+        real.map_or(true, |real| !self.sign_ins.contains(&real))
+    }
+
     /// The first wall that wasn't tried and has to be, where somebody isn't asked. `sign_ins` are
     /// where those of the Claude Code are that's started now. What isn't there needs no wall. What
     /// only this network didn't show may be open in the next.
@@ -226,6 +232,9 @@ pub enum Gap {
     Untried(Wall),
     /// No wall holds this on this system, in words.
     Known(String),
+    /// Nothing is in this file with a sign-in, or it can't be read. So nobody can try whether a
+    /// command could.
+    Empty(PathBuf),
 }
 
 /// For an agent that's connected. Commands that only look may run without a question there, so
@@ -237,6 +246,14 @@ pub fn for_connected(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> W
         None => Walls::Untried,
         Some(kept) if !kept.known.is_empty() => Walls::HeldBut(Gap::Known(kept.known.join("; "))),
         Some(kept) => match kept.first_untried(sign_ins) {
+            Some(Wall::SignIns) => {
+                let mut there = sign_ins.iter().filter(|file| file.exists());
+                let empty = there.find(|file| !probe::opens(file) && kept.is_new(file));
+                Walls::HeldBut(match empty {
+                    Some(file) => Gap::Empty(file.clone()),
+                    None => Gap::Untried(Wall::SignIns),
+                })
+            }
             Some(wall) => Walls::HeldBut(Gap::Untried(wall)),
             None => Walls::Held,
         },
@@ -427,6 +444,14 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
 pub fn holds_back(gap: &Gap) -> String {
     let wall = match gap {
         Gap::Untried(wall) => *wall,
+        Gap::Empty(file) => {
+            return format!(
+                "{} is where Claude Code keeps a sign-in, and it's empty or can't be read. So \
+                 nobody can try whether a command could read it. Sign in to Claude Code again, or \
+                 take that file away if nothing is in it. Then: yapp-agent check --connected",
+                file.display()
+            );
+        }
         Gap::Known(what) => {
             return format!(
                 "on this system no wall stops this: {what}. A later yapp-agent can look for it \
@@ -1183,7 +1208,7 @@ mod tests {
             assert_eq!(walls(&[Wall::OtherApps, wall]), held_back);
         }
         // It came since.
-        fs::write(&sign_in, "").unwrap();
+        fs::write(&sign_in, "made up").unwrap();
         let without = Walls::HeldBut(Gap::Untried(Wall::SignIns));
         assert_eq!(walls(&not_here), without);
         // It was tried, and another one wasn't.
@@ -1195,7 +1220,7 @@ mod tests {
         let other = agents.join("other-sign-in");
         let both = [sign_in.clone(), other.clone()];
         assert_eq!(for_connected(agents, version, &both), Walls::Held);
-        fs::write(&other, "").unwrap();
+        fs::write(&other, "made up").unwrap();
         assert_eq!(for_connected(agents, version, &both), without);
         // The same name leads elsewhere now.
         fs::remove_file(&sign_in).unwrap();
@@ -1204,6 +1229,11 @@ mod tests {
         fs::remove_file(&sign_in).unwrap();
         fs::write(&sign_in, "").unwrap();
         assert_eq!(for_connected(agents, version, there), Walls::Held);
+        // An empty one can't be tried by anybody, so that's what its owner hears.
+        fs::write(&other, "").unwrap();
+        let empty = Gap::Empty(other.clone());
+        assert!(holds_back(&empty).contains("empty"));
+        assert_eq!(for_connected(agents, version, &both), Walls::HeldBut(empty));
         // What no wall holds on this system does too.
         let known = ["a command could make a git folder by renaming one".to_owned()];
         let gap = Checked::by(Way::Connected, version, &[], there, &known).unwrap();

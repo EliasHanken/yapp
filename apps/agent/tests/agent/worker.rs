@@ -346,8 +346,11 @@ async fn a_look_that_finds_nothing_is_no_failure(pool: PgPool) {
     };
     let ask = json!({ "ask": { "call": { "toolCallId": "1", "kind": "execute",
         "rawInput": { "command": "make it" } } } });
-    work.ai
-        .plays(&[json!([ask, failed("1"), failed("2"), { "say": "Not made." }])]);
+    // The AI calls the hook's tool itself, which says nothing about the step.
+    let itself = json!({ "use": { "tool": "hook",
+        "with": { "event": "PreToolUse", "tool": "Bash", "id": "2" } } });
+    let play = json!([ask, failed("1"), itself, failed("2"), { "say": "Not made." }]);
+    work.ai.plays(&[play]);
     let order = work.write("@forge make it").await;
     work.says_here("make it").await;
     work.types("y");
@@ -540,6 +543,35 @@ async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
     let times = told.iter().filter(|one| one.contains(why)).count();
     assert_eq!(times, 1, "{told:?}");
     work.says_here("settings of its own for Claude Code").await;
+}
+
+/// A no is said as one, and each question tells its person.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_no_it_never_says_done(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    let ask = |id: &str| {
+        json!({ "ask": { "call": { "toolCallId": id, "kind": "execute",
+            "rawInput": { "command": format!("make {id}") } } } })
+    };
+    work.ai
+        .plays(&[json!([ask("one"), ask("two"), { "say": "Not made." }])]);
+    let order = work.write("@forge make them").await;
+    let asked = |answers: &[String], times: usize| {
+        let asks = answers.iter().filter(|one| one.contains("I need a yes"));
+        asks.count() == times
+    };
+    for (times, command) in [(1, "make one"), (2, "make two")] {
+        work.says_here(command).await;
+        work.until(&pool, &order, |answers| asked(answers, times))
+            .await;
+        work.types("n");
+    }
+    let no = "You said no to a command, so that part isn't done.";
+    let over = |answers: &[String]| {
+        answers.iter().any(|one| one == no) && answers.iter().any(|one| one.contains("Not made."))
+    };
+    let told = work.until(&pool, &order, over).await;
+    assert!(!told.iter().any(|one| one.contains("Done")), "{told:?}");
 }
 
 /// Nobody could say stop then.

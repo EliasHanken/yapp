@@ -1,5 +1,5 @@
 //! Every word that people read of a job. Results first: what comes, how far it is, what came of it.
-//! Never a command, a file's name or a tool's.
+//! Never a command or a tool's name, and a file's only where the AI says what comes and what came.
 
 use std::time::Duration;
 
@@ -107,6 +107,10 @@ pub fn time(took: Duration) -> String {
 pub fn done(took: Duration) -> String {
     format!("Done in {}.", time(took))
 }
+
+/// What it says instead if a question of the AI's got a no: "Done" would be more than there is.
+pub const NO_TO_A_COMMAND: &str = "You said no to a command, so that part isn't done.";
+pub const NO_ANSWER: &str = "Nobody said yes to a command, so that part isn't done.";
 
 pub fn stopped(took: Duration) -> String {
     let took = time(took);

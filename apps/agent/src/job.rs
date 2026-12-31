@@ -115,8 +115,8 @@ impl Job {
     /// The AI promises something. Whether it promised something else before.
     pub fn begins(&mut self, with: &Value, secrets: &[String]) -> Result<bool, No> {
         let promise = Promise {
-            will: need(with, "will", SENTENCE_CHARS, secrets)?,
-            you_get: need(with, "you_get", SENTENCE_CHARS, secrets)?,
+            will: promised(with, "will", secrets)?,
+            you_get: promised(with, "you_get", secrets)?,
         };
         self.plans(list(with, "steps").map(|title| (title, How::Open)), secrets);
         self.title = line(with, "title", TITLE_CHARS, secrets);
@@ -207,6 +207,12 @@ impl Job {
 
 fn file(own: &Own) -> PathBuf {
     own.path().join("job.json")
+}
+
+/// Which file it's about belongs to a promise, as to the result.
+fn promised(with: &Value, name: &str, secrets: &[String]) -> Result<Theirs, No> {
+    let text = with[name].as_str().unwrap_or_default();
+    Theirs::line(text, SENTENCE_CHARS, secrets).ok_or_else(|| format!("`{name}` is missing."))
 }
 
 fn need(with: &Value, name: &str, most: usize, secrets: &[String]) -> Result<Theirs, No> {

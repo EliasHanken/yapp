@@ -56,9 +56,8 @@ const QUICK: Duration = Duration::from_secs(30);
 const TYPES_EVERY: Duration = Duration::from_secs(3);
 /// How long a question waits for its person. Then it's a no.
 const ASKS_FOR: Duration = Duration::from_mins(10);
-/// How often the channel hears of a question, and of something to look at. In between it stands in
-/// the message that changes.
-const ASKS_EVERY: Duration = Duration::from_mins(10);
+/// How often the channel hears of something to look at. In between it stands in the message that
+/// changes.
 const READY_EVERY: Duration = Duration::from_mins(60);
 /// How often a promise may change with a message of its own, in one job.
 const CHANGES: u8 = 3;
@@ -106,6 +105,8 @@ struct Now {
     changes: u8,
     /// The channel heard why every step is refused by now.
     said_shut: bool,
+    /// A question of the AI's got a no, in words for the channel.
+    no: Option<&'static str>,
     /// Its owner said stop, and by then it's ended.
     stops: Option<Instant>,
 }
@@ -181,7 +182,6 @@ struct Worker {
     /// The steps of the last job.
     steps: String,
     told_strangers: Option<Instant>,
-    said_asks: Option<Instant>,
     said_ready: Option<Instant>,
     /// When a Stop could have come last.
     last_heard: Instant,
@@ -233,7 +233,6 @@ pub async fn run(own: &Own) -> Result<()> {
         number: 0,
         steps: String::new(),
         told_strangers: None,
-        said_asks: None,
         said_ready: None,
         last_heard: Instant::now(),
     };
@@ -652,6 +651,7 @@ impl Worker {
             last_words: String::new(),
             changes: 0,
             said_shut: false,
+            no: None,
             stops: None,
         });
         self.keeps_the_job();
@@ -798,11 +798,8 @@ impl Worker {
             until: Instant::now() + ASKS_FOR,
         });
         let answers = now.order.id();
-        let lately = |at: Instant| at.elapsed() < ASKS_EVERY;
-        if !self.said_asks.is_some_and(lately) {
-            self.said_asks = Some(Instant::now());
-            self.says(answers, shown::asks(&self.owner()));
-        }
+        // Each one, however soon: its person is waited for, and only a new message tells them.
+        self.says(answers, shown::asks(&self.owner()));
     }
 
     /// Somebody typed `line` here, or nobody can any more.
@@ -810,11 +807,21 @@ impl Worker {
         self.somebody = line.is_some();
         let yes =
             line.is_some_and(|line| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"));
-        self.answers(yes);
+        let no = match self.somebody {
+            true => shown::NO_TO_A_COMMAND,
+            false => shown::NO_ANSWER,
+        };
+        self.answers(yes, no);
     }
 
-    fn answers(&mut self, yes: bool) {
-        let open = self.now.as_mut().and_then(|now| now.question.take());
+    /// `no` is what the channel reads of a no, once the job is over.
+    fn answers(&mut self, yes: bool, no: &'static str) {
+        let now = self.now.as_mut();
+        let open = now.and_then(|now| {
+            let open = now.question.take()?;
+            now.no = now.no.or((!yes).then_some(no));
+            Some(open)
+        });
         if let (Some(open), At::Works(ai)) = (open, &mut self.at) {
             // If it doesn't listen any more, that shows by itself.
             let _ = ai.may(&open.id, yes);
@@ -837,16 +844,18 @@ impl Worker {
             (End::Refused, None) => shown::cant_go_on(shown::REFUSED),
             (End::Cancelled | End::Failed, None) => shown::cant_go_on(shown::DIED),
         };
-        let how = match end {
-            End::Done => shown::done,
-            _ => shown::ended,
+        let no = now.no.filter(|_| end == End::Done);
+        let how = move |took| match (end, no) {
+            (_, Some(no)) => no.to_owned(),
+            (End::Done, None) => shown::done(took),
+            _ => shown::ended(took),
         };
         self.ends(how, Some(said)).await;
     }
 
     /// The job is over: its message says `how`, and `result` is a new one. The AI ends too, with
     /// what it left running.
-    async fn ends(&mut self, how: fn(Duration) -> String, result: Option<String>) {
+    async fn ends(&mut self, how: impl FnOnce(Duration) -> String, result: Option<String>) {
         self.ends_the_ai().await;
         self.calls_off();
         let Some(mut now) = self.now.take() else {
@@ -945,7 +954,9 @@ impl Worker {
     /// What people hear of a step that our guard refused. If each one is from now on, the AI can't
     /// say why, so we do, once in a job.
     fn is_refused(&mut self, asked: &Value, verdict: &Verdict) {
-        let Some(now) = self.now.as_mut().filter(|_| *verdict != Verdict::GoesOn) else {
+        // The AI can call this tool as well, with any number for a step.
+        let refused = *verdict != Verdict::GoesOn && self.setup.guard.is_the_hook(asked);
+        let Some(now) = self.now.as_mut().filter(|_| refused) else {
             return;
         };
         now.steps
@@ -1008,7 +1019,7 @@ impl Worker {
                 return self.ends(shown::ended, Some(paused)).await;
             }
             if job.question.as_ref().is_some_and(|open| open.until <= now) {
-                self.answers(false);
+                self.answers(false, shown::NO_ANSWER);
             }
         }
         self.takes_up();

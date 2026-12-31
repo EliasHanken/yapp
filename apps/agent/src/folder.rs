@@ -382,7 +382,7 @@ fn known(path: PathBuf) -> Result<Option<(Known, fs::Metadata)>> {
             bail!(
                 "Can't look at {}, as {inside} can't be entered, so nobody can tell whether a git \
                  folder is in there. If you know it, let yourself in (chmod u+x) or take it out \
-                 of this folder, and start the console again.",
+                 of this folder, and start the agent again.",
                 path.display()
             );
         }
@@ -764,7 +764,7 @@ mod tests {
         may(&data, 0o400);
         let refused = gits_below(&shop, None).unwrap_err().to_string();
         assert!(refused.contains("data can't be entered"), "{refused}");
-        assert!(refused.contains("start the console again"), "{refused}");
+        assert!(refused.contains("start the agent again"), "{refused}");
         may(&data, 0o700);
     }
 
