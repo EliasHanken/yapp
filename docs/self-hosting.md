@@ -184,8 +184,8 @@ hour for one person and 20 for a workspace. Writing numbers asks nothing.
 
 A workspace's owner or admins turn each site off under Run … in its menu, on Link cards;
 where GitHub's cards were off, YouTube's start off. Anyone can turn all cards off for
-themselves in Settings, under Messages. To turn them off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
-Numbers stay links then, without titles.
+themselves in Settings, under Messages. To turn them off for the whole server, start it with
+`--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`). Numbers stay links then, without titles.
 
 ### Docs
 
