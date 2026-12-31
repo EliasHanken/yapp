@@ -135,8 +135,8 @@ jobs:
       - run: cargo deny check
       - name: Desktop release files, offline checks (packaging/)
         run: packaging/check.sh
-      - name: Deployment files, offline checks (deployment/hetzner)
-        run: deployment/hetzner/check.sh
+      - name: Deployment files, offline checks (deployment/)
+        run: deployment/hetzner/check.sh && deployment/self-host/check.sh
       # With the app's drawing benchmark, which nothing else here compiles.
       - run: cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
 
