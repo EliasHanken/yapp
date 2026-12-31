@@ -49,6 +49,8 @@ pub mod key;
 pub mod line;
 pub mod list;
 pub mod look;
+#[cfg(all(test, unix))]
+mod made_up_program;
 pub mod marks;
 pub mod mcp;
 pub mod orders;

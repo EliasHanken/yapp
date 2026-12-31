@@ -4,9 +4,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
-use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
 use serde_json::{Value, json};
 use yapp_agent::folder::gits_below;
+
+use crate::made_up_console::{Console, Does, Home, OURS, TOKEN, read, words};
+use crate::made_up_program::makes_program;
 
 const NOW: &str = "2.1.358";
 
@@ -307,7 +309,7 @@ fn asked_for_its_version_claude_gets_the_named_variables_alone() {
     let home = Home::new();
     let claude = home.path.join("bin/claude");
     let script = "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\necho 1.0.0\n";
-    fs::write(claude, script).unwrap();
+    makes_program(&claude, script);
     let mut run = home.terminal(OURS);
     run.env("GITHUB_TOKEN", "not for it").arg("check");
     let said = words(&run.output().unwrap());

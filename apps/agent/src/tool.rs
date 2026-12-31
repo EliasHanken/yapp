@@ -222,12 +222,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_tool_is_asked_where_nobody_else_can_put_settings() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let agents = dir.path().canonicalize().unwrap().join("agents");
         let program = dir.path().join("tool");
-        std::fs::write(&program, "#!/bin/sh\npwd -P\nls -A\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::made_up_program::makes_program(&program, "#!/bin/sh\npwd -P\nls -A\n");
         let empty = Empty::new(&agents).unwrap();
         let said = says(&program, &[], None, &empty).await.unwrap();
         // Its own folder, and nothing in it.
