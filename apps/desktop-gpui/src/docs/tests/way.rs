@@ -9,6 +9,7 @@ use super::{Fx, gamers, with_raids};
 use crate::a11y_tree;
 
 const LONG: &str = "What everyone should have read before the first evening";
+const LONG_TOO: &str = "What everyone may read after the first evening is over";
 
 impl Fx<'_> {
     /// What stands before the last name, as a screen reader is told it.
@@ -36,6 +37,10 @@ impl Fx<'_> {
         );
         self.click("doc-The first");
         self.sees("Paragraph", "It bites");
+    }
+
+    fn drawn_dots(&mut self) -> bool {
+        self.o.cx.debug_bounds("doc-way-more").is_some()
     }
 
     fn times(&mut self, words: &str) -> usize {
@@ -164,6 +169,58 @@ fn the_menu_goes_once_theres_room_for_all_names(cx: &mut TestAppContext) {
         "the keys are lost: {:#?}",
         f.named()
     );
+}
+
+/// What the page is in is behind "…", in the smallest window, with another page beside it.
+fn deep_in_a_small_window(cx: &mut TestAppContext) -> Fx<'_> {
+    let mut f = with_raids(cx, true);
+    let bosses = f.kept.lock().unwrap().docs[2][0].summary.id;
+    let ws = f.ws;
+    for (title, text) in [(LONG, "Read it"), (LONG_TOO, "Read on")] {
+        (f.kept.lock().unwrap()).add_in(ws, Some(bosses), DocKind::Page, title, text);
+    }
+    f.at_docs();
+    f.click("doc-Raids");
+    f.click("doc-arrow-Bosses");
+    f.click(format!("doc-{LONG}").leak());
+    f.sees("Paragraph", "Read it");
+    (f.o.cx).simulate_resize(size(px(crate::NARROWEST_WINDOW), px(600.0)));
+    f.o.cx.run_until_parked();
+    f
+}
+
+#[gpui::test]
+fn whether_the_menu_of_the_path_is_open_is_told(cx: &mut TestAppContext) {
+    let mut f = deep_in_a_small_window(cx);
+    let is_open = |f: &mut Fx| {
+        let tree = a11y_tree::tree(f.o.cx);
+        let label = |n: &&a11y_tree::A11yNode| n.label.clone().unwrap_or_default();
+        let mut dots = (tree.nodes.iter()).filter(|n| label(n).starts_with("More of the path"));
+        dots.next().expect("not all fit").expanded
+    };
+    assert_eq!(is_open(&mut f), Some(false));
+    f.click("doc-way-more");
+    assert_eq!(is_open(&mut f), Some(true));
+    f.keys("escape");
+    assert_eq!(is_open(&mut f), Some(false));
+}
+
+#[gpui::test]
+fn the_menu_goes_with_its_page_when_thats_deleted(cx: &mut TestAppContext) {
+    let mut f = deep_in_a_small_window(cx);
+    let all = f.texts().len();
+    f.click("docs-delete");
+    f.slow();
+    f.keys("enter");
+    f.did(|kept| kept.docs.len() < all);
+    f.click("doc-way-more");
+    assert!(f.has("MenuItem", "Raids"), "{:#?}", f.named());
+    f.answers();
+    f.sees("Heading", "Docs");
+    f.click(format!("doc-{LONG_TOO}").leak());
+    f.sees("Paragraph", "Read on");
+    assert!(f.drawn_dots(), "the names are behind it here too");
+    assert!(!f.has("MenuItem", "Raids"), "{:#?}", f.named());
 }
 
 /// Such a page is never sent, as whoever can't see the one can't see the other. If it is after all,

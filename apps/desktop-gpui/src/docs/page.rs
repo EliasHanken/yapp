@@ -977,6 +977,8 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        // Or it's open again over the next page that has one.
+        self.way_menu.dismiss();
         let place = self.inside.as_ref().map(|i| i.about.workspace_id);
         self.pictures.update(cx, |pictures, cx| match place {
             Some(workspace) => pictures.are_in(workspace),
