@@ -44,8 +44,8 @@ pub struct Known {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MovesLinks {
     Never,
-    /// By one of these options, which take a folder whole.
-    With([char; 2]),
+    /// If it takes a folder whole.
+    WithFolders,
     Always,
 }
 
@@ -86,7 +86,7 @@ pub fn known(program: &str) -> Option<Known> {
         reads: matches!(program, "cat" | "head" | "tail" | "wc" | "cksum"),
         moves_links: match program {
             "mv" => MovesLinks::Always,
-            "cp" => MovesLinks::With(['R', 'a']),
+            "cp" => MovesLinks::WithFolders,
             _ => MovesLinks::Never,
         },
     })
@@ -123,6 +123,11 @@ impl Known {
         }
     }
 
+    /// The last of its files can be a folder that the others go into.
+    pub fn copies(&self) -> bool {
+        self.takes == Takes::FilesAndWhereTo
+    }
+
     pub fn is_for_two(&self) -> bool {
         self.takes == Takes::TwoFiles
     }
@@ -132,10 +137,7 @@ impl Known {
         match self.moves_links {
             MovesLinks::Never => false,
             MovesLinks::Always => true,
-            MovesLinks::With(with) => words.is_none_or(|words| {
-                let mut options = words.iter().filter(|word| word.starts_with('-'));
-                options.any(|word| word.contains(with))
-            }),
+            MovesLinks::WithFolders => words.is_none_or(takes_folders),
         }
     }
 
@@ -182,6 +184,12 @@ impl Known {
         }
         Some(given)
     }
+}
+
+/// Whether `cp` copies folders whole with these `words`, and the links in them as links.
+pub fn takes_folders(words: &[String]) -> bool {
+    let mut options = words.iter().filter(|word| word.starts_with('-'));
+    options.any(|word| word.contains(['R', 'a']))
 }
 
 /// What a program was given.

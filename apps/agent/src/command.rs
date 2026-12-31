@@ -176,8 +176,8 @@ struct Teller<'a> {
     programs: Vec<Program>,
     /// The programs that we know, and what's done with them isn't clear.
     unclear: Vec<String>,
-    /// Those that make `changes` and `deletes`.
-    changers: Vec<String>,
+    /// The others that name files.
+    namers: Vec<String>,
     /// It starts something that can't be named for certain.
     is_hidden: bool,
     /// The shell could be elsewhere after it.
@@ -196,9 +196,11 @@ struct Teller<'a> {
 struct Beside {
     /// It names a file.
     names: bool,
-    /// After it a name can lead elsewhere than it does now. A new file or folder, and one that's gone,
-    /// lead nowhere else. One that's moved can be a link, or have some in it.
+    /// After it any name can lead elsewhere than it does now. One that's moved can be a link, or have
+    /// some in it. A new file or folder leads nowhere else.
     leads_away: bool,
+    /// Something is gone. That can have been a link that other names go over.
+    removes: bool,
 }
 
 impl<'a> Teller<'a> {
@@ -211,7 +213,7 @@ impl<'a> Teller<'a> {
             deletes: Vec::new(),
             programs: Vec::new(),
             unclear: Vec::new(),
-            changers: Vec::new(),
+            namers: Vec::new(),
             is_hidden: false,
             may_move: false,
             so_far: Beside::default(),
@@ -231,8 +233,7 @@ impl<'a> Teller<'a> {
                     let program = words.first()?.as_deref()?;
                     for file in into {
                         part.names = true;
-                        let file = given(file, round)
-                            .filter(|file| !self.so_far.leads_away && self.is_inside(file));
+                        let file = given(file, round).filter(|file| self.is_inside(file));
                         self.does(program, Effect::Changes, file.map(|file| vec![file]));
                     }
                     self.comes_after(part);
@@ -267,6 +268,7 @@ impl<'a> Teller<'a> {
             return Some(Beside {
                 names: false,
                 leads_away: true,
+                removes: false,
             });
         };
         let leads_away = known.leads_away(rest.as_deref());
@@ -277,9 +279,8 @@ impl<'a> Teller<'a> {
                 .as_ref()
                 .is_none_or(|files| files.iter().any(|file| file != HERE)),
             leads_away,
+            removes: known.does == Effect::Deletes,
         };
-        // By then a name can be another file's.
-        let files = files.filter(|_| !(part.names && self.so_far.leads_away));
         self.does(program, known.does, files.map(|files| known.changed(files)));
         Some(part)
     }
@@ -288,24 +289,30 @@ impl<'a> Teller<'a> {
     fn does(&mut self, program: &str, does: Effect, files: Option<Vec<String>>) {
         let list = match does {
             _ if files.is_none() => return note(&mut self.unclear, program.to_owned()),
-            Effect::Looks => return,
+            Effect::Looks => &mut Vec::new(),
             Effect::Changes => &mut self.changes,
             Effect::Deletes => &mut self.deletes,
         };
         for file in files.iter().flatten() {
             note(list, self.here.named(file));
         }
-        note(&mut self.changers, program.to_owned());
+        if files.iter().flatten().any(|file| file != HERE) {
+            note(&mut self.namers, program.to_owned());
+        }
     }
 
     /// In a pipe a part that has names lead elsewhere can come first, wherever it stands. Then nothing
     /// is known of the names in the others.
     fn comes_after(&mut self, part: Beside) {
-        self.so_far.names |= part.names;
-        self.so_far.leads_away |= part.leads_away;
-        if self.has_a_pipe && self.so_far.names && self.so_far.leads_away {
-            self.is_mixed = true;
-        }
+        let before = self.so_far;
+        let is_late = part.names && (before.leads_away || before.removes);
+        let is_early = before.names && (part.leads_away || part.removes);
+        self.is_mixed |= self.has_a_pipe && (is_late || is_early);
+        self.so_far = Beside {
+            names: before.names || part.names,
+            leads_away: before.leads_away || part.leads_away,
+            removes: before.removes || part.removes,
+        };
     }
 
     /// What's known in the end.
@@ -313,7 +320,7 @@ impl<'a> Teller<'a> {
         if self.is_mixed {
             self.changes.clear();
             self.deletes.clear();
-            for program in std::mem::take(&mut self.changers) {
+            for program in std::mem::take(&mut self.namers) {
                 note(&mut self.unclear, program);
             }
         }
@@ -332,12 +339,33 @@ impl<'a> Teller<'a> {
         let ends = !looks || files.iter().all(|file| self.ends(file));
         // What's in a folder isn't looked at here, and it can lead out.
         let fits = !known.is_for_two() || files.iter().all(|file| !self.is_a_folder(file));
+        let fits = fits && (!known.copies() || self.is_a_plain_copy(words, &files));
         (all_inside && ends && fits && (looks || !files.is_empty())).then_some(files)
     }
 
-    /// Where `file` leads, by our own path to it.
+    /// Whether nothing waits where it copies to that leads out. What goes into a folder has its own name
+    /// there, and that can be a link's.
+    fn is_a_plain_copy(&self, words: &[String], files: &[String]) -> bool {
+        let Some((to, from)) = files.split_last().filter(|(to, _)| self.is_a_folder(to)) else {
+            return true;
+        };
+        let is_inside = |file: &String| {
+            let name = Path::new(file).file_name().and_then(OsStr::to_str);
+            name.is_some_and(|name| self.is_inside(&format!("{to}/{name}")))
+        };
+        !programs::takes_folders(words) && from.iter().all(is_inside)
+    }
+
+    /// Where `file` leads by the time that this part runs. Nothing if that isn't sure.
     fn leads(&self, file: &str) -> Option<PathBuf> {
-        real(&self.here.whole(file)?)
+        let whole = self.here.whole(file)?;
+        let real = real(&whole)?;
+        if file == HERE {
+            return Some(real);
+        }
+        // Without a link on its way, and no `..`, it hangs on nothing that's gone.
+        let is_sure = !self.so_far.removes || real == whole;
+        (is_sure && !self.so_far.leads_away).then_some(real)
     }
 
     fn is_inside(&self, file: &str) -> bool {
@@ -363,13 +391,14 @@ impl<'a> Teller<'a> {
         if !program.contains('/') {
             // Which project it's about is known only by where the shell is.
             let words = words.filter(|_| self.here.at.is_some());
-            if let Some(to) = words.and_then(|words| tools::is_for(program, words)) {
+            let is_ours = |file: &str| self.is_inside(file);
+            if let Some(to) = words.and_then(|words| tools::is_for(program, words, is_ours)) {
                 let name = program.to_owned();
                 return Some(Program::Tool { name, to });
             }
             return Some(Program::Named(program.to_owned()));
         }
-        let real = self.leads(program).filter(|_| !self.so_far.leads_away)?;
+        let real = self.leads(program)?;
         if real.starts_with(self.here.folder) {
             return Some(Program::InTheFolder(self.here.named(program)));
         }

@@ -504,6 +504,8 @@ fn what_it_changes_and_deletes_is_told_by_name() {
             changes(&["new.txt"], &[]),
         ),
         ("rm -rf sub; touch a", changes(&["a"], &["sub"])),
+        ("rm -rf sub && mkdir sub", changes(&["sub"], &["sub"])),
+        ("rm -v ideas.txt | tail -1", changes(&[], &["ideas.txt"])),
         ("echo x > a; echo y > b", changes(&["a", "b"], &[])),
         ("mkdir a && cp ideas.txt a/b", changes(&["a", "a/b"], &[])),
         (
@@ -656,4 +658,111 @@ fn another_program_is_told_by_name() {
     assert_eq!(shop.does("/not-there/../tmp/x"), Does::Unclear);
     assert_eq!(shop.does("\"$X\" ls"), Does::Unclear);
     assert_eq!(shop.does("$X ls"), Does::Unclear);
+}
+
+/// Once a link is gone, and a folder stands where it was, a `..` after it leads elsewhere.
+#[test]
+fn a_name_isnt_known_once_a_link_on_its_way_is_gone() {
+    let shop = Shop::new();
+    let folder = &shop.folder;
+    std::fs::create_dir_all(folder.join("one/two/three")).unwrap();
+    std::fs::create_dir_all(folder.join("box")).unwrap();
+    for (link, to) in [
+        ("way", "one/two/three"),
+        ("box/way", "../one/two/three"),
+        ("round", "way/../../x"),
+    ] {
+        symlink(to, folder.join(link)).unwrap();
+    }
+    std::fs::write(folder.join("one/x"), "").unwrap();
+    // As the disk is now, all these are in the folder.
+    for name in ["way/../../x", "box/way/../../x", "round"] {
+        assert_eq!(shop.does(&format!("cat {name}")), Does::OnlyLooks, "{name}");
+    }
+    let partly = |does: Does| match does {
+        Does::Partly { unclear, .. } => unclear,
+        other => panic!("{other:?}"),
+    };
+    for (command, isnt) in [
+        ("rm way; mkdir way; cat way/../../x", &["mkdir", "cat"][..]),
+        (
+            "rm way; mkdir way; echo x > way/../../x",
+            &["mkdir", "echo"],
+        ),
+        ("rm way; mkdir way; ls ./way/../../x", &["mkdir", "ls"]),
+        (
+            "rm way; mkdir way; cp ideas.txt way/../../x",
+            &["mkdir", "cp"],
+        ),
+        ("rm way; mkdir way; rm way/../../x", &["mkdir", "rm"]),
+        (
+            "rm -r box; mkdir -p box/way; cat box/way/../../../x",
+            &["mkdir", "cat"],
+        ),
+        (
+            "rm -r box; mkdir -p box/way; echo x > box/way/../../../x",
+            &["mkdir", "echo"],
+        ),
+        // Through another link, whose way leads over the one that's gone.
+        ("rm way; mkdir way; cat round", &["mkdir", "cat"]),
+        ("rm way; mkdir way; echo x > round", &["mkdir", "echo"]),
+        // What was there is something else by then.
+        ("rm way; cat way/x", &["cat"]),
+        (
+            "for f in way round; do rm way; mkdir way; cat \"$f\"; done",
+            &["mkdir", "cat", "rm"],
+        ),
+    ] {
+        assert_eq!(partly(shop.does(command)), isnt, "{command}");
+    }
+    // At once: whichever comes first.
+    for command in ["cat way/../../x | rm way | mkdir way", "rm way | cat round"] {
+        assert_eq!(shop.does(command), Does::Unclear, "{command}");
+    }
+    assert_eq!(
+        shop.does("rm way; mkdir way; ./way/../../tool"),
+        Does::Unclear
+    );
+}
+
+/// What's copied into a folder can be written through a link that's in there.
+#[test]
+fn a_copy_into_a_folder_is_told_only_if_no_link_waits_there() {
+    let shop = Shop::new();
+    let boxed = shop.folder.join("box");
+    std::fs::create_dir_all(boxed.join("sub")).unwrap();
+    symlink("/etc/hosts", boxed.join("ideas.txt")).unwrap();
+    assert_eq!(shop.does("cp ideas.txt box"), Does::Unclear);
+    assert_eq!(shop.does("cp -R sub box"), Does::Unclear);
+    let changes = Does::Changes {
+        changes: vec!["box".into()],
+        deletes: vec![],
+    };
+    assert_eq!(shop.does("cp index.html box"), changes);
+}
+
+/// It says "the project's tests" of those in its folder alone.
+#[test]
+fn tests_from_elsewhere_arent_the_projects() {
+    let shop = Shop::new();
+    let named = |name: &str| vec![Program::Named(name.to_owned())];
+    for (command, is) in [
+        ("node --test /tmp/a.js", named("node")),
+        ("node --test ../a.js", named("node")),
+        ("node --test out", named("node")),
+        ("pytest /tmp/a.py", named("pytest")),
+        ("go test example.org/x", named("go")),
+        (
+            "node --test sub/a.js",
+            vec![Program::Tool {
+                name: "node".into(),
+                to: Use::Tests,
+            }],
+        ),
+    ] {
+        let Does::Partly { programs, .. } = shop.does(command) else {
+            panic!("{command}");
+        };
+        assert_eq!(programs, is, "{command}");
+    }
 }

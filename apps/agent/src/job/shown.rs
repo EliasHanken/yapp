@@ -368,9 +368,9 @@ fn used_to(to: &Use) -> String {
         Use::Looks => "look at what changed in the project",
         Use::Keeps => "put changes into the project's history on this computer",
         Use::Discards => "throw away changes in the project that may be kept nowhere else",
-        Use::Sends { can_replace: false } => "send the project's changes to where it's shared",
+        Use::Sends { can_replace: false } => "send the project's changes to where its settings say",
         Use::Sends { can_replace: true } => {
-            "send the project's changes to where it's shared, where it can replace or delete what's there"
+            "send the project's changes to where its settings say, where it can replace or delete what's there"
         }
     };
     words.to_owned()
