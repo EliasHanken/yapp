@@ -14,7 +14,7 @@ use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
 use super::tile_menu::{MenuOf, named};
 use super::{Detail, LABEL_INSET, TileSize, tile_label};
 use crate::icons::{Icon, icon};
-use crate::one_sign::{LEAST, Said};
+use crate::one_sign::{LEAST, Said, says_it_all};
 use crate::pop_out::Target;
 use crate::share::PICKING;
 use crate::share_video::Fit;
@@ -626,7 +626,10 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let id = tile.id;
-        let has = GreyTile::in_tile(size, !tile.said.is_empty());
+        // On a smaller one they'd push its name out, and the line at the top is there for them.
+        let said = tile.said.iter().filter(|_| says_it_all(size));
+        let said: Vec<_> = said.map(|said| said.render(&t)).collect();
+        let has = GreyTile::in_tile(size, !said.is_empty());
         let small = |button: Stateful<Div>, action, cx: &mut Context<Self>| {
             button
                 .tab_stop(self.stage_look.is_stop(id))
@@ -677,7 +680,7 @@ impl Shell {
                     .text_color(c.text)
                     .child(name.clone())
             }))
-            .children(tile.said.iter().map(|said| said.render(&t)))
+            .children(said)
             .children(has.sentence.then(|| {
                 div()
                     .max_w_full()
