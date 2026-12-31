@@ -273,9 +273,10 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
   word. If it can't be sure, it asks.
   **It's a help against mistakes, and no wall**: a script, `make clean` or a program that deletes gets
   by, and so do single files, what's moved away or written over, and git's own ways to throw work
-  away (`git reset --hard`, `git checkout -- .`, `git worktree remove --force`). New is also what you
-  put into a new folder yourself, and what the agent made or copied. So keep nothing there that you
-  have only once.
+  away (`git reset --hard`, `git checkout -- .`, `git worktree remove --force`). It reads a command only
+  roughly, so an unusual way of writing one gets by too, and so does something old that was moved into
+  a folder that goes unasked. New is also what you put into a new folder yourself, and what the agent
+  made or copied. So keep nothing there that you have only once.
 - **What Auto stopped**: the channel says that and how many. Which, only the console shows: type
   `/permissions` there and look under "Recently blocked". Press `r` to let it try one again, then
   Esc. One that its check had no answer about isn't listed there. You can't say yes from YAPP yet.

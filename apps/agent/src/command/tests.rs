@@ -560,3 +560,31 @@ fn another_program_is_told_by_name() {
     assert_eq!(shop.does("\"$X\" ls"), Does::Unclear);
     assert_eq!(shop.does("$X ls"), Does::Unclear);
 }
+
+/// What only looks goes unasked, so none of these ever does.
+#[test]
+fn deleting_a_folder_never_only_looks() {
+    let shop = Shop::new();
+    std::fs::create_dir_all(shop.folder.join("photos/old")).unwrap();
+    for command in [
+        "rm -r photos",
+        "rm -rf ./photos/",
+        "ls; rm -r photos",
+        "ls && rm -r photos",
+        "ls | rm -r photos",
+        "ls photos & rm -r photos",
+        "ls $(rm -r photos)",
+        "cat <(rm -r photos)",
+        "for one in photos; do rm -r \"$one\"; done",
+        "rm \"$@\"",
+        "rm -r \"${list[@]}\"",
+        "ls | xargs rm -r",
+        "find photos -delete",
+        "find photos -exec rm -r {} +",
+        "rsync -a --delete old/ photos/",
+        "git clean -fd",
+        "sh -c 'rm -r photos'",
+    ] {
+        assert_ne!(shop.does(command), Does::OnlyLooks, "{command}");
+    }
+}

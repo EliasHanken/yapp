@@ -303,7 +303,7 @@ fn targets(words: &[Word]) -> (bool, Vec<&Word>) {
         }
     }
     // `rm -f "$tmp"` is one name, so there's no other that it could be a flag for.
-    maybe &= targets.len() > 1 || !alone;
+    maybe &= targets.len() > 1 || !alone || targets.iter().any(|word| word.several);
     (whole || maybe, targets)
 }
 
@@ -334,6 +334,8 @@ struct Word {
     quoted: bool,
     /// And a part wasn't.
     bare: bool,
+    /// It can be several words, also in quotes.
+    several: bool,
     /// The commands in it, as in `$(…)`.
     inner: Vec<String>,
 }
@@ -680,10 +682,33 @@ impl Signs<'_> {
         Some(())
     }
 
+    /// Whether what comes after a `$` is one word in quotes: `$name`, `${name}`, `$(…)` and `$$`.
+    /// Not `$@`, `${list[@]}`, or what zsh takes apart, as in `${(f)text}`.
+    fn is_one_word(&self) -> bool {
+        let mut after = self.0.clone();
+        let is_name = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+        let braces = after.next_if_eq(&'{').is_some();
+        if !braces && after.peek().is_none_or(|c| "($\"".contains(*c)) {
+            return true;
+        }
+        let mut name = 0;
+        while after.next_if(is_name).is_some() {
+            name += 1;
+        }
+        let ends = !braces || after.next() == Some('}');
+        // `$list[@]` in zsh.
+        name > 0 && ends && after.peek() != Some(&'[')
+    }
+
     /// A variable, or a command whose words stand here.
     fn stands_for(&mut self, c: char, word: &mut Word) -> Option<()> {
         word.sure = false;
         word.text.push('$');
+        word.several |= c == '$' && !self.is_one_word();
+        // The number of the shell, and no name begins after it.
+        if c == '$' && self.eats('$') {
+            return Some(());
+        }
         let mut inner = String::new();
         if c == '`' {
             loop {
@@ -825,6 +850,19 @@ mod tests {
             "rm -rf *",
             "rm -rf \"$DIR\"",
             "rm -rf $(cat list)",
+            "rm -r \"$@\"",
+            "rm -r \"${list[@]}\"",
+            // One of these can be the `-r`, and zsh takes more apart than others.
+            "rm \"${(f)x}\"",
+            "rm \"${(s: :)x}\"",
+            "rm \"${(z)x}\"",
+            "rm \"$list[@]\"",
+            "rm \"$@\"",
+            "rm -f \"${@:2}\"",
+            "rm \"${list[@]}\"",
+            "rm \"${(@)list}\"",
+            "rm \"${=list}\"",
+            "rm \"$=list\"",
             "rm -rf /",
             "$RM -rf old-photos",
             "ls | xargs rm",
@@ -1026,6 +1064,13 @@ mod tests {
             "rm a.txt",
             "rm -f a.txt b.txt",
             "rm -f \"$tmp\"",
+            "rm -f \"${tmp}\"",
+            "rm \"$dir/a.txt\"",
+            "rm \"${name}.log\"",
+            "rm \"$dir/$name-1.txt\"",
+            "rm \"/tmp/x.$$.txt\"",
+            "rm \"$(pwd)/`date`.txt\"",
+            "rm \"$(cat name)\"",
             "python3 scripts/clean.py",
             "rm -rf a.txt",
             "rm *.log",

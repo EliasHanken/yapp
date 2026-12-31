@@ -168,7 +168,8 @@ impl Guard {
             cwd: Path::new(asked["cwd"].as_str().unwrap_or_default()),
             since: auto.since,
         };
-        if !auto.runs.iter().any(|entry| entry == command)
+        let word_for_word = |entry: &String| entry == command && !entry.ends_with('*');
+        if !auto.runs.iter().any(word_for_word)
             && let Some(deletes) = deletes::asks_about(command, at)
         {
             return Verdict::AskToDelete(deletes);
@@ -544,6 +545,12 @@ mod tests {
         };
         assert_eq!(on_the_list("rm *"), photos);
         assert_eq!(on_the_list("rm -rf photos"), Verdict::GoesOn);
+        // There the star stands for more words, and in the command for every file.
+        guard.auto.as_mut().unwrap().runs = vec!["rm -rf *".into()];
+        let mut all = asked.clone();
+        all["command"] = "rm -rf *".into();
+        let verdict = guard.look_at_command(&all, false);
+        assert!(matches!(verdict, Verdict::AskToDelete(_)), "{verdict:?}");
         // It says that in one line, however it's called. Windows has no such names.
         #[cfg(unix)]
         {
