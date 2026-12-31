@@ -3,13 +3,17 @@ use std::sync::{Arc, Mutex};
 use gpui::{Bounds, Modifiers, MouseButton, MouseExitEvent, Pixels, TestAppContext, size};
 use serde_json::json;
 use yapp_client_core::ClientEvent;
+use yapp_client_core::cache::Timeline;
+use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelId, ChannelMedium, Presence, Role, Status, UserId};
 use yapp_protocol::http::{MessageDto, VoiceStateDto, WorkspaceDto};
 
 use super::*;
 use crate::a11y_tree;
+use crate::call_controls::shell_tests::in_call;
 use crate::form::testing::{Asked, run_jobs_until};
 use crate::room_row::tests::seat;
+use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, message, open_served, person, seq, workspace};
 
 /// Who the server says is in each workspace; one it doesn't know fails.
@@ -72,6 +76,7 @@ fn here(cx: &mut TestAppContext, places: Vec<WorkspaceDto>) -> Here<'_> {
             at.answer(&request.path)
         }
     });
+    o.bring_to_front();
     o.shell(|s, _, cx| {
         s.client.pretend_online();
         s.client.pretend_statuses(&[]);
@@ -126,12 +131,31 @@ impl Here<'_> {
         });
     }
 
+    fn tell(&mut self, news: ClientEvent) {
+        self.o.shell(|s, _, cx| {
+            s.on_event(Some(news), cx);
+            cx.notify();
+        });
+        self.o.cx.run_until_parked();
+    }
+
     fn me(&mut self) -> UserDto {
         self.o.shell(|s, _, _| s.client.user())
     }
 
     fn move_to(&mut self, at: gpui::Point<Pixels>) {
         (self.o.cx).simulate_mouse_move(at, None, Modifiers::none());
+        self.o.cx.run_until_parked();
+    }
+
+    /// The pointer, on the `n`th icon, goes out over the window's edge.
+    fn leave_window(&mut self, n: usize) {
+        let position = self.icon(n).center();
+        self.o.cx.simulate_event(MouseExitEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::none(),
+        });
         self.o.cx.run_until_parked();
     }
 
@@ -313,14 +337,70 @@ fn it_opens_as_other_tooltips_do_goes_at_once_and_is_the_only_one(cx: &mut TestA
 fn it_goes_as_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
     let mut h = two(cx, &[]);
     h.point_at(1);
-    let position = h.icon(1).center();
-    h.o.cx.simulate_event(MouseExitEvent {
-        position,
-        pressed_button: None,
-        modifiers: Modifiers::none(),
-    });
+    h.leave_window(1);
+    assert!(h.card().is_none());
+    h.o.shell(|_, _, cx| cx.notify());
+    assert!(h.card().is_none(), "nor does the next draw bring it back");
+    let there = h.icon(1).center();
+    h.move_to(there + point(px(1.0), px(0.0)));
+    assert!(h.card().is_some(), "the pointer does");
+}
+
+/// GPUI keeps it, so it would read all there is again with each draw.
+#[gpui::test]
+fn a_hidden_card_reads_nothing(cx: &mut TestAppContext) {
+    let ida = person("Ida");
+    let mut h = two(cx, std::slice::from_ref(&ida));
+    h.point_at(1);
+    assert_eq!(h.lines(), ["Nobody else online"]);
+    h.leave_window(1);
+    h.online(std::slice::from_ref(&ida));
+    assert_eq!(h.lines(), ["Nobody else online"], "as it was");
+}
+
+#[gpui::test]
+fn it_goes_as_you_go_to_another_window(cx: &mut TestAppContext) {
+    let mut h = two(cx, &[]);
+    h.point_at(1);
+    for in_front in [false, true] {
+        h.o.shell(|s, _, cx| {
+            s.window_active = in_front;
+            cx.notify();
+        });
+        assert_eq!(h.card().is_some(), in_front, "the pointer is there still");
+    }
+    h.o.cx.deactivate_window();
     h.o.cx.run_until_parked();
     assert!(h.card().is_none());
+}
+
+#[gpui::test]
+fn it_goes_as_the_settings_open(cx: &mut TestAppContext) {
+    let mut h = two(cx, &[]);
+    h.point_at(1);
+    // As from the menu bar: a key would have closed it.
+    h.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    h.o.cx.run_until_parked();
+    assert!(h.o.shell(|s, _, _| s.modal_is(ModalKind::Settings)));
+    assert!(h.card().is_none(), "nothing lies over them");
+}
+
+#[gpui::test]
+fn it_gives_way_to_the_calls_menu(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    o.bring_to_front();
+    let button = o.cx.debug_bounds("voice-bar-0").expect("the microphone");
+    let (at, none) = (button.center(), Modifiers::none());
+    o.cx.simulate_mouse_down(at, MouseButton::Right, none);
+    o.cx.simulate_mouse_up(at, MouseButton::Right, none);
+    o.cx.run_until_parked();
+    let icon = o.cx.debug_bounds("ws-0").expect("its icon").center();
+    o.cx.simulate_mouse_move(icon, None, none);
+    o.cx.executor().advance_clock(Duration::from_millis(510));
+    o.cx.run_until_parked();
+    let open = o.shell(|s, _, _| s.call_bar.menu.open_for());
+    assert!(open.is_some(), "it's open still");
+    assert!(o.cx.debug_bounds("pointed-card").is_none());
 }
 
 #[gpui::test]
@@ -400,6 +480,65 @@ fn what_couldnt_be_had_is_left_out(cx: &mut TestAppContext) {
     assert!(h.bounds("pointed-coming".into()).is_none(), "nor awaited");
 }
 
+/// Nothing asks again by itself while the pointer stays, so nothing says it's on its way.
+#[gpui::test]
+fn what_couldnt_be_had_isnt_awaited_later_either(cx: &mut TestAppContext) {
+    let ida = person("Ida");
+    let mut h = two(cx, std::slice::from_ref(&ida));
+    h.online(std::slice::from_ref(&ida));
+    let there = std::mem::take(&mut h.server.0.lock().unwrap().members);
+    h.point_at(1);
+    h.after(31_000);
+    h.o.shell(|_, _, cx| cx.notify());
+    assert!(h.card().is_some());
+    assert!(h.bounds("pointed-coming".into()).is_none(), "nobody asked");
+    // Something changes there, and it's asked for again.
+    h.server.asked();
+    h.server.0.lock().unwrap().members = there;
+    h.tell(ClientEvent::PresenceChanged);
+    h.answered();
+    assert_eq!(h.server.asked().len(), 1);
+    assert_eq!(h.lines(), ["1 online"]);
+}
+
+/// The pointer rests there while YAPP connects again.
+#[gpui::test]
+fn who_is_there_is_asked_once_its_connected_again(cx: &mut TestAppContext) {
+    let ida = person("Ida");
+    let mut h = two(cx, std::slice::from_ref(&ida));
+    h.o.shell(|s, _, cx| {
+        s.client.pretend_presence_unknown();
+        cx.notify();
+    });
+    h.point_at(1);
+    assert_eq!(h.server.asked(), [""; 0]);
+    h.online(std::slice::from_ref(&ida));
+    h.tell(ClientEvent::PresenceChanged);
+    h.answered();
+    assert_eq!(h.server.asked().len(), 1);
+    assert_eq!(h.lines(), ["1 online"]);
+    assert!(h.bounds("pointed-coming".into()).is_none());
+}
+
+#[gpui::test]
+fn whoever_was_removed_goes_from_the_open_card_too(cx: &mut TestAppContext) {
+    let people = ["Ida", "Lise"].map(person);
+    let mut h = two(cx, &people);
+    h.online(&people);
+    h.point_at(1);
+    assert_eq!(h.lines(), ["2 online"]);
+    h.there(1, &people[..1]);
+    h.tell(ClientEvent::ChannelsChanged);
+    h.answered();
+    assert_eq!(h.lines(), ["1 online"]);
+    // And an answer from before that isn't kept.
+    h.server.asked();
+    h.tell(ClientEvent::ChannelsChanged);
+    h.tell(ClientEvent::ChannelsChanged);
+    h.answered();
+    assert_eq!(h.server.asked().len(), 2);
+}
+
 #[gpui::test]
 fn what_isnt_known_yet_isnt_shown_as_nobody(cx: &mut TestAppContext) {
     let ida = person("Ida");
@@ -444,6 +583,33 @@ fn while_messages_are_on_their_way_there_may_be_more(cx: &mut TestAppContext) {
         unread(&mut h).as_deref(),
         Some("1 for you, unread in 2 channels")
     );
+}
+
+/// The server lists all that's for you, so the number is as sure as the one on the icon.
+#[gpui::test]
+fn with_the_list_of_whats_for_you_the_number_is_sure(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let mut work = workspace("Work", Role::Member, &["general"]);
+    work.channels[0].latest_seq = seq(300);
+    let general = work.channels[0].id;
+    let mut h = here(cx, vec![work]);
+    let hello = format!("hello @{}", h.me().username);
+    let last = message(general, 300, &mira, &hello);
+    // Only the newest are here.
+    let page =
+        h.o.cache
+            .adopt_latest_page(Timeline::Channel(general), vec![last.clone()]);
+    h.o.rt.block_on(page).expect("kept");
+    h.arrived(vec![]);
+    h.point_at(0);
+    let says = |h: &mut Here<'_>| h.lines().pop().expect("unread");
+    assert_eq!(says(&mut h), "1+ for you, unread in 1 channel");
+    let listed = json!([{ "message": last, "kind": "mention", "since": "2026-01-01T00:00:00Z", "seen": false }]);
+    let listed = serde_json::from_value(listed).expect("a list");
+    let client = h.o.shell(|s, _, _| s.client.clone());
+    (h.o.rt.block_on(client.pretend_inbox(Some(listed)))).expect("kept");
+    h.tell(ClientEvent::InboxChanged);
+    assert_eq!(says(&mut h), "1 for you, unread in 1 channel");
 }
 
 #[gpui::test]
@@ -537,7 +703,8 @@ fn a_muted_channel_counts_only_with_something_for_you(cx: &mut TestAppContext) {
 fn offline_it_has_the_name_alone(cx: &mut TestAppContext) {
     let mut work = workspace("Work", Role::Member, &["general"]);
     work.channels[0].latest_seq = seq(3);
-    let o = crate::shell_fixture::open(cx, vec![work], vec![]);
+    let mut o = crate::shell_fixture::open(cx, vec![work], vec![]);
+    o.bring_to_front();
     let icon = o.cx.debug_bounds("ws-0").expect("its icon").center();
     (o.cx).simulate_mouse_move(icon, None, Modifiers::none());
     o.cx.executor().advance_clock(Duration::from_millis(510));

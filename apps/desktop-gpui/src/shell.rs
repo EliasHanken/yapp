@@ -693,6 +693,7 @@ impl Shell {
                 }
                 this.see_doc_mentions(cx);
                 this.mark_seen_if_watching(cx);
+                this.tell_card(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
             // Out of sight nothing is drawn, so this is said here: others' cameras and your
@@ -1269,13 +1270,18 @@ impl Shell {
                 }
                 self.channel_members.may_be_old();
                 self.ahead.changed(None);
+                self.who_is_there_changed(cx);
                 self.workspace_apps.forget();
                 self.doc_user_changed(user_id, cx);
                 self.refresh_list();
             }
             // Statuses are read while rendering (the open panel redraws with us); yours
             // going Do Not Disturb silences a ring.
-            Some(ClientEvent::PresenceChanged) => self.sounds.status_changed(&self.client),
+            Some(ClientEvent::PresenceChanged) => {
+                self.sounds.status_changed(&self.client);
+                // Who's online couldn't be said before.
+                self.ask_who_is_there(cx);
+            }
             // Whose messages are hidden is read while rendering. An open card shows less, or
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
@@ -1528,6 +1534,7 @@ impl Shell {
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 self.ahead.changed(None);
+                self.who_is_there_changed(cx);
                 self.look_for_the_first_to_ask(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);

@@ -18,7 +18,7 @@ use gpui::{
 };
 use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{Status, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
 use crate::ahead::RESTS;
@@ -53,12 +53,21 @@ const FACES_HIGH: f32 = AvatarSize::Row.px() + 4.0;
 pub(crate) struct Pointed {
     /// The icon under the pointer.
     over: Option<WorkspaceId>,
+    /// The pointer went from there out of the window. GPUI takes it to be where it last was
+    /// with the next draw, so this holds until it moves on an icon.
+    outside: bool,
     /// Until the pointer has rested there.
     rests: Option<Task<()>>,
-    /// The workspace asked about. One at a time, however fast the pointer goes.
-    asking: Option<WorkspaceId>,
+    /// What's asked. One at a time, however fast the pointer goes.
+    asking: Option<Asking>,
     came: HashMap<WorkspaceId, Came>,
     card: Option<WeakEntity<Card>>,
+}
+
+struct Asking {
+    workspace: WorkspaceId,
+    /// People changed since: its answer may be from before.
+    old: bool,
 }
 
 struct Came {
@@ -87,6 +96,9 @@ impl Shell {
         over: bool,
         cx: &mut Context<Self>,
     ) {
+        if over && self.pointed.outside {
+            return;
+        }
         if over {
             self.pointed.over = Some(workspace);
             self.pointed.rests = Some(cx.spawn(async move |this, cx| {
@@ -102,26 +114,62 @@ impl Shell {
         self.tell_card(cx);
     }
 
+    /// The pointer went out of the window from an icon.
+    pub(super) fn left_window_from_icon(&mut self) {
+        self.pointed.outside = true;
+    }
+
+    /// The pointer moved on the icon of `workspace`.
+    pub(super) fn moved_on_icon(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.pointed.outside) {
+            self.points_at_icon(workspace, true, cx);
+        }
+    }
+
     /// Whether who is in `workspace` is on its way, or about to be asked for.
     fn is_awaited(&self, workspace: WorkspaceId, now: Instant) -> bool {
+        let Pointed {
+            over,
+            rests,
+            asking,
+            ..
+        } = &self.pointed;
+        let asked = asking.as_ref().is_some_and(|a| a.workspace == workspace);
+        let is_next = *over == Some(workspace) && (rests.is_some() || asking.is_some());
         !self.fixture
             && self.client.presence_known()
+            && (asked || is_next)
             && self.pointed.lately(workspace, now).is_none()
     }
 
-    fn ask_who_is_there(&mut self, cx: &mut Context<Self>) {
+    /// Who is in a workspace may have changed: what's remembered isn't sure any more.
+    pub(crate) fn who_is_there_changed(&mut self, cx: &mut Context<Self>) {
+        self.pointed.came.clear();
+        if let Some(asking) = &mut self.pointed.asking {
+            asking.old = true;
+        }
+        self.ask_who_is_there(cx);
+    }
+
+    /// Ask who is where the pointer rests, unless that's known or can't be said yet: then it's
+    /// called again.
+    pub(crate) fn ask_who_is_there(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let Some(workspace) = self.pointed.over else {
             return;
         };
         if self.fixture
+            || self.pointed.rests.is_some()
             || self.pointed.asking.is_some()
             || !self.client.presence_known()
             || self.pointed.lately(workspace, now).is_some()
         {
             return;
         }
-        self.pointed.asking = Some(workspace);
+        self.pointed.asking = Some(Asking {
+            workspace,
+            old: false,
+        });
         let client = self.client.clone();
         let job = (self.rt).spawn(async move { client.members(workspace).await });
         cx.spawn(async move |this, cx| {
@@ -137,10 +185,11 @@ impl Shell {
         answer: Result<Vec<MemberDto>, ClientError>,
         cx: &mut Context<Self>,
     ) {
+        let asked = self.pointed.asking.take();
         // Signed out meanwhile.
-        if self.pointed.asking.take() != Some(workspace) {
+        let Some(asked) = asked.filter(|asked| asked.workspace == workspace) else {
             return;
-        }
+        };
         let at = cx.background_executor().now();
         let people = match answer {
             Ok(members) => {
@@ -154,16 +203,16 @@ impl Shell {
         };
         let came = &mut self.pointed.came;
         came.retain(|_, came| at.duration_since(came.at) < KEPT);
-        came.insert(workspace, Came { at, people });
-        self.tell_card(cx);
-        // The pointer may be on another by now.
-        if self.pointed.rests.is_none() {
-            self.ask_who_is_there(cx);
+        if !asked.old {
+            came.insert(workspace, Came { at, people });
         }
+        // The pointer may be on another by now.
+        self.ask_who_is_there(cx);
+        self.tell_card(cx);
     }
 
     /// The card alone is drawn again, not all of the shell.
-    fn tell_card(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tell_card(&mut self, cx: &mut Context<Self>) {
         if let Some(card) = self.pointed.card.as_ref().and_then(WeakEntity::upgrade) {
             card.update(cx, |card, cx| {
                 card.look(self, cx);
@@ -226,12 +275,14 @@ impl Shell {
         workspace.channels.iter().filter_map(room).collect()
     }
 
-    /// How many are in voice in `workspace`, for its icon to say.
-    pub(super) fn how_many_in_voice(&self, workspace: &WorkspaceView) -> usize {
+    /// How many are in each voice room, for the icons to say.
+    pub(super) fn how_many_in_rooms(&self) -> HashMap<ChannelId, usize> {
         let heard = (self.client.voice_known()).then(|| self.client.voice_heard());
-        let seats = heard.flatten().map(|heard| heard.seats).unwrap_or_default();
-        let is_here = |room| workspace.channels.iter().any(|c| c.id == room);
-        seats.iter().filter(|s| is_here(s.channel_id)).count()
+        let mut rooms = HashMap::new();
+        for seat in heard.flatten().iter().flat_map(|heard| &heard.seats) {
+            *rooms.entry(seat.channel_id).or_default() += 1;
+        }
+        rooms
     }
 
     /// What's unread in `workspace`; nothing while we're offline, as it may have been read
@@ -247,10 +298,12 @@ impl Shell {
                 return Unread::default();
             }
         };
-        // What's for you is counted in the messages this device has.
+        // Without the list of what's for you, that's counted in the messages this device has.
+        let listed = self.activity.has_list();
         let has_all = |c: &ChannelSummary| {
-            badge(c.unread).is_none_or(|n| !n.ends_with('+'))
-                && self.client.holds_unread(c.id).unwrap_or(false)
+            listed
+                || badge(c.unread).is_none_or(|n| !n.ends_with('+'))
+                    && self.client.holds_unread(c.id).unwrap_or(false)
         };
         Unread::of(&workspace.channels, |c| behind.contains(&c.id), has_all)
     }
@@ -313,8 +366,8 @@ struct Unread {
 }
 
 impl Unread {
-    /// `is_behind`: messages there are still on their way. `has_all`: this device has all of
-    /// a channel's unread ones that aren't.
+    /// `is_behind`: messages there are still on their way. `has_all`: of a channel's unread
+    /// ones that aren't, this device knows all that are for you.
     fn of(
         channels: &[ChannelSummary],
         is_behind: impl Fn(&ChannelSummary) -> bool,
@@ -377,13 +430,13 @@ struct Card {
     shell: WeakEntity<Shell>,
     workspace: WorkspaceId,
     keys: Option<SharedString>,
-    /// Who is there. Kept for as long as it's open.
+    /// Who is there. Kept while it's open, until there's a newer answer.
     people: Option<Rc<[UserDto]>>,
     /// It opened before that came: its line has a place, also if it never does.
     awaited: bool,
     coming: bool,
-    /// Something else is open that it would lie over, or the pointer left the window: GPUI
-    /// doesn't close a tooltip for either.
+    /// Something else is open that it would lie over, the pointer left the window, or another
+    /// window is in front: GPUI doesn't close a tooltip for any of them.
     hidden: bool,
     name: SharedString,
     online: Option<Online>,
@@ -426,18 +479,21 @@ impl Card {
         card
     }
 
-    /// Take what there is to say from `shell`.
+    /// Take what there is to say from `shell`; nothing while it's hidden.
     fn look(&mut self, shell: &Shell, cx: &App) {
         let now = cx.background_executor().now();
         let there = (shell.workspaces.iter()).find(|w| w.id == self.workspace);
-        self.hidden = shell.pointed.over != Some(self.workspace) || shell.card_would_cover(cx);
+        let there = there.filter(|_| {
+            shell.pointed.over == Some(self.workspace)
+                && shell.window_active
+                && !shell.card_would_cover(cx)
+        });
+        self.hidden = there.is_none();
         let Some(there) = there else {
-            self.hidden = true;
             return;
         };
-        if self.people.is_none() {
-            let came = shell.pointed.lately(self.workspace, now);
-            self.people = came.and_then(|came| came.people.clone());
+        if let Some(came) = shell.pointed.lately(self.workspace, now) {
+            self.people = came.people.clone();
         }
         self.coming = self.people.is_none() && shell.is_awaited(self.workspace, now);
         self.name = there.name.clone().into();

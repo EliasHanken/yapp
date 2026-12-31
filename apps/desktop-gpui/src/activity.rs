@@ -80,6 +80,11 @@ impl Activity {
         });
     }
 
+    /// Whether the list is here, with every message that mentions you or replies to you.
+    pub(crate) fn has_list(&self) -> bool {
+        self.counts.is_some()
+    }
+
     /// How many new messages in `channel` mention you or reply to you, as far as the list says.
     pub(crate) fn for_you_in(&self, channel: ChannelId) -> u32 {
         let messages = self.counts.as_ref().map(|c| &c.messages);

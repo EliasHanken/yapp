@@ -340,6 +340,7 @@ impl Shell {
             || self.event_menu_open()
             || self.play_menu_open()
             || self.header.menu_open()
+            || self.call_bar.menu.open_for().is_some()
             || !self.client.incoming_calls().is_empty()
     }
 

@@ -189,8 +189,13 @@ impl Shell {
             .settle(self.workspaces.len(), self.ws_ix, held, window, cx);
         self.fetch_icons(cx);
         let talks = self.where_friends_talk();
+        let rooms = self.how_many_in_rooms();
         let icons: Vec<_> = (0..self.workspaces.len())
-            .map(|i| self.render_rail_icon(i, talks.contains(&self.workspaces[i].id), cx))
+            .map(|i| {
+                let ws = &self.workspaces[i];
+                let there = ws.channels.iter().filter_map(|c| rooms.get(&c.id));
+                self.render_rail_icon(i, talks.contains(&ws.id), there.sum(), cx)
+            })
             .collect();
         let icons = div()
             .id("rail")
@@ -265,11 +270,12 @@ impl Shell {
     }
 
     /// The icon of the workspace at `i`, with its ring, its marks and its menu; `talks` if a
-    /// friend is in a voice room there.
+    /// friend is in a voice room there, and `in_voice` how many are.
     fn render_rail_icon(
         &self,
         i: usize,
         talks: bool,
+        in_voice: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -281,7 +287,6 @@ impl Shell {
         };
         let open = i == self.ws_ix && !self.in_your_place();
         let id = ws.id;
-        let in_voice = self.how_many_in_voice(ws);
         let size = t.layout.rail_tile;
         let tile = ringed(div().id(("ws", i)), size, open, &t)
             .debug_selector(move || format!("ws-{i}"))
@@ -291,6 +296,8 @@ impl Shell {
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 this.points_at_icon(id, *over, cx);
             }))
+            .on_mouse_exit(cx.listener(|this, _, _, _| this.left_window_from_icon()))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| this.moved_on_icon(id, cx)))
             .tooltip(pointed::card(
                 cx.weak_entity(),
                 id,
