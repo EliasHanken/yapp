@@ -24,7 +24,10 @@ pub enum Refusal {
     CertificateSignature,
     #[error("the day's certificate begins in the future: one of the clocks is wrong")]
     CertificateNotYet,
-    #[error("the day's certificate is over")]
+    #[error(
+        "the day's certificate is over, or was by an earlier time of this computer's clock. The \
+         owner needs a new one"
+    )]
     CertificateOver,
     #[error("it was signed by another key than the certificate names")]
     AnotherDayKey,
@@ -84,6 +87,8 @@ pub enum Refusal {
     NotDoneBefore,
     #[error("it doesn't follow on the order that the same device signed in the same second")]
     OutOfOrder,
+    #[error("too many orders by this day's key weren't done. The owner needs a new one")]
+    DayKeySpent,
     #[error("the agent's computer can't remember more orders that weren't done. Connect it anew")]
     MemoryFull,
     #[error(
@@ -211,9 +216,17 @@ impl OrderCheck<'_> {
         memory.change(|kept| {
             let order = &body.draft;
             let said = self.check_signed(order, certificate, text, files, kept);
-            // One for another key can never pass here, and a server could send many of those.
-            if said.is_err() && order.at.agent_key == self.at.agent_key {
-                kept.wont_do(order.number, Some(order.issued));
+            // Only what could pass later needs a line of its own. Otherwise a server, or whoever
+            // has a day key that's over, could fill the memory until nothing is taken any more.
+            // One for another agent's key, issued outside its certificate or of a kind that it
+            // leaves out never passes, whatever a clock shows. One whose certificate is over
+            // could if the clock is set right, so that end is remembered, once for all of them.
+            if said.is_err()
+                && order.at.agent_key == self.at.agent_key
+                && check_allowed(order, certificate).is_ok()
+                && !kept.is_over(certificate.expires)
+            {
+                kept.wont_do(order, certificate);
             }
             said
         })?
@@ -228,14 +241,13 @@ impl OrderCheck<'_> {
         kept: &mut Kept,
     ) -> Result<CheckedOrder, Refusal> {
         let now = kept.see_time(self.now)?;
-        check_certificate_time(certificate, now)?;
-        if order.issued < certificate.issued || order.issued >= certificate.expires {
-            return Err(Refusal::OutsideCertificate);
+        if certificate.issued > now.plus(CLOCK_SKEW_SECONDS) {
+            return Err(Refusal::CertificateNotYet);
         }
-        let kind = order.what.kind();
-        if !certificate.kinds.contains(kind) {
-            return Err(Refusal::KindNotAllowed(kind));
+        if kept.is_over(certificate.expires) {
+            return Err(Refusal::CertificateOver);
         }
+        check_allowed(order, certificate)?;
         same_place(&order.at, self.at)?;
         if order.issued > now.plus(CLOCK_SKEW_SECONDS) {
             return Err(Refusal::FromTheFuture);
@@ -247,13 +259,7 @@ impl OrderCheck<'_> {
         self.check_answers(order)?;
         self.check_seen(order.seen)?;
         let handed_in = self.check_what(&order.what)?;
-        let follows = kept.take(
-            order.number,
-            order.issued,
-            certificate.device,
-            order.previous,
-            self.devices,
-        )?;
+        let follows = kept.take(order, certificate, self.devices)?;
         Ok(CheckedOrder {
             order: order.clone(),
             text: text.to_owned(),
@@ -314,12 +320,15 @@ impl OrderCheck<'_> {
     }
 }
 
-fn check_certificate_time(certificate: &DayCertDraft, now: Time) -> Result<(), Refusal> {
-    if certificate.issued > now.plus(CLOCK_SKEW_SECONDS) {
-        return Err(Refusal::CertificateNotYet);
+/// Whether `certificate` lets its key sign `order`, whatever the time is now. It says the same each
+/// time, as a day key has only one certificate.
+fn check_allowed(order: &OrderDraft, certificate: &DayCertDraft) -> Result<(), Refusal> {
+    if order.issued < certificate.issued || order.issued >= certificate.expires {
+        return Err(Refusal::OutsideCertificate);
     }
-    if now >= certificate.expires {
-        return Err(Refusal::CertificateOver);
+    let kind = order.what.kind();
+    if !certificate.kinds.contains(kind) {
+        return Err(Refusal::KindNotAllowed(kind));
     }
     Ok(())
 }

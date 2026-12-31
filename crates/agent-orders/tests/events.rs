@@ -19,6 +19,8 @@ use yapp_agent_orders::*;
 /// Well inside the day's certificate, whichever way a clock is set.
 const START: u64 = CERTIFICATE_ISSUED + 15_000;
 const END: u64 = START + 20_000;
+/// When the certificate of the stolen key was over: before every time that a clock shows here.
+const STOLEN_UNTIL: u64 = START - 5_000;
 
 #[derive(Debug, Clone, Copy)]
 enum Which {
@@ -36,6 +38,8 @@ enum Event {
         device: usize,
         /// The app was installed anew and has forgotten its last order.
         anew: bool,
+        /// With the day key of before, whose certificate ends soon after the start.
+        old_key: bool,
     },
     Deliver {
         which: Which,
@@ -58,6 +62,8 @@ enum Event {
     Backup(usize),
     Lose(usize),
     BringBack(usize),
+    /// Somebody has a day key that was over long ago, and signs with it.
+    Flood,
 }
 
 /// Half of the runs are calm: orders close together, swapped and sent again, and clocks that move
@@ -78,7 +84,7 @@ fn calm() -> impl Strategy<Value = Event> {
     ];
     let clock = prop::sample::select(vec![0, 0, 30, -30, 40, -50]);
     prop_oneof![
-        8 => device().prop_map(|device| Event::Write { device, anew: false }),
+        8 => device().prop_map(|device| Event::Write { device, anew: false, old_key: false }),
         9 => which.prop_map(|which| Event::Deliver {
             which,
             saw_something_else: false,
@@ -101,7 +107,9 @@ fn wild() -> impl Strategy<Value = Event> {
         }
     };
     prop_oneof![
-        1 => device().prop_map(|device| Event::Write { device, anew: true }),
+        1 => device().prop_map(|device| Event::Write { device, anew: true, old_key: false }),
+        3 => device().prop_map(|device| Event::Write { device, anew: false, old_key: true }),
+        1 => Just(Event::Flood),
         2 => any().prop_map(deliver(true, false)),
         2 => any().prop_map(deliver(false, true)),
         1 => (300..900_u64).prop_map(Event::Wait),
@@ -122,6 +130,7 @@ struct Written {
     number: Number,
     previous: Option<Number>,
     device: usize,
+    old_key: bool,
     issued: u64,
     /// By a clock that was right.
     honest: bool,
@@ -138,7 +147,9 @@ struct Written {
 struct Keys {
     /// The agent's computer, which trusts both devices.
     desk: Desk,
-    of_devices: [(DayKey, SignedDayCert); 2],
+    /// The day key of before, and the one of now.
+    of_devices: [[(DayKey, SignedDayCert); 2]; 2],
+    stolen: (DayKey, SignedDayCert),
 }
 
 struct Device {
@@ -209,7 +220,12 @@ impl World<'_> {
         self.ever_latest = self.ever_latest.max(self.latest);
         let places_agree = self.disk.first.is_some() && self.disk.first == self.disk.second;
         match event {
-            Event::Write { device, anew } => self.write(device, anew),
+            Event::Write {
+                device,
+                anew,
+                old_key,
+            } => self.write(device, anew, old_key),
+            Event::Flood if places_agree => return self.flood(),
             Event::Deliver {
                 which,
                 saw_something_else,
@@ -269,7 +285,7 @@ impl World<'_> {
                     *self.disk.place(place) = Some(backup.clone());
                 }
             }
-            Event::Backup(_) | Event::Lose(_) | Event::BringBack(_) => {}
+            Event::Backup(_) | Event::Lose(_) | Event::BringBack(_) | Event::Flood => {}
         }
         Ok(())
     }
@@ -279,7 +295,37 @@ impl World<'_> {
         self.maybe_latest = self.ever_latest;
     }
 
-    fn write(&mut self, index: usize, anew: bool) {
+    /// None of these is taken, and none leaves anything, or enough of them would fill the memory.
+    fn flood(&mut self) -> Result<(), String> {
+        let shown = shows(self.now, self.agent_clock);
+        let size = |disk: &Disk| disk.first.as_ref().map(Vec::len);
+        let before = size(&self.disk);
+        let mut desk = self.keys.desk.clone();
+        desk.certificate = self.keys.stolen.1.clone();
+        desk.now = shown;
+        // While its certificate held, and later than any order of the owner's.
+        for (byte, issued) in [(1, STOLEN_UNTIL - 1), (2, END + 9_000)] {
+            let order = OrderDraft {
+                issued: time(issued),
+                expires: time(issued + 600),
+                number: Number::from_random([byte; 16]),
+                ..draft()
+            };
+            let order = order.sign(&self.keys.stolen.0).unwrap();
+            if desk.take(&order, &mut self.disk).is_ok() {
+                return Err("an order by a key that's over was taken".to_owned());
+            }
+        }
+        if shown + CLOCK_STEP_SECONDS >= self.latest {
+            self.latest = self.latest.max(shown);
+        }
+        if size(&self.disk) != before {
+            return Err("a flood by a key that's over left something".to_owned());
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, index: usize, anew: bool, old_key: bool) {
         let device = &mut self.devices[index];
         let shown = shows(self.now, device.clock);
         let issued = if self.apps_keep_order {
@@ -298,7 +344,7 @@ impl World<'_> {
             previous,
             ..draft()
         }
-        .sign(&self.keys.of_devices[index].0)
+        .sign(&self.keys.of_devices[index][usize::from(!old_key)].0)
         .unwrap();
         device.last = Some(number);
         device.last_issued = issued;
@@ -307,6 +353,7 @@ impl World<'_> {
             number,
             previous,
             device: index,
+            old_key,
             issued,
             honest: issued == self.now,
             delivered: false,
@@ -330,7 +377,9 @@ impl World<'_> {
         let one = &mut self.written[index];
         one.delivered = true;
         let mut desk = self.keys.desk.clone();
-        desk.certificate = self.keys.of_devices[one.device].1.clone();
+        desk.certificate = self.keys.of_devices[one.device][usize::from(!one.old_key)]
+            .1
+            .clone();
         desk.now = shown;
         if other {
             desk.last_said = LastSaid::Nothing;
@@ -412,6 +461,7 @@ impl World<'_> {
             one.honest && self.agent_clock == 0 && self.latest.max(self.maybe_latest) <= self.now;
         clocks_are_right
             && self.now < one.issued + 600
+            && !one.old_key
             && !one.taken
             && one.told_no.is_none()
             && !one.maybe_no
@@ -437,15 +487,22 @@ fn whatever_happens_the_rules_hold() {
     let mut seed = [0; 32];
     seed[..4].copy_from_slice(&from_environment("EVENTS_SEED").unwrap_or(1).to_be_bytes());
     let (public, key, certificate) = second_device();
+    let (_, key_again, certificate_again) = second_device();
+    let second_device_again = (key_again, certificate_again);
     let keys = Keys {
         desk: Desk {
             devices: vec![device(), public],
             ..Desk::default()
         },
         of_devices: [
-            (day_key(), certify(&certificate_draft())),
-            (key, certificate),
+            [
+                another_day(7, START - 30_000, START + 1_500),
+                (day_key(), certify(&certificate_draft())),
+            ],
+            // Its key of before is left out: the same one twice.
+            [second_device_again, (key, certificate)],
         ],
+        stolen: another_day(8, START - 40_000, STOLEN_UNTIL),
     };
     let luck = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
     let events = (any::<bool>(), events());

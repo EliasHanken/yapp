@@ -236,6 +236,9 @@ owner is told which one wasn't.
 says. That goes for one that's reported as missing and for one that was refused after its
 signatures were found good (from step 4 on). To have it done after all, the owner sends it anew.
 
+If its certificate was over by this computer's clock, and that clock was wrong, the certificate
+stays over once the clock is right. The owner then needs a new one, with a new day key.
+
 ### An old order never comes back
 
 A clock can be set back, by a person, a flat battery or a backup. So "it's too old" isn't enough,
@@ -244,10 +247,15 @@ and the agent's computer remembers more:
 - **The newest order taken.** One issued earlier is refused for good, whatever the clock says. Of
   two in the same second, the number decides. Numbers are forgotten only when a newer order was
   taken, never because time went by.
-- **The orders that weren't done.** A refused one is kept until a newer one was taken, which rules it
-  out by itself. A missing one that never came is kept for good, as nobody here knows when it was
-  issued. There's room for 1,024. When that's full nothing is forgotten: every order is refused
+- **The orders that weren't done.** A refused one is kept until a newer one was taken, which rules
+  it out by itself. A missing one that never came is kept for good, as nobody here knows when it
+  was issued. There's room for 1,024. When that's full nothing is forgotten: every order is refused
   from then on, and the agent has to be connected anew.
+- **What can't be used to fill that.** An order issued outside its certificate's time, or of a kind
+  that it leaves out, never passes, so it isn't kept. For certificates that are over, only the
+  latest end is kept, once for all of them. So an old day key in wrong hands does nothing here. One
+  that still holds can bring 64 orders that weren't done, and then it's spent: whatever else it
+  signs is refused, and the owner goes on with a new one. It leaves at most 64 missing ones behind.
 - **The latest time its clock showed.** An order that the server held back was never seen, so
   only this tells that it's over. A clock that's behind by up to a minute is taken as standing
   still. Further behind, every order is refused, and the owner is told to look at the clock. If it
@@ -358,6 +366,9 @@ The crate has no network, disk, clock or randomness, so these are for the progra
 - Issue each order to an agent **at least one second later than the last one** from this device, also
   when its clock was set back. If that would be more than a few minutes ahead of the clock, tell
   the owner that the clock is wrong, and don't sign.
+- Give each day key **one certificate only**, and make a new key for the next. The agent's computer
+  goes by that when it says that an order can never pass.
+- When the agent's computer says that a day key is spent or its certificate is over, make a new one.
 - Keep which message has which number, to show which order is missing.
 - Show an order as "not taken yet" until the agent's signed answer to it is there, whatever the
   server says about it.

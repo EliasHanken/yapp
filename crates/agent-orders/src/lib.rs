@@ -42,7 +42,8 @@ pub use keys::{
     DayPublicKey, DeviceKeyFingerprint, DevicePublicKey, DeviceSignature, EmptySecret,
 };
 pub use memory::{
-    CLOCK_STEP_SECONDS, Follows, Kept, MAX_NOT_DONE, MemoryError, OrderMemory, note_the_time,
+    CLOCK_STEP_SECONDS, Follows, Kept, MAX_NOT_DONE, MAX_NOT_DONE_PER_KEY, MemoryError,
+    OrderMemory, note_the_time,
 };
 pub use order::{Kind, MAX_ORDER_SECONDS, Number, OrderDraft, SignedOrder, What};
 pub use place::{

@@ -54,14 +54,14 @@ fn an_order_works_once() {
 fn a_used_order_stays_used_when_the_clock_goes_back() {
     let mut memory = Disk::default();
     assert!(at(ISSUED + 5, &draft(), &mut memory).is_ok());
-    // It ends, a day goes by, and the clock is set back to when it was good.
-    let day_after = ISSUED + 86_400;
-    note_the_time(&mut memory, time(day_after)).unwrap();
+    // It ends, hours go by, and the clock is set back to when it was good.
+    let hours_after = ISSUED + 30_000;
+    note_the_time(&mut memory, time(hours_after)).unwrap();
     assert_eq!(
         at(ISSUED + 6, &draft(), &mut memory),
         Err(Refusal::ClockWentBack {
             now: time(ISSUED + 6),
-            latest: time(day_after),
+            latest: time(hours_after),
         })
     );
     // Even when the owner says at the computer that the clock is right now.
@@ -76,7 +76,7 @@ fn a_used_order_stays_used_when_the_clock_goes_back() {
 #[test]
 fn after_a_jump_ahead_the_owner_can_set_the_clock_right() {
     let mut memory = Disk::default();
-    note_the_time(&mut memory, time(ISSUED + 9_000_000)).unwrap();
+    note_the_time(&mut memory, time(ISSUED + 30_000)).unwrap();
     assert!(at(ISSUED + 5, &draft(), &mut memory).is_err());
     let clear = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 5));
     memory.change(clear).unwrap();
@@ -395,30 +395,204 @@ fn numbered(index: u16, gap: bool) -> OrderDraft {
     }
 }
 
+/// An agent's computer at `now` that gets an order of this day.
+fn desk_of(certificate: &SignedDayCert, now: u64) -> Desk {
+    Desk {
+        now,
+        certificate: certificate.clone(),
+        ..Desk::default()
+    }
+}
+
 #[test]
 fn when_no_more_can_be_remembered_nothing_is_taken() {
     let mut memory = Disk::default();
     let many = u16::try_from(MAX_NOT_DONE).unwrap();
+    let each = u16::try_from(MAX_NOT_DONE_PER_KEY).unwrap();
+    // It takes many keys, each let in by the owner's device.
+    let days: Vec<_> = (0..=many / each)
+        .map(|day| another_day(100 + day as u8, ISSUED, ISSUED + 40_000))
+        .collect();
     for index in 0..many {
-        let now = ISSUED + u64::from(index);
-        let taken = at(now, &numbered(index, true), &mut memory);
-        assert!(matches!(taken, Ok(Follows::AMissingOne(_))), "{index}");
+        let (key, certificate) = &days[usize::from(index / each)];
+        let order = numbered(index, true).sign(key).unwrap();
+        let desk = desk_of(certificate, ISSUED + u64::from(index));
+        let taken = desk.take(&order, &mut memory).unwrap();
+        assert!(matches!(taken.follows(), Follows::AMissingOne(_)));
     }
-    let now = ISSUED + u64::from(many);
-    let refused = at(now, &numbered(many, false), &mut memory);
-    assert_eq!(refused, Err(Refusal::MemoryFull));
+    let (key, certificate) = days.last().unwrap();
+    let desk = desk_of(certificate, ISSUED + u64::from(many));
+    let refused = |order: OrderDraft, memory: &mut Disk| {
+        let order = order.sign(key).unwrap();
+        desk.take(&order, memory).unwrap_err()
+    };
+    let next = numbered(many, false);
+    assert_eq!(refused(next, &mut memory), Refusal::MemoryFull);
     // The first that was missing isn't forgotten.
     let first = OrderDraft {
         number: numbered(0, true).previous.unwrap(),
         ..later(u64::from(many), 0)
     };
-    assert_eq!(at(now, &first, &mut memory), Err(Refusal::NotDoneBefore));
+    assert_eq!(refused(first, &mut memory), Refusal::NotDoneBefore);
     // Joining makes no room, whatever the other place has.
-    let other = Disk::connected(ISSUED);
-    memory.second = other.second;
+    memory.second = Disk::connected(ISSUED).second;
     memory.join(Kept::join).unwrap();
-    let refused = at(now, &numbered(many + 1, false), &mut memory);
-    assert_eq!(refused, Err(Refusal::MemoryFull));
+    let next = numbered(many + 1, false);
+    assert_eq!(refused(next, &mut memory), Refusal::MemoryFull);
+}
+
+/// Whoever has an old day key can still sign with it, and its certificate has a good signature.
+#[test]
+fn a_flood_signed_by_a_day_key_that_is_over_doesnt_shut_the_owner_out() {
+    let (old, certificate) = another_day(9, ISSUED - 40_000, ISSUED - 100);
+    let size = |memory: &Disk| memory.first.as_ref().unwrap().len();
+    // Issued while it held, before that, after it, and far ahead.
+    for issued in [ISSUED - 101, ISSUED - 50_000, ISSUED, ISSUED + 1_000_000] {
+        for clock in [ISSUED + 5, ISSUED - 80_000] {
+            let mut memory = Disk::connected(ISSUED);
+            let before = size(&memory);
+            // As many as would fill it, once. For the others a few show that they leave nothing.
+            let fills = issued < ISSUED && issued > ISSUED - 40_000 && clock > ISSUED;
+            let many = if fills { MAX_NOT_DONE + 1 } else { 3 };
+            for index in 0..u16::try_from(many).unwrap() {
+                let order = OrderDraft {
+                    issued: time(issued),
+                    expires: time(issued + 600),
+                    ..numbered(index, true)
+                };
+                let order = order.sign(&old).unwrap();
+                let taken = desk_of(&certificate, clock).take(&order, &mut memory);
+                assert!(taken.is_err());
+            }
+            assert_eq!(size(&memory), before);
+            assert_eq!(at(ISSUED + 5, &draft(), &mut memory), Ok(Follows::First));
+        }
+    }
+}
+
+#[test]
+fn a_flood_of_a_kind_that_the_certificate_leaves_out_leaves_nothing() {
+    let only_steer = certify(&DayCertDraft {
+        kinds: DayKinds::new(&[Kind::Steer]).unwrap(),
+        ..certificate_draft()
+    });
+    let mut memory = Disk::default();
+    let before = memory.first.as_ref().unwrap().len();
+    let order = draft().sign(&day_key()).unwrap();
+    let refused = desk_of(&only_steer, ISSUED + 5).take(&order, &mut memory);
+    assert_eq!(refused.err(), Some(Refusal::KindNotAllowed(Kind::Order)));
+    assert_eq!(memory.first.as_ref().unwrap().len(), before);
+}
+
+/// The clock was ahead, so a good certificate seemed over. That no stays one.
+#[test]
+fn a_no_for_a_certificate_that_was_over_stays_one_when_the_clock_goes_back() {
+    let ahead = CERTIFICATE_ISSUED + 50_000;
+    let mut memory = Disk::default();
+    let old_place = memory.first.clone();
+    assert_eq!(
+        at(ahead, &draft(), &mut memory),
+        Err(Refusal::CertificateOver)
+    );
+    let set_right = |memory: &mut Disk| {
+        let set = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 5));
+        memory.change(set).unwrap();
+    };
+    let refused = at(ISSUED + 5, &draft(), &mut memory);
+    assert!(matches!(refused, Err(Refusal::ClockWentBack { .. })));
+    set_right(&mut memory);
+    let over = Err(Refusal::CertificateOver);
+    assert_eq!(at(ISSUED + 5, &draft(), &mut memory), over);
+    note_the_time(&mut memory, time(ISSUED + 6)).unwrap();
+    assert_eq!(at(ISSUED + 6, &draft(), &mut memory), over);
+    // Whichever of the two places is the old one.
+    for first_is_old in [true, false] {
+        *memory.place(usize::from(!first_is_old)) = old_place.clone();
+        memory.join(Kept::join).unwrap();
+        assert_eq!(at(ISSUED + 6, &draft(), &mut memory), over);
+    }
+    // The owner proves anew that it's them, and goes on.
+    let (key, certificate) = another_day(9, ISSUED, ISSUED + 12 * 60 * 60);
+    let order = later(1, 1).sign(&key).unwrap();
+    let taken = desk_of(&certificate, ISSUED + 6).take(&order, &mut memory);
+    assert!(taken.is_ok());
+}
+
+/// The same for one that came while the clock was behind, when its certificate was over by the
+/// latest time.
+#[test]
+fn a_no_while_the_clock_was_behind_stays_one_too() {
+    let mut memory = Disk::default();
+    note_the_time(&mut memory, time(CERTIFICATE_ISSUED + 50_000)).unwrap();
+    let refused = at(ISSUED + 5, &draft(), &mut memory);
+    assert!(matches!(refused, Err(Refusal::ClockWentBack { .. })));
+    let set = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 5));
+    memory.change(set).unwrap();
+    let again = at(ISSUED + 5, &draft(), &mut memory);
+    assert_eq!(again, Err(Refusal::CertificateOver));
+}
+
+/// A key in wrong hands that still holds: it can order, but it shuts nobody out for longer.
+#[test]
+fn a_flood_signed_by_a_day_key_that_holds_ends_only_that_key() {
+    let (stolen, certificate) = another_day(9, ISSUED, ISSUED + 40_000);
+    let refuse = Desk {
+        last_said: LastSaid::Nothing,
+        ..desk_of(&certificate, ISSUED + 5)
+    };
+    let take = desk_of(&certificate, ISSUED + 5);
+    let size = |memory: &Disk| memory.first.as_ref().unwrap().len();
+    let mut memory = Disk::default();
+    let before = size(&memory);
+    let many = u16::try_from(3 * MAX_NOT_DONE_PER_KEY).unwrap();
+    let flood = |index| OrderDraft {
+        issued: time(ISSUED + 500),
+        expires: time(ISSUED + 1_100),
+        ..numbered(index, true)
+    };
+    for index in 0..many {
+        let order = flood(index).sign(&stolen).unwrap();
+        assert!(refuse.take(&order, &mut memory).is_err());
+    }
+    // One line for the key is all that's left, and none of them is done. Nor after joining with a
+    // place that doesn't know of it.
+    assert!(size(&memory) < before + 100);
+    let fresh = Disk::default().second;
+    for place in [None, Some(0), Some(1)] {
+        if let Some(place) = place {
+            memory.place(place).clone_from(&fresh);
+            memory.join(Kept::join).unwrap();
+        }
+        for index in [0, 1, many - 1] {
+            let order = flood(index).sign(&stolen).unwrap();
+            let refused = take.take(&order, &mut memory).err();
+            assert_eq!(refused, Some(Refusal::DayKeySpent));
+        }
+    }
+    assert_eq!(at(ISSUED + 5, &draft(), &mut memory), Ok(Follows::First));
+}
+
+/// Orders that are taken can fill the list as well, by naming ones before them that never were.
+#[test]
+fn a_day_key_can_name_only_so_many_missing_ones() {
+    let (stolen, certificate) = another_day(9, ISSUED, ISSUED + 40_000);
+    let mut memory = Disk::default();
+    let each = u16::try_from(MAX_NOT_DONE_PER_KEY).unwrap();
+    for index in 0..each + 5 {
+        let order = numbered(index, true).sign(&stolen).unwrap();
+        let desk = desk_of(&certificate, ISSUED + u64::from(index));
+        let refused = desk.take(&order, &mut memory).err();
+        let expected = (index >= each).then_some(Refusal::DayKeySpent);
+        assert_eq!(refused, expected, "{index}");
+    }
+    // The owner's own key goes on, and the missing ones stay so for every key.
+    let now = ISSUED + 300;
+    let missing = OrderDraft {
+        number: numbered(0, true).previous.unwrap(),
+        ..later(299, 0)
+    };
+    assert_eq!(at(now, &missing, &mut memory), Err(Refusal::NotDoneBefore));
+    assert!(at(now, &later(300, 1), &mut memory).is_ok());
 }
 
 #[test]

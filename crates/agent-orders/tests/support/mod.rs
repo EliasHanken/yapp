@@ -182,6 +182,18 @@ pub fn certify(draft: &DayCertDraft) -> SignedDayCert {
     to_sign.signed(&signature, &device()).unwrap()
 }
 
+/// Another day's key of the example device, made from `byte`, with its certificate.
+pub fn another_day(byte: u8, issued: u64, expires: u64) -> (DayKey, SignedDayCert) {
+    let key = DayKey::from_random(&[byte; 32]).unwrap();
+    let certificate = certify(&DayCertDraft {
+        day_key: key.public(),
+        issued: time(issued),
+        expires: time(expires),
+        ..certificate_draft()
+    });
+    (key, certificate)
+}
+
 /// A second trusted device, with its own chip and day key.
 pub fn second_device() -> (DevicePublicKey, DayKey, SignedDayCert) {
     let chip = SigningKey::from_slice(&[5; 32]).unwrap();

@@ -2,13 +2,17 @@
 //! the numbers of that second, each device's last order, the orders that weren't done, and the
 //! latest time its clock showed.
 //!
+//! Only what could still be taken gets a line. An order by a day key that's over never can, so
+//! whoever has such a key can't fill the memory with it.
+//!
 //! The rules are here, in [`Kept`], and not in the program that stores it. That program only
 //! brings the bytes to the disk and back, as [`OrderMemory`] says.
 
 use crate::bytes::{Domain, Malformed, Reader, Time, Writer};
+use crate::certificate::DayCertDraft;
 use crate::check::Refusal;
-use crate::keys::{DeviceKeyFingerprint, DevicePublicKey};
-use crate::order::Number;
+use crate::keys::{DayKeyId, DeviceKeyFingerprint, DevicePublicKey};
+use crate::order::{Number, OrderDraft};
 
 /// How far this computer's clock may be behind a time it showed before: a minute, for a clock
 /// that is set right by a little. The latest time counts meanwhile, so nothing gets younger.
@@ -18,6 +22,10 @@ pub const CLOCK_STEP_SECONDS: u64 = 60;
 /// How many orders that weren't done are remembered. Once there are so many, none is forgotten:
 /// every order is refused ([`Refusal::MemoryFull`]) until the agent is connected anew.
 pub const MAX_NOT_DONE: usize = 1024;
+
+/// How many of those one day key can bring. Then it's spent ([`Refusal::DayKeySpent`]), and the
+/// owner goes on with a new one: so a key in wrong hands can't fill the memory.
+pub const MAX_NOT_DONE_PER_KEY: usize = 64;
 
 const DOMAIN: Domain = Domain {
     name: b"yapp/agent-kept/",
@@ -66,11 +74,18 @@ pub struct Kept {
     last: Vec<(DeviceKeyFingerprint, Number)>,
     /// Orders that the owner was told aren't done.
     not_done: Vec<NotDone>,
+    /// Day keys that brought [`MAX_NOT_DONE_PER_KEY`] of those, and when their certificates end.
+    spent: Vec<(DayKeyId, Time)>,
+    /// A certificate that ends by then is over for good, though the owner sets the clock back. It's
+    /// the latest end of those that were refused for it, and never later than the clock was.
+    over_until: Time,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotDone {
     number: Number,
+    /// The day key that signed it or, for a missing one, that signed the order naming it.
+    by: DayKeyId,
     /// `None` for one that's missing: it never came. One that did is forgotten when a newer one
     /// was taken, as that rules it out as well.
     issued: Option<Time>,
@@ -88,6 +103,8 @@ impl Kept {
             numbers: Vec::new(),
             last: Vec::new(),
             not_done: Vec::new(),
+            spent: Vec::new(),
+            over_until: Time::from_unix_seconds(0),
         }
     }
 
@@ -108,9 +125,16 @@ impl Kept {
         to.long_count(self.not_done.len());
         for one in &self.not_done {
             to.raw(one.number.as_bytes());
+            to.raw(one.by.as_bytes());
             let issued = one.issued.map(|time| time.unix_seconds().to_be_bytes());
             to.optional(issued.as_ref().map(|time| time.as_slice()));
         }
+        to.long_count(self.spent.len());
+        for (key, ends) in &self.spent {
+            to.raw(key.as_bytes());
+            to.time(*ends);
+        }
+        to.time(self.over_until);
         to.done()
     }
 
@@ -176,6 +200,8 @@ impl Kept {
         // Nothing is dropped here, not even what the newest order rules out: a place that was full
         // has to stay full, as it couldn't remember all.
         add_new(&mut kept.not_done, older.not_done);
+        add_new(&mut kept.spent, older.spent);
+        kept.over_until = kept.over_until.max(older.over_until);
         kept
     }
 
@@ -197,10 +223,15 @@ impl Kept {
             .map(|_| {
                 Ok(NotDone {
                     number: Number::from_random(from.raw()?),
+                    by: DayKeyId::from_bytes(from.raw()?),
                     issued: from.optional(Reader::time)?,
                 })
             })
             .collect::<Result<_, _>>()?;
+        let spent = (0..from.long_count()?)
+            .map(|_| Ok((DayKeyId::from_bytes(from.raw()?), from.time()?)))
+            .collect::<Result<_, _>>()?;
+        let over_until = from.time()?;
         from.end()?;
         Ok(Kept {
             step,
@@ -209,6 +240,8 @@ impl Kept {
             numbers,
             last,
             not_done,
+            spent,
+            over_until,
         })
     }
 
@@ -234,15 +267,15 @@ impl Kept {
         Ok(self.clock)
     }
 
-    /// Takes the order with `number`, or says why not. Changes nothing if it's refused.
+    /// Takes `order`, or says why not. Changes nothing if it's refused.
     pub(crate) fn take(
         &mut self,
-        number: Number,
-        issued: Time,
-        device: DeviceKeyFingerprint,
-        previous: Option<Number>,
+        order: &OrderDraft,
+        certificate: &DayCertDraft,
         trusted: &[DevicePublicKey],
     ) -> Result<Follows, Refusal> {
+        let (number, issued, previous) = (order.number, order.issued, order.previous);
+        let (key, device) = (certificate.day_key.id(), certificate.device);
         let same_second = self.newest == Some(issued);
         if let Some(newest) = self.newest.filter(|newest| issued < *newest) {
             return Err(Refusal::NewerTaken { issued, newest });
@@ -252,6 +285,9 @@ impl Kept {
         }
         if self.not_done.iter().any(|one| one.number == number) {
             return Err(Refusal::NotDoneBefore);
+        }
+        if self.spent.iter().any(|(spent, _)| *spent == key) {
+            return Err(Refusal::DayKeySpent);
         }
         if self.not_done.len() >= MAX_NOT_DONE {
             return Err(Refusal::MemoryFull);
@@ -281,12 +317,14 @@ impl Kept {
             None => Follows::StartsAgain,
             Some(previous) if last.contains(&previous) => Follows::TheLastTaken,
             Some(previous) => {
-                self.wont_do(previous, None);
+                self.add_missing(previous, certificate);
                 Follows::AMissingOne(previous)
             }
         };
         self.not_done
             .retain(|one| one.issued.is_none_or(|t| t >= issued));
+        // Whatever these signed was issued before their end.
+        self.spent.retain(|(_, ends)| *ends > issued);
         // A device that isn't trusted any more needs no line, so the list stays short.
         let trusted: Vec<_> = trusted.iter().map(DevicePublicKey::fingerprint).collect();
         self.last
@@ -295,18 +333,49 @@ impl Kept {
         Ok(follows)
     }
 
-    /// Remembers that the owner hears a no to the order with `number`, so it's never taken later.
-    /// `issued` is `None` for one that never came.
-    pub(crate) fn wont_do(&mut self, number: Number, issued: Option<Time>) {
-        let ruled_out = issued.is_some_and(|issued| self.newest > Some(issued));
-        if ruled_out || self.numbers.contains(&number) {
+    /// Whether a certificate that ends then is over: by the latest time, or because one was refused
+    /// for that before. Remembers it, so setting the clock right doesn't bring it back.
+    pub(crate) fn is_over(&mut self, ends: Time) -> bool {
+        if ends <= self.clock {
+            self.over_until = self.over_until.max(ends);
+        }
+        ends <= self.over_until
+    }
+
+    /// Remembers that the owner hears a no to `order`, so it's never taken later. Only for one that
+    /// could be: its certificate, `certificate`, isn't over and allows it.
+    pub(crate) fn wont_do(&mut self, order: &OrderDraft, certificate: &DayCertDraft) {
+        let key = certificate.day_key.id();
+        let refused_anyway = self.newest > Some(order.issued)
+            || self.numbers.contains(&order.number)
+            || self.not_done.iter().any(|one| one.number == order.number)
+            || self.spent.iter().any(|(spent, _)| *spent == key);
+        if !refused_anyway {
+            self.add(order.number, Some(order.issued), certificate);
+        }
+    }
+
+    /// The same for one that an order names as the one before it, and that never came.
+    fn add_missing(&mut self, number: Number, certificate: &DayCertDraft) {
+        let known = |one: &NotDone| one.number == number;
+        if !self.numbers.contains(&number) && !self.not_done.iter().any(known) {
+            self.add(number, None, certificate);
+        }
+    }
+
+    fn add(&mut self, number: Number, issued: Option<Time>, certificate: &DayCertDraft) {
+        // When it's full nothing is taken any more, so nothing has to be added.
+        if self.not_done.len() >= MAX_NOT_DONE {
             return;
         }
-        if let Some(one) = self.not_done.iter_mut().find(|one| one.number == number) {
-            one.issued = one.issued.or(issued);
-        } else if self.not_done.len() < MAX_NOT_DONE {
-            // When it's full nothing is taken any more, so nothing has to be added.
-            self.not_done.push(NotDone { number, issued });
+        let by = certificate.day_key.id();
+        self.not_done.push(NotDone { number, by, issued });
+        if self.not_done.iter().filter(|one| one.by == by).count() >= MAX_NOT_DONE_PER_KEY {
+            // From now on all that it signed is refused, so those need no lines. The missing ones
+            // may be signed by another.
+            self.spent.push((by, certificate.expires));
+            self.not_done
+                .retain(|one| one.by != by || one.issued.is_none());
         }
     }
 }

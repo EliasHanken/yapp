@@ -56,6 +56,7 @@ impl DayKinds {
 /// A certificate before the chip signed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayCertDraft {
+    /// Has only this one certificate. For the next one, make a new key.
     pub day_key: DayPublicKey,
     /// The device whose chip signs.
     pub device: DeviceKeyFingerprint,
