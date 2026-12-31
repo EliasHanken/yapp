@@ -219,13 +219,23 @@ impl Opened<'_> {
     }
 
     fn comes_to_say(&mut self, words: &str) {
+        self.comes_to(words, |label| label.contains(words));
+    }
+
+    /// Until something is called just that. "Start" is in other words on the page too, while its
+    /// button is still "Stop".
+    fn comes_to_offer(&mut self, name: &str) {
+        self.comes_to(name, |label| label == name);
+    }
+
+    fn comes_to(&mut self, what: &str, is_it: impl Fn(&str) -> bool) {
         let there = run_jobs_until(&self.rt, self.cx, |cx| {
             cx.executor().advance_clock(ASK_EVERY);
             let tree = a11y_tree::tree(cx);
             let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
-            labels.any(|label| label.contains(words))
+            labels.any(&is_it)
         });
-        assert!(there, "{words}: {:?}", self.tree().nodes);
+        assert!(there, "{what}: {:?}", self.tree().nodes);
     }
 
     fn name_it(&mut self, name: &str) {
