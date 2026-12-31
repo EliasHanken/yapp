@@ -27,7 +27,7 @@ fn read_changed(change: impl FnOnce(&mut Vec<u8>)) -> Result<SignedOrder, Malfor
 }
 
 #[test]
-fn an_order_refused_for_another_reason_keeps_its_number() {
+fn an_order_refused_for_another_reason_stays_refused() {
     let order = draft().sign(&day_key()).unwrap();
     let mut memory = Disk::default();
     let elsewhere = Desk {
@@ -35,7 +35,8 @@ fn an_order_refused_for_another_reason_keeps_its_number() {
         ..Desk::default()
     };
     assert!(elsewhere.take(&order, &mut memory).is_err());
-    assert!(Desk::default().take(&order, &mut memory).is_ok());
+    let again = Desk::default().take(&order, &mut memory);
+    assert_eq!(again.err(), Some(Refusal::NotDoneBefore));
 }
 
 #[test]

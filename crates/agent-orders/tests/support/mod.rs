@@ -182,12 +182,33 @@ pub fn certify(draft: &DayCertDraft) -> SignedDayCert {
     to_sign.signed(&signature, &device()).unwrap()
 }
 
+/// A second trusted device, with its own chip and day key.
+pub fn second_device() -> (DevicePublicKey, DayKey, SignedDayCert) {
+    let chip = SigningKey::from_slice(&[5; 32]).unwrap();
+    let public = chip.verifying_key().to_sec1_point(false);
+    let public = DevicePublicKey::from_x963(public.as_bytes()).unwrap();
+    let day_key = DayKey::from_random(&[6; 32]).unwrap();
+    let to_sign = DayCertDraft {
+        day_key: day_key.public(),
+        device: public.fingerprint(),
+        ..certificate_draft()
+    }
+    .to_sign()
+    .unwrap();
+    let signature: Signature = chip.sign(to_sign.bytes());
+    let signature = DeviceSignature::from_raw(signature.to_bytes().as_slice()).unwrap();
+    let certificate = to_sign.signed(&signature, &public).unwrap();
+    (public, day_key, certificate)
+}
+
 /// A computer's two places for what it remembers, in memory only. It follows the rules of
 /// [`OrderMemory`]: it reads both, saves both, and gives nothing back before.
 pub struct Disk {
     pub first: Option<Vec<u8>>,
     pub second: Option<Vec<u8>>,
     pub full: bool,
+    /// The computer stops when only the first place is saved.
+    pub stops: bool,
 }
 
 impl Disk {
@@ -198,7 +219,26 @@ impl Disk {
             first: Some(kept.clone()),
             second: Some(kept),
             full: false,
+            stops: false,
         }
+    }
+
+    pub fn place(&mut self, index: usize) -> &mut Option<Vec<u8>> {
+        [&mut self.first, &mut self.second]
+            .into_iter()
+            .nth(index)
+            .unwrap()
+    }
+
+    /// Joins the two places with `how`, and saves that in both.
+    pub fn join(
+        &mut self,
+        how: impl Fn(Option<&[u8]>, Option<&[u8]>) -> Result<Kept, MemoryError>,
+    ) -> Result<(), MemoryError> {
+        let kept = how(self.first.as_deref(), self.second.as_deref())?.to_bytes();
+        self.first = Some(kept.clone());
+        self.second = Some(kept);
+        Ok(())
     }
 }
 
@@ -217,6 +257,9 @@ impl OrderMemory for Disk {
             return Err(MemoryError::Unavailable);
         }
         self.first = Some(kept.to_bytes());
+        if self.stops {
+            return Err(MemoryError::Unavailable);
+        }
         self.second = Some(kept.to_bytes());
         Ok(said)
     }
@@ -224,6 +267,7 @@ impl OrderMemory for Disk {
 
 /// The agent's computer and what came with an order. As it is, it takes the order of [`draft`];
 /// a test changes one thing.
+#[derive(Clone)]
 pub struct Desk {
     pub devices: Vec<DevicePublicKey>,
     pub at: Where,

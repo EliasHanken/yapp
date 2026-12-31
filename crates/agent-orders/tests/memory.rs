@@ -6,8 +6,6 @@
 
 mod support;
 
-use p256::ecdsa::signature::Signer as _;
-use p256::ecdsa::{Signature, SigningKey};
 use support::*;
 use yapp_agent_orders::*;
 
@@ -19,6 +17,18 @@ fn later(seconds: u64, number: u8) -> OrderDraft {
         number: Number::from_random([number; 16]),
         ..draft()
     }
+}
+
+/// The same, as the one after `previous` from its device.
+fn after(seconds: u64, number: u8, previous: Option<u8>) -> OrderDraft {
+    OrderDraft {
+        previous: previous.map(|number| Number::from_random([number; 16])),
+        ..later(seconds, number)
+    }
+}
+
+fn missing(number: u8) -> Follows {
+    Follows::AMissingOne(Number::from_random([number; 16]))
 }
 
 /// What a computer whose clock shows `now` says to `draft`.
@@ -70,7 +80,21 @@ fn after_a_jump_ahead_the_owner_can_set_the_clock_right() {
     assert!(at(ISSUED + 5, &draft(), &mut memory).is_err());
     let clear = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 5));
     memory.change(clear).unwrap();
-    assert_eq!(at(ISSUED + 5, &draft(), &mut memory), Ok(Follows::First));
+    // The one that got a no keeps it. A new one works.
+    let refused = at(ISSUED + 5, &draft(), &mut memory);
+    assert_eq!(refused, Err(Refusal::NotDoneBefore));
+    assert!(at(ISSUED + 5, &later(1, 1), &mut memory).is_ok());
+}
+
+#[test]
+fn an_order_taken_ahead_of_time_isnt_undone_by_setting_the_clock_right() {
+    let mut memory = Disk::default();
+    let ahead = 9_000;
+    assert!(at(ISSUED + ahead, &later(ahead, 1), &mut memory).is_ok());
+    let clear = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 5));
+    memory.change(clear).unwrap();
+    let refused = at(ISSUED + 5, &later(1, 2), &mut memory);
+    assert!(matches!(refused, Err(Refusal::NewerTaken { .. })));
 }
 
 #[test]
@@ -151,32 +175,12 @@ fn after_a_newer_order_no_older_one_is_taken() {
 fn two_orders_of_the_same_second_each_work_once() {
     let mut memory = Disk::default();
     let now = ISSUED + 5;
-    for number in [1, 2] {
-        assert!(at(now, &later(0, number), &mut memory).is_ok());
-    }
+    assert!(at(now, &later(0, 1), &mut memory).is_ok());
+    assert!(at(now, &after(0, 2, Some(1)), &mut memory).is_ok());
     for number in [1, 2] {
         let again = at(now, &later(0, number), &mut memory);
         assert_eq!(again, Err(Refusal::UsedBefore));
     }
-}
-
-/// A second trusted device, with its own chip and day key.
-fn second_device() -> (DevicePublicKey, DayKey, SignedDayCert) {
-    let chip = SigningKey::from_slice(&[5; 32]).unwrap();
-    let public = chip.verifying_key().to_sec1_point(false);
-    let public = DevicePublicKey::from_x963(public.as_bytes()).unwrap();
-    let day_key = DayKey::from_random(&[6; 32]).unwrap();
-    let to_sign = DayCertDraft {
-        day_key: day_key.public(),
-        device: public.fingerprint(),
-        ..certificate_draft()
-    }
-    .to_sign()
-    .unwrap();
-    let signature: Signature = chip.sign(to_sign.bytes());
-    let signature = DeviceSignature::from_raw(signature.to_bytes().as_slice()).unwrap();
-    let certificate = to_sign.signed(&signature, &public).unwrap();
-    (public, day_key, certificate)
 }
 
 #[test]
@@ -251,6 +255,7 @@ fn a_memory_that_is_gone_or_broken_is_no_new_start() {
             first,
             second,
             full: false,
+            stops: false,
         };
         let refused = at(ISSUED + 5, &draft(), &mut memory);
         assert_eq!(refused, Err(Refusal::MemoryUnavailable));
@@ -271,16 +276,11 @@ fn a_place_brought_back_from_a_backup_is_noticed() {
 fn an_order_tells_whether_the_one_before_it_was_taken() {
     let mut memory = Disk::default();
     let now = ISSUED + 100;
-    let after = |seconds, number, previous: Option<u8>| OrderDraft {
-        previous: previous.map(|number| Number::from_random([number; 16])),
-        ..later(seconds, number)
-    };
     let mut take = |order: OrderDraft| at(now, &order, &mut memory).unwrap();
     assert_eq!(take(after(1, 1, None)), Follows::First);
     assert_eq!(take(after(2, 2, Some(1))), Follows::TheLastTaken);
     // Number 3 was never delivered. The work goes on, and the owner is told.
-    let missing = Follows::AMissingOne(Number::from_random([3; 16]));
-    assert_eq!(take(after(4, 4, Some(3))), missing);
+    assert_eq!(take(after(4, 4, Some(3))), missing(3));
     assert_eq!(take(after(5, 5, Some(4))), Follows::TheLastTaken);
     // The app was installed anew.
     assert_eq!(take(after(6, 6, None)), Follows::StartsAgain);
@@ -294,4 +294,250 @@ fn a_first_order_that_names_another_before_it_misses_one() {
     };
     let missing = Follows::AMissingOne(Number::from_random([9; 16]));
     assert_eq!(at(ISSUED + 5, &order, &mut Disk::default()), Ok(missing));
+}
+
+/// "Do it" and "no, don't" within one second, and the server swaps them.
+#[test]
+fn one_reported_as_missing_isnt_done_afterwards() {
+    let mut memory = Disk::default();
+    let now = ISSUED + 5;
+    assert_eq!(at(now, &after(0, 2, Some(1)), &mut memory), Ok(missing(1)));
+    let refused = at(now, &after(0, 1, None), &mut memory);
+    assert_eq!(refused, Err(Refusal::NotDoneBefore));
+    // The next one says nothing false.
+    let next = at(now, &after(1, 3, Some(2)), &mut memory);
+    assert_eq!(next, Ok(Follows::TheLastTaken));
+}
+
+/// The device's clock was set back between the two, so the missing one looks newer.
+#[test]
+fn one_reported_as_missing_isnt_done_afterwards_though_it_looks_newer() {
+    let mut memory = Disk::default();
+    let now = ISSUED + 45;
+    assert_eq!(at(now, &after(10, 2, Some(1)), &mut memory), Ok(missing(1)));
+    for _ in 0..2 {
+        let refused = at(now, &after(40, 1, None), &mut memory);
+        assert_eq!(refused, Err(Refusal::NotDoneBefore));
+    }
+}
+
+#[test]
+fn in_one_second_a_devices_orders_are_taken_only_one_after_the_other() {
+    let now = ISSUED + 5;
+    // 1, 2 and 3 were written in one second, and 2 is held back at first.
+    let mut memory = Disk::default();
+    assert!(at(now, &after(0, 1, None), &mut memory).is_ok());
+    for refused in [after(0, 3, Some(2)), after(0, 4, None)] {
+        let refused = at(now, &refused, &mut memory);
+        assert_eq!(refused, Err(Refusal::OutOfOrder));
+    }
+    let second = at(now, &after(0, 2, Some(1)), &mut memory);
+    assert_eq!(second, Ok(Follows::TheLastTaken));
+
+    // 3 comes first: it tells only that 2 is missing, and 1 isn't done after it either.
+    let mut memory = Disk::default();
+    assert_eq!(at(now, &after(0, 3, Some(2)), &mut memory), Ok(missing(2)));
+    let first = at(now, &after(0, 1, None), &mut memory);
+    assert_eq!(first, Err(Refusal::OutOfOrder));
+}
+
+#[test]
+fn two_devices_may_order_in_the_same_second() {
+    let (public, day_key_2, certificate) = second_device();
+    let mut memory = Disk::default();
+    assert!(at(ISSUED + 5, &later(0, 1), &mut memory).is_ok());
+    let second = Desk {
+        devices: vec![device(), public],
+        certificate,
+        ..Desk::default()
+    };
+    let order = later(0, 2).sign(&day_key_2).unwrap();
+    let taken = second.take(&order, &mut memory).unwrap();
+    assert_eq!(taken.follows(), Follows::First);
+}
+
+#[test]
+fn a_refused_order_isnt_done_later() {
+    let mut memory = Disk::default();
+    let order = draft().sign(&day_key()).unwrap();
+    let saw_another = Desk {
+        last_said: LastSaid::Nothing,
+        ..Desk::default()
+    };
+    let refused = saw_another.take(&order, &mut memory);
+    assert_eq!(refused.err(), Some(Refusal::SawSomethingElse));
+    let again = Desk::default().take(&order, &mut memory);
+    assert_eq!(again.err(), Some(Refusal::NotDoneBefore));
+}
+
+#[test]
+fn an_order_for_another_key_leaves_no_number() {
+    let mut memory = Disk::default();
+    let other = AgentKey::from_random(&[3; 32]).unwrap();
+    let mut elsewhere = draft();
+    elsewhere.at.agent_key = other.public().fingerprint();
+    let refused = at(ISSUED + 5, &elsewhere, &mut memory);
+    assert_eq!(refused, Err(Refusal::AnotherAgentKey));
+    assert_eq!(at(ISSUED + 5, &draft(), &mut memory), Ok(Follows::First));
+}
+
+/// An order whose number says how many came before it, and that misses one if `gap`.
+fn numbered(index: u16, gap: bool) -> OrderDraft {
+    let number = |index: u16, kind: u8| {
+        let mut number = [kind; 16];
+        number[..2].copy_from_slice(&index.to_be_bytes());
+        Number::from_random(number)
+    };
+    OrderDraft {
+        number: number(index, 1),
+        previous: gap.then(|| number(index, 2)),
+        ..later(u64::from(index), 0)
+    }
+}
+
+#[test]
+fn when_no_more_can_be_remembered_nothing_is_taken() {
+    let mut memory = Disk::default();
+    let many = u16::try_from(MAX_NOT_DONE).unwrap();
+    for index in 0..many {
+        let now = ISSUED + u64::from(index);
+        let taken = at(now, &numbered(index, true), &mut memory);
+        assert!(matches!(taken, Ok(Follows::AMissingOne(_))), "{index}");
+    }
+    let now = ISSUED + u64::from(many);
+    let refused = at(now, &numbered(many, false), &mut memory);
+    assert_eq!(refused, Err(Refusal::MemoryFull));
+    // The first that was missing isn't forgotten.
+    let first = OrderDraft {
+        number: numbered(0, true).previous.unwrap(),
+        ..later(u64::from(many), 0)
+    };
+    assert_eq!(at(now, &first, &mut memory), Err(Refusal::NotDoneBefore));
+    // Joining makes no room, whatever the other place has.
+    let other = Disk::connected(ISSUED);
+    memory.second = other.second;
+    memory.join(Kept::join).unwrap();
+    let refused = at(now, &numbered(many + 1, false), &mut memory);
+    assert_eq!(refused, Err(Refusal::MemoryFull));
+}
+
+#[test]
+fn refused_orders_are_forgotten_once_a_newer_one_rules_them_out() {
+    let mut memory = Disk::default();
+    let refuse = Desk {
+        last_said: LastSaid::Nothing,
+        ..Desk::default()
+    };
+    let size = |memory: &Disk| memory.first.as_ref().unwrap().len();
+    assert!(at(ISSUED + 5, &later(0, 1), &mut memory).is_ok());
+    let before = size(&memory);
+    let order = after(1, 2, Some(1)).sign(&day_key()).unwrap();
+    assert!(refuse.take(&order, &mut memory).is_err());
+    assert!(size(&memory) > before);
+    // It's named as missing, and yet not kept for good.
+    let next = at(ISSUED + 5, &after(2, 3, Some(2)), &mut memory);
+    assert_eq!(next, Ok(missing(2)));
+    assert_eq!(size(&memory), before);
+}
+
+/// What `Kept::join` makes of `first` and `second`.
+fn joined(first: &Disk, second: &Disk) -> Disk {
+    let mut both = Disk {
+        first: first.first.clone(),
+        second: second.first.clone(),
+        full: false,
+        stops: false,
+    };
+    assert!(both.first != both.second);
+    both.join(Kept::join).unwrap();
+    both
+}
+
+#[test]
+fn joined_places_refuse_what_either_refuses() {
+    let now = ISSUED + 5;
+    // One place knows of 1 and that 5 is missing, the other of 2 and that 6 was refused, all of
+    // the same second.
+    let mut one = Disk::default();
+    assert!(at(now, &after(0, 1, Some(5)), &mut one).is_ok());
+    let mut other = Disk::default();
+    assert!(at(now, &after(0, 2, None), &mut other).is_ok());
+    let refused = at(now, &after(700, 6, Some(2)), &mut other);
+    assert_eq!(refused, Err(Refusal::FromTheFuture));
+    for mut both in [joined(&one, &other), joined(&other, &one)] {
+        for number in [1, 2] {
+            let refused = at(now, &after(0, number, None), &mut both);
+            assert_eq!(refused, Err(Refusal::UsedBefore));
+        }
+        for previous in [None, Some(1), Some(2)] {
+            // Nobody can say which came last in that second.
+            let number = 7 + previous.unwrap_or_default();
+            let refused = at(now, &after(0, number, previous), &mut both);
+            assert_eq!(refused, Err(Refusal::OutOfOrder));
+        }
+        for number in [5, 6] {
+            let refused = at(now, &after(3, number, None), &mut both);
+            assert_eq!(refused, Err(Refusal::NotDoneBefore));
+        }
+        let next = at(now, &after(3, 10, Some(2)), &mut both);
+        assert_eq!(next, Ok(Follows::TheLastTaken));
+    }
+}
+
+#[test]
+fn joined_places_keep_the_latest_clock_and_the_newest_order() {
+    let mut clock = Disk::default();
+    note_the_time(&mut clock, time(ISSUED + 700)).unwrap();
+    let mut newest = Disk::default();
+    assert!(at(ISSUED + 60, &later(50, 1), &mut newest).is_ok());
+    for mut both in [joined(&clock, &newest), joined(&newest, &clock)] {
+        let refused = at(ISSUED + 60, &later(55, 2), &mut both);
+        assert!(matches!(refused, Err(Refusal::ClockWentBack { .. })));
+        let clear = |kept: &mut Kept| kept.set_clock_right(time(ISSUED + 60));
+        both.change(clear).unwrap();
+        let refused = at(ISSUED + 60, &later(49, 3), &mut both);
+        assert!(matches!(refused, Err(Refusal::NewerTaken { .. })));
+    }
+}
+
+#[test]
+fn only_a_stop_between_the_saves_is_mended_without_asking() {
+    let start = Kept::after_a_stop_between_saves;
+    let mut memory = Disk::default();
+    let old = memory.first.clone();
+    memory.stops = true;
+    let lost = at(ISSUED + 5, &draft(), &mut memory);
+    assert_eq!(lost, Err(Refusal::MemoryUnavailable));
+    memory.stops = false;
+    let refused = at(ISSUED + 5, &draft(), &mut memory);
+    assert_eq!(refused, Err(Refusal::MemoryPlacesDiffer));
+    memory.join(start).unwrap();
+    // It was lost, and isn't done now.
+    let refused = at(ISSUED + 5, &draft(), &mut memory);
+    assert_eq!(refused, Err(Refusal::UsedBefore));
+    // The same places are fine, and nothing is asked.
+    memory.join(start).unwrap();
+
+    // Two saves behind, the second ahead, or one gone: that's for the owner.
+    let new = memory.first.clone();
+    for (first, second, why) in [
+        (&new, &old, MemoryError::PlacesDiffer),
+        (&old, &new, MemoryError::PlacesDiffer),
+        (&new, &None, MemoryError::Unavailable),
+        (&None, &new, MemoryError::Unavailable),
+    ] {
+        let mended = start(first.as_deref(), second.as_deref());
+        assert_eq!(mended, Err(why));
+        if why == MemoryError::Unavailable {
+            let joined = Kept::join(first.as_deref(), second.as_deref());
+            assert_eq!(joined, Err(why));
+        }
+    }
+    // One save apart, but the wrong way round.
+    let mut ahead = memory;
+    let behind = ahead.first.clone();
+    note_the_time(&mut ahead, time(ISSUED + 9)).unwrap();
+    let mended = start(behind.as_deref(), ahead.first.as_deref());
+    assert_eq!(mended, Err(MemoryError::PlacesDiffer));
+    assert!(start(ahead.first.as_deref(), behind.as_deref()).is_ok());
 }

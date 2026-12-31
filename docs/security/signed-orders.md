@@ -98,13 +98,19 @@ An order names it by the SHA-256 of these signed bytes, without the signature. T
 
 | It counts | It's an aside |
 |---|---|
-| What the agent tells the owner: an answer, news of the work, a result, that it lost track | That an order was refused, or that one is missing |
-| Every question that waits for the owner's yes | An answer to anybody who isn't the owner |
+| The answer to an order that was taken, and its result. If one before it is missing, that's said here | That an order was refused |
+| Every question that waits for the owner's yes | How the work is going |
+| That the agent lost track of what it said last | Everything that no checked order began, such as an answer to another member |
 
 Without asides, anybody could spoil the owner's next order by getting the agent to answer them, and
 each refusal would bring the next. The kind is signed, so a server can't turn one into the other.
 An aside is never a question to say yes to. The agent's own words, asides or not, are never work
-handed in to it either.
+handed in to it either, as far as the server names the author truly.
+
+**An aside can be held back, and nobody notices.** No order names it, so nothing shows that one is
+gone. That's why a missing order is reported in the counted answer to the one that was taken, and
+why the agent says once more in its next counted message which properly signed orders it refused.
+A counted one that's held back shows at the owner's next order, which is then refused.
 
 The app shows an aside, perhaps a little quieter, but never leaves it out. As the order doesn't say
 whether the owner saw it, an aside must not ask the owner anything or offer them something. An owner
@@ -214,14 +220,21 @@ On the agent's computer, in this order. The first that fails is the answer, and 
 9. **The message it answers** is the one that was signed, with nothing changed. An answer where
    the order says none is refused, and so is none where the order says one.
 10. **What the owner saw** is the last thing the agent said in this thread, or in the channel
-    outside of threads. Asides don't count. If the agent's computer doesn't know that any more, it refuses.
+    outside of threads. Asides don't count. If the agent's computer doesn't know that any more, it
+    refuses.
 11. **What it's about:** all of the work handed in (message, author, text and files), or the
-    question that's open now. The agent's own words can't be handed in. A question that the owner proves anew for takes no `yes_small`.
-12. **It wasn't used before, and no newer one was taken.** That's saved before the order is given
-    out, and only an order that passed all the rest uses up its number.
+    question that's open now. The agent's own words can't be handed in. A question that the owner
+    proves anew for takes no `yes_small`.
+12. **It's new:** it wasn't used, refused or reported as missing before, and no newer one was taken.
+    If one of the same device was taken in the same second, it has to name that one as the one
+    before it. All this is saved before the order is given out.
 
 An order also tells whether the one before it was taken. If not, it's done all the same, and the
 owner is told which one wasn't.
+
+**No means no.** An order that the owner was told isn't done is never done later, whatever a clock
+says. That goes for one that's reported as missing and for one that was refused after its
+signatures were found good (from step 4 on). To have it done after all, the owner sends it anew.
 
 ### An old order never comes back
 
@@ -231,21 +244,60 @@ and the agent's computer remembers more:
 - **The newest order taken.** One issued earlier is refused for good, whatever the clock says. Of
   two in the same second, the number decides. Numbers are forgotten only when a newer order was
   taken, never because time went by.
+- **The orders that weren't done.** A refused one is kept until a newer one was taken, which rules it
+  out by itself. A missing one that never came is kept for good, as nobody here knows when it was
+  issued. There's room for 1,024. When that's full nothing is forgotten: every order is refused
+  from then on, and the agent has to be connected anew.
 - **The latest time its clock showed.** An order that the server held back was never seen, so
   only this tells that it's over. A clock that's behind by up to a minute is taken as standing
   still. Further behind, every order is refused, and the owner is told to look at the clock. If it
   had jumped ahead by mistake, the owner says so at that computer.
 
-Both are saved in two places, before anything is done. If the computer stops in between, an order
-is lost and never done twice. If a place can't be read, is empty, or differs from the other, no
-order is taken until the owner was asked at that computer.
+**After a wrong clock** that may not be enough. If an order was taken while both clocks were a year
+ahead, every order is older than that one for a year. The newest order taken is never set back, as
+all the older ones would work again. The way out is to **connect the agent anew**, which gives it a
+new key: no order to the old key counts for the new one.
+
+All of it is saved in two places, first the one and then the other, before anything is done. If the
+computer stops before that's finished, an order is lost and never done twice. If that one named
+another as missing, the other may be refused later, though the owner heard of neither. If a place
+can't be read, is empty, or differs from the other, no order is taken.
+
+**If the places differ,** they can be joined once the owner said so at that computer. What's joined
+refuses everything that either of them refuses: the latest clock, the newest order, all numbers of
+that second and all orders that weren't done, of both. Where they name different last orders of a
+device, both stay, and no other order of that device in that second is taken. If one of them still
+has a wrong time that the owner had set right, they have to say so once more. If a place is gone or
+can't be read, there's nothing to join, and the agent is connected anew.
+
+**One case may be joined without asking,** when the agent starts: the first place is exactly one
+save ahead of the second. A power cut between the saves leaves just that, and on a server nobody
+sits there to ask. It's safe because an order is given out only when both places have it, so each
+of the two knows every order that was done, unless it was brought back from a backup. If one of
+them was, the other still knows, and what's joined refuses all that either does. Only if both were
+brought back would something be forgotten, and that's the whole computer set back, which doesn't
+show here in any case (see below). Any other difference is a sign that something was brought back
+or changed, and the owner should hear of it.
 
 **The price:** with two devices, orders from the one with the slower clock are refused for as
 long as it's behind the other's last order. The owner is told that a newer one was taken, and
 that a clock may be the reason.
 
-**What's left:** a whole computer set back at once, clock and both places, as with a copy of a
-virtual machine, knows nothing of what it did since.
+**What's left:**
+
+- **A whole computer set back at once,** clock and both places, as with a copy of a virtual machine,
+  knows nothing of what it did since.
+- **An order from a device whose clock was far ahead,** say a year. If it's delivered it's refused,
+  and stays so. But a server can hold it back and deliver it a year later. It's then taken if the
+  agent said nothing that counts in that thread since, and no later order from that device named it
+  as missing. Connecting the agent anew ends it.
+- **A clock that's set back by less than a minute, again and again,** stands still for the agent, and
+  an order stays good for as long as that goes on. It takes somebody who can set that computer's
+  clock.
+- **More than one order missing.** An order names only the one before it. The app has to issue each
+  order later than the last one (see below), so the ones before are older than the one taken and
+  are refused. An app that doesn't, after its clock was set back, could have an earlier one done
+  after a later one.
 
 In the app, for what an agent says: the form, the signature by the key that was kept, the place,
 the raw text, and the files with their names. **What's hashed is the raw text, and not what's
@@ -303,6 +355,12 @@ The crate has no network, disk, clock or randomness, so these are for the progra
 - Sign only what was typed or picked on this device and shown, at the press of Send, and the
   text exactly as it's sent (the server turns Windows's line breaks into plain ones).
 - Remember each device's last order to each agent, saved before it's sent, for the next one to name.
+- Issue each order to an agent **at least one second later than the last one** from this device, also
+  when its clock was set back. If that would be more than a few minutes ahead of the clock, tell
+  the owner that the clock is wrong, and don't sign.
+- Keep which message has which number, to show which order is missing.
+- Show an order as "not taken yet" until the agent's signed answer to it is there, whatever the
+  server says about it.
 - Hash files from the bytes that were downloaded, and not take a hash from the server.
 - Never go on without signatures because the server says so.
 - Treat everything but the text of a checked order as material, never as the owner's word.
@@ -314,25 +372,43 @@ that's up to 20 minutes by the clock of the agent's computer.
 
 For whoever builds the check into `yapp-agent`. The crate can't do these.
 
-**One step for each agent.** Checking an order, saving that it was taken, closing the question it
-answers and marking the work it takes over all happen under one lock, also between processes, and
-are saved together. So two orders can't both answer one question.
+**One step for each agent.** Take the lock before `last_said` and the open question are read, and
+hold it until the order is saved as taken, the question it answers is closed and the work it takes
+over is marked. It holds between processes too. Only then act. So two orders can't both answer one
+question, and a question is never still open while its yes is being done. Signing something that
+counts and saving it as last said happen under the same lock.
 
 **Note the time** at the start and at least every minute (`note_the_time`), or an order that was
 held back can't be known to be over. Until that has worked, take no orders.
 
-**No means no.** An order that the owner was told wasn't done never runs later, even if it would
-pass then. A refused order doesn't use up its number, so keep the hash of its bytes and refuse
-those bytes from then on.
+**When it starts,** use `Kept::after_a_stop_between_saves`, and say in a message that counts which
+orders were taken and not finished. An order can be saved as taken when the computer stops, and the
+owner's next one then finds nothing missing.
+
+**No means no,** as above. The crate remembers the numbers. It can't when the memory itself couldn't
+be read or saved, or its places differ: then say that no orders work until somebody looked at the
+computer, and not that this one won't be done. It may still pass if it comes again in its time.
 
 **What counts as the last thing said** is the last message or question that the agent signed in
 that place, saved when it was signed. Asides don't count, on both sides (`LastSaid::after`).
-`yapp-agent` decides which of the two something is, by whom it answers and what it's about. The AI
-doesn't: a text it read could talk it into hiding a thing from what the owner's order covers.
+`yapp-agent` decides which of the two something is, **by whether a checked order began it**, and not
+by whom it answers: who wrote a message is only the server's word. The AI doesn't decide: a text it
+read could talk it into hiding a thing from what the owner's order covers.
+
+**While it works,** show how it's going in asides. A counted word in the middle of the work would
+have the owner's next order refused, as they hadn't seen it when they wrote. What matters in the
+end stands in the result, which counts.
+
+**A missing order** is named in the counted answer to the order that was taken. **A refused one**
+gets an aside, and is named again in the next counted message if its signatures were good. That's
+every refusal but `UnknownDevice`, `CertificateSignature`, `AnotherDayKey` and `Signature`.
+
+**The times** in `ClockWentBack` and `NewerTaken` are shown at the agent's computer, and not in the
+channel: they'd tell everybody there how its clock goes.
 
 **If that's lost, say "unknown"** and never "nothing". A server that shows the owner an empty
-thread would have both sides agree. The agent then says in a message that counts that it lost track, and
-the owner's next order can name that one.
+thread would have both sides agree. The agent then says once, in a message that counts, that it lost
+track, and the owner's next order can name that one.
 
 **`yapp-agent` decides which yes a question needs,** by what is asked. The AI doesn't: a text it
 read could talk it into calling a big thing small.

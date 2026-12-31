@@ -14,7 +14,8 @@
 //!
 //! What was signed travels as the exact bytes, and is read from them: nothing is written anew
 //! to be checked. There is no network, disk, clock or randomness in here. Time, random bytes
-//! and keys are passed in, and what has to be remembered is a value ([`Kept`]) that an [`OrderMemory`] stores.
+//! and keys are passed in, and what has to be remembered is a value ([`Kept`]) that an
+//! [`OrderMemory`] stores.
 
 mod bytes;
 mod certificate;
@@ -40,7 +41,9 @@ pub use keys::{
     AgentKey, AgentKeyFingerprint, AgentPublicKey, BadKey, BadSignature, DayKey, DayKeyId,
     DayPublicKey, DeviceKeyFingerprint, DevicePublicKey, DeviceSignature, EmptySecret,
 };
-pub use memory::{CLOCK_STEP_SECONDS, Follows, Kept, MemoryError, OrderMemory, note_the_time};
+pub use memory::{
+    CLOCK_STEP_SECONDS, Follows, Kept, MAX_NOT_DONE, MemoryError, OrderMemory, note_the_time,
+};
 pub use order::{Kind, MAX_ORDER_SECONDS, Number, OrderDraft, SignedOrder, What};
 pub use place::{
     AnsweredHash, BadAddress, ContentHash, File, FileHash, HandedInHash, SaidHash,

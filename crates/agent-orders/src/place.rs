@@ -45,8 +45,8 @@ pub(crate) use hash_type;
 pub struct BadAddress;
 
 hash_type!(
-    /// SHA-256 of a text's exact UTF-8 bytes, formatting signs and all. Nothing is trimmed or changed first, so hash
-    /// the text as it's sent.
+    /// SHA-256 of a text's exact UTF-8 bytes, formatting signs and all. Nothing is trimmed or
+    /// changed first, so hash the text as it's sent.
     TextHash
 );
 hash_type!(

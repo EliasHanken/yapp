@@ -80,6 +80,12 @@ pub enum Refusal {
     LastSaidUnknown,
     #[error("it was used before")]
     UsedBefore,
+    #[error("it was refused or missing before, so it isn't done any more")]
+    NotDoneBefore,
+    #[error("it doesn't follow on the order that the same device signed in the same second")]
+    OutOfOrder,
+    #[error("the agent's computer can't remember more orders that weren't done. Connect it anew")]
+    MemoryFull,
     #[error(
         "a newer order was already taken. If this one is newer, the clock of the device it was \
          signed on is behind the other device's"
@@ -120,8 +126,9 @@ pub enum LastSaid {
     Nothing,
     Said(SaidHash),
     /// This computer doesn't know, or not any more. Every order is refused until the agent has
-    /// said something there again that counts, such as that it lost track. Never put [`Nothing`](LastSaid::Nothing) for this: a server
-    /// that shows the owner an empty thread would have them agree.
+    /// said something there again that counts, such as that it lost track. Never put
+    /// [`Nothing`](LastSaid::Nothing) for this: a server that shows the owner an empty thread
+    /// would have them agree.
     Unknown,
 }
 
@@ -152,10 +159,11 @@ pub struct OrderCheck<'a> {
     /// it delivered the order. That's only its word, and safe only because the agent then
     /// works and answers in [`CheckedOrder::at`] and nowhere else.
     pub at: &'a Where,
-    /// The last message or question this agent signed, asides left out, in the same place: the server, workspace,
-    /// channel and thread of `at`, or the channel itself without a thread. The message in `at`
-    /// is the owner's and doesn't count. From this computer's own disk, saved when it was signed;
-    /// never from the channel's history, which the server shows.
+    /// The last message or question this agent signed, asides left out, in the same place: the
+    /// server, workspace, channel and thread of `at`, or the channel itself without a thread.
+    /// The message in `at` is the owner's and doesn't count. Read, as `question` is, under the
+    /// lock that's held until the question is closed. From this computer's own disk, saved when it
+    /// was signed; never from the channel's history, which the server shows.
     pub last_said: LastSaid,
     /// The work handed in that waits for the owner, if the order is to take it over. As this
     /// computer received it from the server, with what's in the files hashed here. The owner's
@@ -172,9 +180,13 @@ pub struct OrderCheck<'a> {
 }
 
 impl OrderCheck<'_> {
-    /// Checks everything an order says, the signatures first and the number last: an order
-    /// refused for another reason doesn't use up its number. `text` and `files` are what came
-    /// with the order; what's in the files is hashed on this computer, never by the server.
+    /// Checks everything an order says, the signatures first and the number last. `text` and
+    /// `files` are what came with the order; what's in the files is hashed on this computer, never
+    /// by the server.
+    ///
+    /// **A no stays a no:** an order that's refused after its signatures were found good is never
+    /// taken later. Only [`Refusal::MemoryUnavailable`] and [`Refusal::MemoryPlacesDiffer`] can't
+    /// be remembered, so they say nothing about this one order.
     ///
     /// When this gives an order back, `memory` has saved that it was taken.
     pub fn check(
@@ -196,7 +208,15 @@ impl OrderCheck<'_> {
         }
         // From here on the owner's day key vouches for what the order says. All that's left is
         // one step with the memory, so that the time and the number are those that are saved.
-        memory.change(|kept| self.check_signed(&body.draft, certificate, text, files, kept))?
+        memory.change(|kept| {
+            let order = &body.draft;
+            let said = self.check_signed(order, certificate, text, files, kept);
+            // One for another key can never pass here, and a server could send many of those.
+            if said.is_err() && order.at.agent_key == self.at.agent_key {
+                kept.wont_do(order.number, Some(order.issued));
+            }
+            said
+        })?
     }
 
     fn check_signed(

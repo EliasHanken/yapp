@@ -73,8 +73,8 @@ pub struct SaidDraft {
     pub at: Where,
     pub kind: SaidKind,
     /// Of the whole text as it's sent, formatting signs and all. A question's answers to pick
-    /// from belong in it too: what isn't in the text or the files isn't signed, and the app mustn't draw it as part
-    /// of what the agent said.
+    /// from belong in it too: what isn't in the text or the files isn't signed, and the app
+    /// mustn't draw it as part of what the agent said.
     pub text: TextHash,
     /// Of each [`crate::File`], in the order they're shown in.
     pub files: Vec<FileHash>,
