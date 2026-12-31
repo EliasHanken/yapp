@@ -29,6 +29,8 @@ class Trial:
         self.out.mkdir(parents=True)
         self.results = []
         self.people = []
+        # What stops with the rest: made-up people without an app's window.
+        self.others = []
         self.server = None
         self.tokens, self.channels = {}, {}
 
@@ -38,7 +40,7 @@ class Trial:
         log = open(self.out / "server.log", "ab")
         self.server = subprocess.Popen(
             [self.program, "serve", "--migrate", "--bind", SERVER.removeprefix("http://"), "--data-dir",
-             self.work / "server", "--no-official-bots", "--no-link-cards"], stdout=log, stderr=log)
+             self.work / "server", "--no-official-bots", "--no-link-cards", "--docs"], stdout=log, stderr=log)
         for _ in range(300):
             time.sleep(0.1)
             try:
@@ -49,7 +51,7 @@ class Trial:
         raise RuntimeError("the server doesn't answer")
 
     def ask(self, who, method, path, body=None):
-        headers = {"content-type": "application/json", "yapp-features": "onboarding.v1"}
+        headers = {"content-type": "application/json", "yapp-features": "onboarding.v1,docs.v1"}
         if who:
             headers["authorization"] = "Bearer " + self.tokens[who]
         data = None if body is None else json.dumps(body).encode()
@@ -65,17 +67,18 @@ class Trial:
                 time.sleep(2)
         raise RuntimeError(f"{method} {path}: still too many after a minute")
 
-    def furnish(self):
-        """Alice and Bob in Harbour, with #general and the voice channel lounge."""
+    def furnish(self, others=()):
+        """Alice, Bob and the others in Harbour, with #general and the voice channel lounge."""
         self.serve()
-        for who in VOICES:
+        for who in (*VOICES, *others):
             subprocess.run([self.program, "admin", "create-user", "--username", who,
                             *(["--admin"] if who == "alice" else [])],
                            input=PASSWORD + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
             self.tokens[who] = self.ask(None, "POST", "/v1/sessions", {"username": who, "password": PASSWORD})["token"]
-        place = self.ask("alice", "POST", "/v1/workspaces", {"name": "Harbour"})["workspace"]["id"]
+        self.place = place = self.ask("alice", "POST", "/v1/workspaces", {"name": "Harbour"})["workspace"]["id"]
         code = self.ask("alice", "POST", f"/v1/workspaces/{place}/invites", {"max_uses": 5})["code"]
-        self.ask("bob", "POST", "/v1/invites/join", {"code": code})
+        for who in ("bob", *others):
+            self.ask(who, "POST", "/v1/invites/join", {"code": code})
         self.ask("alice", "POST", f"/v1/workspaces/{place}/channels",
                  {"name": "lounge", "kind": "public", "medium": "voice"})
         for here in self.ask("alice", "GET", "/v1/workspaces")["workspaces"]:
@@ -126,6 +129,8 @@ class Trial:
 
     def end(self):
         """Stops everything; true if all went well."""
+        for one in self.others:
+            one.stop()
         for p in self.people:
             p.stop()
         if self.server:
@@ -194,6 +199,7 @@ def share(p, title=None):
     p.key("ctrl+shift+s")
     p.until("What to share")
     if title:
+        p.press("Windows")
         p.press(title)
     p.press("Share")
     p.until("Stop sharing", 20)
@@ -207,6 +213,7 @@ def stop_sharing(p):
 def switch(p, title):
     p.key("ctrl+shift+o")
     p.until("Switch what you share")
+    p.press("Windows")
     p.press(title)
     p.press("Switch")
 
