@@ -26,6 +26,7 @@ fn seat(room: ChannelId, user: UserId) -> VoiceStateDto {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     }
 }
 

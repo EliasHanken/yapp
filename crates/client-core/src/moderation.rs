@@ -142,6 +142,12 @@ impl ClientHandle {
         share::blocks_changed(&self.shared);
     }
 
+    /// And that you unblocked them.
+    #[cfg(feature = "testing")]
+    pub fn pretend_unblocked(&self, user: UserId) {
+        self.shared.blocks.lock().users.remove(&user);
+    }
+
     /// Pretend the people you've blocked were never read on this device, as on a new one
     /// that is only just connecting.
     #[cfg(feature = "testing")]

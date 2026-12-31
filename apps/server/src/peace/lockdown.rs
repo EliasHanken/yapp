@@ -129,6 +129,8 @@ pub(super) async fn announce(
     }
     if lifted {
         crate::voice::give_back(state, &members).await;
+        // A bot it kept from playing hears that it may.
+        crate::apps::speaking::changed(state).await;
         let whose = crate::docs::live::Whose::Workspace(workspace);
         crate::docs::live::recheck(state, whose).await;
     } else {

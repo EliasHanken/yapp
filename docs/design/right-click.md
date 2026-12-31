@@ -52,7 +52,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 
 ## Voice channel
 
-Right-click on the voice channel in the sidebar ✅ or its name in the header ✅. On its call bar is to build: there a right-click on the microphone, headphones or camera opens that button's own choices ✅.
+Right-click on the voice channel in the sidebar ✅ or its name in the header ✅. On its call bar is to build: there, in the call box and in the rail a right-click on the microphone, headphones, camera or share opens that button's quick settings ✅, as resting the mouse on it does.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
@@ -100,7 +100,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |
 | | Share another program's sound… ✅, Stop sharing the sound ✅ (red) | on yourself, while you share one | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
-| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, with Go to its window ✅ in it, and Put back at every size. The place of a popped-out share has a menu with those two, then Bigger and Move the tile ✅ as on every tile. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
+| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, with Go to its window ✅ in it, and Put back at every size. The place of a popped-out share has a menu with those two, then Bigger and Move the tile ✅ as on every tile. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display; a share gets as large as its display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | Danger | Move to ✅ (a voice room) | who may move people | |
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
 | | Disconnect… ✅ | who may disconnect people | Asks |
@@ -111,7 +111,7 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 
 | Group | Someone's | Yours |
 |---|---|---|
-| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything · Throw a reaction ›: eight emoji (a share you see, not a terminal; the menu stays) | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me · Throw a reaction › (not a terminal); while hidden, Show |
+| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out, or Watch and pop out for a share you don't watch yet (on macOS); where it can't be done the row stays, dimmed, under a line that says why (four are out, your own share would show it; and last in the menu, where it never works: it's yours, a terminal, another system) · Only the picture / Show everything · Throw a reaction ›: eight emoji (a share you see, not a terminal; the menu stays) | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me · Throw a reaction › (not a terminal); while hidden, Show |
 | Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
 | The end | Who watches (a screen or a window), then Stop watching | Who watches, then Stop sharing |

@@ -57,6 +57,7 @@ fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),
             second_share: None,
+            asking: None,
         };
         let me = s.client.user_id();
         let seats = std::iter::once(me).chain(others).map(seat).collect();
@@ -632,6 +633,7 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
         "Move the tile",
         "Hide for me",
         "Stop sharing",
+        "Pop out",
     ];
     assert_eq!(menu_items(&mut call), offered);
     call.app.cx.simulate_keystrokes("home down down down enter");
@@ -668,7 +670,8 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
             "Bigger",
             "Move the tile",
             "Message",
-            "View profile"
+            "View profile",
+            "Pop out",
         ]
     );
     call.app.cx.simulate_keystrokes("escape");
@@ -681,6 +684,7 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
         "Message",
         "View profile",
         "Stop watching",
+        "Pop out",
     ];
     call.app.keys_to_tile(TileId::Terminal(mira));
     call.app.cx.simulate_keystrokes("shift-f10");

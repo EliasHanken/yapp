@@ -227,7 +227,7 @@ impl FriendsPage {
 
     /// Something else has the page's place: once the rooms are drawn again, Join turns up anew
     /// where you may be about to press something else.
-    pub(crate) fn rooms_out_of_sight(&mut self) {
+    fn rooms_out_of_sight(&mut self) {
         self.joins.clear();
     }
 

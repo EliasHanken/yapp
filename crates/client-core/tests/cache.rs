@@ -69,6 +69,7 @@ fn msg(ch: ChannelId, n: i64, author: &UserDto, body: &str) -> MessageDto {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }
@@ -348,6 +349,47 @@ async fn unread_history_is_counted_once_as_it_loads_back() {
     f.cache.apply_messages(page(4..=20)).await.unwrap();
     assert_eq!(f.cache.unread(f.x, f.me.id).unwrap(), 57);
     assert!(f.cache.holds_unread(f.x, f.me.id).unwrap(), "back to 4");
+}
+
+/// What waits in a conversation: not what's silent, or by someone blocked.
+#[tokio::test]
+async fn what_waits_leaves_out_silent_ones_and_who_you_blocked() {
+    let f = fixture().await;
+    let (a, b) = (user("a"), user("b"));
+    let (group, dm) = (ChannelId::new(), ChannelId::new());
+    let direct = |id, others: &[&UserDto]| -> yapp_protocol::http::DirectDto {
+        let members: Vec<&UserDto> = [&f.me].into_iter().chain(others.iter().copied()).collect();
+        let dto = serde_json::json!({
+            "id": id, "members": members, "latest_seq": 1, "last_read_seq": 1,
+        });
+        serde_json::from_value(dto).unwrap()
+    };
+    let directs = vec![direct(group, &[&a, &b]), direct(dm, &[&a])];
+    f.cache.upsert_directory(Vec::new(), directs).await.unwrap();
+    let silent = MessageDto {
+        silent: true,
+        ..msg(group, 4, &b, "psst")
+    };
+    let said = vec![msg(group, 2, &a, "1"), msg(group, 3, &b, "2"), silent];
+    f.cache.apply_messages(said).await.unwrap();
+    // Far behind in the other: only the newest page is here.
+    let page = vec![msg(dm, 41, &a, "hm")];
+    (f.cache.adopt_latest_page(Timeline::Channel(dm), page))
+        .await
+        .unwrap();
+    let nobody = |_: UserId| false;
+    let blocked = |user: UserId| user == a.id;
+    let waits = |channel, off: &dyn Fn(UserId) -> bool| {
+        let alone = f.cache.waiting(channel, f.me.id, off).unwrap();
+        let all = f.cache.directs(f.me.id, off).unwrap();
+        let listed = all.iter().find(|d| d.id == channel).unwrap();
+        assert_eq!(listed.waiting, alone, "listed as counted alone");
+        (listed.unread, alone)
+    };
+    assert_eq!(waits(group, &nobody), (3, 2));
+    assert_eq!(waits(group, &blocked), (3, 1));
+    assert_eq!(waits(dm, &nobody), (40, 40));
+    assert_eq!(waits(dm, &blocked), (40, 0), "nor what isn't here");
 }
 
 #[tokio::test]
@@ -738,7 +780,9 @@ async fn upsert_removing_channel_purges_its_messages() {
     assert!(f.cache.open_channel(f.y).unwrap().is_empty());
     assert!(f.cache.search("secret", 10).unwrap().is_empty());
     assert_eq!(
-        f.cache.workspaces(f.me.id, "me").unwrap()[0].channels.len(),
+        f.cache.workspaces(f.me.id, "me", |_| false).unwrap()[0]
+            .channels
+            .len(),
         1
     );
 }
@@ -799,7 +843,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
         .unwrap();
     let channels = f
         .cache
-        .workspaces(f.me.id, "me")
+        .workspaces(f.me.id, "me", |_| false)
         .unwrap()
         .remove(0)
         .channels;
@@ -965,6 +1009,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 16;",
         )
         .unwrap();
@@ -1071,8 +1116,13 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 40);
-    assert!(cache.workspaces(UserId::new(), "me").unwrap().is_empty());
+    assert_eq!(version, 41);
+    assert!(
+        cache
+            .workspaces(UserId::new(), "me", |_| false)
+            .unwrap()
+            .is_empty()
+    );
     assert!(cache.search("stale", 10).unwrap().is_empty());
 }
 
@@ -1291,6 +1341,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 2;",
         )
         .unwrap();
@@ -1303,7 +1354,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
     );
     let view = cache.open_channel(x).unwrap();
     assert_eq!(view.rows(0..view.len()).unwrap()[0].body, "unsent");
-    assert!(cache.directs(UserId::new()).unwrap().is_empty());
+    assert!(cache.directs(UserId::new(), |_| false).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1614,6 +1665,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              DROP TABLE voice_played;
              ALTER TABLE messages DROP COLUMN event;
              ALTER TABLE messages DROP COLUMN event_rev;
@@ -1966,6 +2018,7 @@ const BEFORE_VOICE_PLAYED: &str = "
     DROP TABLE channel_sections;
     DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
 
@@ -2086,7 +2139,8 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         look: Default::default(),
     }];
     let open = || Cache::open(&path).unwrap();
-    let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
+    let kept =
+        |cache: &Cache| cache.workspaces(UserId::new(), "me", |_| false).unwrap()[0].standing;
     let cache = open();
     cache.upsert_directory(list.clone(), vec![]).await.unwrap();
     cache.close().await;
@@ -2103,6 +2157,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          ALTER TABLE workspaces DROP COLUMN standing;
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
          PRAGMA user_version = 35;",
     )
     .unwrap();
@@ -2121,6 +2176,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          UPDATE workspaces SET role = 'emperor';
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
          DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
          PRAGMA user_version = 35;",
     )
     .unwrap();

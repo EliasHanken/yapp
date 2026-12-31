@@ -120,7 +120,7 @@ impl Shell {
             .map(|(i, (name, said, trying))| {
                 let chosen = i == at;
                 let badge = badge.as_ref().filter(|_| i == 0).map(|badge| match badge {
-                    RowBadge::Mentions(n) => pill::count(n.clone(), Count::Mentions, &t),
+                    RowBadge::Mentions(n) => pill::count(n.clone(), Count::ForYou, &t),
                     RowBadge::Unread(n) => pill::count(n.clone(), Count::Unread, &t),
                 });
                 // As wide as when it's chosen, so the others stay where they are.

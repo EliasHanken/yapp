@@ -1335,7 +1335,7 @@ impl SessionInner {
                             let (tx, rx) = oneshot::channel();
                             let task = tokio::spawn(async move {
                                 if let Err(err) = inner.on_signal_event(*signal).await {
-                                    log::error!("failed to handle signal: {:?}", err);
+                                    log::error!("failed to handle signal: {}", super::ForLog(&err)); // YAPP
                                 }
                                 let _ = tx.send(());
                             });
@@ -1344,7 +1344,9 @@ impl SessionInner {
                             tokio::select! {
                                 _ = rx => {},
                                 _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                                    log::error!("signal_event taking too much time: {}", debug);
+                                    // YAPP: a RefreshToken holds a new access token.
+                                    let kind = super::kind_of(&debug);
+                                    log::error!("signal_event taking too much time: {}", kind);
                                 }
                             }
 

@@ -49,6 +49,7 @@ mod noise;
 mod only_sound;
 mod own_pictures;
 mod own_share_sound;
+mod own_voice;
 pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
@@ -104,7 +105,7 @@ pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, sign
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
-    CameraEffectFallback, CameraLook, EffectSettings,
+    CameraEffectFallback, CameraFinder, CameraFinding, CameraLook, EffectSettings,
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
@@ -114,6 +115,7 @@ pub use own_pictures::{MOST_PICTURES, OwnPicture, PictureId, PictureKind};
 #[cfg(feature = "testing")]
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
+pub use own_voice::{OwnVoice, TakenVoice, Withheld};
 use person_volume::Choices;
 pub(crate) use person_volume::heard_at;
 pub use person_volume::{PersonVolume, PersonVolumes};
@@ -381,6 +383,12 @@ pub trait Call: Send {
         Arc::new(|| {})
     }
 
+    /// The way to your own voice in this call, for something on this computer that isn't the call
+    /// ([`OwnVoice`]). `None` where the engine can't (the default).
+    fn own_voice(&self) -> Option<Arc<dyn OwnVoice>> {
+        None
+    }
+
     /// Those who talk aside to you now, by the media server's names for them: hear what they
     /// say aside, and of nobody else. Nobody, until it's said.
     fn hear_asides(&self, of: HashSet<String>) {
@@ -610,6 +618,8 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// How that effect goes: when finding you changes hands, and every few seconds.
+    CameraFinding(CameraFinding),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
     /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
@@ -768,6 +778,8 @@ pub(crate) struct Calls {
     pub(crate) aside_key: aside::Key,
     /// What the key does by itself, before the driver hears of it.
     pub(crate) at_once: aside::AtOnce,
+    /// Asking a bot aloud.
+    pub(crate) asks: crate::ask::Asks,
 }
 
 /// What the app asks of the driver.
@@ -801,6 +813,9 @@ struct CallsInner {
     microphone: MicrophoneState,
     /// As last listed; `None` until then.
     devices: Option<AudioDeviceLists>,
+    /// Whether [`Self::devices`] are pretended, which no listing replaces.
+    #[cfg(feature = "testing")]
+    devices_pretended: bool,
     /// Why the call couldn't switch the microphone, and the speakers.
     switch_failed: [Option<String>; 2],
     /// Why the engine couldn't restart the microphone, and the speakers.
@@ -858,6 +873,8 @@ struct CallsInner {
     effect_rev: u64,
     /// Why your camera's effect isn't running as chosen, as its engine says.
     effect_fallback: Option<CameraEffectFallback>,
+    /// How the effect goes, as its engine said last.
+    camera_finding: Option<CameraFinding>,
 }
 
 impl CallsInner {
@@ -901,6 +918,10 @@ impl Calls {
     /// Returns whether they changed.
     pub(crate) fn set_device_lists(&self, lists: AudioDeviceLists) -> bool {
         let mut inner = self.lock();
+        #[cfg(feature = "testing")]
+        if inner.devices_pretended {
+            return false;
+        }
         let changed = inner.devices.as_ref() != Some(&lists);
         inner.devices = Some(lists);
         changed
@@ -1274,11 +1295,13 @@ impl ClientHandle {
         self.shared.calls.lock().speakers.clone()
     }
 
-    /// Pretend these are the microphones and speakers there are, for an app's tests
-    /// without an engine.
+    /// Pretend these are the microphones and speakers there are, for an app's tests:
+    /// from now on, whatever the engine lists.
     #[cfg(feature = "testing")]
     pub fn pretend_audio_devices(&self, lists: AudioDeviceLists) {
-        self.shared.calls.set_device_lists(lists);
+        let mut inner = self.shared.calls.lock();
+        inner.devices = Some(lists);
+        inner.devices_pretended = true;
     }
 
     /// Pretend these people speak in your call now, for an app's tests without one.

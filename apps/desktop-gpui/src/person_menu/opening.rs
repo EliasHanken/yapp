@@ -36,12 +36,16 @@ pub(crate) enum MenuPlace {
     Conversation(ChannelId),
     /// Their row among the people in a voice room, in the sidebar.
     VoiceList(UserId),
+    /// Their face in the box of your call.
+    CallBox(UserId),
     /// The author's name on a message, or where it would be.
     Author(ComposeTarget, i64),
     /// The author's name at the top of the open thread.
     ThreadAuthor,
-    /// Their tile or face on a call's stage.
+    /// Their tile on a call's stage, or what's large of theirs.
     Stage(UserId),
+    /// Their small face beside the call's buttons, there while their camera is large too.
+    SmallFace(UserId),
     /// The line in the side bar that they share a sound (`listen_together.rs`).
     Listening(UserId),
 }
@@ -51,12 +55,13 @@ impl MenuPlace {
     fn part(self) -> Option<Part> {
         match self {
             MenuPlace::Window => None,
-            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) | MenuPlace::Listening(_) => {
-                Some(Part::Sidebar)
-            }
+            MenuPlace::Conversation(_)
+            | MenuPlace::VoiceList(_)
+            | MenuPlace::CallBox(_)
+            | MenuPlace::Listening(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
-            MenuPlace::Stage(_) => Some(Part::Shell),
+            MenuPlace::Stage(_) | MenuPlace::SmallFace(_) => Some(Part::Shell),
         }
     }
 }
@@ -395,6 +400,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == VoiceAction::SendOut {
+            return self.chose_to_send_out(user, window, cx);
+        }
         let Some(room) = self.guest(user.id).map(|guest| guest.room) else {
             return;
         };
@@ -406,8 +414,8 @@ impl Shell {
             VoiceAction::Disconnect => self.ask_to_disconnect(user, room, window, cx),
             VoiceAction::MuteFor(minutes) => self.mute_for_everyone(user, workspace, minutes, cx),
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
-            // They have submenus.
-            VoiceAction::MoveTo | VoiceAction::Mute => {}
+            // They have submenus, or it's done above.
+            VoiceAction::MoveTo | VoiceAction::Mute | VoiceAction::SendOut => {}
         }
     }
 
@@ -461,9 +469,13 @@ impl Shell {
                 let root = self.thread.as_ref().and_then(|t| t.root_row.as_ref());
                 root.is_none_or(|root| root.deleted)
             }
-            Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
+            Some(MenuPlace::Stage(user) | MenuPlace::SmallFace(user)) => !self.is_on_stage(user),
             Some(MenuPlace::Listening(user)) => {
                 !self.sharers().iter().any(|sharer| sharer.user == user)
+            }
+            Some(MenuPlace::CallBox(user)) => {
+                let call = self.client.my_voice_channel();
+                call.is_none() || self.client.voice_channel_of(user) != call
             }
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
@@ -544,7 +556,10 @@ impl Shell {
     /// How the connection of someone on your call's stage is, for the end of the menu
     /// their tile opens.
     fn connection_line(&self, target: &PersonMenuTarget) -> Option<String> {
-        let on_a_tile = matches!(target.place, MenuPlace::Window | MenuPlace::Stage(_));
+        let on_a_tile = matches!(
+            target.place,
+            MenuPlace::Window | MenuPlace::Stage(_) | MenuPlace::SmallFace(_)
+        );
         if !on_a_tile || target.from_card || target.workspace.is_some() {
             return None;
         }
@@ -609,7 +624,7 @@ impl Shell {
         let pop_out = self.pop_out_actions(user.id).iter().copied();
         match place {
             // Opened from the tile itself, what can be done with that comes first.
-            MenuPlace::Stage(_) => {
+            MenuPlace::Stage(_) | MenuPlace::SmallFace(_) => {
                 let tile = self.brings(TileId::Person(user.id));
                 let rows = tile.into_iter().flat_map(|tile| tile.rows()).flatten();
                 let tile = rows.map(PersonAction::Tile).chain(pop_out);
@@ -649,7 +664,10 @@ impl Shell {
             menu = menu.separator().note(line, self.theme.colors.muted);
         }
         let edge = match place {
-            MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
+            MenuPlace::Author(..)
+            | MenuPlace::ThreadAuthor
+            | MenuPlace::Stage(_)
+            | MenuPlace::SmallFace(_) => Edge::Left,
             _ => Edge::Right,
         };
         self.person_menu.render_along(

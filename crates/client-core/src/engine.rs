@@ -18,14 +18,14 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, CALLS_AGAIN, CALLS_DIRECT,
-    CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS,
-    DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS,
-    GAMES, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
-    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
-    ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW,
-    TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES,
-    WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    AGENTS, AGENTS_WRITE, ANSWER_KEPT, APPS_DEV, APPS_MAKE, BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN,
+    CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS,
+    DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM,
+    FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK,
+    MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS,
+    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST,
+    VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -148,6 +148,8 @@ pub(crate) struct Shared {
     pub(crate) games: crate::games::Games,
     /// Who plays what in the channels you read, and where you're seen playing.
     pub(crate) game_seats: crate::games::seats::Seats,
+    /// Games people are asked to.
+    pub(crate) play_cards: crate::play_cards::PlayCards,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -174,6 +176,8 @@ pub(crate) struct Shared {
     pub(crate) server_forums: std::sync::atomic::AtomicBool,
     /// Whether it takes crash reports (`crash_reports.v1`).
     pub(crate) server_crash_reports: std::sync::atomic::AtomicBool,
+    /// Whether it takes answers to "How was the call?" (`call_answers.v1`).
+    pub(crate) server_call_answers: std::sync::atomic::AtomicBool,
     /// Whether it has status sentences, local time and colours (`profile_extras.v1`).
     pub(crate) server_profile_extras: std::sync::atomic::AtomicBool,
     /// Your own extras, as the server last said.
@@ -223,6 +227,8 @@ pub(crate) struct Shared {
     pub(crate) server_apps_dev: std::sync::atomic::AtomicBool,
     /// It has YAPP's official bots (`official_apps.v1`).
     pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
+    /// Bots can play in its voice rooms (`bots.voice.v1`).
+    pub(crate) server_bot_voice: std::sync::atomic::AtomicBool,
     /// Whether it takes voice messages (`voice_messages.v1`).
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
     /// Whether it has a soundboard (`soundboard.v1`).
@@ -811,6 +817,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == OFFICIAL_APPS),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_bot_voice.store(
+                ready.features.iter().any(|f| f == BOTS_VOICE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             sh.server_voice_messages.store(
                 ready.features.iter().any(|f| f == VOICE_MESSAGES),
                 std::sync::atomic::Ordering::Relaxed,
@@ -834,6 +844,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             let together = ready.features.iter().any(|f| f == GAMES_TOGETHER);
             sh.game_seats.server_has(together);
+            let cards = ready.features.iter().any(|f| f == GAMES_CARD);
+            sh.play_cards.connected(cards);
             sh.server_panels.store(
                 ready.features.iter().any(|f| f == PANELS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -851,6 +863,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             sh.server_crash_reports.store(
                 ready.features.iter().any(|f| f == CRASH_REPORTS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_call_answers.store(
+                ready.features.iter().any(|f| f == CALL_ANSWERS),
                 std::sync::atomic::Ordering::Relaxed,
             );
             if let Some(limit) = ready.max_attachment_bytes {
@@ -880,6 +896,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::doing::connected(sh, ready.features.iter().any(|f| f == DOING));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
+            crate::ask::telling::known(sh, ready.features.iter().any(|f| f == VOICE_ASK));
             crate::call::company::connected(sh, |feature| {
                 ready.features.iter().any(|f| f == feature)
             });
@@ -1381,6 +1398,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // Not what it says: it's from the other person, and may name addresses.
             None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
         },
+        ServerFrame::PlayCardChanged(change) => {
+            if let Err(e) = crate::play_cards::changed(sh, *change).await {
+                tracing::warn!(error = %e, "storing a game people were asked to failed");
+                return Some(Outcome::Retry);
+            }
+        }
         ServerFrame::EventChanged(change) => {
             if let Err(e) = crate::channel_events::changed(sh, *change).await {
                 tracing::warn!(error = %e, "storing who's going to an event failed");

@@ -24,8 +24,8 @@ use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, MediaEngine,
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
-    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present, Suspects,
-    reconcile,
+    BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, Pass, Present, SpeakerPass,
+    Suspects, reconcile,
 };
 
 type Ws =
@@ -68,6 +68,10 @@ impl MediaBackend for Recording {
         }
     }
 
+    fn admit_speaker(&self, _: &SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
+    }
+
     fn passes_from<'a>(&'a self, _: &'a Occupant) -> BoxFuture<'a, OffsetDateTime> {
         let from = *self.passes_from.lock().unwrap();
         Box::pin(async move { from.unwrap_or_else(OffsetDateTime::now_utc) })
@@ -88,6 +92,7 @@ impl MediaBackend for Recording {
                     who: who.clone(),
                     connection: Connection(who.identity.clone()),
                     may_send: None,
+                    only_sends: None,
                     sends: camera.into_iter().chain(screens).chain(misnamed).collect(),
                 }
             });

@@ -723,6 +723,48 @@ async fn rejoining_doesnt_lift_it(pool: PgPool) {
     assert!(c.reads(&bob, here).await);
 }
 
+/// Adding somebody who is kept out is refused, and only who may see the bans is told why.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_who_sees_bans_hears_why_someone_cant_be_added(pool: PgPool) {
+    let c = Ctx::with_config(pool, with_bots()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (ws, den) = (c.s.ws_a, c.s.a_private);
+    let (dora, _) = c.joined("dora", ws, "member").await;
+    let app = c.bot_app(&alice, "com.example.gw", &SCOPES, "").await;
+    add_channel_member(&c.pool, den, c.s.bob).await;
+    let role = c.role(&alice, "Rooms", &[Switch::ManageChannels]).await;
+    assert!(c.give(&alice, c.s.bob, role).await.is_success());
+    let says = async |token: &str, who: UserId| {
+        let add = format!("/v1/channels/{den}/members/{who}");
+        let access = format!("/v1/channels/{den}/access");
+        let version = "SELECT access_version FROM channels WHERE id = $1";
+        let from: i32 = sqlx::query_scalar(version)
+            .bind(den.as_uuid())
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        let wanted = json!({ "from": from, "everyone": false, "add": [who] });
+        let mut said = Vec::new();
+        for (path, body) in [(add, json!({})), (access, wanted)] {
+            let r = c.ask(token, Method::PUT, &path, &body).await;
+            assert_eq!(r.status(), StatusCode::CONFLICT);
+            let r: Value = r.json().await.unwrap();
+            assert_eq!(r["error"]["code"], "conflict");
+            said.push(r["error"]["message"].as_str().unwrap().to_owned());
+        }
+        said
+    };
+    let told = "a moderator is keeping them out of this channel";
+    for who in [dora, app.installation.bot.id] {
+        c.kept(&alice, den, who).await;
+        assert_eq!(says(&alice, who).await, [told; 2]);
+        assert_eq!(says(&bob, who).await, ["they can't be added here"; 2]);
+    }
+    let on = json!({ "switches": [Switch::ManageChannels, Switch::KeepOut] });
+    assert!(c.edit_role(&alice, role, on).await.is_success());
+    assert_eq!(says(&bob, dora).await, [told; 2]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_can_be_kept_out(pool: PgPool) {
     let c = Ctx::with_config(pool, with_bots()).await;

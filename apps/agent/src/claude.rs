@@ -11,6 +11,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::empty::Empty;
+
 const PATIENCE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,15 +85,17 @@ fn runs(file: &Path) -> bool {
 }
 
 /// Which version `claude` is. **This starts it, outside every wall.** So whoever asks has looked
-/// first that no agent can change it, or what it's started by.
-pub async fn version(claude: &Path) -> Result<Version> {
+/// first that no agent can change it, or what it's started by. For that long there's an empty
+/// folder in `agents`, where all agents have theirs.
+pub async fn version(claude: &Path, agents: &Path) -> Result<Version> {
+    let empty = Empty::new(agents)?;
     let asked = Command::new(claude)
         .arg("--version")
         // What a console gets of the terminal's, and nothing else.
         .env_clear()
         .envs(crate::start::names().filter_map(|name| Some((name, std::env::var_os(name)?))))
-        // Not in the project, which could have settings for it.
-        .current_dir(std::env::temp_dir())
+        // Neither in the project nor where others can write: there could be settings for it.
+        .current_dir(empty.path())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -124,6 +128,27 @@ mod tests {
         for good in ["2.1.341", "2.1.358 (Claude Code)\n", "2.2.0", "3.0.0"] {
             Version::read(good).unwrap().check().unwrap();
         }
+    }
+
+    /// It says a version only where nobody else can put settings for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn its_asked_in_an_empty_folder_of_our_own() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().canonicalize().unwrap().join("agents");
+        let claude = dir.path().join("claude");
+        let script = format!(
+            "#!/bin/sh\ncase $(pwd -P) in '{}'/*) ;; *) exit;; esac\n\
+             [ -z \"$(ls -A)\" ] && echo 2.1.358\n",
+            agents.display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let version = version(&claude, &agents).await.unwrap();
+        assert_eq!(version.to_string(), "2.1.358");
+        // And nothing of it stays.
+        assert_eq!(std::fs::read_dir(&agents).unwrap().count(), 0);
     }
 
     #[test]

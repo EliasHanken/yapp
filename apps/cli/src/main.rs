@@ -441,6 +441,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
                         | ClientEvent::AsideChanged
+                        | ClientEvent::AskChanged
+                        | ClientEvent::AskEnded(_)
                         | ClientEvent::TerminalChanged
                         | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
@@ -847,6 +849,7 @@ mod tests {
             thread: None,
             poll: None,
             event: None,
+            play: None,
             silent: false,
             deleted: false,
             forwarded: None,

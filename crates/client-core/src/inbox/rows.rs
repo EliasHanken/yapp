@@ -164,6 +164,8 @@ pub enum InboxAbout {
         replies: u32,
         /// You wrote that message.
         yours: bool,
+        /// Those that count are all in the channel too, or in the group.
+        in_channel: bool,
     },
     /// Someone mentioned you in a doc, or in a comment on one (`mention.thread`).
     DocMention {

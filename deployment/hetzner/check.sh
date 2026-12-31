@@ -292,6 +292,7 @@ assert keep["keep"] >= 14, "the number of files doesn't cut the days short"
 assert "log_skip /i/*" in caddy and "max_size" in caddy
 assert "log_skip /v1/hooks/*" in caddy, "webhook URLs carry their token (T72)"
 assert "log_skip /passkeys/*" in caddy, "a passkey page's address is a secret (T97)"
+assert "log_skip /v1/call-answers" in caddy, "who answers about a call, and when, is nobody's (T171)"
 assert re.search(r"handle /v1/media/events \{\s+respond 404\s+\}", caddy), \
     "what LiveKit tells the server isn't taken from the internet (T170)"
 assert "reverse_proxy 127.0.0.1:7171" in caddy and "reverse_proxy 127.0.0.1:7880" in caddy

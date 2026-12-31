@@ -1,11 +1,15 @@
 //! For you without the shell: what's listed and that it holds still ([`Board`]), what
 //! rows say ([`Words`]), and the page with its keys.
 
+mod answering;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    Context, Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+};
 use time::OffsetDateTime;
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow};
@@ -91,6 +95,7 @@ fn view(from: &UserDto, body: &str) -> MessageView {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         deleted: false,
         forwarded: None,
@@ -126,6 +131,7 @@ fn thread(about: Option<MessageView>, yours: bool, replies: u32) -> InboxRow {
         about: about.map(Arc::new),
         replies,
         yours,
+        in_channel: false,
     };
     row(about, place("design"))
 }

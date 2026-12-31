@@ -1212,7 +1212,14 @@ impl RoomSession {
                     let (tx, rx) = oneshot::channel();
                     let task = tokio::spawn(async move {
                         if let Err(err) = inner.on_engine_event(event).await {
-                            log::error!("failed to handle engine event: {:?}", err);
+                            match &err {
+                                // YAPP: without what the server wrote.
+                                RoomError::Engine(err) => log::error!(
+                                    "failed to handle engine event: {}",
+                                    crate::rtc_engine::ForLog(err)
+                                ),
+                                err => log::error!("failed to handle engine event: {:?}", err),
+                            }
                         }
                         let _ = tx.send(());
                     });
@@ -1221,7 +1228,8 @@ impl RoomSession {
                     tokio::select! {
                         _ = rx => {},
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            log::error!("engine_event is taking too much time: {}", debug);
+                            let kind = crate::rtc_engine::kind_of(&debug); // YAPP
+                            log::error!("engine_event is taking too much time: {}", kind);
                         }
                     }
 

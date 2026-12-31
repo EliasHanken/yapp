@@ -45,6 +45,22 @@ impl Spot {
         }
     }
 
+    /// What the button says that asks the people there to a game.
+    pub fn ask_label(&self) -> String {
+        match &self.seen_by {
+            SeenBy::Channel(name) => format!("Ask #{}…", shortened(name)),
+            SeenBy::People(_) => "Ask…".to_owned(),
+        }
+    }
+
+    /// What the dialog that asks them is called.
+    pub fn ask_title(&self) -> String {
+        match &self.seen_by {
+            SeenBy::Channel(name) => format!("Ask #{name} to play"),
+            SeenBy::People(_) => "Ask them to play".to_owned(),
+        }
+    }
+
     /// Who sees it, said before you press. `invisible`: you're shown as offline otherwise.
     pub fn who_sees(&self, invisible: bool) -> String {
         let seen = match &self.seen_by {

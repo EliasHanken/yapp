@@ -55,14 +55,14 @@ mod tile_menu;
 mod tile_size;
 
 use arrange::LaidOut;
-pub(crate) use kinds::{Brings, InGame, Kind, Shown, TileAction, TileId};
+pub(crate) use kinds::{Brings, InGame, Kind, Shown, StaysIn, TileAction, TileId};
 use moving::Arranging;
 use order::Order;
 pub(crate) use ring_again::Again;
 use ring_again::RingingAgain;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
-pub(crate) use shared_tile::said_over;
+pub(crate) use shared_tile::{pop_out_button, said_over};
 use shown_size::{Next, ShownSize};
 use signs::Sign;
 pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
@@ -882,7 +882,7 @@ impl Shell {
                 this.person_right_clicked(menu_for.clone(), place, press, window, cx)
             }),
         );
-        self.face_with_menu_key(place, person, cx)
+        self.face_with_menu_key(place, person, MenuPlace::Stage(person.id), cx)
     }
 
     /// What the label of `state`'s tile says after the name, in the order it does.
@@ -898,6 +898,7 @@ impl Shell {
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
             .chain(self.aside_mark(state).map(|_| Sign::Aside))
+            .chain(self.ask_mark(state).map(|_| Sign::Asking))
             .chain(sharing.map(Sign::Sharing))
             .chain(sound.then_some(Sign::Sound))
             .chain(connection.map(Sign::Connection))
@@ -932,6 +933,7 @@ impl Shell {
             Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Aside => self.render_aside_sign(place, who, size, high),
+            Sign::Asking => self.ask_sign_on_tile(place, who, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
             Sign::Sound => {
                 let sign = div().debug_selector(move || format!("{place}-sound-{who}"));
@@ -1080,7 +1082,7 @@ impl Shell {
             .children(over)
             .children(label)
             .children(sound);
-        self.face_with_menu(element, &tile_person, cx)
+        self.face_with_menu(element, &tile_person, MenuPlace::Stage(who), cx)
             .into_any_element()
     }
 
@@ -1115,6 +1117,7 @@ impl Shell {
                 let sign = self.volume_sign("strip", person.id, 12.0);
                 let menu_for = person.clone();
                 let who = person.id;
+                let place = MenuPlace::SmallFace(who);
                 let element = div()
                     .id(SharedString::from(format!("strip-{who}")))
                     .debug_selector(move || format!("strip-{who}"))
@@ -1124,7 +1127,6 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            let place = MenuPlace::Stage(menu_for.id);
                             this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
@@ -1138,9 +1140,11 @@ impl Shell {
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
                     .children(self.aside_sign("strip", state, 14.0))
+                    .children(self.ask_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
-                self.face_with_menu(element, &person, cx).into_any_element()
+                self.face_with_menu(element, &person, place, cx)
+                    .into_any_element()
             })
             .collect();
         let count = match people.len() {

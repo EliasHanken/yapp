@@ -48,7 +48,7 @@ pub(crate) fn require(bot: &BotPrincipal, scope: Scope) -> Result<(), AppError> 
 }
 
 /// Step 4, for reading a channel.
-async fn may_read(
+pub(super) async fn may_read(
     conn: &mut PgConnection,
     bot: &BotPrincipal,
     channel: ChannelId,

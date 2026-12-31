@@ -47,6 +47,7 @@ fn with_mira(o: &mut Opened<'_>) -> (ChannelId, Point<Pixels>) {
             others: vec![person("Mira")],
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];

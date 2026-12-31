@@ -83,6 +83,8 @@ fn words(
     let hint = hint.map(|hint| {
         div()
             .max_w(px(360.0))
+            // One that takes two lines is centred too.
+            .text_center()
             .text_size(px(t.size.small))
             .text_color(c.muted)
             .child(hint)

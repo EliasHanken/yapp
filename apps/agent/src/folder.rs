@@ -46,10 +46,17 @@ pub struct Around {
 }
 
 impl Around {
-    /// On this computer, with all agents' own folders in `agents`.
+    /// On this computer, with all agents' own folders in `agents`, for a Claude Code that this
+    /// terminal starts.
     pub fn here(agents: &Path) -> Result<Around> {
-        let home = dirs::home_dir().context("This computer names no home folder")?;
         let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        Around::with(agents, claude)
+    }
+
+    /// The same for one that's started with the settings folder `claude`, or the ordinary one,
+    /// **whatever this terminal names.**
+    pub fn with(agents: &Path, claude: Option<PathBuf>) -> Result<Around> {
+        let home = dirs::home_dir().context("This computer names no home folder")?;
         Ok(Around {
             claude: real(&claude.unwrap_or_else(|| home.join(".claude"))),
             agents: real(agents),
@@ -375,7 +382,7 @@ fn known(path: PathBuf) -> Result<Option<(Known, fs::Metadata)>> {
             bail!(
                 "Can't look at {}, as {inside} can't be entered, so nobody can tell whether a git \
                  folder is in there. If you know it, let yourself in (chmod u+x) or take it out \
-                 of this folder, and start the console again.",
+                 of this folder, and start the agent again.",
                 path.display()
             );
         }
@@ -757,7 +764,7 @@ mod tests {
         may(&data, 0o400);
         let refused = gits_below(&shop, None).unwrap_err().to_string();
         assert!(refused.contains("data can't be entered"), "{refused}");
-        assert!(refused.contains("start the console again"), "{refused}");
+        assert!(refused.contains("start the agent again"), "{refused}");
         may(&data, 0o700);
     }
 
@@ -968,6 +975,20 @@ mod tests {
             &home.join(".claude-work/.claude.json"),
         ] {
             assert!(sign_ins.contains(file), "{}: {sign_ins:?}", file.display());
+        }
+    }
+
+    /// Claude Code makes it itself in a folder it works in, and the next order has to go in.
+    #[test]
+    fn what_claude_code_leaves_there_itself_is_no_setting() {
+        let home = Home::new();
+        fs::create_dir_all(home.at("agents/shop/.claude/.cc-writes")).unwrap();
+        home.check("agents/shop").unwrap();
+        for file in SETTINGS {
+            let at = home.at("agents/shop/.claude").join(file);
+            fs::write(&at, "").unwrap();
+            home.refused("agents/shop", &format!(".claude/{file}"));
+            fs::remove_file(&at).unwrap();
         }
     }
 

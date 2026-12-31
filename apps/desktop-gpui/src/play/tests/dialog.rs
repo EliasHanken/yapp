@@ -1,10 +1,9 @@
 //! The dialog, told what a box would say: what it draws, who has the keys, and how it ends.
 
-use std::os::unix::fs::PermissionsExt as _;
-
 use gpui::TestAppContext;
-use yapp_box_game::link::{Happened, Picture, Tell, VERSION, packed};
+use yapp_box_game::link::{Happened, Picture, Tell, VERSION};
 use yapp_box_game::picture::{Align, Area, Block, Change, Colour, Ink, Item, Text};
+use yapp_client_core::pretend_program::play_box;
 use yapp_domain::{ChannelId, Role as InWorkspace};
 
 use super::*;
@@ -251,13 +250,13 @@ fn how_it_ended_is_said_and_it_can_be_played_again(cx: &mut TestAppContext) {
 }
 
 /// Play again in a program of the tests' own, which opens, draws once and then does what
-/// `script` says. Until `then` is on the screen.
+/// `script` says. Until `then` is on the screen. Its folder is given back.
 fn plays_for_real(
     app: &mut Opened,
     dialog: &Entity<PlayDialog>,
     script: &str,
     then: (&str, &str),
-) -> bool {
+) -> tempfile::TempDir {
     let BoxNews::Picture(picture) = picture("Ready?", None) else {
         unreachable!()
     };
@@ -266,22 +265,20 @@ fn plays_for_real(
         Tell::Opened,
         Tell::Picture(picture),
     ];
-    let dir = tempfile::tempdir().unwrap();
-    let (said, program) = (dir.path().join("said"), dir.path().join("box"));
-    std::fs::write(&said, says.iter().flat_map(packed).collect::<Vec<u8>>()).unwrap();
-    let script = format!("#!/bin/sh\n/bin/cat '{}'\n{script}\n", said.display());
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (dir, program) = play_box(&says, script);
     app.cx.update(|window, cx| {
         dialog.update(cx, |dialog, cx| {
             dialog.program = program;
             dialog.start(window, cx);
         });
     });
-    run_jobs_until(&app.rt, app.cx, |cx| {
+    let shown = run_jobs_until(&app.rt, app.cx, |cx| {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         tree(cx).has(then.0, then.1)
-    })
+    });
+    let seen = tree(app.cx);
+    assert!(shown, "no {then:?}, but {:?}", seen.with_role("Alert"));
+    dir
 }
 
 /// The whole way: a program that opens and draws once, asked as the window is drawn.
@@ -289,8 +286,7 @@ fn plays_for_real(
 fn a_picture_is_asked_for_as_the_window_is_drawn(cx: &mut TestAppContext) {
     let (mut app, dialog) = playing(cx);
     let drawn = ("Application", "Pong: Ready?");
-    let waits = "exec /bin/cat > /dev/null";
-    assert!(plays_for_real(&mut app, &dialog, waits, drawn));
+    plays_for_real(&mut app, &dialog, "exec /bin/cat > /dev/null", drawn);
 }
 
 /// The program is killed as a crash would do it, while you're in a call.
@@ -302,7 +298,11 @@ fn a_call_goes_on_when_the_box_crashes(cx: &mut TestAppContext) {
         s.client.pretend_in_voice(room, vec![]);
         room
     });
+    // Once it was given the game. A program that never started ends with the same words, so
+    // it leaves a mark.
+    let crash = "/usr/bin/head -c 1 > /dev/null; : > \"$0.crashed\"; kill -9 $$";
     let ended = ("Alert", "Pong stopped by itself");
-    assert!(plays_for_real(&mut app, &dialog, "kill -9 $$", ended));
+    let dir = plays_for_real(&mut app, &dialog, crash, ended);
+    assert!(dir.path().join("program.crashed").exists(), "it never ran");
     assert_eq!(app.shell(|s, _, _| s.client.voice_here()), Some(room));
 }

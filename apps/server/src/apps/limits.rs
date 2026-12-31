@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use yapp_app_manifest::bounds;
 use yapp_domain::{ChannelId, InstallationId};
+use yapp_protocol::bot_voice::MAX_ASKS_A_MINUTE;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -46,8 +47,15 @@ pub struct Budget {
     pub line_bytes_per_day: u32,
     /// Changes an agent makes to pages, refused ones too: these are writes as well.
     pub doc_changes_per_hour: u32,
-    /// What they put into pages in a day, in bytes.
+    /// What they put into pages in a day, in bytes, new ones among them.
     pub doc_bytes_per_day: u32,
+    /// Times it comes into a voice room to play, or says what it plays; refused ones too.
+    pub places_per_minute: u32,
+    /// Times it asks who is in one ([`super::speaking`]).
+    pub heres_per_minute: u32,
+    /// Pages an agent makes, and pictures it adds to pages, refused ones too: writes as well.
+    pub new_pages_per_day: u32,
+    pub doc_pictures_per_day: u32,
 }
 
 impl Default for Budget {
@@ -70,6 +78,10 @@ impl Default for Budget {
             line_bytes_per_day: 200_000_000,
             doc_changes_per_hour: 60,
             doc_bytes_per_day: 200_000,
+            places_per_minute: 20,
+            heres_per_minute: MAX_ASKS_A_MINUTE,
+            new_pages_per_day: 20,
+            doc_pictures_per_day: 40,
         }
     }
 }
@@ -133,6 +145,14 @@ pub enum Use {
     SheetLines(u64, u32),
     /// Changing a page as an agent, with so many bytes put into it.
     DocChange(u32),
+    /// Coming into a voice room to play, or saying what's played.
+    Place,
+    /// Asking who of some people is in a voice room.
+    Here,
+    /// Making one as an agent, with so many bytes in it.
+    NewPage(u32),
+    /// Adding a picture to one as an agent.
+    DocPicture,
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -158,6 +178,10 @@ enum Counter {
     LineBytes,
     DocChanges,
     DocBytes,
+    Places,
+    Heres,
+    NewPages,
+    DocPictures,
 }
 
 /// What one window has counted, oldest first.
@@ -234,9 +258,10 @@ impl BotLimiter {
         now: Instant,
     ) -> Result<(), Refused> {
         let weight = match what {
-            Use::PanelChange(bytes) | Use::SheetLines(_, bytes) | Use::DocChange(bytes) => {
-                u64::from(bytes)
-            }
+            Use::PanelChange(bytes)
+            | Use::SheetLines(_, bytes)
+            | Use::DocChange(bytes)
+            | Use::NewPage(bytes) => u64::from(bytes),
             _ => 1,
         };
         let weight = |counter| match counter {
@@ -249,6 +274,18 @@ impl BotLimiter {
                 budget.panel_requests_per_minute,
                 MINUTE,
                 "panel requests a minute",
+            )],
+            Use::Place => vec![(
+                Counter::Places,
+                budget.places_per_minute,
+                MINUTE,
+                "times a minute of coming into a voice room, or saying what's played",
+            )],
+            Use::Here => vec![(
+                Counter::Heres,
+                budget.heres_per_minute,
+                MINUTE,
+                "times a minute of asking who is in a voice room",
             )],
             Use::PanelChange(_) => vec![
                 (
@@ -308,6 +345,52 @@ impl BotLimiter {
                     budget.doc_bytes_per_day,
                     DAY,
                     "bytes put into pages a day",
+                ),
+            ],
+            Use::NewPage(_) => vec![
+                (
+                    Counter::WritesMinute,
+                    budget.writes_per_minute,
+                    MINUTE,
+                    "writes a minute",
+                ),
+                (
+                    Counter::WritesDay,
+                    budget.writes_per_day,
+                    DAY,
+                    "writes a day",
+                ),
+                (
+                    Counter::NewPages,
+                    budget.new_pages_per_day,
+                    DAY,
+                    "new pages a day",
+                ),
+                (
+                    Counter::DocBytes,
+                    budget.doc_bytes_per_day,
+                    DAY,
+                    "bytes put into pages a day",
+                ),
+            ],
+            Use::DocPicture => vec![
+                (
+                    Counter::WritesMinute,
+                    budget.writes_per_minute,
+                    MINUTE,
+                    "writes a minute",
+                ),
+                (
+                    Counter::WritesDay,
+                    budget.writes_per_day,
+                    DAY,
+                    "writes a day",
+                ),
+                (
+                    Counter::DocPictures,
+                    budget.doc_pictures_per_day,
+                    DAY,
+                    "pictures in pages a day",
                 ),
             ],
             Use::Read => vec![(
@@ -418,9 +501,16 @@ fn span(counter: Counter) -> Duration {
         | Counter::Storage
         | Counter::FailedAcks
         | Counter::Panel
-        | Counter::PanelChanges => MINUTE,
+        | Counter::PanelChanges
+        | Counter::Places
+        | Counter::Heres => MINUTE,
         Counter::DocChanges => HOUR,
-        Counter::WritesDay | Counter::PanelBytes | Counter::LineBytes | Counter::DocBytes => DAY,
+        Counter::WritesDay
+        | Counter::PanelBytes
+        | Counter::LineBytes
+        | Counter::DocBytes
+        | Counter::NewPages
+        | Counter::DocPictures => DAY,
         Counter::Channel(_) | Counter::Lines | Counter::SheetLines(_) => SECOND,
     }
 }
@@ -674,6 +764,35 @@ mod tests {
         let r = l.take(i, own, Use::Answer, t).unwrap_err();
         assert_eq!(r.limit, "writes a minute");
         assert!(l.take(i, own, Use::DocChange(40), t + HOUR).is_ok());
+    }
+
+    #[test]
+    fn an_agents_new_pages_and_pictures_have_a_day_of_their_own() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = Budget {
+            new_pages_per_day: 2,
+            doc_pictures_per_day: 1,
+            doc_bytes_per_day: 100,
+            ..budget(5, 5_000, 1, 1)
+        };
+        assert!(l.take(i, own, Use::NewPage(60), t).is_ok());
+        // What's put into new pages and into those there are is counted together.
+        let r = l.take(i, own, Use::DocChange(41), t).unwrap_err();
+        assert_eq!(r.limit, "bytes put into pages a day");
+        assert!(l.take(i, own, Use::NewPage(0), t).is_ok());
+        let r = l.take(i, own, Use::NewPage(0), t).unwrap_err();
+        assert_eq!((r.retry_after_s, r.limit), (86_400, "new pages a day"));
+        assert!(l.take(i, own, Use::DocPicture, t).is_ok());
+        let r = l.take(i, own, Use::DocPicture, t).unwrap_err();
+        assert_eq!(r.limit, "pictures in pages a day");
+        // Each was a write too.
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
+        assert!(l.take(i, own, Use::Answer, t).is_ok());
+        let r = l.take(i, own, Use::Answer, t).unwrap_err();
+        assert_eq!(r.limit, "writes a minute");
+        assert!(l.take(i, own, Use::NewPage(100), t + DAY).is_ok());
     }
 
     #[test]

@@ -10,8 +10,8 @@ use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
-    PANEL_CHARTS, PANELS, PANELS_2,
+    AGENTS_PAGES, AGENTS_READERS, AGENTS_WRITE, ANSWER_LATER, BOT_FORWARDED, BOTS_VOICE,
+    GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, PANEL_CHARTS, PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -87,9 +87,14 @@ impl BotPrincipal {
                 PANELS_2,
                 GAMES_PROGRAM,
                 BOT_FORWARDED,
+                BOTS_VOICE,
             ]
             .into_iter()
-            .chain(self.owner.is_some().then_some(AGENTS_WRITE))
+            .chain(
+                self.owner
+                    .iter()
+                    .flat_map(|_| [AGENTS_WRITE, AGENTS_PAGES, AGENTS_READERS]),
+            )
             .map(str::to_owned)
             .collect(),
             owner: self.owner.clone(),

@@ -40,7 +40,11 @@ fn rows(o: &mut Opened<'_>) -> Vec<String> {
 
 /// In the open menu, go to the row that opens the reactions, and into it.
 fn open_reactions(o: &mut Opened<'_>) {
-    let rows = rows(o);
+    // The keys pass what can't be chosen.
+    let tree = tree(o.cx);
+    let rows = tree.nodes.iter();
+    let rows = rows.filter(|n| n.role.starts_with("MenuItem") && !n.disabled);
+    let rows: Vec<_> = rows.filter_map(|n| n.label.clone()).collect();
     let nth = rows.iter().position(|row| row == ROW);
     let nth = nth.unwrap_or_else(|| panic!("not in {rows:?}"));
     o.cx.simulate_keystrokes("home");
@@ -243,6 +247,38 @@ fn on_a_folded_call_none_is_offered_until_the_tiles_are_back(cx: &mut TestAppCon
         assert!(!rows.is_empty(), "folded: {folded}");
         assert_eq!(rows.contains(&ROW.to_owned()), !folded, "{rows:?}");
         o.cx.simulate_keystrokes("escape");
+    }
+}
+
+/// Their camera is large, and their small face stands beside the call's buttons. Each opens
+/// one menu, and the picture isn't where the small face was pressed.
+#[gpui::test]
+fn from_a_small_face_it_goes_to_the_middle_of_their_large_picture(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = in_call(cx);
+    let ada = people[0];
+    o.shell(|s, _, cx| {
+        let mut seats = s.client.voice_in(lounge);
+        for seat in seats.iter_mut().filter(|seat| seat.user_id == ada) {
+            seat.camera = true;
+        }
+        s.client.pretend_in_call(lounge, seats, YourCamera::Off);
+        s.stage_folded = Some(lounge);
+        s.enlarge_camera(Some(ada), cx);
+    });
+    o.cx.run_until_parked();
+    let face = bounds(&mut o, &format!("strip-{ada}")).center();
+    let large = bounds(&mut o, "large-picture");
+    assert!(!large.contains(&face));
+    let near_its_corner = large.origin + point(px(60.0), px(60.0));
+    for (at, middle) in [(face, true), (near_its_corner, false)] {
+        right_click(&mut o, at);
+        assert_eq!(tree(o.cx).with_role("Menu").len(), 1);
+        open_reactions(&mut o);
+        o.cx.simulate_keystrokes("enter");
+        let threw = o.shell(|s, _, _| std::mem::take(&mut s.threw));
+        assert_eq!(threw.len(), 1);
+        assert_eq!(threw[0].spot == Spot::MIDDLE, middle, "{:?}", threw[0]);
+        o.cx.simulate_keystrokes("escape escape");
     }
 }
 

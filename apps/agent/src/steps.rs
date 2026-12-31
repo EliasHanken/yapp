@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::settings::{EDIT_PAGE, READ_PAGE, TAKE_TASK, ours};
+use crate::settings::{
+    ADD_PICTURE, ASK, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, SHOW, TAKE_TASK, ours,
+};
 use crate::tokens;
 
 /// How many are shown.
@@ -22,6 +24,13 @@ enum Kind {
     /// A page in Docs. Never which one: not everybody in the channel may see it.
     ReadPage,
     ChangePage,
+    MakePage,
+    AddPicture,
+    /// It says how its job stands. That isn't a step to show: the message says it anyway.
+    Show,
+    ReadChannel,
+    /// A question to the other agent. It stands in the channel itself.
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +38,8 @@ enum How {
     Open,
     Done,
     Failed,
+    /// A command that only looks, and came back with an error: often there's just nothing there.
+    NoAnswer,
     /// Claude Code's check didn't let it run in Auto.
     Stopped,
     /// It's over, and nobody told us how: refused in the console, or cut off.
@@ -42,7 +53,7 @@ struct Step {
     how: How,
     /// The console asked its person for a yes to it. Whether they gave it, nobody tells us.
     asked: bool,
-    /// Our tool for pages that this step may call, until it does.
+    /// Our tool that this step may call, until it does.
     may_call: Option<String>,
 }
 
@@ -56,6 +67,8 @@ pub struct Steps {
     named: HashSet<String>,
     /// How many Auto stopped.
     stopped: u32,
+    /// Those that didn't only look, or weren't let: that can be known before the step itself is.
+    no_looks: HashSet<String>,
 }
 
 impl Steps {
@@ -73,10 +86,15 @@ impl Steps {
             file,
             how: How::Open,
             asked: false,
-            may_call: is_page(kind).then(|| tool.to_owned()),
+            may_call: is_ours(kind).then(|| tool.to_owned()),
         });
         let over = |step: &Step| step.how != How::Open;
-        while self.steps.len() > SHOWN
+        while self
+            .steps
+            .iter()
+            .filter(|step| step.kind != Kind::Show)
+            .count()
+            > SHOWN
             && let Some(first) = self.steps.iter().position(over)
         {
             self.steps.remove(first);
@@ -115,6 +133,25 @@ impl Steps {
         }
     }
 
+    /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer. Or
+    /// something refused it.
+    pub fn is_no_look(&mut self, id: &str) {
+        self.no_looks.insert(id.to_owned());
+    }
+
+    /// The step `id` of an agent that we started failed. **Not for a console**, where a command on
+    /// its owner's list goes unasked too: here only those that look do.
+    pub fn failed(&mut self, id: &str) {
+        self.ended(id, false);
+        if self.no_looks.contains(id) {
+            return;
+        }
+        let step = self.steps.iter_mut().find(|step| step.id == id);
+        if let Some(step) = step.filter(|step| step.kind == Kind::Run) {
+            step.how = How::NoAnswer;
+        }
+    }
+
     /// Auto didn't let the step `id` run: its check said no, or didn't answer.
     pub fn stopped(&mut self, id: &str) {
         self.stopped += 1;
@@ -123,7 +160,21 @@ impl Steps {
         }
     }
 
-    /// The AI calls `tool`, one of ours for pages: the id of the step that it belongs to. Each step
+    /// For what the other agent asks or answers. The files that were named for the owner's last word
+    /// still count: one word of theirs lets no more names out because two agents work on it.
+    pub fn go_on(&mut self) {
+        *self = Steps {
+            named: std::mem::take(&mut self.named),
+            ..Steps::default()
+        };
+    }
+
+    /// The owner spoke, so as many files as ever may be named again.
+    pub fn names_anew(&mut self) {
+        self.named.clear();
+    }
+
+    /// The AI calls `tool`, one of ours that's a step: the id of the step that it belongs to. Each step
     /// is good for one call and only while it's open, so none from before a Stop, an order or a turn
     /// can count.
     pub fn calls(&mut self, tool: &str) -> Option<String> {
@@ -149,6 +200,11 @@ impl Steps {
             Kind::Run => "to run a command".to_owned(),
             Kind::ReadPage => "to read a page".to_owned(),
             Kind::ChangePage => "to change a page".to_owned(),
+            Kind::MakePage => "to make a page".to_owned(),
+            Kind::AddPicture => "to add a picture to a page".to_owned(),
+            Kind::Show => "to show how it stands".to_owned(),
+            Kind::ReadChannel => "to read the channel".to_owned(),
+            Kind::Ask => "to ask another agent".to_owned(),
         })
     }
 
@@ -193,16 +249,17 @@ impl Steps {
         self.steps.iter().any(runs)
     }
 
+    /// Whether there's none to show.
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.steps.iter().all(|step| step.kind == Kind::Show)
     }
 
     /// The last ones, a line for each, and what Auto stopped of all. **What that was stands at the
     /// computer alone:** everybody in the channel reads this.
     pub fn shown(&self) -> String {
-        let from = self.steps.len().saturating_sub(SHOWN);
-        let lines = self.steps.iter().skip(from).map(Step::shown);
-        let mut lines: Vec<_> = lines.collect();
+        let shows = self.steps.iter().filter(|step| step.kind != Kind::Show);
+        let mut lines: Vec<_> = shows.rev().take(SHOWN).map(Step::shown).collect();
+        lines.reverse();
         let how_many = match self.stopped {
             0 => return lines.join("\n"),
             1 => "one step".to_owned(),
@@ -216,8 +273,10 @@ impl Steps {
     }
 }
 
-fn is_page(kind: Kind) -> bool {
-    matches!(kind, Kind::ReadPage | Kind::ChangePage)
+fn is_ours(kind: Kind) -> bool {
+    use Kind::{AddPicture, Ask, ChangePage, MakePage, ReadChannel, ReadPage, Show};
+    let of_pages = matches!(kind, ReadPage | ChangePage | MakePage | AddPicture | Show);
+    of_pages || matches!(kind, ReadChannel | Ask)
 }
 
 impl Kind {
@@ -232,6 +291,11 @@ impl Kind {
             tool if [EDIT_PAGE, TAKE_TASK].iter().any(|page| tool == ours(page)) => {
                 Some(Kind::ChangePage)
             }
+            tool if tool == ours(MAKE_PAGE) => Some(Kind::MakePage),
+            tool if tool == ours(ADD_PICTURE) => Some(Kind::AddPicture),
+            tool if tool == ours(SHOW) => Some(Kind::Show),
+            tool if tool == ours(READ_CHANNEL) => Some(Kind::ReadChannel),
+            tool if tool == ours(ASK) => Some(Kind::Ask),
             _ => None,
         }
     }
@@ -246,22 +310,45 @@ impl Step {
             Kind::Run => "Runs a command",
             Kind::ReadPage => "Reads a page",
             Kind::ChangePage => "Changes a page",
+            Kind::MakePage => "Makes a page",
+            Kind::AddPicture => "Adds a picture",
+            Kind::Show => "Shows how it stands",
+            Kind::ReadChannel => "Reads the channel",
+            Kind::Ask => "Asks another agent",
         };
         let what = match (&self.file, self.kind) {
-            (_, Kind::Run | Kind::ReadPage | Kind::ChangePage) => what.to_owned(),
+            (_, kind) if kind == Kind::Run || is_ours(kind) => what.to_owned(),
             (Some(file), _) => format!("{what} `{file}`"),
             (None, _) => format!("{what} a file"),
         };
+        if self.how == How::NoAnswer {
+            return "- Looks something up: no answer".to_owned();
+        }
         let how = match self.how {
             How::Open if self.asked => ": the console asked for a yes",
             How::Open => " …",
             How::Done => " ✓",
-            How::Failed => ": didn't work",
+            How::Failed | How::NoAnswer => ": didn't work",
             How::Stopped => ": Auto stopped it",
             How::Over => ": not finished",
         };
         format!("- {what}{how}")
     }
+}
+
+/// Whether what came of a step says that a wall, a ban or a person refused it. Else it failed by
+/// itself, or was cut off.
+pub fn names_a_refusal(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words = [
+        "operation not permitted",
+        "denied",
+        "was blocked",
+        "are blocked",
+        "permission settings",
+        "outsideworkingdirectories",
+    ];
+    words.iter().any(|word| text.contains(word))
 }
 
 /// The last part of `path`, if everybody may read it: short, plain signs, and nothing that looks
@@ -304,6 +391,45 @@ mod tests {
              - Writes a file: not finished"
         );
         assert!(!steps.is_open());
+    }
+
+    /// "Didn't work" would sound as if the job had failed.
+    #[test]
+    fn a_command_that_only_looked_and_failed_isnt_a_failure() {
+        let mut steps = Steps::default();
+        steps.begins("1", "Bash");
+        steps.failed("1");
+        // We were asked, so it could change something. That can come first.
+        steps.is_no_look("2");
+        steps.begins("2", "Bash");
+        steps.failed("2");
+        steps.begins("3", "Edit");
+        steps.failed("3");
+        assert_eq!(
+            steps.shown(),
+            "- Looks something up: no answer\n- Runs a command: didn't work\n\
+             - Changes a file: didn't work"
+        );
+    }
+
+    /// It would push out what people want to see.
+    #[test]
+    fn showing_how_it_stands_is_no_step_to_show() {
+        let mut steps = Steps::default();
+        steps.begins("0", "Bash");
+        steps.ended("0", true);
+        for id in ["1", "2", "3", "4"] {
+            steps.begins(id, "mcp__yapp__show");
+            assert_eq!(steps.calls("mcp__yapp__show").as_deref(), Some(id));
+            assert!(steps.goes_on(id));
+            steps.ended(id, true);
+        }
+        steps.begins("5", "mcp__yapp__make_page");
+        steps.begins("6", "mcp__yapp__add_picture");
+        assert_eq!(
+            steps.shown(),
+            "- Runs a command ✓\n- Makes a page …\n- Adds a picture …"
+        );
     }
 
     #[test]

@@ -92,6 +92,10 @@ pub const ACCOUNT: &str = "account.v1";
 /// `POST /v1/crash-reports`. An app sends a report only to a server that lists it.
 pub const CRASH_REPORTS: &str = "crash_reports.v1";
 
+/// "How was the call?" ([`crate::call_answers`]): `POST /v1/call-answers`. An app asks only
+/// on a server that lists it.
+pub const CALL_ANSWERS: &str = "call_answers.v1";
+
 /// Templates and the welcome page (beta slice 6, docs/plans/2026-12-18-beta-slice6.md):
 /// `template` in `CreateWorkspaceRequest`, `GET`/`PUT /v1/workspaces/{id}/welcome`,
 /// `POST …/welcome/accept`, and `rules_pending` in `WorkspaceDto`. A server without it
@@ -284,6 +288,11 @@ pub const GAMES_TABLE: &str = "games.table.v1";
 /// and gets no seat at one: their programs would know its guests again.
 pub const GAMES_PROGRAM: &str = "games.program.v1";
 
+/// Asking people in a channel to a game ([`crate::play_cards`]): the routes there, `play` on
+/// messages, and the `play_card.changed` frame. A server without it has no such routes; an app
+/// without it is answered as on an unknown route, and shows such a message as its text.
+pub const GAMES_CARD: &str = "games.card.v1";
+
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
 /// `ChangePasswordRequest`, `passkeys_removed` in `LoginResponse` and the
@@ -339,6 +348,11 @@ pub const VOICE_RECLAIM: &str = "voice.reclaim.v1";
 /// their voice state says that it's meant for its own person, and can be chosen. Others
 /// can't, and see no more than a ring without a sound.
 pub const VOICE_ASIDE: &str = "voice.aside.v1";
+/// Asking a bot aloud in a call ([`crate::ask`]): `PUT` and `DELETE /v1/voice/ask`, and `asking`
+/// in a voice state. A server without it has no such routes: an app asks all the same, as the
+/// words go as a message, and the others don't see that somebody does. An app without it is
+/// answered as on an unknown route.
+pub const VOICE_ASK: &str = "voice.ask.v1";
 
 /// Panels ([`crate::panels`]): pages bots keep in channels, their routes and the
 /// `panels.changed` and `panel.changed` frames, which reach only connections that name this.
@@ -461,10 +475,26 @@ pub const AGENTS: &str = "agents.v1";
 /// write. Listed where [`AGENTS`] is, and for agents in `features` of `GET /v1/bot/me`.
 pub const AGENTS_WRITE: &str = "agents.write.v1";
 
+/// Agents that make pages inside those they may write in, and add pictures to them
+/// ([`crate::agents::MakePageRequest`]). For agents alone, so it's in `features` of
+/// `GET /v1/bot/me` and not among [`FEATURES`].
+pub const AGENTS_PAGES: &str = "agents.pages.v1";
+
+/// Agents are told how many people read a page or a channel that they see
+/// ([`crate::agents::AgentReadersDto`]), so their owner can be asked first. For agents alone, as
+/// [`AGENTS_PAGES`].
+pub const AGENTS_READERS: &str = "agents.readers.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
 pub const BOT_FORWARDED: &str = "bot.forwarded.v1";
+
+/// Bots that play sound in a voice room ([`crate::bot_voice`],
+/// docs/plans/2026-12-30-bots-that-speak.md): where an admin allows it, and `bot` on a sound in
+/// the `voice.company` frame, which an app without it shows as a person's. Also in `features` of
+/// `GET /v1/bot/me`. A server without it has none of the routes.
+pub const BOTS_VOICE: &str = "bots.voice.v1";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -487,6 +517,7 @@ pub const FEATURES: &[&str] = &[
     READ_UNREAD,
     ACCOUNT,
     CRASH_REPORTS,
+    CALL_ANSWERS,
     WELCOME,
     TWO_FACTOR,
     PROFILE_EXTRAS,
@@ -550,6 +581,9 @@ pub const FEATURES: &[&str] = &[
     TERMINAL_WATCHING,
     DOING,
     VOICE_REACT,
+    GAMES_CARD,
+    BOTS_VOICE,
+    VOICE_ASK,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

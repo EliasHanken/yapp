@@ -214,7 +214,7 @@ pub fn context_label(place: &str, chip: Option<&Chip>, in_thread: bool) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composer::sources::testing::{command, in_channel, labels};
+    use crate::composer::sources::testing::{AS_WRITTEN, command, in_channel, labels};
     use crate::composer::sources::{
         ATTACH, AppCommands, Builtins, EDIT_LAST, INSERT_EMOJI, REPLY_LAST, SEND_LATER,
     };
@@ -224,12 +224,10 @@ mod tests {
 
     fn registry(commands: &[CommandDto]) -> Registry<'_> {
         Registry::new()
-            .with(Builtins::new(vec![
-                ATTACH,
-                INSERT_EMOJI,
-                EDIT_LAST,
-                REPLY_LAST,
-            ]))
+            .with(Builtins::new(
+                vec![ATTACH, INSERT_EMOJI, EDIT_LAST, REPLY_LAST],
+                AS_WRITTEN,
+            ))
             .with(AppCommands::new(commands))
             .limit(20)
     }
@@ -400,7 +398,7 @@ mod tests {
 
     #[test]
     fn the_preview_is_the_highlighted_actions() {
-        let registry = Registry::new().with(Builtins::new(vec![ATTACH, SEND_LATER]));
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, SEND_LATER], AS_WRITTEN));
         let recents = Recents::default();
         let cx = in_channel();
         let mut palette = Palette::open(&registry, &cx, &recents);

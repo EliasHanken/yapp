@@ -1,5 +1,8 @@
 # Self-hosting a YAPP server
 
+**On a fresh Ubuntu server, [one command does this for you](your-own-server.md)**, calls included. This is
+the way by hand, and where every setting is explained.
+
 One machine runs the server and Postgres. People connect with the desktop app over
 HTTPS. This guide is for Linux with systemd. YAPP is pre-alpha: don't run it where a security
 flaw would hurt anyone ([SECURITY.md](../SECURITY.md)).
@@ -39,7 +42,7 @@ SHA-256 is in the summary of the run that built it, under
 from there and not from the release page, so that a file swapped on that page doesn't pass.
 
 ```sh
-version=<the newest, such as 0.0.13>
+version=<the newest, such as 0.0.14>
 sha256=<from the run's summary>
 file=yapp-server-$version-x86_64-linux.tar.gz
 curl -fLO "https://github.com/EliasHanken/yapp/releases/download/server-v$version/$file"
@@ -203,8 +206,8 @@ Before you turn it on:
   read comments. Until then, whoever may change a page takes bad words out by
   hand, and those who manage the workspace delete the page. A time-out stops somebody from writing there
   as everywhere.
-- **Someone's own data:** the export of an account has the pages they wrote in and their comments, as
-  far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
+- **Someone's own data:** the export of an account has the pages they wrote in or an agent of theirs
+  made, and their comments, as far as they can read them then, and none of it while docs are switched off. "Also delete my messages"
   with an account leaves pages and comments. They stay under "Deleted account", as messages do that
   somebody leaves behind.
 - **Disk and memory:** a workspace has at most 1,000 pages of 50,000 characters and about as many in
@@ -241,7 +244,9 @@ the login limit for all, and a network one person signed in from would count as 
   the IP address, say whom somebody blocks or befriends and whose terminal they watch, and what follows
   `/i/`, `/v1/hooks/` and `/passkeys/`, or a `?`, can be secret. Leave those out of its access log and
   its error log, with the `Referer` header and the answers' headers (`Location` is the whole address
-  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`. Give the logs an end too, as
+  again, `Content-Disposition` a file's name), or keep no such log. For Caddy, copy the two `format filter` blocks of `deployment/hetzner/Caddyfile`.
+  `POST /v1/call-answers` says who answered about a call, and when, though not what: leave it out of the
+  access log altogether, in Caddy with `log_skip /v1/call-answers`. Give the logs an end too, as
   IP addresses are personal data. A limit by size alone doesn't: on a quiet server the file is never full. That
   Caddyfile's `roll_at` and `roll_keep_for` make it 14 days (Caddy 2.11 or later), and
   `deployment/hetzner/systemd/journald-yapp.conf` does the same for journald.
@@ -499,6 +504,8 @@ version = "478b6ec"
 licence = "MIT"
 # You played it with the keyboard alone.
 by_keyboard = true
+# How many can play at one table, 1 to 16, if there's a number.
+# places = 2
 # Only for a game with a program of its own: the id of the app that program connects as.
 # app = "com.example.blocks"
 ```
@@ -509,8 +516,25 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin g
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove <name>'
 ```
 
-`add` prints what it left out: hidden files, links, and kinds a page has no use for. A game has at most 64 MB and 2,000
-files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
+**What Unity and Godot export goes in as it is.** Put `yapp-game.toml` beside the `index.html` and name that folder:
+
+| Made with | What to set |
+|---|---|
+| **Unity** | Nothing: its default, Gzip, works, and so does Disabled. Brotli works only with Decompression Fallback on (all three are in Player, Publishing Settings). Build into a folder with a plain name, without spaces, as Unity calls its files after it |
+| **Godot 4** | Name the page `index.html`. Thread Support stays off (Export, Web), as it is from the start |
+
+Unity's own page shows the game at a fixed 960 × 600, and a smaller window cuts it off. To fill the window, change two lines
+in the exported `index.html`: `fullscreenContainer.style.width` from `"960px"` to `"100vw"`, and `.height` from `"600px"` to
+`"calc(100vh - 38px)"`, which leaves room for the bar below. Or use a template of your own that fills the window.
+
+`add` unpacks `.gz` files, and they keep their names, as the page asks for them. **A game has at most 64 MB and 2,000 files,
+counted unpacked,** and a server 50 games. `.unityweb` files stay packed and count as they are: the game unpacks them itself.
+If something can't work, `add` says what to change, and nothing is added or replaced. That goes for any file a web game can't
+use, too: take it out of the folder, or say `--leave-out` to go on without all of them, and `add` prints which.
+Hidden files and links always stay out. An app from before servers took `.gz` and `.unityweb` files can't open such a game:
+it says "Couldn't get it from the server", and fetches all of it again at each press on Play. Update the app.
+
+Adding one with the same name and maker replaces it, and what people had saved in it stays.
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
 
@@ -579,6 +603,16 @@ fixed:
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --since 7d'
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --show <fingerprint>'
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin crashes --delete <fingerprint>'
+```
+
+After a call, the app may ask how it was: at most once a week, and people can turn it off
+(Settings › Voice). The server counts the answers by day, app version and system, without who
+answered or which call it was, for 90 days. Nobody reads them in the app. With few people on the
+server, you may still be able to guess who it was, say the only one on Linux, and Settings says so.
+To see whether people hear bad sound, and with which version:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin call-answers --since 30d'
 ```
 
 People can turn on two-step sign-in (a code from an authenticator app after the

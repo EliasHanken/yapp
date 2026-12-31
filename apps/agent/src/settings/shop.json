@@ -22,6 +22,11 @@
       "mcp__yapp__read_page",
       "mcp__yapp__edit_page",
       "mcp__yapp__take_task",
+      "mcp__yapp__add_picture",
+      "mcp__yapp__show",
+      "mcp__yapp__ask",
+      "mcp__yapp__read_request",
+      "mcp__yapp__read_channel",
       "Bash(cargo test *)",
       "Bash(cargo fmt)"
     ],
@@ -264,7 +269,16 @@
         "/Users/mira/agents/shop/*.tfstate",
         "/Users/mira/agents/shop/**/*.tfstate",
         "/Users/mira/agents/shop/*.tfstate.*",
-        "/Users/mira/agents/shop/**/*.tfstate.*"
+        "/Users/mira/agents/shop/**/*.tfstate.*",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
       ],
       "denyWrite": [
         "/Users/mira/agents/shop/.git",
@@ -306,7 +320,16 @@
         "/Users/mira/agents/shop/**/AGENTS.md",
         "/Users/mira/agents/shop/**/GEMINI.md",
         "/Users/mira/agents/shop/**/.cursorrules",
-        "/Users/mira/agents/shop/**/.windsurfrules"
+        "/Users/mira/agents/shop/**/.windsurfrules",
+        "/dev/tty",
+        "/dev/ttys*",
+        "/dev/ttyp*",
+        "/dev/ttyq*",
+        "/dev/ttyr*",
+        "/dev/ttyt*",
+        "/dev/ttyu*",
+        "/dev/ttyv*",
+        "/dev/ttyw*"
       ]
     }
   },

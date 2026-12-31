@@ -1,6 +1,6 @@
 //! "Your camera": yourself, large and live, with the camera, what's behind you, and the
 //! button that turns it on in your call. The camera button opens it the first time, and
-//! every time if you chose that in Settings; the arrow beside the button, the actions
+//! every time if you chose that in Settings; the camera's menu (`call_menu.rs`), the actions
 //! palette and Settings › Video open it whenever you like. While your camera is on in a
 //! call it shows what people there get of you. Closing it lets go of the camera, unless a
 //! call has it.

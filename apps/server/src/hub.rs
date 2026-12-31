@@ -26,6 +26,7 @@ mod friends;
 mod game_seats;
 mod game_tables;
 mod moves;
+mod places;
 mod rooms;
 mod some;
 mod sounds;
@@ -61,9 +62,10 @@ pub use company::{CompanyRefused, OnlySound};
 pub use docs::{
     DOC_AWAY, DocCompany, DocListsNow, DocReader, DocRefused, DocsDue, Opening, WriteRefused,
 };
-pub use game_seats::{GameSeatRefused, HeldGameSeat, WantedTable};
+pub use game_seats::{Asked, GameSeatRefused, HeldGameSeat, WantedTable};
 pub use game_tables::TableSeat;
 pub use moves::AccessMoved;
+pub use places::{COME_WITHIN, EndedPlace, NoPlace, Placed, SENT_OUT_FOR, Speaker};
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
 pub use thrown::ThrowRefused;
@@ -565,6 +567,8 @@ pub struct Hub {
     access_moves: std::sync::Mutex<Option<mpsc::UnboundedSender<AccessMoved>>>,
     /// Told what's to be told of docs after a while, when someone listens.
     docs_due: std::sync::Mutex<Option<mpsc::UnboundedSender<DocsDue>>>,
+    /// What bots hear of voice rooms.
+    for_bots: places::ForBots,
 }
 
 impl Hub {
@@ -581,6 +585,7 @@ impl Hub {
             call_ends: Default::default(),
             access_moves: Default::default(),
             docs_due: Default::default(),
+            for_bots: Default::default(),
         }
     }
 

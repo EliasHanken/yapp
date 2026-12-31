@@ -31,7 +31,7 @@ pub fn until_words(
 
 /// `clear_at` on this computer's clock: "17:00", "midnight", "midnight tomorrow", "24 Dec,
 /// 09:00" or "the end of 26 Dec".
-pub(super) fn end(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
+pub(crate) fn end(clear_at: OffsetDateTime, now: OffsetDateTime) -> String {
     moment(
         local_time::wall_clock(clear_at),
         local_time::wall_clock(now),

@@ -23,7 +23,8 @@
        macOS ends the app when it asks. Screen sharing uses ScreenCaptureKit's system
        picker, which needs no usage string. The sound of one program, which macOS asks about
        the first time it's shared (crates/media-livekit/src/capture/mac_programs/): without
-       a usage string it gives silence and never asks. -->
+       a usage string it gives silence and never asks. Text out of speech, only on this Mac
+       (crates/media-livekit/src/speech/mac.rs): without its string macOS ends the app too. -->
   <!-- yapp://invite/<host>/<code> links open the app, which asks before anything
        happens (apps/desktop-gpui/src/app_links.rs). The dev build doesn't claim the
        scheme, so it never takes links meant for the installed app. -->
@@ -35,7 +36,8 @@
       <key>CFBundleURLSchemes</key><array><string>yapp</string></array>
     </dict>
   </array>
-  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel.</string>
+  <key>NSMicrophoneUsageDescription</key><string>YAPP sends your voice to the people in your voice channel. While you hold the key to ask a bot or an agent, they don't hear you, and this Mac turns what you say into text instead.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>While you hold the key or button to ask a bot or an agent, YAPP turns what you say into text. YAPP has this Mac do it by itself, and never sends your voice anywhere for it.</string>
   <key>NSCameraUsageDescription</key><string>YAPP uses your camera only when you turn it on, to show you to the people in your call.</string>
   <key>NSAudioCaptureUsageDescription</key><string>YAPP records what one program plays only while you share its sound, for the people in your call who listen.</string>
   <key>NSLocalNetworkUsageDescription</key><string>YAPP reaches a computer on your own network when your server runs there, or when the person you're in a call with is there too.</string>

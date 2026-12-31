@@ -26,7 +26,7 @@ use yapp_protocol::share::{ShareKind, ShareSlot};
 use crate::share::{Another, is_being_picked};
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{Detail, TileAction, TileId, said_over};
+use crate::stage::{Detail, TileAction, TileId, pop_out_button, said_over};
 use crate::theme::Theme;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watchers::render_beside;
@@ -506,6 +506,14 @@ impl Shell {
             let button = self.render_sound_switch("share-sound", &sound.icon_alone(), cx);
             button.into_any_element()
         });
+        let pops_out = brings.as_ref().filter(|tile| tile.pop_out_button());
+        let pops_out = pops_out.map(|tile| {
+            let button = pop_out_button("share-pop-out", tile).build(&t);
+            let button = button.on_click(cx.listener(move |this, _, window, cx| {
+                this.tile_does(id, TileAction::PopOut, window, cx)
+            }));
+            button.into_any_element()
+        });
         let watched_by = brings.and_then(|tile| tile.watched_by);
         let on_it = (!alone).then(|| {
             let mut button = |name, action| self.render_large_button(name, id, action, cx);
@@ -533,7 +541,9 @@ impl Shell {
                 size: (self.share_videos.size(tile.id, cx)).filter(|_| !tile.yours),
                 watched_by: (watched_by.as_ref())
                     .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
-                buttons: volume.into_iter().chain(buttons).collect(),
+                buttons: (volume.into_iter().chain(pops_out))
+                    .chain(buttons)
+                    .collect(),
                 ends: ends.into_iter().flatten().collect(),
             })
         });
@@ -596,6 +606,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }
     }
 
@@ -842,6 +853,7 @@ mod tests {
         let (me, ada) = (UserId::new(), UserId::new());
         let both = VoiceStateDto {
             second_share: seat(ada, Some(Some(ShareKind::Window))).sharing,
+            asking: None,
             ..seat(ada, Some(Some(ShareKind::Screen)))
         };
         let second = ShareId::new(ada, ShareSlot::Second);

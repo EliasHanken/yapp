@@ -29,6 +29,7 @@ use crate::avatar::{self, ProfileImages};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
+use crate::friends::FriendAction;
 use crate::friends::top::{self, Counts, Fit, Tab};
 use crate::icons::{Icon, icon};
 use crate::message_list::now_ms;
@@ -69,6 +70,8 @@ pub(crate) enum RequestsEvent {
     Friends { tab: Tab, keys: bool },
     /// An answer didn't go through, and why: the page says it while it's open.
     Failed(String),
+    /// You accepted or declined this person's friend request: For you may list it still.
+    Answered(UserDto, FriendAction),
 }
 
 impl EventEmitter<RequestsEvent> for RequestsPage {}
@@ -785,6 +788,7 @@ impl RequestsPage {
                 let rich = crate::rich_text::RichColors::of(&t, c.text);
                 let segments = rendered.segments.clone();
                 let pills = crate::mention_pills::pills(&rendered.text, &me);
+                let pills = crate::mention_pills::outside_links(pills, &segments);
                 SelectableText::read_only(rendered.text, c.text)
                     .formatted(segments, rich)
                     .mentions(pills, &t)
@@ -1108,6 +1112,7 @@ mod tests {
                     RequestsEvent::Friends { .. } => "friends".to_owned(),
                     // Said on the page, which each test looks at.
                     RequestsEvent::Failed(_) => return,
+                    RequestsEvent::Answered(from, action) => action.spoken(&from.username),
                 });
             })
             .detach();
@@ -1495,6 +1500,8 @@ mod tests {
         assert_eq!(answering, None);
         assert_eq!(error, None);
         assert!(focused, "the page keeps the keys");
+        // For you may list it still.
+        assert_eq!(*o.heard.borrow(), ["Accept ola's friend request"]);
         assert!(!o.cx.update(|_, cx| view.read(cx).busy()));
     }
 

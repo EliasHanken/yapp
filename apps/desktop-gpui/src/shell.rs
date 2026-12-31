@@ -117,6 +117,7 @@ pub(crate) enum ModalKind {
     SoundPicker,
     StartTerminal,
     Games,
+    AskToPlay,
     KnowMe,
     Play,
     Camera,
@@ -151,6 +152,11 @@ pub(crate) struct Modal {
 impl Modal {
     pub(crate) fn is(&self, kind: ModalKind) -> bool {
         self.kind == kind
+    }
+
+    /// Whether it's in the large frame ([`crate::paged`]).
+    pub(crate) fn is_large(&self) -> bool {
+        matches!(self.kind, ModalKind::Settings | ModalKind::Run)
     }
 
     pub(crate) fn shows<V: 'static>(&self) -> Option<Entity<V>> {
@@ -255,6 +261,8 @@ pub struct Shell {
     pub(crate) thread_composer_focus: FocusHandle,
     /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
     pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
+    /// How you're shown, from the badge on your picture (`profile_bar.rs`).
+    pub(crate) status_menu: crate::ui::menu::ContextMenu<()>,
     pub(crate) rail: crate::rail::Rail,
     /// The channel's header: its ⋯, and how wide it is.
     pub(crate) header: crate::channel_header::ChannelHeader,
@@ -275,6 +283,7 @@ pub struct Shell {
     pub(crate) soundboard: crate::soundboard::Soundboard,
     /// Who plays what, over the chat.
     pub(crate) game_row: crate::games::row::GameRow,
+    pub(crate) play_cards: crate::games::cards::PlayCards,
     /// The game that stands in this window.
     pub(crate) game_inside: crate::games::inside::GameInside,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
@@ -318,6 +327,8 @@ pub struct Shell {
     pub(crate) call_bar: crate::call_controls::CallBar,
     /// Talking aside in your call (`aside.rs`).
     pub(crate) aside: crate::aside::Asides,
+    /// Asking a bot aloud there (`ask.rs`).
+    pub(crate) ask: crate::ask::Asks,
     /// The modifiers last heard of while a key to talk was held.
     pub(crate) modifiers_heard: gpui::Modifiers,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
@@ -341,6 +352,7 @@ pub struct Shell {
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
     pub(crate) ring_cards: Vec<crate::calls::RingCard>,
+    pub(crate) cards: crate::settings_popup::Cards,
     pub(crate) ws_ix: usize,
     pub(crate) channel: Option<ChannelId>,
     pub(crate) list: Option<MessageList>,
@@ -460,6 +472,8 @@ pub struct Shell {
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     pub(crate) call_lost: Option<crate::call_lost::CallLost>,
+    /// "How was the call?"
+    pub(crate) call_question: crate::call_question::CallQuestion,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -505,7 +519,7 @@ pub struct Shell {
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
-    /// What had the keys as the settings opened (`settings_page.rs`).
+    /// What had the keys as the settings opened (`settings_popup.rs`).
     before_settings: Option<FocusHandle>,
     /// The same once they closed, until it's drawn again.
     pub(crate) back_from_settings: Option<FocusHandle>,
@@ -575,10 +589,16 @@ pub struct Shell {
     pub(crate) side_panel: crate::small_moves::SidePanel,
     /// The sidebar beside the page, away or over it (`sidebar.rs`).
     pub(crate) sidebar: crate::sidebar::Sidebar,
-    /// The card of your call (`live_call.rs`) shows only its faces, and when its picture
-    /// was last a new one.
+    /// The box of your call (`live_call.rs`) has no picture of a share now, and when that was
+    /// last a new one.
     pub(crate) call_card_folded: bool,
     pub(crate) call_card_pictured: Option<Instant>,
+    /// Whether you folded or opened the picture in the box of your call, and of which share.
+    pub(crate) call_share_fold: Option<(crate::live_call::Begun, bool)>,
+    /// The keys on the button that does.
+    pub(crate) call_fold_keys: FocusHandle,
+    /// Who's in your call, in its box.
+    pub(crate) call_faces: crate::call_faces::CallFaces,
     /// Holds the keys where the notice of a new version was put away (`update_notice.rs`).
     pub(crate) update_notice: FocusHandle,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
@@ -651,6 +671,7 @@ impl Shell {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
                 this.run_lost_call_notice(cx);
+                this.run_call_question(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
@@ -663,6 +684,7 @@ impl Shell {
                     this.tell_your_game(window, cx);
                     this.let_go_of_talk_key();
                     this.let_go_of_aside();
+                    this.ask_put_away(cx);
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -688,6 +710,7 @@ impl Shell {
                 // A key that comes up from here on isn't seen.
                 this.let_go_of_talk_key();
                 this.let_go_of_aside();
+                this.ask_put_away(cx);
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -793,6 +816,7 @@ impl Shell {
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
+            status_menu: crate::ui::menu::ContextMenu::new(cx),
             rail: crate::rail::Rail::new(cx),
             header: crate::channel_header::ChannelHeader::new(cx),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -803,6 +827,7 @@ impl Shell {
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
+            play_cards: crate::games::cards::PlayCards::new(cx),
             game_inside,
             call_figures: Default::default(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -823,6 +848,7 @@ impl Shell {
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
+            ask: crate::ask::Asks::new(window, cx),
             modifiers_heard: Default::default(),
             stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -835,6 +861,7 @@ impl Shell {
             bars_end: Rc::default(),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
+            cards: crate::settings_popup::Cards::new(cx),
             ws_ix: 0,
             channel: None,
             list: None,
@@ -918,6 +945,7 @@ impl Shell {
             connecting: Default::default(),
             moved: Default::default(),
             call_lost: None,
+            call_question: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -965,6 +993,9 @@ impl Shell {
             side_panel: Default::default(),
             sidebar: crate::sidebar::Sidebar::new(cx),
             call_card_folded: false,
+            call_share_fold: None,
+            call_fold_keys: cx.focus_handle(),
+            call_faces: Default::default(),
             call_card_pictured: None,
             update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
@@ -976,7 +1007,7 @@ impl Shell {
             picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
-                // The notice in the sidebar and the dots on your picture and Settings follow the updater.
+                // The notice in the sidebar and the dots on Home and Settings follow the updater.
                 if let Some(updates) = crate::updates::updates(cx) {
                     // The restart another session asked for went with it.
                     updates.update(cx, |u, _| u.take_back_restart());
@@ -991,6 +1022,7 @@ impl Shell {
         cx.on_release(|shell, cx| {
             shell.let_go_of_talk_key();
             shell.let_go_of_aside();
+            shell.drop_ask();
             shell.look_banners.let_go(cx)
         })
         .detach();
@@ -1131,6 +1163,7 @@ impl Shell {
         self.follow_connecting(cx);
         if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
             self.follow_aside_call(cx);
+            self.follow_ask_call(cx);
             self.restart_may_wait(cx);
         }
         match &ev {
@@ -1216,11 +1249,11 @@ impl Shell {
                     self.refresh_thread_list();
                 }
                 // Its unread, your read mark, and a sound if it's news for you.
-                self.follows_changed(cx);
+                self.follows_changed(Some(channel_id), cx);
                 self.mind_what_is_heard(cx);
             }
             // Summary lines' dots and the Threads count are read while rendering.
-            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
+            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(None, cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { user_id }) => {
                 self.card_may_have_changed(Some(user_id), cx);
@@ -1245,6 +1278,10 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
                 self.ring_room_bells(cx);
+                // Nothing of theirs is for you, or it is again.
+                self.count_again(unread::CountAgain::Unread);
+                self.friends_changed(cx);
+                self.requests_changed(cx);
             }
             // The Members button's count is read while rendering; Reports fetches them
             // again, if it's there.
@@ -1287,6 +1324,7 @@ impl Shell {
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
                 self.follow_time_alone(cx);
+                self.question_follows_call(self.last_call.is_leaving(), cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1321,6 +1359,9 @@ impl Shell {
                     self.call_details.close();
                 }
                 self.restart_may_wait(cx);
+                if self.client.voice_here().is_some() {
+                    self.question_follows_call(false, cx);
+                }
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call. A
@@ -1428,6 +1469,12 @@ impl Shell {
             }
             // Your bar and the tiles read it while rendering; who went is said.
             Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
+            // Your bar and the card read it while rendering.
+            Some(ClientEvent::AskChanged) => {
+                self.mind_unseen(self.window_active, cx);
+                cx.notify();
+            }
+            Some(ClientEvent::AskEnded(end)) => self.ask_ended(&end, cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { share }) => {
                 return self.share_frame_came(share, cx);
@@ -1474,9 +1521,10 @@ impl Shell {
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 self.ahead.changed(None);
+                self.look_for_the_first_to_ask(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
-                    self.follows_changed(cx);
+                    self.follows_changed(None, cx);
                     self.activity_changed(cx);
                     self.events_changed(cx);
                     self.card_may_have_changed(None, cx);
@@ -1590,6 +1638,7 @@ impl Shell {
         {
             Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.count_replies();
                 self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
                 self.yours.talked();
@@ -1719,10 +1768,15 @@ impl Shell {
         self.channel_menu.dismiss();
         self.poll_menu.dismiss();
         self.dismiss_event_menu();
+        self.dismiss_play_menu();
         self.header.close_menu();
         self.send_menu.close();
         self.add_menu.close();
         self.format_menu.close();
+        self.call_bar.menu.dismiss();
+        self.status_menu.dismiss();
+        self.aside.menu.dismiss();
+        self.ask.menu.dismiss();
     }
 
     /// Put away what belongs to the channel being left.
@@ -1932,7 +1986,10 @@ impl Shell {
             Layer::Panel => self.has_dialog(),
             Layer::Settings => self.modal_is(ModalKind::Settings),
             Layer::CatchUp => self.catching_up_in_view(),
-            Layer::ImageViewer => self.image_viewer.is_some(),
+            // A large dialog lies over it.
+            Layer::ImageViewer => {
+                self.image_viewer.is_some() && !self.open_dialogs().any(Modal::is_large)
+            }
             Layer::Actions => self.actions.is_some(),
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
@@ -2048,7 +2105,7 @@ impl Shell {
         })
     }
 
-    /// Take the settings away from where the page is, and from under a dialog.
+    /// Take the settings away, also from under a dialog.
     pub(crate) fn drop_settings(&mut self) {
         self.before_settings = None;
         if self.modal_is(ModalKind::Settings) {
@@ -2079,7 +2136,7 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
-        if let Some(settings) = self.settings_page() {
+        if let Some(settings) = self.settings_popup() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         self.tell_run_panel(cx, |run, cx| {
@@ -2126,13 +2183,13 @@ impl Shell {
         self.card_gives_way(window, cx);
         self.close_menus();
         if kind == ModalKind::Settings {
-            // They have its place.
+            // Your call has its box in them too.
             self.close_what_hangs_in_the_sidebar(window, cx);
         }
         let keys = window.focused(cx);
         let over_settings = kind != ModalKind::Settings;
         let from = match self.modal.take() {
-            // The settings are a page: what opens over them leads back to them.
+            // What opens over the settings leads back to them.
             Some(modal) if over_settings && modal.kind == ModalKind::Settings => {
                 Some(Box::new(LeftOpen { modal, keys }))
             }
@@ -2167,7 +2224,7 @@ impl Shell {
                 i.set_formatting(rich, cx);
             });
         }
-        if let Some(settings) = self.settings_page() {
+        if let Some(settings) = self.settings_popup() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
         if let Some(run) = self.run_panel() {
@@ -2225,7 +2282,7 @@ impl Shell {
             return self.leave_modal(window, cx);
         }
         // Back to them from what's over them.
-        if self.settings_page().is_some() {
+        if self.settings_popup().is_some() {
             return self.leave_modal(window, cx);
         }
         if !self.modal_asks(cx) {
@@ -2287,7 +2344,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Entity<SettingsPanel> {
-        if let Some(open) = self.settings_page() {
+        if let Some(open) = self.settings_popup() {
             while !self.modal_is(ModalKind::Settings) {
                 self.close_modal(window, cx);
             }
@@ -2296,7 +2353,10 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
-        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
+        let call = self.sections.call.clone().into();
+        let panel = cx
+            .new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx).with_call(call));
+        self.reach_cards_from(&panel, cx);
         let sub = cx.subscribe_in(
             &panel,
             window,
@@ -2659,6 +2719,7 @@ impl Shell {
                     }
                 },
             );
+        self.reach_cards_from(&panel, cx);
         self.open_modal(ModalKind::Run, panel.clone(), sub, window, cx);
         Some(panel)
     }
@@ -2743,7 +2804,7 @@ impl Shell {
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
-            match crate::settings_page::leaves_settings(ev) {
+            match crate::settings_popup::leaves_settings(ev) {
                 true => {
                     let ev = ev.clone();
                     this.leave_settings_then(window, cx, move |this, window, cx| {
@@ -2882,7 +2943,7 @@ impl Shell {
     ) {
         match command {
             // Picked over them, they're there already.
-            Command::Settings if self.settings_page().is_some() => {}
+            Command::Settings if self.settings_popup().is_some() => {}
             Command::Settings => self.toggle_settings(window, cx),
             Command::NewChannel => self.new_channel(window, cx),
             Command::NewConversation => self.new_direct(window, cx),
@@ -3109,8 +3170,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let call = self.render_your_call(window, cx);
-        let run = self.render_run_row(cx);
+        let foot = self.render_foot(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
         let start_room = self.render_start_room(cx);
@@ -3149,6 +3209,7 @@ impl Shell {
                         pinned: false,
                         person: None,
                         tint,
+                        for_you: false,
                     },
                     cx,
                 );
@@ -3277,8 +3338,7 @@ impl Shell {
                     .scrolls(&t),
             )
             .children(update_notice)
-            .children(call)
-            .children(run)
+            .child(foot)
             .into_any_element()
     }
 
@@ -3361,7 +3421,11 @@ impl Shell {
             lead,
             aria,
             label: name,
-            unread: d.unread,
+            // In red those that were to reach you, as Home counts them.
+            unread: match self.waits_in(d) {
+                true => d.waiting,
+                false => d.unread,
+            },
             // Everything in a conversation is to you already.
             mentions: 0,
             muted: d.muted,
@@ -3372,6 +3436,7 @@ impl Shell {
             pinned,
             person,
             tint: None,
+            for_you: self.waits_in(d),
         };
         // By conversation: a row that moves keeps the keys.
         div()
@@ -3398,6 +3463,7 @@ impl Shell {
             pinned,
             person,
             tint,
+            for_you,
         } = item;
         let tint = tint.filter(|_| self.channel == Some(channel));
         let t = self.theme;
@@ -3408,7 +3474,7 @@ impl Shell {
         let active = here && !self.for_you_is_beside();
         let aria = named(aria, active);
         let aria = match (unread::badge(unread), unread::badge(mentions)) {
-            (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} mentioning you"),
+            (Some(n), Some(m)) => format!("{aria}, {n} unread, {m} for you"),
             (Some(n), None) => format!("{aria}, {n} unread"),
             _ => aria,
         };
@@ -3433,10 +3499,15 @@ impl Shell {
             true => format!("{aria}, tells you when someone's here"),
             false => aria,
         };
-        // Mentions of you show instead of the plain count, in the danger colour.
+        // What's for you is red: mentions of you, in place of the plain count, and messages
+        // in a conversation.
+        let plain = match for_you {
+            true => pill::Count::ForYou,
+            false => pill::Count::Unread,
+        };
         let badge = match unread::row_badge(unread, mentions, muted) {
-            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::Mentions, &t)),
-            Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, pill::Count::Unread, &t)),
+            Some(unread::RowBadge::Mentions(m)) => Some(pill::count(m, pill::Count::ForYou, &t)),
+            Some(unread::RowBadge::Unread(n)) => Some(pill::count(n, plain, &t)),
             None => None,
         };
         let lead = match lead {
@@ -3633,7 +3704,7 @@ impl Render for Shell {
         self.settle_watching(window, cx);
         self.settle_your_place();
         self.settle_for_you(window, cx);
-        self.settle_settings(window, cx);
+        self.settle_settings(window);
         self.settle_sidebar(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
@@ -3643,12 +3714,14 @@ impl Render for Shell {
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
         self.settle_aside(window, cx);
+        self.settle_ask(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
+        self.settle_call_question();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3663,6 +3736,7 @@ impl Render for Shell {
             }))
             .capture_key_up(cx.listener(|this, ev, _, cx| {
                 this.aside_key_up(ev, cx);
+                this.ask_key_up(ev, cx);
                 this.talk_key_up(ev, cx);
             }))
             .on_modifiers_changed(
@@ -3968,14 +4042,9 @@ impl Render for Shell {
                     true => (beside, None),
                     false => (None, beside),
                 };
-                // The settings have its place, and their list the call.
-                let settings = self.settings_page();
                 // For you, with this channel beside it.
                 let for_you = self.for_you_with_room();
-                let sidebar = match settings {
-                    Some(_) => Sits::Away,
-                    None => self.sidebar_is(),
-                };
+                let sidebar = self.sidebar_is();
                 let rail =
                     (!alone).then(|| place(&sections.rail, column(t.layout.rail_width), window));
                 let beside_the_page = (!alone && sidebar == Sits::Beside).then(|| {
@@ -3998,9 +4067,6 @@ impl Render for Shell {
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                if this.settings_page().is_some() {
-                                    return;
-                                }
                                 this.leave_panel(cx);
                                 this.bring_chat_back(cx);
                                 this.add_files(
@@ -4016,9 +4082,7 @@ impl Render for Shell {
                             .flex_col()
                             .child(self.render_bars(bars, cx))
                             .map(|d| {
-                                if let Some(settings) = settings {
-                                    d.children(banner).child(settings)
-                                } else if let Some(page) = self.activity_page() {
+                                if let Some(page) = self.activity_page() {
                                     d.children(banner)
                                         .child(self.with_way_to_sidebar(page.clone(), cx))
                                 } else if let Some(page) = self.events_page() {
@@ -4144,7 +4208,17 @@ impl Render for Shell {
         };
         self.settle_listen_menu(window, cx);
         let listen_menu = self.render_listen_menu(cx);
+        // Above the app, under a dialog opened over it (Settings, a question).
+        let mut viewer = self.render_image_viewer(window, cx);
+        let mut large: Vec<_> = (self.open_dialogs().filter(|m| m.is_large()))
+            .map(|modal| self.render_modal(modal, cx))
+            .collect();
+        large.reverse();
+        // Under what your call opens from them, and under a call that rings.
+        let under_large = (!large.is_empty()).then(|| viewer.take()).flatten();
         let root = root
+            .children(under_large)
+            .children(large)
             .children(self.render_incoming_calls(cx))
             .children(self.render_your_place_hint(cx))
             .children(self.render_profile_card(cx))
@@ -4154,48 +4228,63 @@ impl Render for Shell {
             .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
-        // Above the app, under a dialog opened over it (Settings, a question).
-        let root = root.children(self.render_image_viewer(window, cx));
-        let dialog = self.modal.as_ref().filter(|_| self.has_dialog());
-        root.when_some(dialog, |d, modal| {
-            d.child(
-                div()
-                    .on_children_prepainted(in_view::follow(&modal.scroll))
-                    .id("modal-scrim")
-                    .debug_selector(|| "modal-scrim".into())
-                    .absolute()
-                    .inset_0()
-                    .bg(c.scrim)
-                    .flex()
-                    .justify_center()
-                    .items_start()
-                    .pt(px(MODAL_TOP))
-                    .pb(Theme::space(5))
-                    // In a low window the whole dialog scrolls, and follows the keys.
-                    .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, press: &gpui::MouseDownEvent, window, cx| {
-                            // The second of two clicks is still about what opened it.
-                            if press.click_count == 1 {
-                                this.leave_modal(window, cx)
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .id("modal-panel")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(modal.view.clone()),
-                    )
-                    .scrolls_with(&modal.scroll, &t),
+        let dialog = self.modal.as_ref().filter(|modal| !modal.is_large());
+        let dialog = dialog.map(|modal| self.render_modal(modal, cx));
+        root.children(viewer)
+            .children(dialog)
+            .children(confirm)
+            .children(self.render_call_notices(cx))
+            // Never with a dialog open, so Tab needs no way to it from one.
+            .children(self.render_call_question(cx))
+            // Over all of it: it goes by itself once you could read it.
+            .children(self.render_ask_card(window, cx))
+            .child(self.watch_first_clicks(cx))
+    }
+}
+
+impl Shell {
+    /// `modal` over what's under it, dimmed. A click beside it closes it.
+    fn render_modal(&self, modal: &Modal, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let name = match modal.kind {
+            // Another dialog may be over them.
+            ModalKind::Settings => "settings-scrim",
+            _ => "modal-scrim",
+        };
+        let scrim = div()
+            .on_children_prepainted(in_view::follow(&modal.scroll))
+            .id(name)
+            .debug_selector(move || name.into())
+            .absolute()
+            .inset_0()
+            .bg(t.colors.scrim)
+            .flex()
+            .justify_center();
+        let scrim = match modal.kind {
+            // Never higher than the window (`paged::size_in`).
+            _ if modal.is_large() => scrim.items_center(),
+            // In a low window the whole dialog scrolls, and follows the keys.
+            _ => scrim.items_start().pt(px(MODAL_TOP)).pb(Theme::space(5)),
+        };
+        scrim
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, press: &gpui::MouseDownEvent, window, cx| {
+                    // The second of two clicks is still about what opened it.
+                    if press.click_count == 1 {
+                        this.leave_modal(window, cx)
+                    }
+                }),
             )
-        })
-        .children(confirm)
-        // Over everything: your microphone waits for you to have seen it.
-        .children(self.render_moved(cx))
-        .children(self.render_lost_call(cx))
-        .child(self.watch_first_clicks(cx))
+            .child(
+                div()
+                    .id("modal-panel")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(modal.view.clone()),
+            )
+            .scrolls_with(&modal.scroll, &t)
+            .into_any_element()
     }
 }
 
@@ -4259,7 +4348,7 @@ struct SidebarItem {
     aria: String,
     label: String,
     unread: u32,
-    /// Unread messages that mention you.
+    /// Unread messages that mention you or reply to you.
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
@@ -4277,6 +4366,8 @@ struct SidebarItem {
     person: Option<yapp_protocol::http::UserDto>,
     /// How it looks while it's the open one, if not as everywhere.
     tint: Option<Tint>,
+    /// Everything new in it is for you, as in a conversation: its count is red.
+    for_you: bool,
 }
 
 /// What starts a sidebar row.

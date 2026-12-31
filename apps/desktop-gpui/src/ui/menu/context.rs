@@ -14,10 +14,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, IntoElement as _, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Styled as _, Window, actions, canvas, div, point, px,
+    Anchor, AnyElement, App, ClickEvent, Context, FocusHandle, InteractiveElement as _,
+    IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point, Styled as _, Window,
+    actions, canvas, deferred, div, point, px,
 };
 
+use super::around::{Around, Drawn, Where};
 use super::{Menu, MenuEvent, MenuState, floating};
 use crate::popover::{PopoverToggle, pressed_at};
 use crate::theme::Theme;
@@ -39,6 +41,8 @@ pub enum Opener {
     Button,
     /// The keyboard, on the focused row.
     Keys,
+    /// The pointer resting on it. The menu doesn't have the keys, until it's pressed.
+    Rest,
 }
 
 /// Which edge a menu from the button or the keys lines up with, of what it's drawn in.
@@ -46,8 +50,16 @@ pub enum Opener {
 pub enum Edge {
     Left,
     Right,
-    /// The right one, over it instead of under it: for what lies at the window's bottom.
+    /// These two, over it instead of under it: for what lies at the window's bottom.
+    LeftAbove,
     RightAbove,
+    /// None: clear of it, over its middle.
+    OverMiddle,
+    /// The same, from its left edge, for something narrower than the menu, at the window's;
+    /// beside it where the window is too low.
+    OverLeft,
+    /// None: at the right of it, level with its bottom.
+    Beside,
 }
 
 /// The open menu: what it's for, how it was opened, and what had the keys before.
@@ -68,6 +80,8 @@ pub struct ContextMenu<T> {
     drawn_at: Rc<Cell<Option<Point<Pixels>>>>,
     /// Drawn since [`Self::to_be_drawn`].
     drawn: Rc<Cell<bool>>,
+    /// Where it was drawn last, for one that's clear of what it belongs to.
+    around: Rc<Cell<Drawn>>,
 }
 
 impl<T: PartialEq + 'static> ContextMenu<T> {
@@ -78,6 +92,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             keys: MenuState::new(cx),
             drawn_at: Rc::default(),
             drawn: Rc::default(),
+            around: Rc::default(),
         }
     }
 
@@ -96,7 +111,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     pub fn point(&self) -> Option<Point<Pixels>> {
         match self.opener()? {
             Opener::Pointer(at) => Some(at),
-            Opener::Button | Opener::Keys => self.drawn_at.get(),
+            Opener::Button | Opener::Keys | Opener::Rest => self.drawn_at.get(),
         }
     }
 
@@ -187,6 +202,54 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         self.toggle.close();
         self.toggle.clicked(None);
         self.open_for(target, Opener::Keys, restore, window, cx);
+    }
+
+    /// The pointer came to rest on what `target`'s menu belongs to: open it, the keys staying
+    /// where they are. It has to be drawn clear of that ([`Edge::OverMiddle`]).
+    pub fn rested(&mut self, target: T) {
+        self.toggle.close();
+        self.toggle.clicked(None);
+        self.drawn.set(true);
+        self.around.take();
+        self.open = Some(Open {
+            target,
+            from: Opener::Rest,
+            restore: None,
+        });
+        self.keys.opened_without_keys();
+    }
+
+    /// Whether it's open only because the pointer rests there.
+    pub fn is_rested(&self) -> bool {
+        self.opener() == Some(Opener::Rest)
+    }
+
+    /// One the pointer opened stays until it's closed, and has the keys.
+    fn pin(&mut self, window: &mut Window, cx: &mut App) {
+        if !self.is_rested() {
+            return;
+        }
+        let restore = window.focused(cx);
+        if let Some(open) = &mut self.open {
+            (open.from, open.restore) = (Opener::Button, restore);
+        }
+        self.keys.take_keys(window, cx);
+    }
+
+    /// Whether `at` is on a menu drawn clear of what it belongs to, or right next to it.
+    pub fn holds(&self, at: Point<Pixels>) -> bool {
+        self.around.get().holds(at)
+    }
+
+    /// Whether the pointer, which was at `last` and is at `now`, is on its way to that menu:
+    /// what it crosses isn't meant. `from` is where it was last on what the menu belongs to.
+    pub fn is_headed_for(
+        &self,
+        from: Point<Pixels>,
+        last: Point<Pixels>,
+        now: Point<Pixels>,
+    ) -> bool {
+        self.around.get().is_headed_for(from, last, now)
     }
 
     /// Where the keys go when the next menu closes: where they were before the one
@@ -315,26 +378,53 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             MenuEvent::PressedOutside(at) => slot(this).pressed_outside(at, window, cx),
             event => on(this, event, window, cx),
         };
-        let built = menu.build(&self.keys, move |v: &mut V| &mut slot(v).keys, on, t, cx);
+        let mut built = menu.build(&self.keys, move |v: &mut V| &mut slot(v).keys, on, t, cx);
+        if from == Opener::Rest {
+            // Before the press does anything, so the keys go back where they are now.
+            let pins = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                slot(this).pin(window, cx);
+                cx.notify();
+            });
+            built.what = built.what.capture_any_mouse_down(pins);
+        }
+        let clear_of_it = match edge {
+            _ if matches!(from, Opener::Pointer(_)) => None,
+            Edge::OverMiddle => Some(Where::Middle),
+            Edge::OverLeft => Some(Where::Left),
+            Edge::Beside => Some(Where::Beside),
+            Edge::Left | Edge::Right | Edge::LeftAbove | Edge::RightAbove => None,
+        };
+        if let Some(to) = clear_of_it {
+            self.drawn.set(true);
+            let around = Around::new(built, to, self.around.clone());
+            return Some(deferred(around).with_priority(1).into_any_element());
+        }
         // At the pointer, down and right of it; from the button or the keys, under what
         // it's drawn in, its edges lined up.
         let under = match edge {
-            Edge::Left => Anchor::TopLeft,
-            Edge::Right => Anchor::TopRight,
+            Edge::Left | Edge::OverLeft | Edge::Beside => Anchor::TopLeft,
+            Edge::Right | Edge::OverMiddle => Anchor::TopRight,
+            Edge::LeftAbove => Anchor::BottomLeft,
             Edge::RightAbove => Anchor::BottomRight,
         };
         let (anchor, offset, at) = match from {
             Opener::Pointer(at) => (Anchor::TopLeft, point(px(0.0), px(0.0)), Some(at)),
-            Opener::Button | Opener::Keys => {
-                let apart = if edge == Edge::RightAbove { -4.0 } else { 4.0 };
+            Opener::Button | Opener::Keys | Opener::Rest => {
+                let apart = match edge {
+                    Edge::RightAbove => -4.0,
+                    // Clear of the box around you, too.
+                    Edge::LeftAbove => -10.0,
+                    _ => 4.0,
+                };
                 (under, point(px(0.0), px(apart)), None)
             }
         };
         let (drawn_at, drawn) = (self.drawn_at.clone(), self.drawn.clone());
         Some(
             match edge {
-                Edge::Left => div().left_0().top_full(),
-                Edge::Right => div().right_0().top_full(),
+                Edge::Left | Edge::OverLeft | Edge::Beside => div().left_0().top_full(),
+                Edge::Right | Edge::OverMiddle => div().right_0().top_full(),
+                Edge::LeftAbove => div().left_0().bottom_full(),
                 Edge::RightAbove => div().right_0().bottom_full(),
             }
             .absolute()
@@ -354,8 +444,8 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, Render,
-        StatefulInteractiveElement as _, TestAppContext, VisualTestContext, Window, div,
+        Context, IntoElement, Modifiers, MouseButton, Render, StatefulInteractiveElement as _,
+        TestAppContext, VisualTestContext, Window, div,
     };
 
     use super::*;

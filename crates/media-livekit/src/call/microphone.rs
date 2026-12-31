@@ -124,6 +124,16 @@ enum Announced {
     UnderWay,
 }
 
+/// Whom your voice is for ([`super::asking`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VoiceFor {
+    Call,
+    /// Something on this computer that listens, and nobody in the call.
+    Ear,
+    /// Nothing opens the microphone for it.
+    Nobody,
+}
+
 /// Whether the server was told of the microphone in this connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Told {
@@ -165,6 +175,8 @@ struct Now {
     aside: Option<LocalAudioTrack>,
     /// Who gets your voice while you talk aside; `None`: the room, unless you're muted.
     turn: Option<Turn>,
+    /// Over all that `turn` says.
+    is_for: VoiceFor,
     /// Who got it last.
     was_on: On,
     /// A track of yours is being published, and which the SDK opens meanwhile isn't said.
@@ -208,10 +220,14 @@ impl Turn {
 impl Now {
     fn carry_out(&mut self) {
         let may = self.may_speak && !self.over;
-        let on = self.turn.map_or(On::Room, |turn| turn.on);
-        let usual = may && self.sending && on == On::Room;
-        let feed = match self.turn {
+        let turn = self.turn.filter(|_| self.is_for == VoiceFor::Call);
+        let on = turn.map_or(On::Room, |turn| turn.on);
+        // While something here listens to you the usual track is open, muted or not: without an
+        // open one the device doesn't record. It carries the gate's silence.
+        let usual = may && (self.sending || self.is_for == VoiceFor::Ear) && on == On::Room;
+        let feed = match turn {
             _ if !may => Feed::Shut,
+            _ if usual && self.is_for != VoiceFor::Call => Feed::Silent,
             None if usual => Feed::Live,
             None => Feed::Shut,
             // The usual track may open for a moment, and this isn't for the room. Nor may
@@ -361,6 +377,7 @@ impl Microphone {
                 chain: None,
                 aside: None,
                 turn: None,
+                is_for: VoiceFor::Call,
                 was_on: On::Room,
                 publishing: false,
                 on_trial: false,
@@ -442,6 +459,14 @@ impl Microphone {
         now.carry_out();
     }
 
+    /// Whom your voice is for from now on. Unless that's the call, nobody in it gets anything,
+    /// muted or not, whomever you talk aside to.
+    pub(super) fn is_for(&self, whom: VoiceFor) {
+        let mut now = self.lock();
+        now.is_for = whom;
+        now.carry_out();
+    }
+
     pub(super) fn gate(&self) -> Gate {
         self.lock().gate.clone()
     }
@@ -449,7 +474,7 @@ impl Microphone {
     /// Whether the room gets it now.
     pub(super) fn is_open(&self) -> bool {
         let now = self.lock();
-        now.sends() && now.may_speak
+        now.sends() && now.may_speak && now.is_for == VoiceFor::Call
     }
 
     pub(super) fn may_speak(&self) -> bool {
@@ -1095,6 +1120,78 @@ mod tests {
             closed.load(Ordering::SeqCst),
             "one that's let go of unended"
         );
+    }
+
+    /// Muted, on the way to a few, or neither: your voice is kept from all of them, whether
+    /// something here listens to it or not, and given back as it was.
+    #[tokio::test]
+    async fn while_you_ask_the_call_gets_silence_and_afterwards_all_is_as_before() {
+        for (send, turn, before) in [
+            (true, None, Feed::Live),
+            (false, None, Feed::Shut),
+            (
+                true,
+                Some(Turn {
+                    feed: Feed::Behind,
+                    on: On::Aside,
+                }),
+                Feed::Behind,
+            ),
+        ] {
+            let (microphone, closed) = with_a_device(send, true);
+            let aside = microphone.new_aside();
+            microphone.tried_aside();
+            if let Some(turn) = turn {
+                microphone.take_turn(turn);
+            }
+            let is_closed = || closed.load(Ordering::SeqCst);
+            let open = |track: &LocalAudioTrack| !track.is_muted() && track.is_enabled();
+            let was = (is_closed(), open(&microphone.track()), open(&aside));
+            assert_eq!(microphone.gate().feed(), before);
+            microphone.is_for(VoiceFor::Ear);
+            // What the call does meanwhile changes nothing of it.
+            let meanwhile: [&dyn Fn(); 5] = [
+                &|| {},
+                &|| microphone.send(!send),
+                &|| microphone.send(send),
+                &|| microphone.publishing(true),
+                &|| microphone.publishing(false),
+            ];
+            for happens in meanwhile {
+                happens();
+                assert_eq!(microphone.gate().feed(), Feed::Silent);
+                assert!(!is_closed(), "the device records");
+                assert!(!open(&aside) && !microphone.is_open());
+            }
+            microphone.is_for(VoiceFor::Nobody);
+            for happens in meanwhile {
+                happens();
+                let feed = microphone.gate().feed();
+                assert!(matches!(feed, Feed::Silent | Feed::Shut), "{feed:?}");
+                assert!(!open(&aside) && !microphone.is_open());
+            }
+            microphone.send(send);
+            assert_eq!(is_closed(), !send, "muted, it records for nobody");
+            microphone.is_for(VoiceFor::Call);
+            assert_eq!(microphone.gate().feed(), before);
+            let now = (is_closed(), open(&microphone.track()), open(&aside));
+            assert_eq!(now, was);
+        }
+    }
+
+    #[tokio::test]
+    async fn asking_opens_nothing_where_you_may_not_speak_or_once_the_call_is_over() {
+        let (microphone, closed) = with_a_device(false, false);
+        microphone.is_for(VoiceFor::Ear);
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(microphone.gate().feed(), Feed::Shut);
+        microphone.may_speak_now(true);
+        assert!(!closed.load(Ordering::SeqCst));
+        microphone.end();
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(microphone.gate().feed(), Feed::Shut);
+        microphone.is_for(VoiceFor::Ear);
+        assert!(closed.load(Ordering::SeqCst), "nor late");
     }
 
     /// Choosing people while muted doesn't open it, and nor does what comes after the trial.

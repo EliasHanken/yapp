@@ -9,8 +9,8 @@ use yapp_client_core::NoiseSuppression;
 #[cfg(unix)]
 use yapp_client_core::call::YourTerminal;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, CallState, DeviceConnection, PretendCall,
-    ShareStarted, ShareTarget, YourCamera,
+    AudioDevice, AudioDeviceId, AudioDeviceLists, BlurStrength, BuiltinBackground, CallState,
+    CameraEffect, DeviceConnection, PretendCall, ShareStarted, ShareTarget, YourCamera,
 };
 
 use crate::a11y_tree::tree;
@@ -20,7 +20,6 @@ use crate::call_controls::shell_tests::{focused, in_call, to_the_bar};
 use crate::call_controls::shell_tests::{seated, terminal_is};
 use crate::camera::{self, testing::Offered};
 use crate::camera_view::shell_tests::OneCamera;
-use crate::effects_picker::LIGHT_BLUR;
 use crate::keys::{CAMERA, Key, SHARE, STOP_EVERYTHING};
 use crate::paged::SaveChanges;
 use crate::palette::Command;
@@ -47,7 +46,7 @@ pub(crate) fn with_devices(o: &mut Opened<'_>) {
 }
 
 /// A camera that's made up: none of this computer's is looked for or opened.
-fn with_a_camera(o: &mut Opened<'_>) -> (PretendCall, Offered) {
+pub(crate) fn with_a_camera(o: &mut Opened<'_>) -> (PretendCall, Offered) {
     let offered = camera::testing::offered();
     let call = o.shell(|s, _, cx| {
         cx.notify();
@@ -63,10 +62,11 @@ fn press(o: &mut Opened<'_>, key: Key) {
     o.cx.run_until_parked();
 }
 
-/// Whether the choice `name` is there, and ticked.
-fn ticked(o: &mut Opened<'_>, name: &str) -> Option<bool> {
+/// Whether the choice `name` is there, and ticked or switched on.
+pub(crate) fn ticked(o: &mut Opened<'_>, name: &str) -> Option<bool> {
     let tree = tree(o.cx);
-    let mut rows = tree.with_role("MenuItemRadio").into_iter();
+    let of = |role| tree.with_role(role).into_iter();
+    let mut rows = of("MenuItemRadio").chain(of("MenuItemCheckBox"));
     rows.find(|row| row.label.as_deref() == Some(name))
         .map(|row| row.toggled.as_deref() == Some("True"))
 }
@@ -151,14 +151,66 @@ fn the_camera_has_its_effects_and_picking_one_turns_nothing_on(cx: &mut TestAppC
     assert_eq!(focused(&mut o), "Camera");
     o.cx.simulate_keystrokes("down");
     assert!(tree(o.cx).has("Menu", "Camera"));
-    assert_eq!(ticked(&mut o, "Strong blur"), Some(true), "as at first");
-    // Preview, then the effects from the last.
-    o.cx.simulate_keystrokes("end up up enter");
-    assert_eq!(client.camera_effect(), LIGHT_BLUR);
+    assert_eq!(ticked(&mut o, "Blur"), Some(true), "as at first");
+    // The camera's window, how strong the blur is, Blur, then No effect.
+    o.cx.simulate_keystrokes("end up up up enter");
+    assert_eq!(client.camera_effect(), CameraEffect::None);
     o.cx.run_until_parked();
-    assert_eq!(ticked(&mut o, "Light blur"), Some(true));
+    assert_eq!(ticked(&mut o, "No effect"), Some(true));
     assert!(!call.catch_up(), "still off");
     assert_eq!(client.camera(), YourCamera::Off);
+}
+
+#[gpui::test]
+fn how_strong_the_blur_is_is_set_under_it_while_its_on(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.set_camera_effect(CameraEffect::None);
+    let blur = |at| CameraEffect::Blur(BlurStrength::new(at));
+    let slider = |o: &mut Opened<'_>| {
+        let tree = tree(o.cx);
+        let mut there = tree.with_role("Slider").into_iter();
+        there
+            .find(|n| n.label.as_deref() == Some("Blur strength"))
+            .and_then(|n| n.value.clone())
+    };
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("right right down");
+    assert_eq!(slider(&mut o), None, "nothing is blurred");
+    // The camera's window, then Blur: as strong as at first.
+    o.press("end");
+    o.press("up");
+    o.press("enter");
+    assert_eq!(client.camera_effect(), blur(50));
+    assert_eq!(slider(&mut o).as_deref(), Some("50 %"), "still open");
+    for (key, at) in [("down", 50), ("right", 55), ("home", 15), ("left", 15)] {
+        o.press(key);
+        assert_eq!(client.camera_effect(), blur(at), "{key}");
+    }
+    assert_eq!(slider(&mut o).as_deref(), Some("15 %"));
+    // Off and on again: as strong as you had it.
+    o.press("up");
+    o.press("up");
+    o.press("enter");
+    assert_eq!(client.camera_effect(), CameraEffect::None);
+    assert_eq!(slider(&mut o), None);
+    o.press("down");
+    o.press("enter");
+    assert_eq!(client.camera_effect(), blur(15));
+}
+
+#[gpui::test]
+fn a_background_you_have_is_among_the_effects_without_a_strength(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    let (_call, _offered) = with_a_camera(&mut o);
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.set_camera_effect(CameraEffect::Background(BuiltinBackground::Dusk));
+    to_the_bar(&mut o);
+    o.cx.simulate_keystrokes("right right down");
+    assert_eq!(ticked(&mut o, "Your background"), Some(true));
+    assert_eq!(ticked(&mut o, "Blur"), Some(false));
+    assert!(tree(o.cx).with_role("Slider").is_empty());
 }
 
 #[gpui::test]
@@ -267,9 +319,9 @@ fn save_and_share_stay_apart(o: &mut Opened<'_>, open: ModalKind) {
     press(o, SHARE);
     let names = [SaveChanges.name(), ToggleShare.name()];
     assert_eq!(*ran.borrow(), names.map(Some));
-    // The picker is over the settings, which are a page, and in no dialog's place.
+    // The picker is over the settings, and in no other dialog's place.
     let there = |s: &Shell| match open {
-        ModalKind::Settings => s.settings_page().is_some(),
+        ModalKind::Settings => s.settings_popup().is_some(),
         _ => s.modal_is(open),
     };
     assert!(o.shell(|s, _, _| there(s)));
@@ -293,7 +345,7 @@ fn the_calls_keys_leave_an_open_dialog_alone(cx: &mut TestAppContext) {
     assert!(!call.catch_up());
 }
 
-/// The settings are a page: what a key of the call asks first is asked over them.
+/// Your call goes on in the settings: what a key of the call asks first is asked over them.
 #[gpui::test]
 fn the_cameras_key_works_in_the_settings_and_leads_back_there(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);

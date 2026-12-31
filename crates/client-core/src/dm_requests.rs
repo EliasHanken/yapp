@@ -12,11 +12,11 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use yapp_domain::{ChannelId, DmFrom, Known};
+use yapp_domain::{ChannelId, DmFrom, Known, UserId};
 use yapp_protocol::dm_requests::{
     DmRequestDto, DmRequestsResponse, DmSettingsDto, UpdateDmSettingsRequest,
 };
-use yapp_protocol::http::MessageDto;
+use yapp_protocol::http::{MessageDto, UserDto};
 
 use crate::api::Page;
 use crate::client::{ClientEvent, ClientHandle};
@@ -48,6 +48,13 @@ impl DmRequests {
         *held = list;
         changed
     }
+}
+
+/// Who asks in `request`: whoever wrote last, if that wasn't you.
+pub(crate) fn asks(request: &DmRequestDto, me: Option<UserId>) -> Option<&UserDto> {
+    let others = || request.members.iter().filter(|m| Some(m.id) != me);
+    let wrote = |m: &&UserDto| m.id == request.latest.author_id;
+    others().find(wrote).or_else(|| others().next())
 }
 
 impl Shared {
@@ -106,9 +113,13 @@ impl ClientHandle {
     }
 
     /// Your message requests, the newest message first: conversations waiting on you
-    /// that have something in them. Empty on a server without them.
+    /// that have something in them, but none from someone you blocked. Empty on a server
+    /// without them.
     pub fn dm_requests(&self) -> Vec<DmRequestDto> {
-        self.shared.dm_requests.list()
+        let (me, blocked) = (Some(self.shared.user.id), self.shared.blocks.all());
+        let mut list = self.shared.dm_requests.list();
+        list.retain(|r| asks(r, me).is_none_or(|from| !blocked.contains(&from.id)));
+        list
     }
 
     /// Pretend the server lists these now, and say so if they changed, as

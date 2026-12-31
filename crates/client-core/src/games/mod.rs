@@ -1,7 +1,8 @@
 //! Games (`games.v1`, ADR-0021): the ones the server offers, and playing one in the game
 //! window, a program of its own ([`window`]).
 //!
-//! A game's package is kept beside the cache under its digest, and checked before it's kept.
+//! A game's package is kept beside the cache under its digest, and checked before it's kept. It
+//! may come packed ([`sent`]).
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
 //! them, is in [`stores`]. Playing where others see it is in [`seats`], what the players' pages
 //! say to each other in [`talk`] and [`table`], and hearing in which web views games may be
@@ -9,6 +10,7 @@
 
 pub(crate) mod known;
 pub(crate) mod seats;
+pub(crate) mod sent;
 mod stores;
 mod table;
 pub mod talk;
@@ -386,7 +388,7 @@ async fn keeps(sh: &Shared, program: Option<AppId>, channel: Option<ChannelId>) 
 /// The community `channel` is in. `None` for a conversation.
 fn workspace_of(sh: &Shared, channel: ChannelId) -> Option<WorkspaceId> {
     let me = &sh.user;
-    let workspaces = sh.cache.workspaces(me.id, &me.username).unwrap_or_default();
+    let workspaces = (sh.cache.workspaces(me.id, &me.username, |_| false)).unwrap_or_default();
     let mut all = workspaces.iter();
     let it = all.find(|w| w.channels.iter().any(|c| c.id == channel));
     it.map(|w| w.id)
@@ -403,9 +405,13 @@ async fn package_of(sh: &Shared, dir: &Path, game: &GameDto) -> Result<PathBuf> 
     let fetch = async {
         let odd = || ClientError::Corrupt("the game isn't the one that was approved".into());
         let most = RULES.max_bytes;
-        let bytes = sh.api.game_package(game, most).await?.ok_or_else(odd)?;
-        let checking = tokio::task::spawn_blocking(move || (package::digest(&bytes), bytes));
-        let (digest, bytes) = checking.await.map_err(|_| ClientError::Closed)?;
+        let sent = sh.api.game_package(game, most).await?.ok_or_else(odd)?;
+        let checking = tokio::task::spawn_blocking(move || {
+            let bytes = sent.unpacked(most)?;
+            Some((package::digest(&bytes), bytes))
+        });
+        let checked = checking.await.map_err(|_| ClientError::Closed)?;
+        let (digest, bytes) = checked.ok_or_else(odd)?;
         match digest == game.digest.as_str() {
             true => Ok(bytes),
             false => Err(odd()),
@@ -738,7 +744,8 @@ impl ClientHandle {
     pub fn starts_afresh_at(&self, place: seats::GamePlace) -> bool {
         let is_open = self.game_now(place.game).is_on();
         let has_program = has_program(&self.shared, place.game);
-        is_open && has_program && self.shown_game() != Some(place)
+        let closes = self.shared.game_seats.is_anew(place.game);
+        is_open && has_program && (closes || self.shown_game() != Some(place))
     }
 
     /// Give `game` a window of its own, with its page as it is.

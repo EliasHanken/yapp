@@ -16,6 +16,7 @@
 
 mod alone;
 mod aside;
+mod ask;
 mod direct;
 mod expecting;
 mod fresh_start;
@@ -39,13 +40,14 @@ use support::proxy::FaultProxy;
 use support::{BACK_ONLINE, Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
+use yapp_client_core::ask::pretend::PretendVoice;
 use yapp_client_core::call::{
     Aside, AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardConnection, HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState,
-    NoiseFrames, PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, ShutsTheRoom,
-    SoundRoute, SoundToPlay, Speaker, VoiceDelays,
+    NoiseFrames, OwnVoice, PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception,
+    ShutsTheRoom, SoundRoute, SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -94,6 +96,10 @@ impl MediaBackend for FakeMediaServer {
         }
     }
 
+    fn admit_speaker(&self, _: &yapp_server::media::SpeakerPass) -> Credential {
+        unreachable!("no bot plays here")
+    }
+
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
@@ -102,6 +108,7 @@ impl MediaBackend for FakeMediaServer {
             connection: connection(&who),
             who,
             may_send: None,
+            only_sends: None,
             sends: Vec::new(),
         });
         let present = present.collect();
@@ -214,6 +221,8 @@ struct FakeEngine {
     on_their_way: direct::OnTheirWay,
     /// Where it was told a call would be, and `None` for no call after all.
     expected: Mutex<Vec<Option<String>>>,
+    /// Your voice in its calls.
+    voice: PretendVoice,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -336,6 +345,7 @@ impl CallEngine for FakeEngine {
                 stats: self.stats.clone(),
                 slow_direct: self.slow_direct.clone(),
                 on_their_way: self.on_their_way.clone(),
+                voice: self.voice.clone(),
             });
             Ok(Connected {
                 call,
@@ -359,9 +369,14 @@ struct FakeCall {
     stats: Arc<Stats>,
     slow_direct: Arc<AtomicBool>,
     on_their_way: direct::OnTheirWay,
+    voice: PretendVoice,
 }
 
 impl Call for FakeCall {
+    fn own_voice(&self) -> Option<Arc<dyn OwnVoice>> {
+        Some(Arc::new(self.voice.clone()))
+    }
+
     fn direct(&self) -> Option<Arc<dyn DirectWay>> {
         Some(Arc::new(direct::FakeDirect::of(self)))
     }

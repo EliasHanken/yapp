@@ -15,9 +15,32 @@ pub const RULES: Rules = Rules {
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
+const BYTES: &str = "application/octet-stream";
+
+/// The name of what is packed in the file at `path`, if that's a gzip file by its name.
+///
+/// Unity's page asks for `game.wasm.gz` and expects it unpacked, as a web server would have it.
+/// So the file keeps that name in a package, and whoever packs the game unpacks what's in it.
+pub fn without_gz(path: &str) -> Option<&str> {
+    let (rest, end) = path.rsplit_once('.')?;
+    end.eq_ignore_ascii_case("gz").then_some(rest)
+}
+
 /// What the file at `path` is, as the page is told, or `None` for one that a page has no use
-/// for.
+/// for. One ending in `.gz` is what it's without that ([`without_gz`]).
 pub fn kind_of(path: &str) -> Option<&'static str> {
+    if let Some(rest) = without_gz(path) {
+        return plain_kind_of(rest);
+    }
+    // Unity's "Decompression Fallback": packed, and its own loader unpacks it in the page.
+    let unity = |end: &str| end.eq_ignore_ascii_case("unityweb");
+    match path.rsplit_once('.') {
+        Some((_, end)) if unity(end) => Some(BYTES),
+        _ => plain_kind_of(path),
+    }
+}
+
+fn plain_kind_of(path: &str) -> Option<&'static str> {
     let name = path.rsplit('/').next()?;
     // A game's licence goes where the game goes.
     if ["LICENSE", "LICENCE", "COPYING", "NOTICE"].contains(&name) {
@@ -49,7 +72,7 @@ pub fn kind_of(path: &str) -> Option<&'static str> {
         "woff2" => "font/woff2",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
-        "glb" | "bin" | "data" | "pck" => "application/octet-stream",
+        "glb" | "bin" | "data" | "pck" => BYTES,
         _ => return None,
     })
 }
@@ -68,6 +91,22 @@ mod tests {
             ("tool.exe", None),
             ("Rakefile", None),
             ("", None),
+            // Unity's default, unpacked as the game is added: it's told what's inside.
+            ("Build/a.wasm.gz", Some("application/wasm")),
+            (
+                "Build/a.framework.js.GZ",
+                Some("text/javascript; charset=utf-8"),
+            ),
+            ("Build/a.data.gz", Some(BYTES)),
+            ("Build/a.framework.js.unityweb", Some(BYTES)),
+            // Nothing is packed twice, and `.br` nobody unpacks.
+            ("a.js.gz.gz", None),
+            ("a.js.unityweb.gz", None),
+            ("a.wasm.br", None),
+            ("tool.exe.gz", None),
+            ("a/.gz", None),
+            (".gz", None),
+            ("gz", None),
         ] {
             assert_eq!(kind_of(path), kind, "{path}");
             assert_eq!((RULES.takes)(path), kind.is_some());

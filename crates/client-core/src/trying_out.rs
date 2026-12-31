@@ -120,6 +120,7 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::DELETE, "/v1/voice/listening"),
         (Method::DELETE, "/v1/voice/watching"),
         (Method::DELETE, "/v1/voice/aside"),
+        (Method::DELETE, "/v1/voice/ask"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
         (Method::DELETE, "/v1/voice/terminal/watching"),

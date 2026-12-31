@@ -41,6 +41,48 @@ pub(crate) struct Writer {
     pub(crate) token: BotTokenHash,
 }
 
+impl Writer {
+    /// Hold what lets it write until `tx` ends: taking its token, uninstalling it, taking it out
+    /// of a page and letting it only read wait for that.
+    ///
+    /// **Its owner's account comes first.** Whoever changes a password, or takes an account back, holds
+    /// that account and then takes its agents' tokens. What's stored here names people, so it needs
+    /// their accounts to stay: with a token held and its owner's account not, the two would wait for
+    /// each other. So whoever holds an agent's token here has its owner's account too: such a change
+    /// waits for the account before it holds anything, and then finds the tokens free, whichever
+    /// people the changes that go on meanwhile name.
+    pub(in crate::docs) async fn hold(
+        &self,
+        state: &AppState,
+        tx: &mut PgConnection,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+            .bind(self.owner.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        let live: Option<bool> = sqlx::query_scalar(concat!(
+            "SELECT ",
+            installation_live!(),
+            " FROM app_installations i JOIN apps a ON a.id = i.app_id \
+             JOIN bot_tokens t ON t.installation_id = i.id \
+             WHERE i.id = $1 AND t.token_hash = $2 FOR SHARE OF i, t"
+        ))
+        .bind(self.installation.as_uuid())
+        .bind(self.token.as_bytes())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if !live.ok_or(AppError::Unauthorized)? {
+            return Err(AppError::AppDisabled);
+        }
+        agents::ensure_may_run_on(state, &mut *tx, self.owner, self.workspace).await?;
+        sqlx::query("SELECT 1 FROM agent_places WHERE bot_id = $1 ORDER BY doc_id FOR SHARE")
+            .bind(self.bot.as_uuid())
+            .execute(tx)
+            .await?;
+        Ok(())
+    }
+}
+
 pub(super) enum Changed {
     /// The page's edit with the changes in it.
     Done(u64),
@@ -63,42 +105,6 @@ pub(super) fn refusal(why: DocChangeError, text: &str) -> AppError {
     }
 }
 
-/// Hold what lets `writer` write until `tx` ends: taking its token, uninstalling it, taking it out
-/// of a page and letting it only read wait for that.
-///
-/// **Its owner's account comes first.** Whoever changes a password, or takes an account back, holds
-/// that account and then takes its agents' tokens. What's stored here names people, so it needs
-/// their accounts to stay: with a token held and its owner's account not, the two would wait for
-/// each other. So whoever holds an agent's token here has its owner's account too: such a change
-/// waits for the account before it holds anything, and then finds the tokens free, whichever
-/// people the changes that go on meanwhile name.
-async fn hold(state: &AppState, tx: &mut PgConnection, writer: &Writer) -> Result<(), AppError> {
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
-        .bind(writer.owner.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-    let live: Option<bool> = sqlx::query_scalar(concat!(
-        "SELECT ",
-        installation_live!(),
-        " FROM app_installations i JOIN apps a ON a.id = i.app_id \
-         JOIN bot_tokens t ON t.installation_id = i.id \
-         WHERE i.id = $1 AND t.token_hash = $2 FOR SHARE OF i, t"
-    ))
-    .bind(writer.installation.as_uuid())
-    .bind(writer.token.as_bytes())
-    .fetch_optional(&mut *tx)
-    .await?;
-    if !live.ok_or(AppError::Unauthorized)? {
-        return Err(AppError::AppDisabled);
-    }
-    agents::ensure_may_run_on(state, &mut *tx, writer.owner, writer.workspace).await?;
-    sqlx::query("SELECT 1 FROM agent_places WHERE bot_id = $1 ORDER BY doc_id FOR SHARE")
-        .bind(writer.bot.as_uuid())
-        .execute(tx)
-        .await?;
-    Ok(())
-}
-
 /// Make the changes `req` names in `doc`, when it's its turn.
 pub(super) async fn change_held(
     state: &AppState,
@@ -108,7 +114,7 @@ pub(super) async fn change_held(
     held: &mut Held,
 ) -> Result<Changed, AppError> {
     let mut tx = state.pool.begin().await?;
-    hold(state, &mut tx, writer).await?;
+    writer.hold(state, &mut tx).await?;
     let view = View::at(&mut tx, writer.bot, doc).await?;
     view.agent_may_change(doc)?;
     let live = held.live(state, &mut tx, doc).await?;

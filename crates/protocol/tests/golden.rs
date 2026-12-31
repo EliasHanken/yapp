@@ -62,6 +62,7 @@ fn message() -> MessageDto {
         thread: None,
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }
@@ -522,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_REACT),
+        Some(&yapp_protocol::version::VOICE_ASK),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -556,10 +557,13 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
     assert_eq!(yapp_protocol::version::GAMES_TABLE, "games.table.v1");
     assert_eq!(yapp_protocol::version::GAMES_PROGRAM, "games.program.v1");
+    assert_eq!(yapp_protocol::version::GAMES_CARD, "games.card.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
     assert_eq!(yapp_protocol::version::LINES_LIVE, "lines.live.v1");
     assert_eq!(yapp_protocol::version::AGENTS, "agents.v1");
     assert_eq!(yapp_protocol::version::AGENTS_WRITE, "agents.write.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_PAGES, "agents.pages.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
 }
 
 #[test]
@@ -1647,6 +1651,7 @@ fn voice_types() {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     check(
         "join_voice_response",
@@ -1760,6 +1765,7 @@ fn share_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check(
@@ -1797,6 +1803,7 @@ fn camera_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check(
@@ -1848,6 +1855,7 @@ fn a_camera_that_is_off_is_left_out() {
         terminal: None,
         aside: None,
         second_share: None,
+        asking: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1961,6 +1969,7 @@ fn voice_host_types() {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -2024,6 +2033,7 @@ fn terminal_types() {
         terminal: Some(share),
         aside: None,
         second_share: None,
+        asking: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -2958,6 +2968,15 @@ fn report_types() {
     );
     check("rate_limit_reports", &RateLimitKind::Reports);
     check("rate_limit_crash_reports", &RateLimitKind::CrashReports);
+    check("rate_limit_call_answers", &RateLimitKind::CallAnswers);
+    check(
+        "call_answer_request",
+        &yapp_protocol::call_answers::CallAnswerRequest {
+            answer: yapp_protocol::call_answers::CallAnswer::BadSound,
+            app_version: "0.0.10".into(),
+            os: "windows".into(),
+        },
+    );
     check(
         "crash_report_request",
         &yapp_protocol::crash::CrashReportRequest {
@@ -4138,8 +4157,8 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_PROGRAM,
-        LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        AGENTS, AGENTS_WRITE, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH, FEATURES, GAMES_CARD,
+        GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4157,6 +4176,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
+    assert!(named.contains(&GAMES_CARD), "Play is on the message");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
@@ -4181,6 +4201,7 @@ fn golden_games() {
             version: label("478b6ec"),
             licence: label("MIT"),
             by_keyboard: true,
+            places: None,
             size: 301_422,
             digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
             program: None,
@@ -5578,6 +5599,34 @@ fn golden_channel_events() {
     assert_eq!(day.to_string(), "2027-01-08");
 }
 
+// Asking a bot aloud (`voice.ask.v1`).
+
+#[test]
+fn ask_types() {
+    use yapp_protocol::ask::AskRequest;
+    let (kim, atlas) = (UserId::from_uuid(uid(1)), UserId::from_uuid(uid(6)));
+    check("ask_request", &AskRequest { to: atlas });
+    let state = |asking| VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+        aside: None,
+        second_share: None,
+        asking,
+    };
+    check(
+        "frame_voice_joined_asking",
+        &ServerFrame::VoiceJoined(state(Some(atlas))),
+    );
+    let nobody = serde_json::to_string(&state(None)).unwrap();
+    assert!(!nobody.contains("asking"), "left out when not: {nobody}");
+}
+
 // Side talk (`voice.aside.v1`).
 
 #[test]
@@ -5615,6 +5664,7 @@ fn aside_types() {
         terminal: None,
         aside,
         second_share: None,
+        asking: None,
     };
     check(
         "frame_voice_joined_aside",

@@ -16,9 +16,11 @@ use super::cursor::{self, Move, RowCursor};
 use super::model::Tool;
 use super::toolbar::RowMenu;
 use crate::composer::ComposeTarget;
+use crate::keys;
 use crate::search::Reply;
 use crate::shell::Shell;
 use crate::ui::menu::ShowMenu;
+use crate::ui::shortcut;
 
 actions!(
     yapp_rows,
@@ -30,22 +32,23 @@ actions!(
 
 /// What a screen reader says `pane`'s list's keys are: a thread's replies have no
 /// threads of their own.
-pub fn keys_hint(pane: ComposeTarget) -> &'static str {
+pub fn keys_hint(pane: ComposeTarget) -> String {
+    let edit = shortcut::spoken(keys::EDIT.shown());
     match pane {
-        ComposeTarget::Channel => {
+        ComposeTarget::Channel => format!(
             "Up and Down move through messages. Enter opens a thread or a picture, \
              or tries again what wasn't sent. E reacts, Period repeats your last reaction, \
-             R replies, T replies in a thread, S saves, P pins, Command E edits, \
+             R replies, T replies in a thread, S saves, P pins, {edit} edits, \
              M opens more, A opens the author's menu, Space plays a voice message or \
              a video, Backspace deletes. Escape goes back to writing."
-        }
-        ComposeTarget::Thread => {
+        ),
+        ComposeTarget::Thread => format!(
             "Up and Down move through replies. Enter opens a picture, or tries again what \
              wasn't sent. E reacts, Period repeats your last reaction, R replies, S saves, \
-             P pins, Command E edits, \
+             P pins, {edit} edits, \
              M opens more, A opens the author's menu, Space plays a voice message or \
              a video, Backspace deletes. Escape goes back to writing."
-        }
+        ),
     }
 }
 
@@ -498,6 +501,20 @@ mod tests {
         let thread = keys_hint(ComposeTarget::Thread);
         assert!(!thread.contains("thread"), "{thread}");
         assert!(thread.contains("R replies") && thread.contains("Escape"));
+    }
+
+    /// #868: there's no Command key on a Windows keyboard.
+    #[test]
+    fn each_list_s_hint_has_this_systems_key_for_editing() {
+        for pane in [ComposeTarget::Channel, ComposeTarget::Thread] {
+            let said = std::cell::RefCell::new(Vec::new());
+            shortcut::testing::with_both_names(&mut (), |_| {
+                let hint = keys_hint(pane);
+                let edits = hint.split(", ").find(|part| part.ends_with(" edits"));
+                said.borrow_mut().extend(edits.map(str::to_owned));
+            });
+            assert_eq!(said.into_inner(), ["Command E edits", "Control E edits"]);
+        }
     }
 
     /// #245 review: ⌘C on a row copies its words as shown, without the markup.

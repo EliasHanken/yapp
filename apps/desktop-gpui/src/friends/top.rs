@@ -141,7 +141,7 @@ pub(crate) fn strip(
             .py_0()
             .items_center()
             .gap(px(6.0))
-            .children(waiting.map(|n| pill::count(n, pill::Count::Mentions, t)))
+            .children(waiting.map(|n| pill::count(n, pill::Count::ForYou, t)))
             .on_click(move |_, window, cx| go(tab, false, window, cx));
         tabs.tab(choice.relative(), tab == on, window, t)
     });
