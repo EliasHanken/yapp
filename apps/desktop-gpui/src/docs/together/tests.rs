@@ -363,3 +363,44 @@ fn a_phrase_being_composed_stays_when_the_text_gives_way_to_how_it_reads(cx: &mu
     assert_eq!(s.text(0).matches("んご").count(), 1, "{}", s.text(0));
     assert!(s.text(0).contains('y'));
 }
+
+/// It stays open for reading while it grows, and it's one press to write in it.
+#[gpui::test]
+fn a_page_that_an_agent_wrote_opens_for_reading(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let who = |bot| UserDto {
+        bot,
+        ..crate::shell_fixture::person("atlas")
+    };
+    for (by, authors, more, reads) in [
+        (Some(who(true)), vec![], 0, true),
+        (Some(who(true)), vec![who(true), who(true)], 0, true),
+        (Some(who(false)), vec![], 0, false),
+        // A person wrote in it too.
+        (Some(who(true)), vec![who(true), who(false)], 0, false),
+        (Some(who(true)), vec![who(true)], 1, false),
+        (None, vec![], 0, false),
+    ] {
+        let (rt, client, _dir) = offline_client();
+        let jobs = crate::job::Jobs::on(rt.handle());
+        let doc = DocId::new();
+        let page = cx.new(|cx| Together::open(&jobs, &client, doc, Theme::load(true), cx));
+        let answered = |text: &str| {
+            let mut answer = answer(doc, true, text);
+            answer.doc.changed_by = by.clone();
+            answer.doc.authors = authors.clone();
+            answer.doc.more_authors = more;
+            answer
+        };
+        for text in ["## Steps", "## Steps\n- [x] One"] {
+            client.pretend_doc_opened(doc, answered(text));
+            page.update(cx, |page, cx| page.follow(cx));
+            assert_eq!(page.read_with(cx, |page, _| page.reads()), reads);
+        }
+        page.update(cx, |page, cx| {
+            page.toggle_preview(cx);
+            page.follow(cx);
+            assert_eq!(page.reads(), !reads, "as you chose");
+        });
+    }
+}

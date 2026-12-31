@@ -1232,6 +1232,9 @@ fn show() -> Value {
             "result": word("At the end: what came of it, for the top of the page, up to 2900 letters. \
                 No code. Nothing can be shown after it."),
             "not_checked": word("With the result: what nobody checked, or that nothing is left open"),
+            "needs_you": word("With the result, only if you can't go on without your person: what you \
+                need, with your own pick. It comes first"),
+            "not_done": word("With the result: what was asked and isn't done, if there is any"),
             "how": word("With the result, if there's code: how it was made, what was changed and \
                 which tests ran. It goes into a page of its own inside, for those who want it.") } } })
 }
