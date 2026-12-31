@@ -63,6 +63,8 @@ pub struct Here {
     /// A tile of your call could be popped out now, and one is out.
     pub can_pop_out: bool,
     pub popped_out: bool,
+    /// You put the call's picture away, and it could be in the corner now.
+    pub call_put_away: bool,
     /// Those in your call you could talk aside to, too, and whether you've chosen anyone.
     pub to_aside: Vec<ToAside>,
     pub talking_aside: bool,
@@ -122,6 +124,7 @@ impl Shell {
             call_open: self.call_in_view(),
             can_pop_out: self.next_to_pop_out().is_some(),
             popped_out: self.any_popped_out(),
+            call_put_away: self.call_picture_is_away(),
             to_aside: self.to_aside(),
             talking_aside: self.talks_aside(),
             capture: crate::quick_capture::available(cx),

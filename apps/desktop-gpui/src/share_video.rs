@@ -169,6 +169,11 @@ impl<K: Copy + Eq + Hash> Videos<K> {
         Some(video)
     }
 
+    /// Whether a picture of `of` came.
+    pub(crate) fn has(&self, of: K) -> bool {
+        self.0.contains_key(&of)
+    }
+
     /// How the video of `of` was last asked to fill its place.
     #[cfg(test)]
     pub(crate) fn fit(&self, of: K, cx: &App) -> Option<Fit> {

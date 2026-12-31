@@ -597,6 +597,8 @@ pub struct Shell {
     pub(crate) call_share_fold: Option<(crate::live_call::Begun, bool)>,
     /// The keys on the button that does.
     pub(crate) call_fold_keys: FocusHandle,
+    /// The screen you watch, in the corner of what you read (`call_in_view.rs`).
+    pub(crate) call_in_view: crate::call_in_view::CallInView,
     /// Who's in your call, in its box.
     pub(crate) call_faces: crate::call_faces::CallFaces,
     /// Holds the keys where the notice of a new version was put away (`update_notice.rs`).
@@ -701,6 +703,7 @@ impl Shell {
                 this.tell_your_game(window, cx);
                 this.follow_cameras(window);
                 this.follow_your_preview(window);
+                this.call_in_view.sight_is(visibility.is_visible());
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 this.settle_live_lines(window, cx);
@@ -995,6 +998,7 @@ impl Shell {
             call_card_folded: false,
             call_share_fold: None,
             call_fold_keys: cx.focus_handle(),
+            call_in_view: crate::call_in_view::CallInView::new(cx),
             call_faces: Default::default(),
             call_card_pictured: None,
             update_notice: cx.focus_handle(),
@@ -2979,6 +2983,7 @@ impl Shell {
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
             Command::GoToTile => self.go_to_a_tile(cx),
+            Command::ShowCallPicture => self.show_call_picture(cx),
             Command::EndAside => self.end_aside(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
@@ -3723,6 +3728,7 @@ impl Render for Shell {
         self.settle_edit(window, cx);
         self.settle_game_inside(window, cx);
         self.settle_call_question();
+        self.settle_call_in_view(window);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -4013,6 +4019,7 @@ impl Render for Shell {
                     StyleRefinement::default().flex_1().w_full().min_h_0(),
                     window,
                 );
+                let body = self.with_call_in_view(body, window, cx);
                 // Who plays there is the chat's top line, wherever the chat is.
                 let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
                 let playing = (chat_here.then(|| self.render_game_row(cx))).flatten();

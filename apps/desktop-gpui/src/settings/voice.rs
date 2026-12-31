@@ -32,7 +32,9 @@ use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
-use crate::settings::find::{ASK_HOW_IT_WAS, Findable as _, LEAVE_WHEN_ALONE, available};
+use crate::settings::find::{
+    ASK_HOW_IT_WAS, Findable as _, KEEP_CALL_IN_VIEW, LEAVE_WHEN_ALONE, available,
+};
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
@@ -159,6 +161,11 @@ const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this p
 /// Under Calls: when you leave one by yourself.
 const ALONE: &str = "Two minutes after the others have left, or after ten if nobody came. \
                      The call tells you half a minute before, so you can stay.";
+
+/// What keeping the call in view does, and when it doesn't.
+const IN_VIEW: &str = "While you read a channel or a direct message, the screen you watch in \
+                       your call stays in the corner. Not while others can see YAPP in what \
+                       you share.";
 
 /// Under Calls: what the question after one is.
 const ASKS: &str = "At most once a week, after a call of five minutes or more. You never have \
@@ -529,8 +536,26 @@ impl SettingsPanel {
             .gap(Theme::space(3))
             .child(section_label("Calls", &t))
             .child(leaves)
+            .child(self.render_keeps_in_view(cx))
             .child(self.render_asks(cx))
             .into_any_element()
+    }
+
+    /// Whether the screen you watch stays in the corner of what you read (`call_in_view.rs`).
+    fn render_keeps_in_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let row = Check {
+            id: "voice-keep-call-in-view",
+            label: KEEP_CALL_IN_VIEW,
+            detail: IN_VIEW,
+            checked: self.client.keeps_call_in_view(),
+            enabled: true,
+        };
+        self.check_row(row, Self::keep_call_in_view, cx)
+    }
+
+    pub(crate) fn keep_call_in_view(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.client.set_keeps_call_in_view(on);
+        cx.notify();
     }
 
     /// Whether this device asks how a call was (`call_question`).

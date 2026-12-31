@@ -528,10 +528,14 @@ fn leads_into(path: &Path, folder: &Path) -> bool {
     false
 }
 
-/// `new`, a path in `folder`, in one short line: its name is the AI's to choose.
+/// `new`, a path in `folder`, in one short line.
 fn shown(new: &Path, folder: &Path) -> String {
     let name = new.strip_prefix(folder).unwrap_or(new).display();
-    let name = name.to_string();
+    in_a_line(&name.to_string())
+}
+
+/// `name` in one short line: the AI may have chosen it.
+pub fn in_a_line(name: &str) -> String {
     let mut line = String::new();
     for (n, c) in name.chars().enumerate() {
         if n == MOST_LETTERS {
