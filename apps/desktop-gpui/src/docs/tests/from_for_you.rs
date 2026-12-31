@@ -62,6 +62,30 @@ fn its_one_row_and_all_ways_back_lead_to_for_you(cx: &mut TestAppContext) {
     assert!(f.is_in_for_you(), "the mouse's button");
 }
 
+/// The tree has the list's rows, and still you never were in the list.
+#[gpui::test]
+fn with_the_tree_beside_it_back_leads_there_too(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    (f.o.cx).simulate_resize(size(px(1400.0), px(800.0)));
+    f.comes_from_for_you(2);
+    f.sees("Paragraph", "All of them");
+    f.sees("TreeItem", "Bosses. 1 inside");
+    assert!(f.drawn("docs-tree"));
+    assert_eq!(f.way(), ["For you", "Raids"]);
+    assert_eq!(f.backs(), ["Button Back to For you"]);
+    f.click("docs-back");
+    assert!(f.is_in_for_you());
+
+    // Another page chosen in it.
+    f.keys("enter");
+    f.sees("TreeItem", "House rules");
+    f.click("tree-House rules");
+    f.sees("Heading", "Be kind");
+    assert_eq!(f.way(), ["For you"]);
+    f.keys("cmd-[");
+    assert!(f.is_in_for_you(), "by the key too");
+}
+
 #[gpui::test]
 fn from_a_folder_on_its_path_back_leads_there_too(cx: &mut TestAppContext) {
     let mut f = with_raids(cx, false);

@@ -26,6 +26,7 @@ use time::OffsetDateTime;
 use yapp_client_core::ClientHandle;
 use yapp_domain::{DocId, WorkspaceId};
 
+pub(super) use self::row::LOCK;
 pub(super) use self::sections::Shows;
 
 use self::carrying::{Cargo, Carrying, Over};

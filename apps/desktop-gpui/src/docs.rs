@@ -105,6 +105,8 @@ struct Everywhere {
     reads: RefCell<DocReads>,
     /// The comments are shown beside a page, until YAPP quits.
     shows_comments: Cell<bool>,
+    /// You hid the pages beside an open one. Kept on this device.
+    hides_tree: Cell<bool>,
 }
 
 /// Where something new goes.
@@ -395,6 +397,7 @@ impl Shell {
             open: None,
             everywhere: Rc::new(Everywhere {
                 reads: RefCell::new(self.client.doc_reads()),
+                hides_tree: Cell::new(self.client.hides_docs_tree()),
                 ..Everywhere::default()
             }),
         });

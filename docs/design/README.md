@@ -107,6 +107,12 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   which has them in a menu, then a long last name is cut. The button and what's at the right end
   never give way. By Tab: back, the names, the rest. A page in Docs opened from For you says "For
   you / Raids / Bosses" in that one row, and back leads to For you.
+- Beside an open page in Docs stands the tree of pages (`docs/page/side_tree.rs`): 240 wide on the
+  page's own ground with a line at its right, the list's rows with only their names, each level 12
+  further in. The open page has the ground of a chosen row; in a closed folder, the folder has it. A
+  name that's cut is whole in its tooltip. Its button is the first in the header, before back. Without
+  room it lies over the page as the sidebar does, on a scrim, until you choose a page, press beside
+  it, press Escape or go on with Tab.
 - The channel's name in the header is never cut for a button's sake: with less room the buttons
   go into its ⋯ menu first (`channel_header.rs`).
 - Your settings and the page that runs a community lie over the app in the middle of the window,
