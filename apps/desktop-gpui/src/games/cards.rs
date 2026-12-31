@@ -17,7 +17,7 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::play_cards::{CardAt, CardNow, CardState};
-use yapp_client_core::{GameNow, GamePlace, format};
+use yapp_client_core::{GameNow, GamePlace, NotShown, PlaceAsked, format};
 use yapp_domain::{ChannelId, MessageId, Presence};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::play_cards::{self as wire, PlayCardDto};
@@ -47,13 +47,15 @@ const LOW_SIGN: f32 = 30.0;
 /// A button's height, which words in its place have too.
 const FOOT: f32 = 30.0;
 
+const NO_PLACE: &str = "No place is free there: somebody was quicker, or it's over.";
+
 /// What the cards keep between draws.
 pub(crate) struct PlayCards {
     /// The card whose menu is open.
     menu: ContextMenu<MessageId>,
     /// When it's too late for a card on screen.
     next_look: NextLook,
-    /// Those that weren't done yet when drawn, since this channel was opened.
+    /// Those somebody could be reading at their full height, since this channel was opened.
     open: RefCell<(Option<ChannelId>, HashSet<MessageId>)>,
 }
 
@@ -129,7 +131,15 @@ impl Shell {
         let until = time_label(unix_ms(held.until), &self.tz);
         let who = self.who_is_in(&card);
         let says = line(&card.now, &who, &until, held.game.places);
+        // One that was done before you came is one line; one that ends under your eyes stays as
+        // high, or what's under it would move. So does a low one while nobody knows who's there.
+        let low = word_of(card.now.state, card.now.began);
+        let low = low.filter(|_| !self.play_cards.is_open(message));
         let done = matches!(card.now.state, CardState::Over | CardState::TooLate);
+        if !done && card.now.state != CardState::Unknown {
+            self.play_cards.open.borrow_mut().1.insert(message);
+        }
+        let done = done || low.is_some();
         let name_color = if done { c.muted } else { c.text };
         let words = wire::words(&held.game.name, &row.body).map(|words| {
             let numbers = self.numbers_in(row);
@@ -161,12 +171,6 @@ impl Shell {
         let yours = card.now.you || card.at.asker == self.client.user_id();
         let more = self.render_card_menu(row, &card, cx);
         let foot = self.render_card_foot(&card, cx);
-        // One that was done before you came is one line; one that ends under your eyes stays as
-        // high, or what's under it would move.
-        let low = word_of(card.now.state).filter(|_| !self.play_cards.is_open(message));
-        if !done {
-            self.play_cards.open.borrow_mut().1.insert(message);
-        }
         let sign = if low.is_some() { LOW_SIGN } else { SIGN };
         let name = div()
             .min_w_0()
@@ -281,7 +285,7 @@ impl Shell {
         let now = self.client.play_card_now(at, held);
         let foot = match self.fixture {
             true => Foot::Says(String::new()),
-            false => foot(&now, &self.yours_of(at, place, held.game.kind, cx)),
+            false => foot(&now, &self.yours_of(at, place, held.game.kind, &now, cx)),
         };
         Some(Card {
             at,
@@ -292,14 +296,25 @@ impl Shell {
         })
     }
 
-    fn yours_of(&self, at: CardAt, place: GamePlace, kind: GameKind, cx: &App) -> Yours {
+    fn yours_of(
+        &self,
+        at: CardAt,
+        place: GamePlace,
+        kind: GameKind,
+        card: &CardNow,
+        cx: &App,
+    ) -> Yours {
         let now = self.client.game_now(place.game);
+        // Off the server only a reason that's known all the same: one that comes and goes with
+        // the connection would move what's under the card.
+        let offline = card.state == CardState::Unknown;
+        let hidden = offline && matches!(self.showing_in(at.channel), Showing::Unknown);
         // One that stopped by itself can be played again.
         let stopped = matches!(now, GameNow::Stopped(_));
         Yours {
             here: now.is_on() && self.client.shown_game() == Some(place),
             pressed: !stopped && self.client.play_pressed_on() == Some(at.message),
-            cannot: self.why_not_play(place, kind, cx),
+            cannot: self.why_not_play(place, kind, cx).filter(|_| !hidden),
             may_ask: self.may_ask_to_play_at(at.channel, cx),
         }
     }
@@ -520,6 +535,51 @@ impl Shell {
         self.ask(sure.harmless(), window, cx);
     }
 
+    /// You're at another game, which goes on until you were given the place that's `asked` for.
+    /// Only then does the game at `place` begin.
+    pub(super) fn begin_once_given(
+        &mut self,
+        place: GamePlace,
+        asked: impl Future<Output = PlaceAsked> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = self.rt.spawn(asked);
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(Ok(Some(given))) => {
+                    let Some(games) = this.game_window(cx) else {
+                        // Turned off since: the place is somebody else's again.
+                        return this.client.keep_game_to_yourself();
+                    };
+                    let inside = this.place_for_a_game(cx);
+                    this.game_begins(place, cx);
+                    let playing = this.client.begin_game_at(given, inside, games);
+                    this.start_game(place.game, playing, cx);
+                }
+                // Something else was pressed meanwhile.
+                Ok(Ok(None)) | Err(_) => {}
+                Ok(Err(why)) => this.stay_where_you_are(place, &why, cx),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// You have no place at `place`, and are where you were.
+    fn stay_where_you_are(&mut self, place: GamePlace, why: &NotShown, cx: &mut Context<Self>) {
+        let said = match why {
+            NotShown::NoPlace => NO_PLACE.to_owned(),
+            why => {
+                let why = self.why_not_there(place, why);
+                errors::sentence(&format!("You have no place there: {why}"))
+            }
+        };
+        self.show_toast(said, None, cx);
+        self.redraw_modal(cx);
+        cx.notify();
+    }
+
     /// There was no place to have at the table Play led to: the card says why. A game that's
     /// only played at a table has none here, so it closes again.
     pub(super) fn no_place_there(&mut self, place: GamePlace, cx: &mut Context<Self>) {
@@ -529,8 +589,7 @@ impl Shell {
         if elsewhere && games.any(|g| g.id == place.game && super::needs_table(g)) {
             self.client.stop_game(place.game);
         }
-        let said = "No place is free there: somebody was quicker, or it's over.";
-        self.show_toast(said, None, cx);
+        self.show_toast(NO_PLACE, None, cx);
         self.redraw_modal(cx);
     }
 }

@@ -141,7 +141,7 @@ pub use docs::DocSaved;
 pub use doing::Doing;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::known::ProgramThere;
-pub use games::seats::{GameHere, GamePlace, NotShown};
+pub use games::seats::{GameHere, GamePlace, NotShown, PlaceAsked, PlaceGiven};
 pub use games::{
     GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,

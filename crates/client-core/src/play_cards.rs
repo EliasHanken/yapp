@@ -59,6 +59,8 @@ impl CardState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardNow {
     pub state: CardState,
+    /// Two or more have sat at its table.
+    pub began: bool,
     /// Who sits at its table, the first to sit down first; without people you've blocked.
     pub players: Vec<UserId>,
     /// How many more sit there.
@@ -83,6 +85,7 @@ impl CardNow {
                     true => CardState::TooLate,
                     false => CardState::Unknown,
                 },
+                began: card.began,
                 players: Vec::new(),
                 others: 0,
                 you: false,
@@ -111,6 +114,7 @@ impl CardNow {
         };
         CardNow {
             state,
+            began: card.began,
             you: players.contains(&me) || (state == CardState::Waits && me == at.asker),
             players,
             others: 0,

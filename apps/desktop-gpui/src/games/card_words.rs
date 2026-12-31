@@ -82,8 +82,10 @@ pub(super) fn line(now: &CardNow, who: &Who, until: &str, places: Option<u8>) ->
 }
 
 /// The same beside the game's name, once it's done and the card is one line.
-pub(super) fn done(state: CardState) -> Option<&'static str> {
+/// `began`: somebody else had come, so it's over unless they sit there still.
+pub(super) fn done(state: CardState, began: bool) -> Option<&'static str> {
     match state {
+        CardState::Unknown if began => Some("not connected"),
         CardState::Over => Some("it's over"),
         CardState::TooLate => Some("it's too late"),
         _ => None,
@@ -92,21 +94,23 @@ pub(super) fn done(state: CardState) -> Option<&'static str> {
 
 /// What can be pressed.
 pub(super) fn foot(now: &CardNow, yours: &Yours) -> Foot {
+    if yours.pressed && now.state != CardState::Unknown {
+        return Foot::OnItsWay;
+    }
     if now.you {
         return match yours.here {
             true => Foot::Show,
             false => Foot::Says(ELSEWHERE.to_owned()),
         };
     }
-    if yours.pressed && now.state != CardState::Unknown {
-        return Foot::OnItsWay;
-    }
     match (now.state, &yours.cannot) {
         // Wherever a place would be free, and where one was: a button that can't come back.
         (state, Some(why)) if state.has_a_place() => Foot::Says(why.clone()),
         (state, None) if state.has_a_place() => Foot::Play,
         (CardState::Full, _) => Foot::Says(FULL.to_owned()),
-        (CardState::Over | CardState::TooLate, Some(why)) => Foot::Says(why.clone()),
+        (CardState::Over | CardState::TooLate | CardState::Unknown, Some(why)) => {
+            Foot::Says(why.clone())
+        }
         (CardState::Over | CardState::TooLate, None) if yours.may_ask => Foot::Again,
         _ => Foot::Says(String::new()),
     }
@@ -194,6 +198,7 @@ mod tests {
             .collect();
         let now = CardNow {
             state,
+            began: true,
             players: names.iter().map(|_| UserId::new()).collect(),
             others,
             you: names.contains(&"You"),
@@ -270,6 +275,7 @@ mod tests {
         };
         let now = |state, you| CardNow {
             state,
+            began: true,
             players: Vec::new(),
             others: 0,
             you,
@@ -302,6 +308,12 @@ mod tests {
             );
         }
         assert_eq!(foot(&now(CardState::Unknown, false), &can), says(""));
+        // Your own table, and the game there isn't open yet.
+        let coming = Yours {
+            pressed: true,
+            ..can.clone()
+        };
+        assert_eq!(foot(&now(CardState::Plays, true), &coming), Foot::OnItsWay);
         // Your own board, here and elsewhere.
         assert_eq!(foot(&now(CardState::Full, true), &can), says(ELSEWHERE));
         let here = Yours { here: true, ..can };

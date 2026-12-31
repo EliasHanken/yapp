@@ -87,8 +87,9 @@ pub(super) struct AskToPlay {
     spot: Spot,
     community: Option<WorkspaceId>,
     chosen: Option<GameId>,
-    /// One for each game, so that asking again after an answer that got lost asks once.
-    keys: HashMap<GameId, ClientMessageId>,
+    /// One for each game and what was said with it, so that asking the same again after an answer
+    /// that got lost asks once.
+    keys: HashMap<(GameId, String), ClientMessageId>,
     words: Entity<TextInput>,
     /// The game is known already: what's left is to say something, or not.
     named: bool,
@@ -145,6 +146,7 @@ impl AskToPlay {
             _task: None,
         };
         let games = dialog.games();
+        dialog.chosen = chosen.or(games.first().map(|game| game.id));
         dialog.named |= games.len() == 1;
         if let Some(ix) = games.iter().position(|g| Some(g.id) == dialog.chosen) {
             dialog.scroll.scroll_to_item(ix);
@@ -160,11 +162,16 @@ impl AskToPlay {
             .collect()
     }
 
-    /// The chosen game: the first until you choose, or when that one went.
+    /// The chosen game. None once that one went: which else is yours to say.
     fn chosen(&self) -> Option<GameDto> {
-        let games = self.games();
-        let chosen = games.iter().find(|g| Some(g.id) == self.chosen);
-        chosen.or(games.first()).cloned()
+        let mut games = self.games().into_iter();
+        games.find(|game| Some(game.id) == self.chosen)
+    }
+
+    /// What asking to `game` with `words` is known by: the same as long as both are.
+    pub(super) fn key(&mut self, game: GameId, words: &str) -> ClientMessageId {
+        let asks = self.keys.entry((game, words.to_owned()));
+        *asks.or_insert_with(ClientMessageId::new)
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
@@ -175,11 +182,8 @@ impl AskToPlay {
             game: game.id,
             channel: self.spot.channel,
         };
-        let key = *self
-            .keys
-            .entry(game.id)
-            .or_insert_with(ClientMessageId::new);
-        let words = self.words.read(cx).text().to_owned();
+        let words = self.words.read(cx).text().trim().to_owned();
+        let key = self.key(game.id, &words);
         let client = self.client.clone();
         let job = (self.rt).spawn(async move {
             (client.ask_to_play(place.channel, key, place.game, &words)).await

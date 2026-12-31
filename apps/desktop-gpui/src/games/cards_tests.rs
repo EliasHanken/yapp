@@ -120,6 +120,25 @@ impl Asked<'_> {
         });
     }
 
+    /// Nobody is known to play: there's no connection.
+    fn away(&mut self) {
+        self.app.shell(|s, _, cx| {
+            s.client.pretend_nobody_known();
+            s.game_seats_changed(cx);
+        });
+        self.app.cx.run_until_parked();
+    }
+
+    /// Another channel, and this one again.
+    fn come_anew(&mut self) {
+        let general = self.app.shell(|s, _, _| s.workspaces[0].channels[1].id);
+        for channel in [general, self.channel] {
+            self.app
+                .shell(move |s, _, cx| s.select_channel(channel, cx));
+            self.app.cx.run_until_parked();
+        }
+    }
+
     fn reads(&mut self, card: &str) {
         let tree = tree(self.app.cx);
         assert!(tree.has("Group", card), "{card}: {:#?}", tree.nodes);
@@ -175,14 +194,7 @@ fn a_finished_card_is_one_line_once_the_channel_is_opened_anew(cx: &mut TestAppC
     let high = a.high();
     a.sit(&[], true);
     assert_eq!(a.high(), high, "somebody may be reading under it");
-    let (games, general) = (
-        a.channel,
-        a.app.shell(|s, _, _| s.workspaces[0].channels[1].id),
-    );
-    for channel in [general, games] {
-        a.app.shell(move |s, _, cx| s.select_channel(channel, cx));
-        a.app.cx.run_until_parked();
-    }
+    a.come_anew();
     assert!(
         a.high() < high - px(20.0),
         "{:?}, and {high:?} before",
@@ -331,16 +343,110 @@ fn whoever_is_invisible_is_asked_before_play_shows_them(cx: &mut TestAppContext)
     assert_eq!(shown(&mut a), Some(a.place()));
 }
 
+/// The game opened to sit there, and closes again: it's only played at a table.
 #[gpui::test]
-fn whoever_was_too_late_is_told_and_nothing_opens(cx: &mut TestAppContext) {
+fn whoever_was_too_late_is_told_and_its_game_closes(cx: &mut TestAppContext) {
+    for has_program in [true, false] {
+        let mut a = asked(cx, false);
+        let place = a.place();
+        let mut chess = a.chess.clone();
+        chess.program = has_program.then(yapp_domain::AppId::new);
+        let asked = a.app.shell(move |s, _, cx| {
+            s.client.pretend_games(vec![chess]);
+            s.client.pretend_game_now(place.game, GameNow::Open);
+            s.game_not_shown(place, &NotShown::NoPlace, cx);
+            s.client.pretend_game_was_asked(place.game)
+        });
+        assert_eq!(a.toast().as_deref(), Some(NO_PLACE));
+        assert_eq!(asked.len(), usize::from(has_program), "{asked:?}");
+        assert_eq!(a.app.shell(|s, _, _| s.client.shown_game()), None);
+    }
+}
+
+const NO_PLACE: &str = "No place is free there: somebody was quicker, or it's over.";
+
+/// The place is asked for first: nothing of the game you're in ends before there is one.
+#[gpui::test]
+fn play_without_a_place_costs_you_no_game(cx: &mut TestAppContext) {
+    // Another game, and the same one, with a program, in another channel.
+    for same in [false, true] {
+        let mut a = asked(cx, false);
+        let ada = a.ada.clone();
+        a.sit(&[&ada], false);
+        let general = a.app.shell(|s, _, _| s.workspaces[0].channels[1].id);
+        let chess = a.chess.id;
+        let game = a.app.shell(move |s, _, _| {
+            let games = s.client.games();
+            let mut ids = games.iter().map(|game| game.id);
+            ids.find(|id| (*id == chess) == same).unwrap()
+        });
+        let there = GamePlace {
+            game,
+            channel: general,
+        };
+        a.app.shell(move |s, _, _| {
+            s.client.pretend_game_now(game, GameNow::Open);
+            s.client.pretend_game_has_a_program(game);
+            s.client.pretend_shown_game(Some(there));
+        });
+        a.app.cx.run_until_parked();
+        a.app.tab_to("Play Chess");
+        a.app.press("enter");
+        a.app.run_jobs();
+        a.app.cx.run_until_parked();
+        // No server answers here.
+        let said = "You have no place there: the server didn't answer. Try again.";
+        assert_eq!(a.toast().as_deref(), Some(said), "{same}");
+        let (shown, now, asked) = a.app.shell(move |s, _, _| {
+            let asked = s.client.pretend_game_was_asked(game);
+            (s.client.shown_game(), s.client.game_now(game), asked)
+        });
+        assert_eq!((shown, now), (Some(there), GameNow::Open), "{same}");
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(a.has("Play Chess"), "to try again");
+    }
+}
+
+/// A low card is as low without a connection, and once it's back.
+#[gpui::test]
+fn a_low_card_stays_low_while_the_connection_is_away(cx: &mut TestAppContext) {
     let mut a = asked(cx, false);
-    let place = a.place();
-    a.app.shell(move |s, _, cx| {
-        s.game_not_shown(place, &NotShown::NoPlace, cx);
+    a.sit(&[], true);
+    a.come_anew();
+    let low = a.high();
+    a.reads("Asks to play Chess: It's over.");
+    a.away();
+    a.reads("Asks to play Chess: Who's there shows once you're connected.");
+    assert_eq!(a.high(), low, "away");
+    a.sit(&[], true);
+    assert_eq!(a.high(), low, "back");
+    // Why you couldn't ask again stays under it too.
+    a.app.shell(|_, _, cx| {
+        cx.remove_global::<Games>();
+        cx.set_global(NoGames::System);
+        cx.notify();
     });
-    let said = "No place is free there: somebody was quicker, or it's over.";
-    assert_eq!(a.toast().as_deref(), Some(said));
-    assert_eq!(a.app.shell(|s, _, _| s.client.shown_game()), None);
+    let low = a.high();
+    a.away();
+    assert_eq!(a.high(), low, "away, with the reason");
+}
+
+/// So it is at the app's start: the messages are there before the server is.
+#[gpui::test]
+fn a_card_that_began_is_low_at_first_and_grows_if_somebody_sits_there(cx: &mut TestAppContext) {
+    let mut a = asked(cx, false);
+    let bo = a.bo.clone();
+    a.sit(&[&bo], true);
+    let high = a.high();
+    a.away();
+    assert_eq!(a.high(), high, "it was high before");
+    a.come_anew();
+    let low = a.high();
+    assert!(low < high - px(20.0), "{low:?} and {high:?}");
+    a.sit(&[], true);
+    assert_eq!(a.high(), low, "over");
+    a.sit(&[&bo], true);
+    assert_eq!(a.high(), high, "played after all");
 }
 
 #[gpui::test]
@@ -425,6 +531,56 @@ fn the_dialog_works_by_keyboard_and_says_who_sees_it(cx: &mut TestAppContext) {
     a.app.cx.simulate_keystrokes("escape");
     a.app.cx.run_until_parked();
     assert!(!a.app.shell(|s, _, _| s.has_modal()));
+}
+
+/// Words changed after an answer that got lost are asked anew, and the same ones aren't.
+#[gpui::test]
+fn asking_the_same_again_asks_once_and_other_words_are_another_message(cx: &mut TestAppContext) {
+    let mut a = asked(cx, false);
+    let (chess, other) = (a.chess.id, GameId::new());
+    a.app.shell(move |s, window, cx| {
+        s.ask_to_play("", window, cx);
+        let dialog = (s.modal_view::<asking::AskToPlay>(ModalKind::AskToPlay)).unwrap();
+        dialog.update(cx, |d, _| {
+            let first = d.key(chess, "one more?");
+            assert_ne!(d.key(chess, "one more, Bo?"), first);
+            assert_ne!(d.key(other, "one more?"), first);
+            assert_eq!(d.key(chess, "one more?"), first);
+        });
+    });
+}
+
+#[gpui::test]
+fn once_the_chosen_game_is_gone_nothing_is_chosen(cx: &mut TestAppContext) {
+    let mut a = asked(cx, false);
+    a.app.shell(|s, window, cx| s.ask_to_play("", window, cx));
+    a.app.cx.run_until_parked();
+    let on = |a: &mut Asked| {
+        let tree = tree(a.app.cx);
+        let on = |n: &&crate::a11y_tree::A11yNode| n.toggled.as_deref() == Some("True");
+        let label = tree.with_role("RadioButton").into_iter().find(on);
+        label.and_then(|n| n.label.clone())
+    };
+    assert_eq!(on(&mut a).as_deref(), Some("Chess, for two"));
+    a.app.shell(|s, _, cx| {
+        s.client.pretend_games(vec![game("2048"), game("Lantern")]);
+        s.redraw_modal(cx);
+    });
+    a.app.cx.run_until_parked();
+    assert_eq!(on(&mut a), None);
+    a.app.cx.simulate_keystrokes("enter");
+    a.app.run_jobs();
+    let open = tree(a.app.cx);
+    assert!(open.has("Dialog", "Ask #games to play"));
+    let said = open.with_role("Alert").len();
+    a.app.cx.simulate_keystrokes("down");
+    assert!(on(&mut a).is_some(), "yours to choose");
+    a.app.cx.simulate_keystrokes("enter");
+    a.app.run_jobs();
+    assert!(
+        tree(a.app.cx).with_role("Alert").len() > said,
+        "now it asked"
+    );
 }
 
 #[gpui::test]

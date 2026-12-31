@@ -72,8 +72,12 @@ Play, unless they play something else.
 | **Play again** | It's over or too late: the dialog with that game chosen |
 | Why there's no button | Games are off, waiting or not made for this system, only some may write there, the game is gone, no place is free, or you play it on another device |
 
+Pressed while you're at another game, or with that game's own window open, Play asks for the place first. Only with one do
+you leave where you are. Without one, or without an answer, all stays as it was, and that's said.
+
 The foot is as high either way, so the messages don't move when somebody sits down. A card that was done before you came is
-one line; one that ends while you're there keeps its height until you open the channel again. A right-click and ⋯ have the same in
+one line; one that ends while you're there keeps its height until you open the channel again. A low one stays low without a
+connection, and grows only if somebody turns out to sit there. A right-click and ⋯ have the same in
 words, and **Take it back** for whoever asked. If Play came too late, the card shows what the server answered until there is
 news of it.
 
