@@ -541,17 +541,31 @@ impl LocalParticipant {
             options.video_codec = negotiable_video_codec(&options)?;
         }
 
-        let (req, encodings) =
-            prepare_publish(&track, &options, self.local.encryption_type, video_send_encodings);
-        let track_info = self.inner.rtc_engine.add_track(req).await?;
+        // YAPP: once more if a full reconnect came between announcing it and sending it.
+        loop {
+            let (req, encodings) = prepare_publish(
+                &track,
+                &options,
+                self.local.encryption_type,
+                video_send_encodings.clone(),
+            );
+            let (session, track_info) = self.inner.rtc_engine.add_track(req).await?;
 
-        let transceiver =
-            self.inner.rtc_engine.create_sender(track.clone(), options.clone(), encodings).await?;
-        track.set_transceiver(Some(transceiver));
+            let sender = self
+                .inner
+                .rtc_engine
+                .create_sender(&session, track.clone(), options.clone(), encodings)
+                .await?;
+            let Some((transceiver, _no_reconnect)) = sender else {
+                log::debug!("reconnected while publishing {}: announcing it again", track.name());
+                continue;
+            };
+            track.set_transceiver(Some(transceiver));
 
-        self.inner.rtc_engine.publisher_negotiation_needed();
+            self.inner.rtc_engine.publisher_negotiation_needed();
 
-        Ok(self.complete_publish(track, options, track_info))
+            return Ok(self.complete_publish(track, options, track_info));
+        }
     }
 
     /// Finishes publishing `track` once its sender is attached and the server has confirmed it

@@ -263,12 +263,40 @@ impl Run {
         self.listen_to_the_call();
         assert!(deaf.is_empty(), "{deaf:?} at last: {:?}", self.told);
         let up = self.scene.let_go().await;
+        let mut late = Vec::new();
         for (who, heard) in self.scene.all() {
-            assert!(
-                heard.comes(up + AGAIN, false).await.is_some(),
-                "{who} at last"
-            );
+            if heard.comes(up + AGAIN, false).await.is_none() {
+                late.push(who);
+            }
         }
+        if !late.is_empty() {
+            self.says_how_late(&late, up).await;
+        }
+    }
+
+    /// Fails, and says whether those who are `late` to hear you again since `up` ever do.
+    async fn says_how_late(&mut self, late: &[&str], up: Instant) -> ! {
+        self.listen_to_the_call();
+        eprintln!("the call said: {:?}", self.told);
+        for one in &self.scene.listeners {
+            eprintln!("{} has {:?}", one.who, one.gets().await);
+        }
+        let mut after = Vec::new();
+        for who in late {
+            let heard = self.scene.heard(who);
+            // Five times as long as the test waits.
+            for _ in 0..4 {
+                if heard.comes(up + AGAIN, false).await.is_some() {
+                    break;
+                }
+            }
+            let at = heard.first(up + AGAIN, |tone| tone == TO_ALL);
+            after.push((*who, at.map(|at| at - up)));
+        }
+        for one in &self.scene.listeners {
+            eprintln!("{} has {:?} by then", one.who, one.gets().await);
+        }
+        panic!("who heard you again, and how long after you let go: {after:?}");
     }
 }
 
