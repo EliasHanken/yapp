@@ -409,6 +409,7 @@ impl Shell {
         match action {
             VoiceAction::Room(to) => self.move_person(user, room, to, cx),
             VoiceAction::Disconnect => self.ask_to_disconnect(user, room, window, cx),
+            VoiceAction::SendOut => self.ask_to_send_out(user, room, window, cx),
             VoiceAction::MuteFor(minutes) => self.mute_for_everyone(user, workspace, minutes, cx),
             VoiceAction::Unmute => self.unmute_for_everyone(user, workspace, cx),
             // They have submenus.

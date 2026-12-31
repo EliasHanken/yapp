@@ -73,7 +73,15 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     });
     let chosen_too = chosen.clone();
     let heard_by = chosen.clone();
-    let people = others.clone();
+    let mut people = others.clone();
+    let music = UserDto {
+        display_name: "Music".into(),
+        username: "music-bot".into(),
+        bot: true,
+        ..other(1)
+    };
+    let bot = call.bot_plays.then_some(music.id);
+    people.extend(bot.map(|_| music));
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
         drop(
@@ -86,7 +94,8 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     // Their names are kept by the time their tiles are drawn.
     let known = hands.wait_for(|hands| {
         let knows = |shell: &mut Shell, _: &mut gpui::Context<Shell>| {
-            last.is_none_or(|last| shell.client.known_user(last).is_some())
+            bot.or(last)
+                .is_none_or(|last| shell.client.known_user(last).is_some())
                 .then_some(())
         };
         in_shell(hands, knows).ok()
@@ -200,11 +209,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         })
     })
     .and_then(|with_camera| {
-        if !(call.plays || call.yours_plays) {
+        if !(call.plays || call.bot_plays || call.yours_plays) {
             return Ok(());
         }
         in_shell(hands, move |shell, cx| {
-            pretend_sounds(shell, call, &heard_by, cx)
+            pretend_sounds(shell, call, (&heard_by, bot), cx)
         })?;
         // The app's own call hears of that, and takes them for unwanted once more.
         hands.live(2 * super::SETTLE);
@@ -400,11 +409,11 @@ fn cameras_come(shell: &mut Shell, users: &[UserId], cx: &mut gpui::Context<Shel
 }
 
 /// The first of `others` shares only the sound of a made-up program, which the second hears;
-/// or you do, for both.
+/// or you do, for both. A `bot` plays beside them.
 fn pretend_sounds(
     shell: &mut Shell,
     call: MadeUpCall,
-    others: &[UserId],
+    (others, bot): (&[UserId], Option<UserId>),
     cx: &mut gpui::Context<Shell>,
 ) -> Option<()> {
     let me = shell.client.user_id();
@@ -421,6 +430,10 @@ fn pretend_sounds(
     {
         sounds.push(sound(*first, "Test player", rest.to_vec()));
     }
+    sounds.extend(bot.map(|bot| OnlySoundDto {
+        bot: true,
+        ..sound(bot, "Night Drive", others.iter().take(1).copied().collect())
+    }));
     shell.client.pretend_only_sound(OnlySound::Off);
     if call.yours_plays {
         sounds.push(sound(me, "Test browser", others.to_vec()));
@@ -430,10 +443,14 @@ fn pretend_sounds(
             unheard: call.unheard.then_some(Unheard::NothingComes),
         });
     }
+    let channel = shell.channel?;
+    // Who shares is only known once the server spoke of the seats, yours too.
+    let seats = shell.client.voice_in(channel);
+    shell.client.pretend_in_voice(channel, seats);
     shell.client.pretend_server_says_who_watches(true);
     shell.client.pretend_company(VoiceCompanyDto {
         sounds,
-        ..VoiceCompanyDto::none(shell.channel?)
+        ..VoiceCompanyDto::none(channel)
     });
     shell.your_sound_changed();
     shell.hearing_changed(cx);

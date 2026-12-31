@@ -23,12 +23,20 @@ impl Shell {
         if user == self.client.user_id() {
             return None;
         }
-        let room = self.client.voice_channel_of(user)?;
+        let seat = self.client.voice_channel_of(user);
+        let bot = seat.is_none() && self.bots_that_play().contains(&user);
+        let room = match bot {
+            true => self.client.voice_here(),
+            false => seat,
+        }?;
         let workspace = self.workspace_of(room)?;
         let LevelHere::Known(level) = self.member_roles.level_here(workspace, user) else {
             return None;
         };
-        let powers = self.client.voice_powers(workspace, level);
+        let mut powers = self.client.voice_powers(workspace, level);
+        if bot {
+            (powers.move_to, powers.mute) = (false, false);
+        }
         let seat = self.client.voice_in(room);
         let muted = seat.iter().any(|s| s.user_id == user && s.muted_by_staff);
         (powers != VoicePowers::default()).then_some(Guest {
@@ -36,6 +44,7 @@ impl Shell {
             room,
             powers,
             muted,
+            bot,
         })
     }
 
@@ -90,6 +99,15 @@ impl Shell {
     /// Who the people in voice are to you decides what you may do with them: fetch the
     /// roles of those in voice in the open workspace, if you may do anything there.
     pub(crate) fn load_roles_in_voice(&mut self, cx: &mut Context<Self>) {
+        // The bots that play in your call, wherever that is.
+        let bots = self.bots_that_play();
+        let call = self.client.voice_here();
+        if let Some(there) = call.and_then(|call| self.workspace_of(call))
+            && !bots.is_empty()
+            && self.client.voice_powers(there, None) != VoicePowers::default()
+        {
+            self.load_roles_of(there, &bots, cx);
+        }
         let Some(workspace) = self.workspaces.get(self.ws_ix) else {
             return;
         };
@@ -148,6 +166,38 @@ impl Shell {
             this.host_job(job, what, cx, move |this, done, cx| {
                 let line = match done {
                     true => format!("Disconnected {name} from {place}"),
+                    false => format!("{name} had already left {place}"),
+                };
+                this.show_toast(line, None, cx);
+            });
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    /// Send the bot `user` out of `room`, where it plays, once you've said yes.
+    pub(crate) fn ask_to_send_out(
+        &mut self,
+        user: &UserDto,
+        room: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, name, place) = (user.id, shown_name(user).to_owned(), self.room_name(room));
+        let ask = asks::send_bot_out(&name, &place);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            let (name, place) = (name.clone(), place.clone());
+            let job = async move {
+                match client.disconnect_from_voice(id, room).await {
+                    Ok(()) => Ok(true),
+                    Err(ClientError::NotFound) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            let what = format!("{name} wasn't sent out");
+            this.host_job(job, what, cx, move |this, done, cx| {
+                let line = match done {
+                    true => format!("Sent {name} out of {place}. It stays out for 10 minutes."),
                     false => format!("{name} had already left {place}"),
                 };
                 this.show_toast(line, None, cx);

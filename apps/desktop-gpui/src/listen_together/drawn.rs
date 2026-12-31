@@ -21,6 +21,7 @@ use crate::theme::Theme;
 use crate::ui::button::{danger_button, secondary_button};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::ShowMenu;
+use crate::ui::pill;
 use crate::ui::tooltip::Tooltip;
 use crate::voice::CallBox;
 use crate::watchers::render_while_it_has_keys;
@@ -84,8 +85,8 @@ impl Shell {
         small(secondary_button(id.clone(), words, &t), &t)
             .debug_selector(move || id.to_string())
             .aria_label(SharedString::from(match heard {
-                true => format!("Stop listening to {}", sharer.sound()),
-                false => format!("Listen to {}", sharer.sound()),
+                true => format!("Stop listening to {}", sharer.sound_told()),
+                false => format!("Listen to {}", sharer.sound_told()),
             }))
             .when(!heard, |d| {
                 d.aria_description(YOUR_NAME_SHOWS)
@@ -157,12 +158,24 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let user = sharer.user;
-        let person = self.person_in_call(user);
+        let mut person = self.person_in_call(user);
+        // One this device doesn't know yet is a bot all the same.
+        person.bot |= sharer.bot;
         let place = MenuPlace::Listening(user);
-        let words = match sharer.heard {
-            true => sharer.sound(),
-            false => sharer.line(),
+        // A bot's name is beside its badge, and what it plays under them: there's no room for
+        // all of it on one line.
+        let words = match (sharer.bot, sharer.heard) {
+            (true, _) => sharer.name.clone(),
+            (false, true) => sharer.sound(),
+            (false, false) => sharer.line(),
         };
+        let plays = sharer.bot.then(|| {
+            div()
+                .debug_selector(move || format!("sharer-plays-{user}"))
+                .truncate()
+                .text_color(c.text)
+                .child(sharer.plays_line())
+        });
         let who = self.heard_by(user).unwrap_or_default();
         let who = match (sharer.heard, who.names.is_empty()) {
             (true, _) => who.words(None),
@@ -177,7 +190,10 @@ impl Shell {
             .id(SharedString::from(format!("sharer-{user}")))
             .debug_selector(move || format!("sharer-{user}"))
             .role(Role::Group)
-            .aria_label(SharedString::from(sharer.line()))
+            .aria_label(SharedString::from(match sharer.bot {
+                true => sharer.said(),
+                false => sharer.line(),
+            }))
             .relative()
             .on_mouse_down(
                 MouseButton::Right,
@@ -206,15 +222,26 @@ impl Shell {
                             // Read out once, as it begins.
                             .role(Role::Status)
                             .aria_label(SharedString::from(sharer.said()))
-                            .flex_1()
+                            .debug_selector(move || format!("sharer-says-{user}"))
+                            // A bot's badge is beside its name, which gives way to it.
+                            .map(|d| match sharer.bot {
+                                true => d.flex_initial(),
+                                false => d.flex_1(),
+                            })
                             .min_w_0()
                             .truncate()
                             .text_color(c.text)
                             .child(words),
                     )
+                    .when(sharer.bot, |d| {
+                        let badge = pill::bot_tag(false, &t);
+                        let badge = badge.debug_selector(move || format!("sharer-bot-{user}"));
+                        d.child(badge).child(div().flex_1())
+                    })
                     .children(volume)
                     .child(self.render_listen(IN_THE_SIDE_BAR, sharer, true, cx)),
             )
+            .children(plays)
             .child(
                 div()
                     .debug_selector(move || format!("sharer-who-{user}"))
