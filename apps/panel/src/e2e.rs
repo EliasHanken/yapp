@@ -36,11 +36,11 @@ const LOOK: Duration = Duration::from_millis(200);
 
 /// A server with Thursday installed, whose program runs from `folder`.
 pub struct Env {
-    srv: RunningServer,
+    pub srv: RunningServer,
     pool: PgPool,
     pub s: Seeded,
-    http: reqwest::Client,
-    alice: String,
+    pub http: reqwest::Client,
+    pub alice: String,
     pub bob: ClientHandle,
     pub app: InstallAppResponse,
     pub folder: tempfile::TempDir,
@@ -139,7 +139,7 @@ impl Env {
     }
 
     /// Start it for `link`.
-    async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
+    pub async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
         let panel = Panel::in_folder(self.folder.path()).unwrap();
         let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let said = Arc::clone(&self.said);
@@ -198,7 +198,7 @@ impl Env {
 
 /// `who`'s app, with its files in `data`, once it's connected: what a panel tells one person
 /// alone goes only to the apps that are connected at that moment.
-async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
+pub async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
     let mut config = ClientConfig::new(origin.clone(), data.to_owned());
     config.token_store = TokenStore::File;
     let app = ClientHandle::login(config, who, PW, None).await.unwrap();
@@ -238,17 +238,17 @@ async fn press(who: &ClientHandle, channel: ChannelId, key: &PanelKey, custom_id
 }
 
 /// What only `who` reads in `channel`.
-fn told(who: &ClientHandle, channel: ChannelId) -> String {
+pub fn told(who: &ClientHandle, channel: ChannelId) -> String {
     let cards = who.answer_cards(channel, true);
     let words = cards.iter().map(|card| card.message.body.as_str());
     words.collect::<Vec<_>>().join("\n")
 }
 
-fn origin(srv: &RunningServer) -> Url {
+pub fn origin(srv: &RunningServer) -> Url {
     Url::parse(&format!("http://{}", srv.addr)).unwrap()
 }
 
-async fn ask(
+pub async fn ask(
     http: &reqwest::Client,
     origin: &Url,
     method: &str,

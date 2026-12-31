@@ -1,9 +1,15 @@
 //! A bot that answers, against a real server: somebody uses its command, and a program that only
-//! knows lines of JSON answers. The app is registered by hand here: YAPP makes none of these yet.
+//! knows lines of JSON answers. Most of these register the app by hand; the last has YAPP make it.
 
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::e2e::{Env, eventually};
+use yapp_client_core::ClientHandle;
+use yapp_protocol::making::MadeBotResponse;
+
+use super::computer::Computer;
+use super::e2e::{Env, ask, eventually, origin, sign_in, told};
+use super::link::Folder;
 
 const COMMAND: &str = "[[commands]]\nname = \"plants\"\ndescription = \"Who needs water\"\n";
 const EXAMPLE: [(&str, &str); 2] = [
@@ -120,5 +126,60 @@ async fn a_bot_without_a_command_says_so(pool: PgPool) {
     let running = env.run().await;
     let why = "It has no command in YAPP";
     eventually(why, async || env.said().contains(why)).await;
+    running.abort();
+}
+
+/// All of it: Alice makes the bot, links the folder with the code and tries it. Bob gets nothing
+/// of it until she lets everyone use it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_bot_yapp_made_is_its_makers_until_its_open(pool: PgPool) {
+    let env = Env::with(pool, &["messages:write"], "", &EXAMPLE).await;
+    let (channel, at) = (env.s.a_general, origin(&env.srv));
+    let path = format!("/v1/channels/{channel}/bots/make");
+    let plants = json!({ "name": "Plants", "writes": true });
+    let made = ask(&env.http, &at, "POST", &env.alice, &path, plants).await;
+    let made: MadeBotResponse = serde_json::from_value(made).unwrap();
+    assert_eq!(made.command, "plants");
+    let held = Folder::hold(env.folder.path(), Computer::somewhere()).unwrap();
+    let link = held.link_to(&at, &made.link.code).await.unwrap();
+    let running = env.start(held.client(&link).unwrap(), link).await;
+    let answers = "It answers in YAPP.";
+    eventually(answers, async || env.said().contains(answers)).await;
+
+    let data = tempfile::tempdir().unwrap();
+    let alice = sign_in(&at, data.path(), "alice").await;
+    let write = async |who: &ClientHandle, text: &str| {
+        let used = who.commands(channel).await.unwrap();
+        let used = used.iter().find(|c| c.name == "plants").unwrap();
+        let used = who.use_command(channel, used, text, Vec::new(), 0);
+        used.await.unwrap();
+    };
+    write(&alice, "add Basil every 3 days").await;
+    let remembers = "I'll remember the basil";
+    let hears = async || told(&alice, channel).contains(remembers);
+    eventually(remembers, hears).await;
+    // This one is for everyone, and nobody but her has the bot yet.
+    write(&alice, "watered the basil").await;
+    let thanks = "watered the basil. Thank you!";
+    let hears = async || told(&alice, channel).contains(thanks);
+    eventually(thanks, hears).await;
+
+    // Bob is offered nothing, and with everything Alice knows about it is refused.
+    assert!(env.bob.commands(channel).await.unwrap().is_empty());
+    let known = alice.commands(channel).await.unwrap();
+    let guess = env
+        .bob
+        .use_command(channel, &known[0], "hello", Vec::new(), 0);
+    assert!(guess.await.is_err());
+    assert_eq!(told(&env.bob, channel), "");
+    assert_eq!(env.chat().await, Vec::<String>::new());
+
+    let path = format!("/v1/installations/{}/open", made.installation_id);
+    ask(&env.http, &at, "POST", &env.alice, &path, Value::Null).await;
+    let offered = async || !env.bob.commands(channel).await.unwrap().is_empty();
+    eventually("Bob is offered it", offered).await;
+    write(&env.bob, "watered the basil").await;
+    let all = async || env.chat().await.iter().any(|said| said.contains(thanks));
+    eventually(thanks, all).await;
     running.abort();
 }

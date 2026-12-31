@@ -20,7 +20,7 @@ cargo run -p yapp-panel -- check examples/bots/plants --say "who needs water?"
 Then copy the folder and tell your AI what your bot should know. What it may change and what not is in
 [AGENTS.md](plants/AGENTS.md).
 
-YAPP can't give such a bot its command yet: that comes with the next part of
+The app has no page that makes such a bot yet: that comes with the next part of
 [#1079](https://github.com/EliasHanken/yapp/issues/1079). Until then the check shows all it says.
 
 You may use them under the MIT licence or Apache 2.0, whichever you like.
