@@ -254,6 +254,16 @@ fn turning_a_switch_changes_the_preview_and_brings_the_save_bar(cx: &mut TestApp
     page.update(|p, cx| p.undo(cx));
     assert!(!bar(&mut page));
     assert!(!says(&page.tree()).contains("Move people"));
+
+    // What one that turns nothing on is for is in the preview's name, and only there.
+    for switch in [Switch::TimeOut, Switch::HandleReports] {
+        page.update(|p, cx| p.flip(switch, cx));
+    }
+    let tree = page.tree();
+    assert!(
+        says(&tree).ends_with("has no extra powers. It's a name for people who belong together.")
+    );
+    assert_eq!(tree.times_said("a name for people who belong"), 1);
 }
 
 #[gpui::test]

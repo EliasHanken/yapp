@@ -329,6 +329,16 @@ fn a_tile_says_that_nothing_comes_of_someone_until_it_does(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn what_the_delay_leaves_out_is_said_under_it(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
+    call.pings(100, 40);
+    call.for_seconds(4, true);
+    call.open_call_details();
+    let tree = a11y_tree::tree(call.app.cx);
+    tree.explains(&["Network and buffer. Microphones and speakers add more."]);
+}
+
+#[gpui::test]
 fn nothing_shows_on_a_server_without_round_trips(cx: &mut TestAppContext) {
     let mut call = in_call(cx, false);
     call.mira_gets_slow();

@@ -155,8 +155,13 @@ pub(crate) trait Paged: Focusable + Render {
     fn name_of(&self, tab: Self::Tab) -> SharedString {
         tab.label().into()
     }
-    /// What the list says beside `tab`, if anything.
+    /// What the list draws beside `tab`, if anything. A screen reader may read only a tab's
+    /// name, so what that means is in the name ([`Self::name_of`]) or in [`Self::more_of`].
     fn beside(&self, _tab: Self::Tab, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+    /// What's read after `tab`'s name, if anything.
+    fn more_of(&self, _tab: Self::Tab) -> Option<&'static str> {
         None
     }
 
@@ -532,6 +537,7 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
         .id(SharedString::from(format!("{}-tab-{tab:?}", V::NAME)))
         .role(Role::Tab)
         .aria_label(view.name_of(tab))
+        .when_some(view.more_of(tab), |d, more| d.aria_description(more))
         .aria_selected(selected)
         .focusable()
         .tab_stop(true)

@@ -105,7 +105,9 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   Beside it is the path, "Docs / Raids / Bosses": the names before the last are `muted` links, the
   last is the heading. It's there once, at the top. With less room the middle names go behind "…",
   which has them in a menu, then a long last name is cut. The button and what's at the right end
-  never give way. By Tab: back, the names, the rest.
+  never give way. By Tab: back, the names, the rest. A page in Docs opened from For you says "For
+  you / Raids / Bosses" in that one row, and back leads to For you. From the list of Docs, Events or
+  the message requests, Escape leads there as the back key does, once nothing is open on the page.
 - Beside an open page in Docs stands the tree of pages (`docs/page/side_tree.rs`): 240 wide on the
   page's own ground with a line at its right, the list's rows with only their names, each level 12
   further in. The open page has the ground of a chosen row; in a closed folder, the folder has it. A
@@ -341,9 +343,12 @@ mockup's colour keeps its other jobs:
   the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known
   is left out, never shown as none; only who is there is asked for, and its line has its place
   until that comes. While the hint beside Home shows, it goes under that. It says more of the
-  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. By
-  keyboard the icon's name has the number and that a friend is in a voice room, or else how many
-  are. Home has a plain tooltip.
+  icon's marks: "3 for you" is the red number, and with the speaker, who is in which room. For
+  a screen reader the icon's name has the number and that a friend is in a voice room, or else
+  how many are. Home has a plain tooltip.
+- By keyboard ⌘I on the icon opens that card, as does "What's going on" in the icon's menu
+  (`rail/pointed/by_keys.rs`). A screen reader says it once, when all of it is there. ⌘I again
+  or Escape closes it, and so does going on with Tab.
 - The details panel answers "what's going on here?": who's in voice nearby, what's pinned,
   the latest files and links, apps' cards, then people. It keeps still: what comes while
   you're here waits for "Show new", or for you to look at another window (then at most

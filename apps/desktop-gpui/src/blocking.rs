@@ -4,8 +4,7 @@
 //! message list.
 
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    AnyElement, Context, IntoElement as _, StatefulInteractiveElement as _, Styled as _, Window, px,
 };
 use yapp_domain::UserId;
 use yapp_protocol::http::UserDto;
@@ -15,6 +14,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{danger_icon_button, icon_button};
+use crate::ui::note::note;
 
 /// How someone is named in a question: their display name, or their username.
 pub(crate) fn shown_name(user: &UserDto) -> &str {
@@ -76,19 +76,20 @@ impl Shell {
         }
         let t = self.theme;
         Some(
-            div()
-                .flex_none()
-                .px(Theme::space(4))
-                .py(Theme::space(3))
-                .border_t_1()
-                .border_color(t.colors.line)
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(format!(
+            note(
+                format!(
                     "You blocked {}. Unblock them to send messages here.",
                     other.display_name
-                ))
-                .into_any_element(),
+                ),
+                &t,
+            )
+            .flex_none()
+            .px(Theme::space(4))
+            .py(Theme::space(3))
+            .border_t_1()
+            .border_color(t.colors.line)
+            .text_size(px(t.size.small))
+            .into_any_element(),
         )
     }
 

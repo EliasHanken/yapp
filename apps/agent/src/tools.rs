@@ -190,6 +190,18 @@ async fn call(to_us: &mpsc::Sender<Call>, tool: String, with: Value) -> Value {
     }
 }
 
+/// Which files changed we see ourselves. Why, only the AI can say.
+fn why_files() -> Value {
+    json!({ "type": "array",
+        "description": "Why you changed each file since you last said, for the people in the \
+            channel. Which ones changed is seen by itself",
+        "items": { "type": "object", "properties": {
+            "file": { "type": "string", "description": "Its path, from your folder" },
+            "why": { "type": "string", "description": "What it does for people now, in a few \
+                plain words, such as “The page asks which look you want”" },
+        }, "required": ["file", "why"], "additionalProperties": false } })
+}
+
 fn tools() -> [Value; 11] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
@@ -221,8 +233,11 @@ fn tools() -> [Value; 11] {
         tool(
             NOW,
             "Say which of your steps you're at, each time you come to the next.",
-            json!({ "step": { "type": "integer", "minimum": 1,
-                "description": "Its number, by the steps you gave with begin" } }),
+            json!({
+                "step": { "type": "integer", "minimum": 1,
+                    "description": "Its number, by the steps you gave with begin" },
+                "files": why_files(),
+            }),
             &["step"],
         ),
         tool(
@@ -246,6 +261,7 @@ fn tools() -> [Value; 11] {
                     into the job's page with show, before this"),
                 "where": text("Where it is, such as a page's title"),
                 "decided_for_you": texts("What you decided without asking, each with why"),
+                "files": why_files(),
                 "not_checked": text("What nobody tried or checked, honestly. If there's nothing: \
                     “nothing I know of”"),
             }),

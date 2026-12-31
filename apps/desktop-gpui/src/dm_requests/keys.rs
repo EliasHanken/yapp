@@ -351,6 +351,31 @@ mod tests {
         assert!(said.unwrap().starts_with("Couldn't ignore it: "));
     }
 
+    /// Their list, as a friend request in For you opens it.
+    #[gpui::test]
+    fn the_list_opened_from_activity_goes_back_there(cx: &mut TestAppContext) {
+        let mut o = requests(cx);
+        let client = o.shell(|s, _, _| s.client.clone());
+        o.rt.block_on(client.pretend_inbox(Some(Vec::new())))
+            .expect("an empty list kept");
+        o.cx.simulate_keystrokes("escape");
+        assert!(o.shell(|s, _, _| s.requests_open()), "nothing is before it");
+        for back in ["cmd-[", "escape"] {
+            o.shell(|s, window, cx| {
+                s.open_activity(window, cx);
+                s.keeping_activity(cx, |s, cx| s.open_requests(window, cx));
+            });
+            fill(&mut o);
+            o.cx.simulate_keystrokes("down right");
+            assert!(reading(&mut o), "{back}");
+            o.cx.simulate_keystrokes(back);
+            let still = o.shell(|s, _, _| s.requests_open() && !s.activity_open());
+            assert!(still && !reading(&mut o), "{back}: to the list first");
+            o.cx.simulate_keystrokes(back);
+            assert!(o.shell(|s, _, _| s.activity_open()), "{back}");
+        }
+    }
+
     #[gpui::test]
     fn one_opened_from_activity_goes_back_there(cx: &mut TestAppContext) {
         let mut o = requests(cx);

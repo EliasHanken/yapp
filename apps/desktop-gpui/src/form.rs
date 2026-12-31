@@ -628,12 +628,15 @@ pub(crate) mod testing {
         }
     }
 
-    /// The same for about a second, for what isn't to happen.
+    /// The same for a second, for what isn't to happen. By the clock: Windows takes 16 ms for
+    /// each 5, so 200 rounds were over three seconds there. On a machine so busy that a round
+    /// takes long, 50 in any case.
     pub(crate) fn run_jobs(rt: &tokio::runtime::Runtime, cx: &mut VisualTestContext) {
+        let began = std::time::Instant::now();
         let mut rounds = 0;
         run_jobs_until(rt, cx, |_| {
             rounds += 1;
-            rounds > 200
+            rounds > 50 && began.elapsed() >= std::time::Duration::from_secs(1)
         });
     }
 

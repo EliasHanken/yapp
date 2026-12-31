@@ -24,6 +24,7 @@ use crate::text_input::{Changed, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
+use crate::ui::note::note;
 use crate::ui::problem::{outcome, problem};
 
 pub(crate) struct WelcomeEditor {
@@ -130,6 +131,14 @@ impl WelcomeEditor {
                 cx.notify();
             });
         }));
+    }
+
+    /// Rules that were changed wait for the second press.
+    #[cfg(test)]
+    pub(super) fn pretend_rules_changed(&mut self, cx: &mut Context<Self>) {
+        self.show(WelcomeDto::default(), cx);
+        self.confirming = true;
+        cx.notify();
     }
 
     /// Show `page`, as the server has it.
@@ -312,6 +321,21 @@ impl Render for WelcomeEditor {
                         suggestions.push(field.into_any_element());
                     }
                 }
+                let where_to_start = match says_what {
+                    true => format!(
+                        "What to do first: up to {MAX_SUGGESTED_CHANNELS} channels, each \
+                         with a line about what to do there. Someone new sees them once, \
+                         ticked when they've written there."
+                    ),
+                    false => {
+                        format!("Where to start: up to {MAX_SUGGESTED_CHANNELS} channels")
+                    }
+                };
+                let changed = note(
+                    "The rules changed: everyone else will be asked to agree to them before they \
+                     post again.",
+                    &t,
+                );
                 let save_label = match (self.busy, self.confirming) {
                     (true, _) => "Saving…",
                     (false, true) => "Save and ask again",
@@ -331,23 +355,9 @@ impl Render for WelcomeEditor {
                     .child(counter(&description, MAX_DESCRIPTION_CHARS))
                     .child(crate::form::field("Rules", &self.rules, &t, window, cx))
                     .child(counter(&rules, MAX_RULES_CHARS))
-                    .child(div().text_color(c.muted).child(match says_what {
-                        true => format!(
-                            "What to do first: up to {MAX_SUGGESTED_CHANNELS} channels, each \
-                             with a line about what to do there. Someone new sees them once, \
-                             ticked when they've written there."
-                        ),
-                        false => {
-                            format!("Where to start: up to {MAX_SUGGESTED_CHANNELS} channels")
-                        }
-                    }))
+                    .child(note(where_to_start, &t))
                     .children(suggestions)
-                    .when(self.confirming, |d| {
-                        d.child(div().text_color(c.text).child(
-                            "The rules changed: everyone else will be asked to agree to them \
-                             before they post again.",
-                        ))
-                    })
+                    .when(self.confirming, |d| d.child(changed.text_color(c.text)))
                     .when_some(self.note.clone(), |d, note| d.child(outcome(note, &t)))
                     .child(
                         div().flex().child(

@@ -2,6 +2,7 @@
 //! does.
 #![allow(clippy::unwrap_used)]
 
+mod from_for_you;
 mod history;
 mod in_the_bin;
 mod list;

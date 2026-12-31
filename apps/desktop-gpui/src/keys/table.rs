@@ -12,8 +12,8 @@ use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, docs, dropdown, emoji_picker, form, gif_shelf,
-    image_viewer, listen_together, message_row, paged, panels, quick_capture, search, settings,
-    sidebar, sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message,
+    image_viewer, listen_together, message_row, paged, panels, quick_capture, rail, search,
+    settings, sidebar, sign_in, soundboard, tabbing, terminal_screen, text_input, voice_message,
     watch_and_talk, your_place,
 };
 
@@ -199,6 +199,14 @@ pub const MOVE_DOWN: Key = on_arranged(
     || Box::new(channel_sections::MoveDown),
 );
 
+/// The same key as for the details, of what has the keys.
+pub const WHATS_THERE: Key = Key::new(
+    &["mod-i"],
+    "What's going on in a community, on its icon",
+    rail::ICON_CONTEXT,
+    || Box::new(rail::WhatsThere),
+);
+
 const CHANNELS: &[Key] = &[
     Key::new(&["alt-up"], "Channel above", SHELL, || {
         Box::new(shell::PrevChannel)
@@ -230,6 +238,7 @@ const CHANNELS: &[Key] = &[
     PREVIOUS_TAB,
     MOVE_UP,
     MOVE_DOWN,
+    WHATS_THERE,
 ];
 
 // On a message.

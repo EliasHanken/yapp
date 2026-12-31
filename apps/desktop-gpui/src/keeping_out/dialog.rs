@@ -21,6 +21,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 pub(super) enum KeepOutEvent {
@@ -213,9 +214,10 @@ impl Render for KeepOutDialog {
                     .child(lengths),
             )
             .child(form::field("Why", &self.reason, &t, window, cx))
-            .child(div().text_color(c.muted).child(
+            .child(note(
                 "They're told that a moderator did this, not who or why. Other moderators can \
                  see both. Bots and webhooks they set up lose the channel too.",
+                &t,
             ))
             .when_some(self.error.clone(), |d, e| {
                 d.child(problem(e, &t).font_weight(FontWeight::MEDIUM))

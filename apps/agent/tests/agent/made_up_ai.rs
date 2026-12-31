@@ -385,6 +385,13 @@ impl Playing {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
+            // It writes a file of its folder.
+            "writes" => {
+                let cwd = PathBuf::from(self.begun["cwd"].as_str().unwrap());
+                let file = cwd.join(word("file"));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, word("text")).unwrap();
+            }
             // It works on until it's cancelled, and takes the words that come meanwhile.
             "work" => loop {
                 let message = self.input.recv().unwrap();

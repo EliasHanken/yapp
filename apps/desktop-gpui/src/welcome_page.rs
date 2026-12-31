@@ -29,6 +29,7 @@ use crate::shell::{MODAL_TOP, ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys;
 use crate::ui::scrollbar::Scrolls as _;
@@ -729,7 +730,7 @@ impl Shell {
                 .border_color(t.colors.line)
                 .text_size(px(t.size.small))
                 .text_color(t.colors.muted)
-                .child(div().flex_1().min_w_0().child(rules_line(&name, "post")))
+                .child(note(rules_line(&name, "post"), &t).flex_1().min_w_0())
                 .child(
                     button::primary_button("read-the-rules", READ_THE_RULES, true, &t)
                         .on_click(cx.listener(|this, _, window, cx| this.open_welcome(window, cx))),
