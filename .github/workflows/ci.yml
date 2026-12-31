@@ -393,6 +393,14 @@ jobs:
         run: |
           tests="$(scripts/affected-tests.sh $PARTS <<<"$FILES" | tr '\n' ' ')"
           echo "TESTS=$tests" | tee -a "$GITHUB_ENV"
+      # The app's tests make thousands of small databases there. TEMP is on C:, where they
+      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
+      # Not for the server's part: Postgres has its files on this disk too, and whether that
+      # part gains or loses isn't measured.
+      - name: Temporary files on the fast disk
+        if: contains(matrix.parts, 'app')
+        shell: pwsh
+        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
       # No tests means this part has none the change can break. Cargo would run them all.
       - name: Build the tests
         if: env.TESTS != ''
