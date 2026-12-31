@@ -29,7 +29,7 @@ use yapp_protocol::interactions::InteractionAction;
 use super::check::{self, FOR_A_PAGE};
 use super::computer::{self, Computer};
 use super::contract::{self, Answer, Asked, By, Kind, Press, Used, Why, Written};
-use super::crowd::Crowd;
+use super::crowd::{Crowd, Entry};
 use super::folder::Panel;
 use super::link::{
     Folder, Link, NEW_CODE, Origin, is_refused, is_switched_off, is_unknown, no_longer_linked,
@@ -73,8 +73,6 @@ const ONLY_THEM: &str = "This answer was for everyone, but only whoever asked ge
 /// Said once, when a folder with a bot has the code of something else.
 const NO_COMMAND: &str = "It has no command in YAPP, so nobody can write to it. Was the code for a \
      panel?";
-
-const TOO_MANY: &str = "Too many right now. Try again in a minute.";
 
 /// `yapp-panel run`: link the folder first if there's a `link` (a server and a code).
 pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> {
@@ -390,13 +388,14 @@ async fn connected(
     let bot = Bot::new(client)
         .other_buttons(move |i| used(i, pressed.clone(), name.clone(), Arc::clone(&out)))
         .other_commands(move |i| {
-            let place = crowd.enter(i.user().id, Instant::now());
+            let entry = crowd.enter(i.user().id, Instant::now());
             let (written, name, out) = (written.clone(), bots_name.clone(), Arc::clone(&bots_out));
             async move {
-                // Held until the answer is sent.
-                match place {
-                    Some(_place) => used(i, written, name, out).await,
-                    None => i.reply_private(TOO_MANY).await,
+                match entry {
+                    // Held until the answer is sent.
+                    Entry::Answer(_place) => used(i, written, name, out).await,
+                    Entry::Refuse(why) => i.reply_private(why).await,
+                    Entry::Ignore => i.ack().await,
                 }
             }
         })
@@ -696,7 +695,12 @@ impl Runner {
             used: Some(used),
             check: false,
         };
-        let gave = self.ask(&what, &asked, until - started).await;
+        let limit = match self.kind {
+            Kind::Panel => until - started,
+            // Everyone who wrote after them waits, so it gets what `check` gives it.
+            Kind::Bot => FOR_A_PAGE.min(until - started),
+        };
+        let gave = self.ask(&what, &asked, limit).await;
         let Some(gave) = gave else {
             let _ = answer.send(Reply::WentWrong);
             return Ok(());

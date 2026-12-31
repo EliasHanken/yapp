@@ -1,6 +1,8 @@
 //! A bot that answers, against a real server: somebody uses its command, and a program that only
 //! knows lines of JSON answers. Most of these register the app by hand; the last has YAPP make it.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -181,5 +183,54 @@ async fn a_bot_yapp_made_is_its_makers_until_its_open(pool: PgPool) {
     write(&env.bob, "watered the basil").await;
     let all = async || env.chat().await.iter().any(|said| said.contains(thanks));
     eventually(thanks, all).await;
+    running.abort();
+}
+
+/// Answers at once, unless it's asked to hang.
+const HANGS: [(&str, &str); 2] = [
+    ("bot.toml", "run = [\"sh\", \"bot.sh\"]\n"),
+    (
+        "bot.sh",
+        "read -r asked\ncase \"$asked\" in *hang*) sleep 200 ;; esac\necho '{\"say\": \"Hi\"}'\n",
+    ),
+];
+
+/// One person writes as fast as the server lets them, for longer than the bot may answer in a
+/// minute: whoever comes next still gets an answer.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn one_person_cant_use_up_the_bot(pool: PgPool) {
+    let env = Env::with(pool, &["commands"], COMMAND, &HANGS).await;
+    let running = env.run().await;
+    let channel = env.s.a_general;
+    let commands = env.bob.commands(channel).await.unwrap();
+    let mut wrote = 0;
+    let started = std::time::Instant::now();
+    while wrote < 40 {
+        let used = (env.bob).use_command(channel, &commands[0], "hello", Vec::new(), 0);
+        match used.await {
+            Ok(_) => wrote += 1,
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+        assert!(started.elapsed() < Duration::from_secs(50), "{wrote}");
+    }
+    let data = tempfile::tempdir().unwrap();
+    let alice = sign_in(&origin(&env.srv), data.path(), "alice").await;
+    let used = alice.use_command(channel, &commands[0], "hello", Vec::new(), 0);
+    used.await.unwrap();
+    eventually("Alice hears", async || told(&alice, channel) == "Hi").await;
+    let told = told(&env.bob, channel);
+    assert_eq!(told.matches("Too many right now").count(), 1, "{told}");
+    running.abort();
+}
+
+/// Everyone waits while it runs, so it's stopped after as long as `check` gives it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_program_that_hangs_doesnt_keep_the_rest_waiting(pool: PgPool) {
+    let env = Env::with(pool, &["commands"], COMMAND, &HANGS).await;
+    let running = env.run().await;
+    write(&env, "hang").await;
+    write(&env, "hello").await;
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    env.told("Hi").await;
     running.abort();
 }
