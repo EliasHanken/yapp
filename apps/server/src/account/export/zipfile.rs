@@ -244,13 +244,13 @@ const README: &str = "## What each file is\n\n\
      both sides of your direct conversations, with reactions and replies' context.\n\
      - `markdown/`: the same, one readable file per channel or conversation.\n\
      - `docs.json`: where this server has Docs, by workspace: the pages you wrote in \
-     and can read now, whole and as they are now, whoever else wrote in them, with \
+     or an agent of yours made, and can read now, whole and as they are now, whoever else wrote in them, with \
      the versions you wrote in; and the comments you wrote on pages you can read now.\n\
      - `docs/`: the same pages, one Markdown file each.\n\
      - `doc_mentions.json`: where you were mentioned in Docs, as Activity lists it, \
      the newest 200: which page, by whom and when. Not the words, which other people wrote.\n\
-     - `files/`: files you sent with your messages, and pictures you added to pages \
-     that show them (`yapp:` and the file's id in a page). `stickers/`: your own \
+     - `files/`: files you sent with your messages, and pictures that you or your agents \
+     added to pages that show them (`yapp:` and the file's id in a page). `stickers/`: your own \
      stickers.\n\
      - `files.json`: every file the export names, and where it is in this zip.\n\
      - `saved.json`, `scheduled.json`, `reminders.json`: as listed in the app.\n\

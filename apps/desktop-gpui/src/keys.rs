@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 
-pub use held::{taken, tells, window_left};
+pub use held::{hold_back, is_pressed_anew, taken, tells, window_left};
 pub use table::*;
 
 use crate::ui::shortcut;

@@ -585,6 +585,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         };
         let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);
@@ -665,6 +666,7 @@ mod tests {
             terminal: None,
             aside: None,
             second_share: second,
+            asking: None,
         };
         let second = ShareId::new(ada, ShareSlot::Second);
         let wanted = Watching::from([(second, Some(on(2).since))]);

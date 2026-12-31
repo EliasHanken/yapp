@@ -2,9 +2,11 @@
 //!
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
+mod address;
 mod channel_event;
 mod channel_use;
 mod code_block;
+mod command_name;
 pub mod command_option;
 mod custom_emoji;
 mod direct;
@@ -33,6 +35,7 @@ mod repository;
 mod role_look;
 mod rooms;
 mod scheduling;
+mod search_words;
 mod section;
 mod sound;
 mod spelling;
@@ -45,6 +48,7 @@ mod tone;
 mod welcome;
 pub mod when;
 
+pub use address::address_spans;
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
@@ -52,6 +56,7 @@ pub use channel_event::{
 };
 pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
+pub use command_name::{COMMAND_NAME_CHARS, command_name, plain_letters};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };
@@ -97,7 +102,8 @@ pub use look::{
     MAX_NEW_NAMES_PER_DAY, made_up_look,
 };
 pub use mention::{
-    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
+    MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names,
+    mentioning_only, mentions,
 };
 pub use model::{
     ChannelKind, ChannelMedium, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DIRECT_MEMBERS,
@@ -111,8 +117,9 @@ pub use poll::{
 pub use power::Power;
 pub use presence::{Presence, Status};
 pub use profile::{
-    MAX_STATUS_TEXT_CHARS, MAX_UTC_OFFSET_MINUTES, MIN_UTC_OFFSET_MINUTES, ProfileColour,
-    StatusText, StatusTextError, UtcOffsetError, UtcOffsetMinutes,
+    DoingName, DoingNameError, MAX_DOING_NAME_CHARS, MAX_STATUS_TEXT_CHARS, MAX_UTC_OFFSET_MINUTES,
+    MIN_UTC_OFFSET_MINUTES, ProfileColour, StatusText, StatusTextError, UtcOffsetError,
+    UtcOffsetMinutes,
 };
 pub use reaction::{MAX_REACTIONS_PER_MESSAGE, ReactionEmoji, ReactionError};
 pub use release::release_label;
@@ -122,6 +129,7 @@ pub use rooms::{RoomMakers, room_name};
 pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
+pub use search_words::{FoundWord, MIN_SEARCH_WORD_CHARS, SearchWords, search_words};
 pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
 pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
 pub use spelling::closest;

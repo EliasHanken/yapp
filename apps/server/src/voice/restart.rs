@@ -30,7 +30,9 @@ use crate::direct_calls;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::hub::Arrival;
-use crate::media::{MaySend, MediaBackend, Occupant, Present, sources, take_out, tell, within};
+use crate::media::{
+    MaySend, MediaBackend, Occupant, Present, hold_speaker, sources, take_out, tell, within,
+};
 
 /// How long people have. An app in a call tries again at least every 3 s; one attempt may
 /// hang for 10 s on a server that went away; what's left is for signing in and asking.
@@ -237,6 +239,11 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();
     for person in present {
+        // A bot isn't waited for, it comes in anew. What holds people to less, below, would let
+        // it hear.
+        if hold_speaker(media, &state.hub, &person).await.is_break() {
+            continue;
+        }
         let Some((user, channel)) = person.who.seat() else {
             // No room of ours.
             take_out(media, &person.who).await;

@@ -11,6 +11,8 @@
 //! licence = "MIT"
 //! # You played it with the keyboard alone.
 //! by_keyboard = true
+//! # How many can play at one table, 1 to 16, if there's a number.
+//! places = 2
 //! # The id of the app whose program serves it, if it has one. Its developer registered it here.
 //! app = "com.example.blocks"
 //! ```
@@ -27,12 +29,14 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yapp_domain::{GameId, GameLabel, MAX_GAMES};
 use yapp_official_bots::Page;
+use yapp_protocol::game_tables::MOST_AT_A_TABLE;
 use yapp_protocol::games::GameDto;
 use yapp_web_game::package::{self, Packed};
 use yapp_web_game::page::RULES;
 
 use super::shipped::short;
-use crate::storage::{ObjectStore, PutLimits};
+use super::{copies, exports};
+use crate::storage::{ObjectStore, PutLimits, Received};
 
 /// The note beside a game's files.
 pub const NOTE: &str = "yapp-game.toml";
@@ -46,12 +50,19 @@ pub(super) struct Note {
     pub licence: GameLabel,
     #[serde(default)]
     pub by_keyboard: bool,
+    pub places: Option<u8>,
     pub app: Option<String>,
 }
 
 impl Note {
     pub fn parse(text: &str) -> anyhow::Result<Note> {
-        toml::from_str(text).with_context(|| format!("in {NOTE}"))
+        let note: Note = toml::from_str(text).with_context(|| format!("in {NOTE}"))?;
+        let most = MOST_AT_A_TABLE;
+        ensure!(
+            (note.places).is_none_or(|n| (1..=most).contains(&usize::from(n))),
+            "in {NOTE}: `places` is how many can play at one table, 1 to {most}"
+        );
+        Ok(note)
     }
 }
 
@@ -62,6 +73,15 @@ pub(super) enum Whence {
     Folder,
     /// It comes with the server ([`super::shipped`]).
     Shipped,
+}
+
+/// What to do about files that a web game has no use for, [`NOTE`] aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoUse {
+    /// Refuse the game and name them: it may need them.
+    Refuse,
+    /// Go on without them, as whoever runs the server said.
+    LeaveOut,
 }
 
 /// A game that people can play now.
@@ -82,8 +102,14 @@ pub struct Added {
 }
 
 /// Approve the game in `folder`. One with the same name and maker gets this version, and what
-/// it kept for people stays; another maker's is refused.
-pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::Result<Added> {
+/// it kept for people stays; another maker's is refused. `no_use`: what to do about files that a
+/// web game has no use for.
+pub async fn add(
+    pool: &PgPool,
+    store: &ObjectStore,
+    folder: &Path,
+    no_use: NoUse,
+) -> anyhow::Result<Added> {
     let note = std::fs::read_to_string(folder.join(NOTE))
         .with_context(|| format!("reading {NOTE} in {}", folder.display()))?;
     let note = Note::parse(&note)?;
@@ -91,8 +117,7 @@ pub async fn add(pool: &PgPool, store: &ObjectStore, folder: &Path) -> anyhow::R
         Some(id) => Some(app_of(pool, id).await?),
         None => None,
     };
-    let mut packed = package::pack(folder, &RULES)?;
-    packed.left_out.retain(|file| file != NOTE);
+    let packed = exports::pack(folder, &RULES, no_use)?;
     put(pool, store, note, program, packed, Whence::Folder).await
 }
 
@@ -112,31 +137,40 @@ pub(super) async fn put(
     let digest = package::digest(&packed.bytes);
     let size = packed.bytes.len();
     let stored = Uuid::now_v7();
-    let body = futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from(packed.bytes))]);
-    let limits = PutLimits {
-        max_bytes: RULES.max_bytes,
-        idle: Duration::from_secs(30),
+    let bytes = Bytes::from(packed.bytes);
+    let package = bytes.clone();
+    let copy = tokio::task::spawn_blocking(move || copies::of(&package)).await??;
+    let received = receive(store, &stored.to_string(), bytes).await?;
+    let copy = match copy {
+        Some(copy) => Some(receive(store, &copies::key(stored), copy.into()).await?),
+        None => None,
     };
-    let received = store
-        .receive(&stored.to_string(), body, limits, async |_, _| {
-            anyhow::Ok(())
-        })
-        .await?;
     let (name, version) = (note.name.clone(), note.version.clone());
     let row = (pool.clone(), digest.clone(), i64::try_from(size)?);
     let its = store.clone();
     // To its end, also when nobody waits for it any more: the old package goes with its row.
-    let instead_of = received
-        .keep(move |()| async move {
-            let (pool, digest, size) = row;
-            let before = record(&pool, &note, app, stored, size, &digest, whence).await?;
-            let Some((package, version)) = before else {
-                return Ok(None);
+    let keeping = received.keep(move |()| async move {
+        let (pool, digest, size) = row;
+        let before = record(&pool, &note, app, stored, size, &digest, whence).await?;
+        let Some((package, version)) = before else {
+            return Ok(None);
+        };
+        delete(&its, package).await;
+        anyhow::Ok(Some(version))
+    });
+    let instead_of = match copy {
+        // The copy first, whole and on the disk: nobody hears of the game before that, and it
+        // goes again if the game isn't taken.
+        Some(copy) => {
+            let its = store.clone();
+            let keeping = move |()| async move {
+                its.put_on_disk(&copies::key(stored)).await?;
+                keeping.await
             };
-            delete(&its, package).await;
-            anyhow::Ok(Some(version))
-        })
-        .await?;
+            copy.keep(keeping).await?
+        }
+        None => keeping.await?,
+    };
     Ok(Added {
         name,
         version,
@@ -147,6 +181,17 @@ pub(super) async fn put(
         program: program.map(|(_, program)| program),
         left_out: packed.left_out,
     })
+}
+
+/// Take in one of the two files of a package, not stored yet.
+async fn receive(store: &ObjectStore, key: &str, bytes: Bytes) -> anyhow::Result<Received<()>> {
+    let body = futures_util::stream::iter([Ok::<_, Infallible>(bytes)]);
+    let limits = PutLimits {
+        max_bytes: RULES.max_bytes,
+        idle: Duration::from_secs(30),
+    };
+    let screen = async |_, _| anyhow::Ok(());
+    store.receive(key, body, limits, screen).await
 }
 
 /// The app registered here as `id`, to name with who registered it: whoever approves the game
@@ -258,13 +303,13 @@ async fn record(
     sqlx::query(
         "INSERT INTO games \
              (id, name, maker, version, licence, kind, by_keyboard, package, size, digest, \
-              app_id) \
-         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9, $10) \
+              app_id, places) \
+         VALUES ($1, $2, $3, $4, $5, 'web', $6, $7, $8, $9, $10, $11) \
          ON CONFLICT (id) DO UPDATE SET \
              name = excluded.name, maker = excluded.maker, version = excluded.version, \
              licence = excluded.licence, by_keyboard = excluded.by_keyboard, \
              package = excluded.package, size = excluded.size, digest = excluded.digest, \
-             app_id = excluded.app_id, \
+             app_id = excluded.app_id, places = excluded.places, \
              approved_at = now()",
     )
     .bind(id)
@@ -277,6 +322,7 @@ async fn record(
     .bind(size)
     .bind(digest)
     .bind(app)
+    .bind(note.places.map(i16::from))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -388,7 +434,7 @@ pub fn describe_removed(name: &str, removed: &Removed) -> String {
 /// What [`add`] did, to print.
 pub fn describe_added(added: &Added) -> String {
     let mut text = format!(
-        "{} {}: {} files, {} KB, {}\n",
+        "{} {}: {} files, {} KB stored, {}\n",
         added.name,
         added.version,
         added.files,
@@ -439,10 +485,11 @@ pub fn describe(games: &[GameDto]) -> String {
     })
 }
 
-/// Delete a package that no game has any more. One left behind can't be reached.
+/// Delete a package that no game has any more, and its copy. One left behind can't be reached.
 async fn delete(store: &ObjectStore, package: Uuid) {
-    let key = package.to_string();
-    if let Err(e) = store.delete(&key).await {
-        tracing::warn!(error = %e, file = %store.path(&key).display(), "deleting a game's package failed");
+    for key in [package.to_string(), copies::key(package)] {
+        if let Err(e) = store.delete(&key).await {
+            tracing::warn!(error = %e, file = %store.path(&key).display(), "deleting a game's package failed");
+        }
     }
 }

@@ -113,7 +113,10 @@ starred". Editing stickers: Enter asks to delete the one you're on.
    and which they are of how many, for whoever goes to them. Speaking them as the arrows move is one job for all of
    these, with `ui::say` (slice 4).
 5. **Plain text isn't there for a screen reader.** Text without an id has no role (`gpui text.rs:181`). Names, rules,
-   warnings and log lines are missing unless someone gave them a role and a name.
+   warnings and log lines are missing unless someone gave them a role and a name. A sentence
+   that explains is made with `ui::note` now, which does both (#870); names and log lines are left.
+   Other text (`Role::Label`) gets its words with `aria_value`: Windows and Linux take its name from there, and
+   leave out an `aria_label` (#934). `a11y_tree.rs` fails any test that draws one.
 6. **`[` can't be pressed on a Norwegian Mac or Windows keyboard**, where it needs AltGr or ⌥. `KeyBinding::new` uses no
    key equivalents. ⌘[ is `BackToActivity` today (`main.rs:455`).
 
@@ -123,7 +126,7 @@ Computed from `theme/palette.rs`.
 
 - **Text passes** 4.5:1 in both themes, but for: `faint` hints 2.89–3.29 (light), success on a selected row 4.39 (light).
 - **Marks below 3:1**: accent on hover or selected 2.80–2.96 (light), field and button borders 1.25 / 1.24, focus as above.
-- **Colour alone**: the open channel and workspace (no selected state), the chosen colour in Profile next to a ring.
+- **Colour alone**: the open channel and workspace (said in words since #869 and #669), the chosen colour in Profile next to a ring.
 - **Size**: no text size setting; 11.5–15 px. About 414 places use `t.size`, 8 don't, so one factor in `Theme::load`
   reaches the text; fixed heights must follow. Only Linux tells us the system's text size (`App::text_scale_factor`).
 - **Small targets**: New channel and New message are 20 px (WCAG 2.5.8 asks 24).

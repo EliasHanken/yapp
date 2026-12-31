@@ -14,12 +14,15 @@
 //! one follows a non-space. `_` only counts at a word's edge, so `snake_case` stays as
 //! typed. A link's address must be `http://`, `https://` or `mailto:`, so nothing else
 //! (`javascript:`, a file) can ever be opened from a message.
+//!
+//! An address written by itself is a link too ([`yapp_domain::address_spans`]), and nothing
+//! in it is formatting.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 pub use yapp_domain::{CodeBlock, code_blocks};
-use yapp_domain::{Repository, number_spans};
+use yapp_domain::{Repository, address_spans, number_spans};
 
 /// How a run of text looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -53,6 +56,15 @@ impl Style {
 pub struct Segment {
     pub range: Range<usize>,
     pub style: Style,
+}
+
+impl Segment {
+    /// Whether it's an address in `text` that's a link by itself: nothing but what was
+    /// written may show there.
+    pub fn is_address(&self, text: &str) -> bool {
+        let written = || opened_by(&text[self.range.clone()]);
+        (self.style.link.as_deref()).is_some_and(|link| link == written())
+    }
 }
 
 /// `text`, cut into runs of one look each, covering all of it in order (byte ranges).
@@ -289,6 +301,8 @@ fn rendered_in(text: &str, place: In) -> Rendered {
 
 /// The schemes a link may have: the only addresses ever opened from a message.
 const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
+/// Those of the web.
+const WEB: [&str; 2] = ["https://", "http://"];
 
 /// Characters that change how text looks or which way it runs without showing
 /// themselves (direction overrides, zero-width ones): they let a link read as one
@@ -297,6 +311,7 @@ fn hides_something(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}'
     ) || c.is_control()
 }
 
@@ -349,37 +364,65 @@ pub fn destination(address: &str) -> Option<Destination> {
     })
 }
 
+/// Whether `c` turns the direction of what comes after it.
+fn turns_direction(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether `c` is in a block of letters written from right to left. Beside them the parts of
+/// an address are drawn in another order, so its path may come first and read as its host.
+fn is_right_to_left(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'
+        | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}'
+    )
+}
+
+/// What opens for an address as [`address_spans`] finds it: `www.` goes by https, and
+/// `name@example.com` to the mail app.
+fn opened_by(written: &str) -> String {
+    match written {
+        web if WEB.iter().any(|scheme| web.starts_with(scheme)) => web.to_owned(),
+        www if www.starts_with("www.") => format!("https://{www}"),
+        mail => format!("mailto:{mail}"),
+    }
+}
+
 /// Whether `address` may be opened: see [`destination`].
 pub fn opens(address: &str) -> bool {
     destination(address).is_some()
 }
 
-/// Whether a link's `text` names where it goes, so it can open at once: the text, read
-/// by the same parser as an address (`a.example`, `https://a.example/x`), has the
-/// address's host. Anything else (other words, another host, a lookalike, hidden
-/// characters) shows the real destination first.
+/// Whether a link's `text` names where it goes, so it can open at once: read as an address
+/// (`a.example`, `https://a.example/x`) it goes to the same host, and it has that host in it
+/// letter for letter, as [`destination`] gives it. So whatever the parser reads as another
+/// than it looks (a lookalike, `。` for a full stop, `%61`, a number for an address) asks,
+/// and so does anything else: other words, another host, hidden characters. Letters written
+/// from right to left ask wherever they are, and so does a capital I in the host, which is
+/// drawn like a small L.
 pub fn shows_its_target(text: &str, address: &str) -> bool {
     let Some(goes) = destination(address) else {
         return false;
     };
     let text = text.trim();
-    if text.chars().any(hides_something) {
+    if text.chars().any(is_right_to_left) {
         return false;
     }
     if address.starts_with("mailto:") {
         // More recipients or a prepared text (`?cc=…&body=…`) aren't in the text.
-        if address.contains('?') {
-            return false;
-        }
         let named = text.strip_prefix("mailto:").unwrap_or(text);
-        return destination(&format!("mailto:{named}")).is_some_and(|d| d.host == goes.host);
+        let site = named.rsplit('@').next().unwrap_or(named);
+        return !address.contains('?')
+            && named.eq_ignore_ascii_case(&goes.host)
+            && !site.contains('I');
     }
-    let named = if SCHEMES.iter().any(|scheme| text.starts_with(scheme)) {
-        text.to_owned()
-    } else {
-        format!("https://{text}")
-    };
-    destination(&named).is_some_and(|d| d.host == goes.host)
+    let shown = (WEB.iter())
+        .find_map(|scheme| text.strip_prefix(scheme))
+        .unwrap_or(text);
+    let has_host = (shown.get(..goes.host.len()))
+        .is_some_and(|host| host.eq_ignore_ascii_case(&goes.host) && !host.contains('I'))
+        && !shown[goes.host.len()..].starts_with(|c| !"/?#:".contains(c));
+    has_host && destination(&format!("https://{shown}")).is_some_and(|d| d.host == goes.host)
 }
 
 /// What the selection bar can do to a selection.
@@ -681,7 +724,7 @@ pub fn page_pairs(line: &str) -> Vec<Pair> {
 fn mark_line(line: &str, base: usize, styles: &mut [Style], place: In) -> Vec<Pair> {
     let mut pairs = Vec::new();
     let b = line.as_bytes();
-    // What's taken: code, and a link's markup. Nothing else starts or ends there.
+    // What's taken: code, a link's markup, and an address. Nothing else starts or ends there.
     let mut taken = vec![false; b.len()];
 
     // Code first: nothing inside it is formatting.
@@ -731,6 +774,28 @@ fn mark_line(line: &str, base: usize, styles: &mut [Style], place: In) -> Vec<Pa
                 i = address.end + 1;
             }
             Err(next) => i = next,
+        }
+    }
+
+    // Addresses by themselves. After a character that turns the direction, one may read as
+    // another than it is; so may one with brackets or odd signs in a line that has letters
+    // written from right to left, as those are drawn in another order there.
+    if !line.chars().any(turns_direction) {
+        let right_to_left_line = line.chars().any(is_right_to_left);
+        for span in address_spans(line) {
+            let reordered = right_to_left_line
+                && (line[span.clone()].chars())
+                    .any(|c| "()[]{}".contains(c) || (!c.is_ascii() && !c.is_alphanumeric()));
+            let is_free = |k: usize| !taken[k] && styles[base + k].link.is_none();
+            let address = opened_by(&line[span.clone()]);
+            if reordered || !span.clone().all(is_free) || !opens(&address) {
+                continue;
+            }
+            let address: Arc<str> = address.into();
+            for k in span {
+                taken[k] = true;
+                styles[base + k].link = Some(address.clone());
+            }
         }
     }
 
@@ -1031,7 +1096,7 @@ mod tests {
             "[no link](javascript:alert(1))",
             "[no link](file:///etc/passwd)",
             "[no link](https://)",
-            "[spaces](https://a b)",
+            "[spaces](https:// b)",
         ] {
             assert_eq!(looks(plain), [], "{plain:?}");
         }
@@ -1066,6 +1131,140 @@ mod tests {
             "[a b c]",
             "the link starts at the last bracket"
         );
+    }
+
+    /// The links `text` shows: their words, and where they go.
+    fn links(text: &str) -> Vec<(String, String)> {
+        let shown = rendered(text);
+        (shown.segments.iter())
+            .filter_map(|s| {
+                let link = s.style.link.as_deref()?.to_owned();
+                Some((shown.text[s.range.clone()].to_owned(), link))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_address_is_a_link_by_itself_and_stays_as_written() {
+        for (text, address) in [
+            ("https://a.example/x", "https://a.example/x"),
+            ("http://a.example", "http://a.example"),
+            ("www.a.example/x", "https://www.a.example/x"),
+            ("me@a.example", "mailto:me@a.example"),
+        ] {
+            let link = (text.to_owned(), address.to_owned());
+            assert_eq!(links(text), std::slice::from_ref(&link));
+            assert_eq!(links(&format!("- (see {text}), ok")), [link]);
+            assert_eq!(rendered(text).text, text);
+            assert_eq!(page_segments(text), segments(text));
+            assert!(shows_its_target(text, address), "{text} opens at once");
+            assert!(rendered(text).segments[0].is_address(text));
+        }
+        let named = rendered("[it](https://a.example)");
+        assert!(!named.segments[0].is_address(&named.text));
+    }
+
+    #[test]
+    fn nothing_in_an_address_is_formatting() {
+        let text = "https://a.example/_x_/*y*/__z__/";
+        assert_eq!(looks(text), [(text, "l".into())]);
+        assert_eq!(
+            rendered(&format!("a_b {text} c_")).text.len(),
+            5 + text.len() + 2
+        );
+        assert_eq!(
+            looks("**https://a.example/a_b** _www.a.example_"),
+            [
+                ("**", "bm".into()),
+                ("https://a.example/a_b", "bl".into()),
+                ("**", "bm".into()),
+                ("_", "im".into()),
+                ("www.a.example", "il".into()),
+                ("_", "im".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_address_in_code_or_in_a_link_is_no_link_of_its_own() {
+        for text in [
+            "`https://a.example`",
+            "run `curl www.a.example` now",
+            "```\nhttps://a.example\n```",
+        ] {
+            assert_eq!(links(text), [], "{text}");
+        }
+        let link = |words: &str, address: &str| (words.to_owned(), address.to_owned());
+        assert_eq!(
+            links("[www.good.example](https://evil.example)"),
+            [link("www.good.example", "https://evil.example")]
+        );
+        assert_eq!(
+            links("[it](https://a.example) https://b.example"),
+            [
+                link("it", "https://a.example"),
+                link("https://b.example", "https://b.example")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_address_that_reads_as_another_stays_text_or_asks_first() {
+        for text in [
+            "https://good.example@evil.example",
+            "https://good.example\\@evil.example",
+            "https://good.example/\u{200b}x",
+            "www.good.example@evil.example",
+            "me@good.example\u{200b}.evil.example",
+            "\u{202e}elpmaxe.live//:sptth https://a.example",
+            "\u{2067}https://a.example",
+            "\u{200f}https://evil.example/\u{5be}/https://good.example/login",
+            "\u{200e}https://a.example",
+            "\u{61c}www.a.example",
+            "https://good.example\u{e0041}/x",
+            "me@github.co**m**",
+            "\u{5be}(https://evil.example/{)}/https://good.example/login",
+            "\u{5be}[www.evil.example/(])/https://good.example/login",
+            "\u{5be}⁽https://evil.example/⁾/https://good.example/login",
+        ] {
+            assert_eq!(links(text), [], "{text:?}");
+        }
+        let honest = links("\u{5e9}\u{5dc}\u{5d5}\u{5dd} https://a.example/x?y=1");
+        assert_eq!(honest.len(), 1, "{honest:?}");
+        assert!(shows_its_target(&honest[0].0, &honest[0].1));
+        for (text, host) in [
+            ("https://аpple.example/x", "xn--pple-43d.example"),
+            ("www.аpple.example", "www.xn--pple-43d.example"),
+        ] {
+            let (words, address) = links(text).remove(0);
+            assert_eq!(destination(&address).unwrap().host, host);
+            assert!(!shows_its_target(&words, &address), "{text} asks first");
+        }
+    }
+
+    #[test]
+    fn a_message_full_of_marks_costs_no_more_than_a_plain_one() {
+        for piece in [
+            ".",
+            "(",
+            ")",
+            "/",
+            "@",
+            "a@a.",
+            "www.",
+            "https://a(-",
+            "https://é",
+            "é.",
+            "_a ",
+        ] {
+            for start in ["", "https://", "https://a.example/"] {
+                let text = format!("{start}{}", piece.repeat(100_000 / piece.len()));
+                let began = std::time::Instant::now();
+                let _ = segments(&text);
+                let took = began.elapsed();
+                assert!(took.as_secs() < 3, "{start}{piece:?}: {took:?}");
+            }
+        }
     }
 
     /// `text`'s links once its numbers are `acme/app`'s: what shows, where it goes, and
@@ -1110,12 +1309,13 @@ mod tests {
             "word#12",
             "word**#12**",
             "#1**2**",
-            "https://x.example/#12",
             "nothing here",
             "",
         ] {
             assert_eq!(numbered(text), [], "{text}");
         }
+        let page = "https://x.example/#12".to_owned();
+        assert_eq!(numbered(&page), [(page.clone(), page.clone(), None)]);
         // Someone's own link keeps its own address, whatever it calls itself.
         assert_eq!(
             numbered("[#12](https://evil.example/x) and #13"),
@@ -1298,13 +1498,11 @@ mod tests {
         for sneaky in ['\u{202e}', '\u{200b}', '\u{2066}', '\u{200f}', '\u{feff}'] {
             assert!(!opens(&format!("https://a.example/{sneaky}x")));
             let text = format!("[good{sneaky}.example](https://good.example)");
-            assert!(
-                rendered(&text)
-                    .segments
-                    .iter()
-                    .all(|s| s.style.link.is_none()),
-                "{sneaky:?}"
-            );
+            // Only the address in it may be one, by itself.
+            let shown = rendered(&text);
+            assert_eq!(shown.text, text, "{sneaky:?}");
+            let mut linked = shown.segments.iter().filter(|s| s.style.link.is_some());
+            assert!(linked.all(|s| s.is_address(&text)), "{sneaky:?}");
             assert!(!shows_its_target(
                 &format!("good{sneaky}.example"),
                 "https://good.example"
@@ -1339,6 +1537,14 @@ mod tests {
             !shows_its_target("apple.example", "https://аpple.example"),
             "a lookalike"
         );
+        assert!(
+            !shows_its_target("https://аpple.example", "https://аpple.example"),
+            "it says so itself, but reads as another"
+        );
+        assert!(shows_its_target(
+            "https://a.example/æøå",
+            "https://a.example/æøå"
+        ));
         assert!(!shows_its_target(
             "good.example",
             "https://good.example:8443"
@@ -1347,6 +1553,70 @@ mod tests {
             "good.example\\@evil.example",
             "https://evil.example"
         ));
+    }
+
+    /// The host that's shown is the one the parser found, never one read from the text.
+    #[test]
+    fn what_reads_as_another_host_never_opens_at_once() {
+        for written in [
+            "www.аpple.example/?u=https://x",
+            "https://аpple.example/://x",
+            "https://аpple.example?https://x",
+            "https://аpple.example/xn--pple-43d.example",
+            "https://good。example",
+            "https://ｇood.example",
+            "https://%67ood.example",
+            "https://2130706433/",
+            "https://paypaI.com",
+            "https://evil.example/\u{5be}/https://good.example/login",
+            "https://evil.example/א/good.example",
+            "https://evil.example/\u{627}",
+            "https://evil.example/\u{1e900}",
+        ] {
+            let address = opened_by(written);
+            assert!(opens(&address), "{written}");
+            assert!(!shows_its_target(written, &address), "{written} asks");
+        }
+        // These name the host behind them, which `text` doesn't.
+        for text in [
+            "аpple.example/://xn--pple-43d.example",
+            "good.example@xn--pple-43d.example",
+            "xn--pple-43d.example@evil.example",
+            "xn--pple-43d.example\\@evil.example",
+            "xn--pple-43d.example.evil.example",
+            "xn--pple-43d.example /evil",
+            "xn--pple-43d.example/\u{200b}",
+            "HTTPS://xn--pple-43d.example",
+            "https://https://xn--pple-43d.example",
+        ] {
+            assert!(!shows_its_target(text, "https://аpple.example"), "{text:?}");
+        }
+        for refused in [
+            "https://good.example@evil.example",
+            "https://good.example\\.evil.example",
+            "https:\\\\evil.example",
+            "HTTPS://good.example",
+            "https://good.example /x",
+            "https://good\u{200b}.example",
+            "https://good\u{202e}.example",
+        ] {
+            assert_eq!(destination(refused), None, "{refused:?}");
+            assert!(!shows_its_target(refused, refused), "{refused:?}");
+        }
+        for plain in [
+            "https://xn--pple-43d.example/x",
+            "https://A.example:443/x?u=https://y",
+            "http://[::1]:8080/x",
+        ] {
+            assert!(shows_its_target(plain, plain), "{plain} is what it says");
+        }
+        for label in ["a.example/א/good.example", "a.example/\u{fb1d}"] {
+            assert!(!shows_its_target(label, "https://a.example"), "{label}");
+        }
+        assert!(shows_its_target("Ida@a.example", "mailto:Ida@a.example"));
+        assert!(!shows_its_target("me@paypaI.com", "mailto:me@paypaI.com"));
+        assert!(!shows_its_target("me@а.example", "mailto:me@а.example"));
+        assert!(!shows_its_target("me@a。example", "mailto:me@a。example"));
     }
 
     fn toggled(text: &str, sel: Range<usize>, f: Format) -> Option<(String, String)> {

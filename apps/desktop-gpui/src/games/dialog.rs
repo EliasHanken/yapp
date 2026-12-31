@@ -44,6 +44,8 @@ pub(super) enum Asks {
     /// You may have to say first who you are to the game's program: [`GamesDialog::play_in`]
     /// comes after that.
     PlayIn(GamePlace),
+    /// Ask the people there to play it.
+    AskPeople(GamePlace),
     /// This game was started, to be seen in that channel or by nobody else.
     Began(GameId, Option<ChannelId>),
     /// It doesn't start: the server or this app refused.
@@ -57,6 +59,8 @@ pub(super) enum Asks {
 enum Act {
     /// Play it, and nobody sees it.
     JustMe,
+    /// Ask the people there to it, with a message.
+    AskIn(ChannelId),
     /// Play it where others see it.
     PlayIn(ChannelId),
     Show,
@@ -129,6 +133,8 @@ pub(super) struct GamesDialog {
     inside: Option<GameId>,
     /// Where a game started here goes in it, unless it gets a window of its own.
     place: Option<Place>,
+    /// People can be asked to a game where you are, with a message.
+    may_ask: bool,
     focus: FocusHandle,
     list: Grid,
     scroll: ScrollHandle,
@@ -173,11 +179,18 @@ impl GamesDialog {
             error: None,
             inside: None,
             place: None,
+            may_ask: false,
             focus: cx.focus_handle(),
             list: Grid::new(scroll.clone(), cx),
             scroll,
             _look: look,
         }
+    }
+
+    /// Whether people can be asked to a game with a message, where you are.
+    pub fn may_ask(mut self, may: bool) -> Self {
+        self.may_ask = may;
+        self
     }
 
     /// The window of `game` is there.
@@ -228,12 +241,19 @@ impl GamesDialog {
 
     fn acts_for(&self, game: &GameDto) -> Vec<Act> {
         let now = self.client.game_now(game.id);
-        acts(
+        let mut acts = acts(
             now,
             &self.showing,
             self.is_shown(game.id),
             super::needs_table(game),
-        )
+        );
+        if let (true, Showing::In(spot)) = (self.may_ask && !now.is_on(), &self.showing)
+            && super::asking::for_more_than_one(game)
+        {
+            // Beside the main one, which is the last.
+            acts.insert(acts.len().saturating_sub(1), Act::AskIn(spot.channel));
+        }
+        acts
     }
 
     /// Whether somebody else plays `game` in `channel`, or waits there.
@@ -269,6 +289,10 @@ impl GamesDialog {
             }
             Act::PlayIn(channel) => {
                 cx.emit(Asks::PlayIn(GamePlace { game, channel }));
+            }
+            Act::AskIn(channel) => {
+                // That dialog comes in this one's place, and has the keys.
+                return cx.emit(Asks::AskPeople(GamePlace { game, channel }));
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
@@ -438,6 +462,8 @@ impl GamesDialog {
         match (act, &self.showing) {
             (Act::PlayIn(_), Showing::In(spot)) => spot.play_label(),
             (Act::PlayIn(_), _) => "Play here".to_owned(),
+            (Act::AskIn(_), Showing::In(spot)) => spot.ask_label(),
+            (Act::AskIn(_), _) => "Ask…".to_owned(),
             (Act::JustMe, _) => "Just me".to_owned(),
             (Act::Show, _) => "Show".to_owned(),
             (Act::Stop, _) => "Stop".to_owned(),
@@ -459,7 +485,7 @@ impl GamesDialog {
                 Act::DeleteSaves => format!("Delete what {name} saved"),
                 Act::KeepToMyself => format!("Keep {name} to myself"),
                 Act::Show | Act::Stop => format!("{label} {name}"),
-                Act::JustMe | Act::PlayIn(_) => format!("{label}: {name}"),
+                Act::JustMe | Act::PlayIn(_) | Act::AskIn(_) => format!("{label}: {name}"),
             };
             let at = ("game-act", i);
             let button: Stateful<Div> = match Some(i) == main {

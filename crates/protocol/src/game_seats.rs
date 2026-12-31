@@ -55,6 +55,9 @@ pub struct SeatGameDto {
     /// From the server's own list, never from the app that sat down.
     pub name: GameLabel,
     pub kind: GameKind,
+    /// As [`GameDto::places`](crate::games::GameDto::places).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u8>,
 }
 
 /// `PUT /v1/games/seat`.

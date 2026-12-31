@@ -246,7 +246,8 @@ async fn sections_are_held_as_last_listed_and_stay_folded() {
 async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
     let before_sections = "DROP TABLE section_channels; DROP TABLE channel_sections;
          DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies; PRAGMA user_version = 37;";
+         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev; PRAGMA user_version = 37;";
     let before_roles = "ALTER TABLE messages DROP COLUMN event;
          ALTER TABLE messages DROP COLUMN event_rev;
          ALTER TABLE workspaces DROP COLUMN standing; PRAGMA user_version = 35;";
@@ -270,7 +271,7 @@ async fn an_older_cache_gains_sections_and_knows_when_you_were_last_there() {
         let work = held.section("Work", &[0]);
         let cache = Cache::open(&path).unwrap_or_else(|e| panic!("from {version}: {e}"));
         let arranges = |cache: &Cache| {
-            let me = cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
+            let me = cache.workspaces(UserId::new(), "me", |_| false).unwrap()[0].standing;
             me.may(Power::ManageChannels)
         };
         assert_eq!(arranges(&cache), version == 37, "from {version}");

@@ -14,6 +14,7 @@ use crate::icons::{Icon, icon};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::note::note;
 
 actions!(yapp_form, [FocusNextField, FocusPrevField]);
 
@@ -50,6 +51,54 @@ pub fn step_focus_within(scope: &FocusHandle, forward: bool, window: &mut Window
     window.focus(scope, cx);
 }
 
+/// [`step_focus_within`] several places, drawn apart, that are gone through as one: from the
+/// last control of one to the first of the next. One with no controls, or that isn't drawn
+/// now, is passed by.
+pub fn step_focus_round(places: &[&FocusHandle], forward: bool, window: &mut Window, cx: &mut App) {
+    let on = |window: &Window, cx: &App| places.iter().position(|p| p.contains_focused(window, cx));
+    let from = on(window, cx);
+    match forward {
+        true => window.focus_next(cx),
+        false => window.focus_prev(cx),
+    }
+    let to = on(window, cx);
+    if to.is_some() && to == from {
+        return;
+    }
+    let n = places.len();
+    let from = from.unwrap_or(if forward { n - 1 } else { 0 });
+    for step in 1..=n {
+        let at = match forward {
+            true => from + step,
+            false => from + n - step,
+        };
+        let place = places[at % n];
+        if enter(place, forward, window, cx) {
+            return;
+        }
+    }
+    window.focus(places[0], cx);
+}
+
+/// To the first control in `place`, or its last going back, if it has any.
+fn enter(place: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) -> bool {
+    window.focus(place, cx);
+    window.focus_next(cx);
+    if !place.contains_focused(window, cx) || place.is_focused(window) {
+        return false;
+    }
+    if !forward {
+        for _ in 0..MAX_TAB_STOPS {
+            window.focus_next(cx);
+            if !place.contains_focused(window, cx) {
+                break;
+            }
+        }
+        window.focus_prev(cx);
+    }
+    true
+}
+
 /// The most tab stops [`step_focus_within`] walks through.
 const MAX_TAB_STOPS: usize = 512;
 
@@ -72,13 +121,25 @@ pub fn trap_focus(dialog: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
         })
 }
 
-/// `page`, whose root tracks `scope`: Tab goes through its fields as in a dialog, and from the
-/// last of them on to the rest of the window.
-pub fn step_past(page: Stateful<Div>, scope: &FocusHandle) -> Stateful<Div> {
-    page.key_context(KEY_CONTEXT)
+/// [`trap_focus`], but from its last control Tab goes on to `over`, what lies over the dialog
+/// and may want an answer. Whoever draws that brings the keys back ([`step_focus_round`]).
+pub fn trap_focus_with(
+    dialog: Stateful<Div>,
+    scope: &FocusHandle,
+    over: &[FocusHandle],
+) -> Stateful<Div> {
+    let round = |forward| {
+        let places: Vec<_> = std::iter::once(scope).chain(over).cloned().collect();
+        move |window: &mut Window, cx: &mut App| {
+            step_focus_round(&places.iter().collect::<Vec<_>>(), forward, window, cx)
+        }
+    };
+    let (next, prev) = (round(true), round(false));
+    dialog
+        .key_context(KEY_CONTEXT)
         .track_focus(scope)
-        .on_action(|_: &FocusNextField, window, cx| window.focus_next(cx))
-        .on_action(|_: &FocusPrevField, window, cx| window.focus_prev(cx))
+        .on_action(move |_: &FocusNextField, window, cx| next(window, cx))
+        .on_action(move |_: &FocusPrevField, window, cx| prev(window, cx))
 }
 
 /// A labelled text field. The label also names the input for assistive technology.
@@ -245,6 +306,7 @@ pub fn choice_card(
         .id(id)
         .role(Role::RadioButton)
         .aria_label(title)
+        .aria_description(hint.clone())
         .aria_toggled(chosen.into())
         .map(reachable)
         .flex_1()
@@ -294,6 +356,16 @@ pub fn dialog_header(
     close: Stateful<Div>,
     t: &Theme,
 ) -> Div {
+    drawn_dialog_header(title, None, close, t).children(subtitle.map(|line| note(line, t)))
+}
+
+/// The same with its line only drawn, for a dialog that says it in its own description.
+pub fn drawn_dialog_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    close: Stateful<Div>,
+    t: &Theme,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -335,7 +407,7 @@ pub(crate) mod testing {
     //! Helpers for testing a view with an offline client, and a dialog's keyboard
     //! walk (#177).
 
-    use gpui::{FocusHandle, VisualTestContext};
+    use gpui::{AnyWindowHandle, AppContext as _, FocusHandle, TestAppContext, VisualTestContext};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use yapp_client_core::ClientHandle;
     use yapp_domain::UserId;
@@ -463,6 +535,39 @@ pub(crate) mod testing {
         (rt, client.expect("a client"), dir)
     }
 
+    /// Closes a test's window when it's dropped, and lets go of what was in it. A test's own
+    /// type has it after its views and before the runtime. GPUI keeps the context of
+    /// `add_window_view` for good, and with it an open window: its client, with a cache and a
+    /// runtime. All tests run in one program, which came to hold 23,000 files open
+    /// that way, and macOS starts no other program with a pipe numbered 10,240 or higher ("Bad
+    /// file descriptor").
+    pub(crate) struct ClosesWindow {
+        cx: TestAppContext,
+        window: AnyWindowHandle,
+    }
+
+    impl ClosesWindow {
+        pub fn of(cx: &mut VisualTestContext) -> Self {
+            let window = cx.update(|window, _| window.window_handle());
+            ClosesWindow {
+                cx: (**cx).clone(),
+                window,
+            }
+        }
+    }
+
+    impl Drop for ClosesWindow {
+        fn drop(&mut self) {
+            // A test that failed has said why: a second panic here would end them all.
+            if std::thread::panicking() {
+                return;
+            }
+            // The test may have closed it.
+            let _ = (self.cx).update_window(self.window, |_, window, _| window.remove_window());
+            self.cx.run_until_parked();
+        }
+    }
+
     /// Tab as the shell takes it, for a page tested without the shell around it.
     pub(crate) fn step(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.focus_next(cx));
@@ -588,6 +693,15 @@ mod tests {
                     &t,
                 ))
         }
+    }
+
+    #[gpui::test]
+    fn a_dialogs_line_is_there_for_a_screen_reader_once(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+        let tree = crate::a11y_tree::tree(cx);
+        let line = "A home for your group, with its own channels and members, and more.";
+        assert!(tree.has("Note", line));
+        assert_eq!(tree.times_said(line), 1);
     }
 
     struct Fields {

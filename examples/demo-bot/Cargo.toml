@@ -32,6 +32,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = "1"
 serde_json = "1"
+time = { version = "0.3", features = ["macros"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v7"] }

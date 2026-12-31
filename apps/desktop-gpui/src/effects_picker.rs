@@ -28,9 +28,10 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey};
+use crate::ui::menu::Scale;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
-use crate::ui::slider::{Range, slider};
+use crate::ui::slider::slider;
 
 /// How wide the picker is: four choices in a row.
 pub(crate) const PICKER_WIDTH: f32 = 4.0 * CHOICE_WIDTH + 3.0 * BETWEEN;
@@ -43,16 +44,17 @@ const ART_HEIGHT: f32 = 40.0;
 /// The same in pixels, on a screen with two a point.
 const ART_PIXELS: (u32, u32) = (ART_WIDTH as u32 * 2, ART_HEIGHT as u32 * 2);
 
-/// The blurs offered where you don't see yourself.
-pub(crate) const LIGHT_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::LIGHT);
-pub(crate) const STRONG_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::STRONG);
+/// The blurs that have a name of their own.
+const LIGHT_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::LIGHT);
+const STRONG_BLUR: CameraEffect = CameraEffect::Blur(BlurStrength::STRONG);
 
-const STRENGTH: Range = Range::new(
-    BlurStrength::LIGHT.get(),
-    BlurStrength::MOST.get(),
-    5,
-    BlurStrength::STRONG.get(),
-);
+/// How strong the blur can be, here and in the call's menu.
+pub(crate) const STRENGTH: Scale = Scale {
+    least: BlurStrength::LIGHT.get(),
+    most: BlurStrength::MOST.get(),
+    step: 5,
+    usual: BlurStrength::STRONG.get(),
+};
 
 const FULL: &str = "You have six pictures. Remove one to add another.";
 const NOT_REMOVED: &str = "YAPP couldn't remove that picture. Try again.";

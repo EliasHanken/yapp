@@ -7,6 +7,7 @@ use uuid::Uuid;
 use yapp_domain::{DocEdit, DocEditId, DocId, DocKind, DocText, DocTitle, UserId, WorkspaceId};
 use yapp_protocol::docs_live::DocEditedDto;
 
+use crate::docs::search;
 use crate::error::AppError;
 
 /// A doc as it's stored, before the edits after `number`.
@@ -172,12 +173,8 @@ pub(super) async fn add_edit(
     .bind(Json(&edit.edit))
     .execute(db)
     .await;
-    match added {
-        Ok(added) => Ok(added.rows_affected() == 1),
-        // The doc was deleted meanwhile.
-        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => Err(AppError::NotFound),
-        Err(e) => Err(e.into()),
-    }
+    let added = added.map_err(gone_or)?;
+    Ok(added.rows_affected() == 1)
 }
 
 /// A doc's text as of an edit, to be kept between versions.
@@ -188,12 +185,15 @@ pub(super) struct TextNow<'a> {
     pub(super) by: Option<UserId>,
 }
 
-/// Keep the whole text of `doc`.
+/// Keep the whole text of `doc`, and the words it's found by. Those first: should only they be
+/// kept, they're of the edits that are stored already.
 pub(super) async fn keep_text(
     db: &mut PgConnection,
     doc: DocId,
     now: &TextNow<'_>,
 ) -> Result<(), AppError> {
+    let words = search::keep(&mut *db, doc, now.body);
+    words.await.map_err(gone_or)?;
     let kept = sqlx::query(
         "INSERT INTO workspace_doc_texts \
          (doc_id, number, body, in_version, since, changed_at, changed_by) \
@@ -210,10 +210,14 @@ pub(super) async fn keep_text(
     .bind(now.by.map(|user| user.as_uuid()))
     .execute(db)
     .await;
-    match kept {
-        Ok(_) => Ok(()),
-        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => Err(AppError::NotFound),
-        Err(e) => Err(e.into()),
+    kept.map(drop).map_err(gone_or)
+}
+
+/// `NotFound` if `e` says that the doc was deleted meanwhile.
+fn gone_or(e: sqlx::Error) -> AppError {
+    match e {
+        sqlx::Error::Database(e) if e.is_foreign_key_violation() => AppError::NotFound,
+        e => e.into(),
     }
 }
 

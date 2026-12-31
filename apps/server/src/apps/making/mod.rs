@@ -6,7 +6,10 @@
 //! token ([`installs::may_have_token`]), asked again when it's used, by whoever holds it: then
 //! the maker may have lost what they had. It works once, for [`GOOD_FOR`]; there's one for each
 //! app; and only a keyed fingerprint of it is kept.
+//!
+//! A bot that answers its own command is made the same way ([`bots`]).
 
+pub(super) mod bots;
 mod code;
 pub mod http;
 pub(super) mod manifest;
@@ -31,7 +34,7 @@ use yapp_protocol::panels::{AddPanelRequest, PanelState};
 use self::code::Code;
 use crate::app::{AppState, Config};
 use crate::apps::developers::{self, Action, Developer};
-use crate::apps::installs::{self, Given};
+use crate::apps::installs::{self, Arrival, Given};
 use crate::apps::panels::{self, Whose};
 use crate::apps::registry::{self, Origin};
 use crate::authz::{self, readable_predicate};
@@ -58,13 +61,7 @@ async fn make(
     // The hub won't let what's gained below undo a loss of access after this.
     let as_of = Instant::now();
     let mut tx = state.pool.begin().await?;
-    // The workspace before the person, as wherever someone is moderated.
-    let workspace = panels::turn(&mut tx, actor, channel).await?;
-    standing::ensure_may(&mut tx, actor, workspace, Power::ManageApps).await?;
-    let maker = Developer::lock(&mut tx, actor).await?;
-    if !maker.may_register(config.app_registration) {
-        return Err(AppError::Forbidden);
-    }
+    let (workspace, maker) = turn(&mut tx, config, actor, channel).await?;
     // People read both, so both follow the rules for an app's name.
     let read = |typed: &str| manifest::name(typed, &maker, &config.official_bots);
     let tab = read(&req.name)?;
@@ -73,13 +70,10 @@ async fn make(
 
     let ids = manifest::ids(&name, manifest::PANEL, &maker, &config.official_bots);
     let write = |id: &str| manifest::write(id, &name, &tab, req.writes);
-    let made = (Origin::Made, AuditAction::AppInstalled);
+    let made = (Origin::Made, Arrival::for_all(AuditAction::AppInstalled));
     let (app, installation, bot) =
         put_in(&mut tx, config, &maker, workspace, (ids, write), made).await?;
-    let let_in = !authz::can_read(&mut tx, bot, channel).await?;
-    if let_in {
-        channel_members::add_in(&mut tx, actor, channel, bot).await?;
-    }
+    let let_in = let_in(&mut tx, actor, channel, bot).await?;
     let panel = AddPanelRequest {
         installation_id: installation,
         panel_id: manifest::PANEL.to_owned(),
@@ -92,9 +86,7 @@ async fn make(
 
     state.members_changed(workspace);
     if let_in {
-        state.access_grew(&[bot], &[channel], as_of);
-        let moved = Moved::in_one(channel, vec![bot], Vec::new());
-        moved.for_the_others(state).await;
+        was_let_in(state, channel, bot, as_of).await;
     }
     panels::put(state, placed);
     Ok(MadePanelResponse {
@@ -102,6 +94,45 @@ async fn make(
         panel_id: panel.panel_id,
         link,
     })
+}
+
+/// `actor` may have the server make an app and put it where `channel` is: whoever may do both.
+/// The workspace, and them, locked.
+async fn turn(
+    tx: &mut PgConnection,
+    config: &Config,
+    actor: UserId,
+    channel: ChannelId,
+) -> Result<(WorkspaceId, Developer), AppError> {
+    // The workspace before the person, as wherever someone is moderated.
+    let workspace = panels::turn(tx, actor, channel).await?;
+    standing::ensure_may(tx, actor, workspace, Power::ManageApps).await?;
+    let maker = Developer::lock(tx, actor).await?;
+    match maker.may_register(config.app_registration) {
+        true => Ok((workspace, maker)),
+        false => Err(AppError::Forbidden),
+    }
+}
+
+/// Let `bot` into `channel` if it can't read there. Whether that was needed.
+async fn let_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    bot: UserId,
+) -> Result<bool, AppError> {
+    let needed = !authz::can_read(tx, bot, channel).await?;
+    if needed {
+        channel_members::add_in(tx, actor, channel, bot).await?;
+    }
+    Ok(needed)
+}
+
+/// Say that [`let_in`] did, once it's stored. Nothing lost after `as_of` comes back by it.
+async fn was_let_in(state: &AppState, channel: ChannelId, bot: UserId, as_of: Instant) {
+    state.access_grew(&[bot], &[channel], as_of);
+    let moved = Moved::in_one(channel, vec![bot], Vec::new());
+    moved.for_the_others(state).await;
 }
 
 /// Register an app the server makes for `maker`, who is locked and may have one more, and put it
@@ -115,7 +146,7 @@ pub(super) async fn put_in(
         impl Iterator<Item = String>,
         impl Fn(&str) -> Result<Manifest, AppError>,
     ),
-    (origin, installed): (Origin, AuditAction),
+    (origin, arrival): (Origin, Arrival),
 ) -> Result<(AppId, InstallationId, UserId), AppError> {
     for id in ids.take(ID_ATTEMPTS) {
         let manifest = write(&id)?;
@@ -128,7 +159,7 @@ pub(super) async fn put_in(
         let latest = installs::latest_version(&mut *tx, app).await?;
         let by = maker.id;
         let (installation, bot) =
-            installs::place(tx, by, workspace, app, &latest, &manifest, installed).await?;
+            installs::place(tx, by, workspace, app, &latest, &manifest, arrival).await?;
         return Ok((app, installation, bot));
     }
     Err(AppError::AppIdTaken)

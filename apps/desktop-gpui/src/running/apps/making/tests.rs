@@ -1,14 +1,23 @@
+//! "Make your own" against a made-up server. What only a bot has is in [`bots`].
+
 use std::sync::{Arc, Mutex};
 
 use gpui::{TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use time::macros::datetime;
+use yapp_domain::Role;
 use yapp_helper_program::copy;
-use yapp_protocol::making::MadePanelResponse;
+use yapp_protocol::http::WorkspaceDto;
+use yapp_protocol::making::{MadeBotDto, MadeBotResponse, MadePanelResponse, MakeBotRequest};
 
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
-use crate::form::testing::{Asked as Request, client_served, run_jobs_until, step};
+use crate::form::testing::{
+    Asked as Request, ClosesWindow, client_served, run_jobs, run_jobs_until, step,
+};
+use crate::shell_fixture::workspace;
+
+mod bots;
 
 const RUNS_OUT: OffsetDateTime = datetime!(2026-12-25 19:52 UTC);
 
@@ -33,6 +42,12 @@ fn laptop(minutes: i64, sent_a_page: bool) -> LinkedComputerDto {
 struct Server {
     asked: Arc<Mutex<Vec<(String, String, String)>>>,
     link: Arc<Mutex<AppLinkDto>>,
+    /// How the bot that was made is.
+    bot: Arc<Mutex<Option<MadeBotDto>>>,
+    /// The commands others have.
+    commands: Arc<Mutex<Vec<yapp_protocol::interactions::CommandDto>>>,
+    /// Said to whoever asks for the list of apps, if not that there are none.
+    installations: Arc<Mutex<Option<(u16, String)>>>,
     /// Said to everything else, if anything.
     refuses: Option<(u16, &'static str)>,
 }
@@ -45,7 +60,36 @@ impl Server {
         if let Some((status, body)) = self.refuses {
             return (status, body.to_owned());
         }
+        if path.ends_with("/apps") {
+            let said = self.installations.lock().unwrap().clone();
+            return said.unwrap_or((200, r#"{"installations":[]}"#.into()));
+        }
         let said = match (method.as_str(), path.rsplit('/').next()) {
+            ("POST", Some("make")) if path.ends_with("/bots/make") => {
+                let asked: MakeBotRequest = serde_json::from_str(body).unwrap();
+                let command = asked.command.or(yapp_domain::command_name(&asked.name));
+                let command = command.expect("a command");
+                *self.bot.lock().unwrap() = Some(MadeBotDto {
+                    command: command.clone(),
+                    trying: true,
+                    heard_at: None,
+                });
+                self.link.lock().unwrap().code_runs_out_at = Some(RUNS_OUT);
+                serde_json::to_string(&MadeBotResponse {
+                    installation_id: InstallationId::new(),
+                    command,
+                    link: a_code("K7QM-4M2B"),
+                })
+            }
+            ("GET", Some("bot")) => serde_json::to_string(&*self.bot.lock().unwrap()),
+            ("POST", Some("open")) => {
+                self.bot.lock().unwrap().as_mut().unwrap().trying = false;
+                return (204, String::new());
+            }
+            ("GET", Some("commands")) => {
+                let commands = self.commands.lock().unwrap();
+                Ok(serde_json::json!({ "commands": *commands }).to_string())
+            }
             ("POST", Some("make")) => {
                 let made = MadePanelResponse {
                     installation_id: InstallationId::new(),
@@ -80,6 +124,7 @@ impl Making {
 }
 
 struct Opened<'a> {
+    _closes: ClosesWindow,
     rt: tokio::runtime::Runtime,
     cx: &'a mut VisualTestContext,
     page: Entity<Making>,
@@ -98,11 +143,18 @@ fn open<'a>(
         let answer = says.answer(&request);
         async move { answer }
     });
+    let friends = friends();
+    let id = friends.id;
+    let cache = client.cache_for_tests();
+    let kept = cache.upsert_directory(vec![friends], Vec::new());
+    rt.block_on(async { kept.await.expect("kept") });
     let here = Here {
         rt: Jobs::on(rt.handle()),
         client,
         theme: Theme::load(false),
-        workspace: (WorkspaceId::new(), "Friends".into()),
+        workspace: (id, "Friends".into()),
+        any_name: false,
+        behind: None,
     };
     // A helper beside the app, and a place for its copy.
     let app = dir.path().join("YAPP");
@@ -119,6 +171,7 @@ fn open<'a>(
         window.activate_window();
     });
     Opened {
+        _closes: ClosesWindow::of(cx),
         rt,
         cx,
         page,
@@ -127,18 +180,21 @@ fn open<'a>(
     }
 }
 
-fn places_to_go() -> Vec<Place> {
-    let place = |name: &str, private| Place {
-        channel: ChannelId::new(),
-        name: name.into(),
-        private,
-    };
-    vec![place("#volleyball", false), place("team-chat", true)]
+/// `#volleyball`, which is open, and `team-chat`, which isn't.
+fn friends() -> WorkspaceDto {
+    let mut friends = workspace("Friends", Role::Owner, &["volleyball", "team-chat"]);
+    friends.channels[1].kind = ChannelKind::Private;
+    friends
+}
+
+fn places_to_go(here: &Here) -> Vec<Place> {
+    places(&here.client, here.workspace.0)
 }
 
 fn to_make(cx: &mut TestAppContext, server: Server) -> Opened<'_> {
     open(cx, server, |here, cx| {
-        Making::new(here, places_to_go(), None, cx)
+        let places = places_to_go(&here);
+        Making::new(here, places, None, cx)
     })
 }
 
@@ -151,6 +207,13 @@ impl Opened<'_> {
         let tree = self.tree();
         let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
         labels.any(|label| label.contains(words))
+    }
+
+    /// Whether something is called just that, as a button is.
+    fn offers(&mut self, name: &str) -> bool {
+        let tree = self.tree();
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        labels.any(|label| label == name)
     }
 
     fn comes_to_say(&mut self, words: &str) {
@@ -284,7 +347,12 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
 #[gpui::test]
 fn what_an_ai_needs_is_copied_with_the_panels_name_in_it(cx: &mut TestAppContext) {
     let mut o = open(cx, Server::default(), |here, cx| {
-        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+        Making::made(
+            here,
+            (InstallationId::new(), "Thursday".into()),
+            Kind::Panel,
+            cx,
+        )
     });
     let system = |o: &mut Opened<'_>, system| {
         o.page.update(o.cx, |page, cx| {
@@ -335,7 +403,12 @@ fn opened_again_it_says_which_computer_and_makes_a_code_when_asked(cx: &mut Test
     let server = Server::default();
     server.link.lock().unwrap().computer = Some(laptop(90, true));
     let mut o = open(cx, server, |here, cx| {
-        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+        Making::made(
+            here,
+            (InstallationId::new(), "Thursday".into()),
+            Kind::Panel,
+            cx,
+        )
     });
     o.comes_to_say("ADA-LAPTOP has sent its page.");
     o.comes_to_say("yapp-panel");
@@ -357,7 +430,12 @@ fn without_the_helper_it_says_where_to_get_it(cx: &mut TestAppContext) {
     let mut o = open(cx, Server::default(), |here, cx| {
         let PanelHelper { app, .. } = cx.global::<PanelHelper>();
         std::fs::remove_file(app.with_file_name(copy::PROGRAM)).unwrap();
-        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+        Making::made(
+            here,
+            (InstallationId::new(), "Thursday".into()),
+            Kind::Panel,
+            cx,
+        )
     });
     o.press("New code");
     o.comes_to_say(crate::updates::HOW_TO_GET_IT);
@@ -394,7 +472,12 @@ fn one_that_was_removed_says_so_and_stops_asking(cx: &mut TestAppContext) {
         ..Server::default()
     };
     let mut o = open(cx, server, |here, cx| {
-        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+        Making::made(
+            here,
+            (InstallationId::new(), "Thursday".into()),
+            Kind::Panel,
+            cx,
+        )
     });
     o.comes_to_say("Thursday isn't here any more.");
     let asked = o.server.asked("GET", "/link").len();
@@ -408,18 +491,13 @@ fn one_that_was_removed_says_so_and_stops_asking(cx: &mut TestAppContext) {
 #[test]
 fn what_became_of_the_code() {
     let start = |code: Option<&str>, waits, computer| Start {
-        installation: InstallationId::new(),
-        name: "Thursday".into(),
         code: code.map(a_code),
-        copied: None,
-        briefed: None,
         link: Some(AppLinkDto {
             code_runs_out_at: waits,
             computer,
             panel: None,
         }),
-        asked: Asked::Fine,
-        watching: None,
+        ..Start::new(InstallationId::new(), "Thursday".into())
     };
     let (mine, just, long_ago) = (Some("K7QM-4M2B"), laptop(8, false), laptop(90, true));
     let less_exact = RUNS_OUT - time::Duration::microseconds(3);

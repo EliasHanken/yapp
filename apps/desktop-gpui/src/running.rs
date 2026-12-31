@@ -126,6 +126,8 @@ pub enum RunEvent {
     AppsChanged,
     /// Go to this panel in this channel (Apps).
     OpenPanel(ChannelId, yapp_client_core::panels::PanelKey),
+    /// Go to this channel, to write this command of a bot you made (Apps).
+    TryBot(ChannelId, String),
     /// Open the editor of this channel.
     EditChannel(ChannelId),
     /// Make a channel here.

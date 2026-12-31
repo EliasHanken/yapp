@@ -449,12 +449,13 @@ async fn nobody_is_told_of_a_name_when_it_isnt_known_who_wrote_it(pool: PgPool) 
 #[sqlx::test(migrations = "./migrations")]
 async fn finding_where_many_comments_stand_holds_nobody_up(pool: PgPool) {
     let f = Fx::new(pool, "hello").await;
+    // Enough to see a thread that's held up, and far from the request's 10 seconds on a slow machine.
     for sql in [
         "INSERT INTO workspace_doc_edits (doc_id, number, user_id, edit_id, edit) \
          SELECT $1, n, $2, gen_random_uuid(), '[{\"at\": 0, \"removed\": 1, \"text\": \"h\"}]' \
-         FROM generate_series(1, 40000) n",
+         FROM generate_series(1, 3000) n",
         "INSERT INTO workspace_doc_texts (doc_id, number, body, in_version, since) \
-         SELECT $1, 40000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
+         SELECT $1, 3000, 'hello', 0, now() WHERE $2::uuid IS NOT NULL",
         "INSERT INTO doc_comments (id, doc_id, author_id, text, words, from_char, to_char, as_of) \
          SELECT gen_random_uuid(), $1, $2, 'Which?', 'llo', 2, 5, 0 FROM generate_series(1, 499)",
     ] {

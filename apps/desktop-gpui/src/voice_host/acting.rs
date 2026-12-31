@@ -8,7 +8,9 @@ use yapp_client_core::{ClientError, VoicePowers};
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
-use super::{CantTake, Guest, RoomFor, cant_take, moved_line, mute_length};
+use super::{
+    CantTake, Guest, RoomFor, cant_take, moved_line, mute_length, send_out, sent_out_line,
+};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::errors;
@@ -23,12 +25,20 @@ impl Shell {
         if user == self.client.user_id() {
             return None;
         }
-        let room = self.client.voice_channel_of(user)?;
+        let seat = self.client.voice_channel_of(user);
+        let bot = seat.is_none() && self.bots_that_play().contains(&user);
+        let room = match bot {
+            true => self.client.voice_here(),
+            false => seat,
+        }?;
         let workspace = self.workspace_of(room)?;
         let LevelHere::Known(level) = self.member_roles.level_here(workspace, user) else {
             return None;
         };
-        let powers = self.client.voice_powers(workspace, level);
+        let mut powers = self.client.voice_powers(workspace, level);
+        if bot {
+            (powers.move_to, powers.mute) = (false, false);
+        }
         let seat = self.client.voice_in(room);
         let muted = seat.iter().any(|s| s.user_id == user && s.muted_by_staff);
         (powers != VoicePowers::default()).then_some(Guest {
@@ -36,7 +46,31 @@ impl Shell {
             room,
             powers,
             muted,
+            bot,
         })
+    }
+
+    /// The bots that play in your call and that you may send out of it, also those you blocked:
+    /// everyone else still hears them.
+    pub(crate) fn bots_to_send_out(&self) -> Vec<UserId> {
+        let mut bots = self.bots_that_play();
+        bots.retain(|bot| {
+            let guest = self.guest(*bot);
+            guest.is_some_and(|guest| guest.bot && guest.powers.disconnect)
+        });
+        bots
+    }
+
+    /// The @username of `bot`, if another that plays has the same name, or one that looks the
+    /// same in a row.
+    pub(crate) fn username_to_tell(&self, bot: UserId) -> Option<String> {
+        let row = |user| send_out(&self.name_in_call(user)).to_lowercase();
+        let (own, mut others) = (row(bot), self.bots_that_play().into_iter());
+        if !others.any(|other| other != bot && row(other) == own) {
+            return None;
+        }
+        let username = self.person_in_call(bot).username;
+        (!username.is_empty()).then(|| format!("@{username}"))
     }
 
     /// `room`'s name.
@@ -90,6 +124,15 @@ impl Shell {
     /// Who the people in voice are to you decides what you may do with them: fetch the
     /// roles of those in voice in the open workspace, if you may do anything there.
     pub(crate) fn load_roles_in_voice(&mut self, cx: &mut Context<Self>) {
+        // The bots that play in your call, wherever that is.
+        let bots = self.bots_that_play();
+        let call = self.client.voice_here();
+        if let Some(there) = call.and_then(|call| self.workspace_of(call))
+            && !bots.is_empty()
+            && self.client.voice_powers(there, None) != VoicePowers::default()
+        {
+            self.load_roles_of(there, &bots, cx);
+        }
         let Some(workspace) = self.workspaces.get(self.ws_ix) else {
             return;
         };
@@ -151,6 +194,59 @@ impl Shell {
                     false => format!("{name} had already left {place}"),
                 };
                 this.show_toast(line, None, cx);
+            });
+        });
+        self.ask(confirmation, window, cx);
+    }
+
+    /// You chose to send `bot` out of your call. If you may no longer, or it has left since the
+    /// menu opened, that's said.
+    pub(crate) fn chose_to_send_out(
+        &mut self,
+        bot: &UserDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let guest = self.guest(bot.id).filter(|guest| guest.powers.disconnect);
+        if let Some(guest) = guest {
+            return self.ask_to_send_out(bot, guest.room, window, cx);
+        }
+        let name = shown_name(bot);
+        let line = match self.client.voice_here() {
+            Some(call) if !self.bots_that_play().contains(&bot.id) => {
+                sent_out_line(name, &self.room_name(call), false)
+            }
+            _ => format!("You can't send {name} out of the call any more"),
+        };
+        self.show_toast(line, None, cx);
+    }
+
+    /// Send the bot `user` out of `room`, where it plays, once you've said yes.
+    fn ask_to_send_out(
+        &mut self,
+        user: &UserDto,
+        room: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, name, place) = (user.id, shown_name(user).to_owned(), self.room_name(room));
+        let username = self.username_to_tell(id);
+        let ask = asks::send_bot_out(&name, username.as_deref(), &place);
+        // What tells it from the other is also what the toast says.
+        let name = username.unwrap_or(name);
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            let client = this.client.clone();
+            let (name, place) = (name.clone(), place.clone());
+            let job = async move {
+                match client.disconnect_from_voice(id, room).await {
+                    Ok(()) => Ok(true),
+                    Err(ClientError::NotFound) => Ok(false),
+                    Err(e) => Err(e),
+                }
+            };
+            let what = format!("{name} wasn't sent out");
+            this.host_job(job, what, cx, move |this, done, cx| {
+                this.show_toast(sent_out_line(&name, &place, done), None, cx);
             });
         });
         self.ask(confirmation, window, cx);

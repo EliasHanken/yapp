@@ -26,12 +26,15 @@ use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind, DulledHead
 
 use super::check::Check;
 use super::{SettingsPanel, SettingsTab};
+use crate::call_question::kept::Kept;
 use crate::dropdown::{Dropdown, Picked};
 use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
-use crate::settings::find::{Findable as _, LEAVE_WHEN_ALONE, available};
+use crate::settings::find::{
+    ASK_HOW_IT_WAS, Findable as _, KEEP_CALL_IN_VIEW, LEAVE_WHEN_ALONE, available,
+};
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
@@ -87,11 +90,14 @@ impl VoicePage {
         }
     }
 
-    /// Draw the device lists in `theme` from now on. The meter and check take the
-    /// panel's theme when the page next opens.
+    /// Draw in `theme` from now on: the device lists, and the meter and check while the
+    /// page is open.
     pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<SettingsPanel>) {
         for list in [&self.mic, &self.speakers] {
             list.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some(check) = &self.check {
+            check.update(cx, |c, cx| c.set_theme(theme, cx));
         }
     }
 
@@ -155,6 +161,16 @@ const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this p
 /// Under Calls: when you leave one by yourself.
 const ALONE: &str = "Two minutes after the others have left, or after ten if nobody came. \
                      The call tells you half a minute before, so you can stay.";
+
+/// What keeping the call in view does, and when it doesn't.
+const IN_VIEW: &str = "While you do something else in YAPP, the screen you watch in your call \
+                       stays at the top right. Not while others can see YAPP in what you \
+                       share.";
+
+/// Under Calls: what the question after one is.
+const ASKS: &str = "At most once a week, after a call of five minutes or more. You never have \
+                    to answer. Whoever runs this server sees how many said what, not who. With few \
+                    people, they may be able to guess.";
 
 /// Under Output: what making everyone equally loud does, and what it leaves alone.
 const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
@@ -444,7 +460,7 @@ impl SettingsPanel {
                 caption(note.clone(), &t)
                     .id("voice-dulled-headset")
                     .role(Role::Label)
-                    .aria_label(note),
+                    .aria_value(note),
             )
             .children(dulled.instead.map(|microphone| {
                 let id = microphone.id.clone();
@@ -520,7 +536,50 @@ impl SettingsPanel {
             .gap(Theme::space(3))
             .child(section_label("Calls", &t))
             .child(leaves)
+            .child(self.render_keeps_in_view(cx))
+            .child(self.render_asks(cx))
             .into_any_element()
+    }
+
+    /// Whether the screen you watch stays in the corner of what you read (`call_in_view.rs`).
+    fn render_keeps_in_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let row = Check {
+            id: "voice-keep-call-in-view",
+            label: KEEP_CALL_IN_VIEW,
+            detail: IN_VIEW,
+            checked: self.client.keeps_call_in_view(),
+            enabled: true,
+        };
+        self.check_row(row, Self::keep_call_in_view, cx)
+    }
+
+    pub(crate) fn keep_call_in_view(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.client.set_keeps_call_in_view(on);
+        cx.notify();
+    }
+
+    /// Whether this device asks how a call was (`call_question`).
+    fn render_asks(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let kept = cx.try_global::<Kept>();
+        let row = Check {
+            id: "voice-ask-how-it-was",
+            label: ASK_HOW_IT_WAS,
+            detail: ASKS,
+            checked: kept.is_some_and(Kept::asks),
+            enabled: kept.is_some(),
+        };
+        self.check_row(
+            row,
+            |this, on, cx| {
+                let saved = cx.try_global::<Kept>().map(|kept| kept.set_asks(on));
+                this.voice.result = match saved {
+                    Some(Err(e)) => Some(format!("Couldn't save that: {e}")),
+                    _ => None,
+                };
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// Open mic or push to talk, with the key for the latter.

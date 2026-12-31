@@ -279,6 +279,79 @@ async fn a_deleted_card_is_noticed_however_old_it_is() {
     }
 }
 
+/// The server takes its time to say whether the last card is there: the next puzzle's waits
+/// for that.
+#[tokio::test(start_paused = true)]
+async fn a_slow_look_at_the_last_card_is_waited_for() {
+    for deleted in [true, false] {
+        let bot = run(&Fake::new());
+        let (ada, here) = (UserId::new(), ChannelId::new());
+        let first = bot.paste(ada, here, "Rude 10 3/6").await;
+        let (card, _) = first.unwrap().posted();
+        tokio::time::sleep(DAY).await;
+        if deleted {
+            bot.server.state().deleted.insert(card);
+        }
+        bot.server.state().slow_looks = 3 * SECOND;
+        let until = bot.server.now().date() + 7 * DAY;
+        match bot.paste(ada, here, "Rude 11 3/6").await {
+            Ok(Seen::New(..)) => assert!(!deleted, "it came back"),
+            other => assert_eq!((other, deleted), (Err(words::hidden(until).into()), true)),
+        }
+    }
+}
+
+/// It doesn't say in time: no card comes until it's known, and the result counts once.
+#[tokio::test(start_paused = true)]
+async fn no_card_comes_while_nobody_knows_whether_the_last_one_was_deleted() {
+    for deleted in [true, false] {
+        let bot = run(&Fake::new());
+        let (ada, here) = (UserId::new(), ChannelId::new());
+        let first = bot.paste(ada, here, "Rude 10 3/6").await;
+        let (card, _) = first.unwrap().posted();
+        tokio::time::sleep(DAY).await;
+        if deleted {
+            bot.server.state().deleted.insert(card);
+        }
+        bot.server.state().slow_looks = 9 * SECOND;
+        let until = bot.server.now().date() + 7 * DAY;
+        for _ in 0..2 {
+            let began = tokio::time::Instant::now();
+            let next = bot.paste(ada, here, "Rude 11 3/6").await;
+            assert_eq!(next, Err(words::NO_CARD_YET.into()));
+            assert!(began.elapsed() < 20 * SECOND, "{:?}", began.elapsed());
+            if deleted {
+                break;
+            }
+        }
+        bot.server.state().slow_looks = Duration::ZERO;
+        tokio::time::sleep(MINUTE).await;
+        let again = bot.paste(ada, here, "Rude 11 3/6").await;
+        if deleted {
+            assert_eq!(again, Err(words::hidden(until).into()));
+            continue;
+        }
+        let (_, message) = again.unwrap().posted();
+        assert_eq!(lines(&message), [line("3/6, 4 points", &[ada])]);
+        let shown = lines(&bot.standings(here).await.unwrap());
+        assert!(shown.contains(&line("December: 1. 8 points", &[ada])));
+    }
+}
+
+/// Games being played leave a little for the look before a new card.
+#[tokio::test(start_paused = true)]
+async fn the_next_puzzles_card_comes_while_games_are_played() {
+    let bot = run(&Fake::new());
+    let (ada, here) = (UserId::new(), ChannelId::new());
+    bot.paste(ada, here, "Somegame 100 3/6").await.unwrap();
+    tokio::time::sleep(DAY).await;
+    for _ in 0..20 {
+        bot.shares.count_post();
+    }
+    let next = bot.paste(ada, here, "Somegame 101 3/6").await;
+    next.unwrap().posted();
+}
+
 /// Then it's hidden for a week, and until someone plays it again. The results stay.
 #[tokio::test(start_paused = true)]
 async fn a_game_whose_card_is_deleted_is_hidden_for_a_week() {

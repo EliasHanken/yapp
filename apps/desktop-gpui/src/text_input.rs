@@ -42,6 +42,8 @@ use gpui::{
 use unicode_segmentation::*;
 
 pub(crate) mod a11y;
+#[cfg(test)]
+mod caret_tests;
 mod dragging;
 pub(crate) mod history;
 #[cfg(test)]
@@ -1253,6 +1255,18 @@ struct PrepaintState {
 /// How wide the caret is.
 const CARET: f32 = 2.0;
 
+/// Where the caret is drawn, `at` being its place in the text and `origin` the text's: before
+/// a row's first letter it's in the margin beside it, not over it, as far as there's room
+/// within `seen`, what the things around the field let be seen.
+fn caret_place(at: Point<Pixels>, origin: Point<Pixels>, seen: Bounds<Pixels>) -> Point<Pixels> {
+    let place = origin + at;
+    if at.x > px(0.) {
+        return place;
+    }
+    let beside = (place.x - px(CARET)).max(seen.left()).min(place.x);
+    point(beside, place.y)
+}
+
 /// `at`, or the nearest place to it in a field this `size`.
 fn in_view(at: Point<Pixels>, size: Size<Pixels>) -> Point<Pixels> {
     point(
@@ -1294,10 +1308,10 @@ fn text_runs(
     }
 }
 
-/// Whether only the hint of a message box shows, which stays on one line: it names the channel,
-/// and a narrow box has no room for more.
+/// Whether only a hint shows that stays on one line, cut where there's no room: a one-line
+/// field's, and a message box's, which names the channel.
 fn is_short_hint(input: &TextInput) -> bool {
-    input.formatting.is_some() && input.content.is_empty()
+    (input.formatting.is_some() || !input.multiline) && input.content.is_empty()
 }
 
 /// `text` on one line, cut with "…" where it's wider than `width`.
@@ -1456,10 +1470,8 @@ impl Element for TextElement {
             blocks.extend(code_quads(&layout, code, origin, fill));
         }
         let (selections, cursor) = if selected_range.is_empty() {
-            let quad = fill(
-                Bounds::new(origin + caret.origin, caret.size),
-                colors.cursor,
-            );
+            let place = caret_place(caret.origin, origin, window.content_mask().bounds);
+            let quad = fill(Bounds::new(place, caret.size), colors.cursor);
             (Vec::new(), Some(quad))
         } else {
             let quads = selection_quads(
@@ -1527,12 +1539,17 @@ impl Element for TextElement {
                     cx,
                 );
             }
-            if focus_handle.is_focused(window)
-                && let Some(cursor) = prepaint.cursor.take()
-            {
-                window.paint_quad(cursor);
-            }
         });
+        if focus_handle.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            // With the margin that [`caret_place`] may have put it in.
+            let margin = point(px(CARET), px(0.));
+            let bounds = Bounds::from_corners(bounds.origin - margin, bounds.bottom_right());
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(cursor);
+            });
+        }
 
         let height = prepaint.content_height;
         self.input.update(cx, |input, _cx| {
@@ -1731,6 +1748,19 @@ mod tests {
         );
         let field = cx.debug_bounds("field").expect("the field was drawn");
         assert_eq!(field.size.height, px(23.), "one line");
+    }
+
+    /// "Find a page" beside "Ctrl+F" in a narrow window, where it ended in half a letter.
+    #[gpui::test]
+    fn a_one_line_fields_hint_is_cut_with_dots_too(cx: &mut TestAppContext) {
+        let one_line = cx.new(|cx| TextInput::new("Find a page", colors(), cx));
+        let several = cx.new(|cx| TextInput::new("What happened?", colors(), cx).multiline(5));
+        cx.update(|cx| {
+            assert!(is_short_hint(one_line.read(cx)));
+            assert!(!is_short_hint(several.read(cx)), "there it goes on below");
+            one_line.update(cx, |input, cx| input.set_text("Kettle", cx));
+            assert!(!is_short_hint(one_line.read(cx)), "what you wrote scrolls");
+        });
     }
 
     pub(super) fn colors() -> InputColors {

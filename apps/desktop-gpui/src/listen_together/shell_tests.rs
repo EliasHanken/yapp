@@ -59,6 +59,7 @@ impl Call<'_> {
             from: Some((*from).to_owned()),
             since: time::OffsetDateTime::UNIX_EPOCH,
             listeners: listeners.to_vec(),
+            bot: false,
         };
         let now = VoiceCompanyDto {
             sounds: sounds.iter().map(sound).collect(),
@@ -70,6 +71,80 @@ impl Call<'_> {
             s.on_event(Some(ClientEvent::VoiceChanged), cx);
         });
         self.o.run_jobs();
+    }
+
+    /// Music, a bot without a seat, plays `from`; or something, from a server that doesn't say
+    /// it's a bot.
+    fn plays(&mut self, name: &str, from: Option<&str>, bot: bool) -> UserId {
+        let music = yapp_protocol::http::UserDto {
+            bot,
+            ..person(name)
+        };
+        let id = music.id;
+        let client = self.o.shell(|s, _, _| s.client.clone());
+        (self.o.rt.block_on(client.pretend_people(vec![music]))).expect("kept");
+        let sound = OnlySoundDto {
+            user_id: id,
+            from: from.map(str::to_owned),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+            listeners: Vec::new(),
+            bot,
+        };
+        let now = VoiceCompanyDto {
+            sounds: vec![sound],
+            ..VoiceCompanyDto::none(self.lounge)
+        };
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_company(now);
+            s.on_event(Some(ClientEvent::VoiceChanged), cx);
+        });
+        self.o.run_jobs();
+        id
+    }
+
+    /// These bots play, each a name and a username.
+    fn bots_play<const N: usize>(&mut self, bots: [(&str, &str); N]) -> [UserId; N] {
+        let bots = bots.map(|(name, username)| yapp_protocol::http::UserDto {
+            bot: true,
+            username: username.to_owned(),
+            ..person(name)
+        });
+        let ids = bots.each_ref().map(|bot| bot.id);
+        let client = self.o.shell(|s, _, _| s.client.clone());
+        (self.o.rt.block_on(client.pretend_people(bots.to_vec()))).expect("kept");
+        let sounds = ids.iter().map(|id| OnlySoundDto {
+            user_id: *id,
+            from: Some("Night Drive".to_owned()),
+            since: time::OffsetDateTime::UNIX_EPOCH,
+            listeners: Vec::new(),
+            bot: true,
+        });
+        let now = VoiceCompanyDto {
+            sounds: sounds.collect(),
+            ..VoiceCompanyDto::none(self.lounge)
+        };
+        self.o.shell(|s, _, cx| {
+            s.client.pretend_company(now);
+            s.on_event(Some(ClientEvent::VoiceChanged), cx);
+        });
+        self.o.run_jobs();
+        ids
+    }
+
+    /// The rows of the open menu that send a bot out, with what's under each.
+    fn rows_out(&mut self) -> Vec<(String, Option<String>)> {
+        let tree = self.tree();
+        let rows = tree.nodes.iter().filter(|n| n.role.starts_with("MenuItem"));
+        let rows = rows.filter_map(|n| Some((n.label.clone()?, n.description.clone())));
+        rows.filter(|(label, _)| label.starts_with("Send "))
+            .collect()
+    }
+
+    /// Something on the screen is described with these words.
+    fn describes(&mut self, words: &str) -> bool {
+        let tree = self.tree();
+        let mut told = tree.nodes.iter().filter_map(|n| n.description.as_deref());
+        told.any(|says| says.contains(words))
     }
 
     /// Whom you hear no longer shares it: the call forgets them, as its driver does.
@@ -491,4 +566,360 @@ fn a_small_tile_keeps_the_sign_and_the_line_fits_the_side_bar(cx: &mut TestAppCo
     c.o.cx.simulate_keystrokes("tab");
     c.o.press("enter");
     assert_eq!(c.heard(), Some(ada), "from the tile, the next stop");
+}
+
+/// Their box and the sidebar's, which they lie over, both have the line; the menu is the one's
+/// that's in use.
+#[gpui::test]
+fn in_settings_how_loud_it_is_opens_one_menu(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.o.press("cmd-,");
+    c.o.tab_to("Listen to Ada's Player");
+    c.o.press("enter");
+    assert_eq!(c.heard(), Some(ada));
+    c.o.tab_to("How loud it is for you");
+    c.o.press("enter");
+    assert_eq!(c.tree().with_role("Menu").len(), 1);
+    c.o.press("escape");
+    assert!(c.rows().is_empty());
+    assert!(c.o.shell(|s, _, _| s.settings_popup().is_some()));
+}
+
+#[gpui::test]
+fn in_the_smallest_settings_the_pages_have_the_room(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let (ada, bo) = (c.ada, c.bo);
+    c.share(&[(ada, "Player", &[]), (bo, "Music", &[])], &[]);
+    let smallest = size(px(crate::NARROWEST_WINDOW), px(400.0));
+    c.o.cx.simulate_resize(smallest);
+    c.o.press("cmd-,");
+    let list = c.o.cx.debug_bounds("settings-tabs").expect("the list");
+    assert!(list.size.height > px(110.0), "{list:?}");
+}
+
+#[gpui::test]
+fn a_bots_sound_is_marked_as_a_bots_wherever_its_named(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", Some("Night Drive"), true);
+    assert!(c.drawn(format!("sharer-bot-{music}")), "the badge");
+    let tree = c.tree();
+    assert!(tree.has("Status", "The bot Music plays Night Drive"));
+    assert!(tree.has("Group", "The bot Music plays Night Drive"));
+    assert!(tree.has("Button", "Listen to Night Drive from the bot Music"));
+
+    // The keys: what the toasts say.
+    c.listen_keys();
+    assert_eq!(c.heard(), Some(music));
+    assert!(c.says("Listening to Night Drive from the bot Music. "));
+    assert!(c.drawn(format!("sharer-bot-{music}")), "while you hear it");
+    c.listen_keys();
+    assert!(c.says("You stopped listening to Night Drive from the bot Music."));
+    c.listen_keys();
+    c.over();
+    assert!(c.says("The bot Music stopped playing Night Drive."));
+}
+
+#[gpui::test]
+fn in_the_list_a_bot_says_that_it_is_one(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    let sound = |user_id, from: &str, bot| OnlySoundDto {
+        user_id,
+        from: Some(from.to_owned()),
+        since: time::OffsetDateTime::UNIX_EPOCH,
+        listeners: Vec::new(),
+        bot,
+    };
+    let music = c.plays("Music", None, true);
+    let now = VoiceCompanyDto {
+        sounds: vec![
+            sound(ada, "Player", false),
+            sound(music, "Night Drive", true),
+        ],
+        ..VoiceCompanyDto::none(c.lounge)
+    };
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_company(now);
+        cx.notify();
+    });
+    c.listen_keys();
+    let tree = c.tree();
+    let rows = tree.nodes.iter().filter(|n| n.role.starts_with("MenuItem"));
+    let rows: Vec<_> = (rows.map(|n| (n.label.as_deref(), n.description.as_deref()))).collect();
+    let says = [
+        (Some("Ada's Player"), None),
+        (Some("Music's Night Drive"), Some("Bot")),
+    ];
+    assert_eq!(rows, says);
+}
+
+/// A person's name and program are their own words, and a server that doesn't know of bots says
+/// nothing: neither makes a badge.
+#[gpui::test]
+fn only_the_server_makes_it_a_bots(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let posing = c.plays("The bot Music", Some("Bot"), false);
+    assert!(c.drawn(format!("sharer-{posing}")));
+    assert!(!c.drawn(format!("sharer-bot-{posing}")));
+    assert!(
+        c.tree()
+            .has("Status", "The bot Music shares the sound of Bot")
+    );
+    // Nor does a bot's name hide it.
+    let ada = c.plays("Ada", None, true);
+    assert!(c.drawn(format!("sharer-bot-{ada}")));
+    assert!(c.tree().has("Status", "The bot Ada plays something"));
+}
+
+#[gpui::test]
+fn a_long_name_gives_way_to_the_badge(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let name = "The house band of the long corridor";
+    let bot = c.plays(name, Some("A piece with quite a long name"), true);
+    for wide in [1400.0, 900.0, 560.0] {
+        c.o.cx.simulate_resize(size(px(wide), px(700.0)));
+        for _ in ["to listen to", "heard"] {
+            let mut at = |what: &str| c.o.cx.debug_bounds(format!("{what}-{bot}").leak());
+            let Some(line) = at("sharer") else {
+                continue;
+            };
+            let badge = at("sharer-bot").expect("the badge");
+            let button = at("line-listen").expect("the button");
+            assert!(badge.size.width > px(20.0), "{wide}: whole: {badge:?}");
+            assert!(
+                badge.right() <= button.left(),
+                "{wide}: {badge:?} {button:?}"
+            );
+            assert!(button.right() <= line.right(), "{wide}: {button:?}");
+            let plays = at("sharer-plays").expect("what it plays");
+            assert!(plays.top() >= badge.bottom() && plays.right() <= line.right());
+            assert!(
+                plays.size.width > line.size.width * 0.8,
+                "{wide}: {plays:?}"
+            );
+            let says = at("sharer-says").expect("its name");
+            assert!(says.size.width > px(20.0), "{wide}: {says:?}");
+            c.o.shell(|s, _, cx| s.hear_sound_of(bot, true, cx));
+            c.o.cx.run_until_parked();
+        }
+        c.o.shell(|s, _, cx| s.stop_hearing(cx));
+        c.o.cx.run_until_parked();
+    }
+}
+
+/// You're a `role` where the call is, and it's known how high `bots` stand there.
+fn as_role(c: &mut Call<'_>, role: yapp_domain::Role, bots: &[UserId]) {
+    c.o.shell(|s, _, cx| {
+        let home = s.workspaces[0].id;
+        let me = yapp_domain::Standing::before_roles(role);
+        s.workspaces[0].standing = me;
+        s.client.pretend_hosting(home, me, false);
+        let bots: Vec<_> = (bots.iter().map(|bot| (*bot, yapp_domain::Level::Member))).collect();
+        s.member_roles.arrived_for_tests(home, &bots);
+        cx.notify();
+    });
+}
+
+const SEND_OUT: &str = "Send Music out of the call…";
+
+#[gpui::test]
+fn who_may_disconnect_people_sends_a_bot_out_by_keyboard_too(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", Some("Night Drive"), true);
+    as_role(&mut c, yapp_domain::Role::Moderator, &[music]);
+    c.o.tab_to("Listen to Night Drive from the bot Music");
+    c.o.press("shift-f10");
+    let rows = c.rows();
+    assert!(rows.contains(&SEND_OUT.to_owned()), "{rows:?}");
+    for row in ["Move to", "Mute for everyone", "Disconnect…"] {
+        assert!(!rows.iter().any(|r| r == row), "{row} is for people");
+    }
+    let at = rows.iter().position(|row| row == SEND_OUT).expect("there");
+    c.o.cx.simulate_keystrokes("home");
+    for _ in 0..at {
+        c.o.cx.simulate_keystrokes("down");
+    }
+    c.o.cx.simulate_keystrokes("enter");
+    assert!(c.says("Send Music out of lounge?"));
+    let tree = c.tree();
+    let mut told = tree.nodes.iter().filter_map(|n| n.description.as_deref());
+    assert!(told.any(|says| says.contains("can't come back to this room for 10 minutes")));
+    c.o.press("enter");
+    assert!(c.o.shell(|s, _, _| s.confirming.is_none()), "asked once");
+    // Nobody answers this app: that's said.
+    let mut refused = false;
+    for _ in 0..50 {
+        c.o.run_jobs();
+        refused = c.says("Music wasn't sent out. ");
+        if refused {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(refused);
+}
+
+#[gpui::test]
+fn the_list_sends_a_bot_out_too_and_no_person(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let ada = c.ada;
+    let music = c.plays("Music", None, true);
+    as_role(&mut c, yapp_domain::Role::Moderator, &[music]);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Music's sound", SEND_OUT]);
+    c.o.cx.simulate_keystrokes("end enter");
+    assert!(c.says("Send Music out of lounge?"));
+    assert_eq!(c.heard(), None);
+    c.o.press("escape");
+
+    c.share(&[(ada, "Player", &[])], &[]);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Ada's Player"]);
+}
+
+#[gpui::test]
+fn who_may_not_disconnect_people_isnt_offered_it(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let music = c.plays("Music", None, true);
+    as_role(&mut c, yapp_domain::Role::Member, &[music]);
+    c.click(format!("sharer-{music}"), MouseButton::Right);
+    let rows = c.rows();
+    assert!(
+        !rows.is_empty() && !rows.contains(&SEND_OUT.to_owned()),
+        "{rows:?}"
+    );
+    c.o.press("escape");
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows(), ["Music's sound"]);
+}
+
+#[gpui::test]
+fn a_bot_you_blocked_can_still_be_sent_out(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let [music] = c.bots_play([("Music", "music-bot")]);
+    as_role(&mut c, yapp_domain::Role::Moderator, &[music]);
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_blocked(music);
+        cx.notify();
+    });
+    assert!(!c.drawn(format!("sharer-{music}")), "its sound is hidden");
+    c.listen_keys();
+    assert_eq!(c.rows(), [SEND_OUT], "nothing of it to listen to");
+    assert!(!c.says(YOUR_NAME_SHOWS), "there's nothing to listen to");
+    let told = Some("You blocked it".to_owned());
+    assert_eq!(c.rows_out(), [(SEND_OUT.to_owned(), told)]);
+    c.o.cx.simulate_keystrokes("end enter");
+    assert!(c.says("Send Music out of lounge?"));
+    assert_eq!(c.heard(), None);
+    c.o.press("escape");
+
+    // Beside one who shares, the keys open the list too: it's where the bot is.
+    let ada = c.ada;
+    let sound = |user_id, bot| OnlySoundDto {
+        user_id,
+        from: Some("Player".to_owned()),
+        since: time::OffsetDateTime::UNIX_EPOCH,
+        listeners: Vec::new(),
+        bot,
+    };
+    let now = VoiceCompanyDto {
+        sounds: vec![sound(ada, false), sound(music, true)],
+        ..VoiceCompanyDto::none(c.lounge)
+    };
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_company(now);
+        cx.notify();
+    });
+    c.listen_keys();
+    assert_eq!(c.rows(), ["Ada's Player", SEND_OUT]);
+    assert_eq!(c.heard(), None);
+    c.o.press("escape");
+
+    // Who may not send it out has nothing of it, and the keys listen as before.
+    as_role(&mut c, yapp_domain::Role::Member, &[music]);
+    c.listen_keys();
+    assert!(c.rows().is_empty());
+    assert_eq!(c.heard(), Some(ada));
+}
+
+#[gpui::test]
+fn of_two_bots_with_one_name_the_username_says_which(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let bots = c.bots_play([
+        ("Music", "music-one"),
+        ("music", "music-two"),
+        ("Radio", "radio"),
+    ]);
+    as_role(&mut c, yapp_domain::Role::Moderator, &bots);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    let row = |name: &str, under: Option<&str>| {
+        let label = format!("Send {name} out of the call…");
+        (label, under.map(str::to_owned))
+    };
+    let rows = [
+        row("Music", Some("@music-one")),
+        row("music", Some("@music-two")),
+        row("Radio", None),
+    ];
+    assert_eq!(c.rows_out(), rows);
+    assert!(c.describes("Bot · @music-one"), "to listen to, too");
+    c.o.cx.simulate_keystrokes("end up enter");
+    assert!(c.describes("@music-two stops playing for everyone"));
+    c.o.press("escape");
+
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    c.o.cx.simulate_keystrokes("end enter");
+    assert!(
+        c.describes("It stops playing for everyone"),
+        "the only Radio"
+    );
+    c.o.press("escape");
+
+    // Names that only differ where the row cuts them look the same there.
+    let long = [
+        ("The house band of the lounge", "band-one"),
+        ("The house band of the studio", "band-two"),
+    ];
+    let bots = c.bots_play(long);
+    as_role(&mut c, yapp_domain::Role::Moderator, &bots);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    let under: Vec<_> = c
+        .rows_out()
+        .into_iter()
+        .filter_map(|(_, under)| under)
+        .collect();
+    assert_eq!(under, ["@band-one", "@band-two"]);
+}
+
+#[gpui::test]
+fn a_right_lost_while_the_list_is_open_is_said(cx: &mut TestAppContext) {
+    let mut c = call(cx);
+    let [music] = c.bots_play([("Music", "music-bot")]);
+    as_role(&mut c, yapp_domain::Role::Moderator, &[music]);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    c.o.cx.simulate_keystrokes("end");
+    // The list is drawn as it was: nothing told it yet.
+    c.o.shell(|s, _, _| {
+        let me = yapp_domain::Standing::before_roles(yapp_domain::Role::Member);
+        let home = s.workspaces[0].id;
+        s.workspaces[0].standing = me;
+        s.client.pretend_hosting(home, me, false);
+    });
+    c.o.cx.simulate_keystrokes("enter");
+    assert!(c.says("You can't send Music out of the call any more"));
+    assert!(c.o.shell(|s, _, _| s.confirming.is_none()));
+
+    // It left by itself meanwhile: the list closes, and a press that was on its way says so.
+    as_role(&mut c, yapp_domain::Role::Moderator, &[music]);
+    c.o.shell(|s, window, cx| s.open_sharers(window, cx));
+    assert_eq!(c.rows().last().map(String::as_str), Some(SEND_OUT));
+    c.share(&[], &[]);
+    assert!(c.rows().is_empty());
+    c.o.shell(|s, window, cx| {
+        let bot = s.person_in_call(music);
+        s.chose_to_send_out(&bot, window, cx);
+    });
+    assert!(c.says("Music had already left lounge"));
 }

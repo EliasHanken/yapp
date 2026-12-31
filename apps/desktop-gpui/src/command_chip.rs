@@ -7,7 +7,7 @@
 //! client-core's (`yapp_client_core::commands`); this view applies and draws them.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -27,9 +27,9 @@ use crate::ui::keycap::keycap;
 
 impl Shell {
     /// The command `target`'s draft uses, if its chip's command is still offered here.
-    pub(crate) fn chip_command(&self, target: ComposeTarget) -> Option<Command<'_>> {
+    pub(crate) fn chip_command(&self, target: ComposeTarget, cx: &App) -> Option<Command<'_>> {
         let picked = self.composer(target)?.command()?;
-        picked.find_in(self.commands_in(target))
+        picked.find_in(self.commands_in(target, cx))
     }
 
     /// After a change in `target`'s composer: a finished command name becomes a chip
@@ -48,7 +48,7 @@ impl Shell {
             return false;
         }
         let text = composer.input.read(cx).text().to_owned();
-        let Some((command, args)) = command_typed(&text, self.commands_in(target), None) else {
+        let Some((command, args)) = command_typed(&text, self.commands_in(target, cx), None) else {
             return false;
         };
         let (picked, args) = (PickedCommand::of_command(command), args.to_owned());
@@ -75,7 +75,7 @@ impl Shell {
         if composer.options.is_some() {
             return;
         }
-        let usage = self.chip_command(target).map(|c| match c {
+        let usage = self.chip_command(target, cx).map(|c| match c {
             Command::Builtin(b) => b.usage.to_owned(),
             Command::App(a) => a.usage.clone().unwrap_or_default(),
         });
@@ -148,7 +148,7 @@ impl Shell {
             return false;
         };
         let text = composer.input.read(cx).text().to_owned();
-        let fixed = unknown_command(&text, self.commands_in(target))
+        let fixed = unknown_command(&text, self.commands_in(target, cx))
             .filter(|typo| typo.finished || composer.typo_asked)
             .and_then(|typo| typo.fixed(&text));
         let Some(fixed) = fixed else {
@@ -242,7 +242,7 @@ impl Shell {
         let picked = self.composer(target)?.command()?;
         let t = self.theme;
         let c = t.colors;
-        let (who, visual) = match self.chip_command(target) {
+        let (who, visual) = match self.chip_command(target, cx) {
             Some(Command::App(app)) => {
                 let name = app.bot.display_name.clone();
                 (Some(name.clone()), Visual::App(name))
@@ -326,7 +326,7 @@ impl Shell {
             return None;
         }
         let text = composer.input.read(cx).text();
-        let typo = unknown_command(text, self.commands_in(target))
+        let typo = unknown_command(text, self.commands_in(target, cx))
             .filter(|typo| typo.finished || composer.typo_asked)?;
         let t = self.theme;
         let c = t.colors;

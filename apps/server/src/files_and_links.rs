@@ -37,7 +37,7 @@ pub async fn list(
         "JOIN channels c ON c.id = m.channel_id ",
         "WHERE m.channel_id = $1 AND m.deleted_at IS NULL AND ($2 OR c.medium <> 'forum') ",
         "AND m.seq > (SELECT coalesce(max(seq), 0) FROM messages WHERE channel_id = $1) - $3 ",
-        "AND (m.body ~* 'https?://' OR EXISTS (SELECT 1 FROM attachments f ",
+        "AND (m.body ~* 'https?://|\\mwww[.]' OR EXISTS (SELECT 1 FROM attachments f ",
         "WHERE f.message_id = m.id AND NOT f.sticker)) ",
         "ORDER BY m.seq DESC LIMIT $4"
     );

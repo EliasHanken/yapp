@@ -18,6 +18,7 @@
 //! [`WidgetNode`]: yapp_protocol::widgets::WidgetNode
 
 pub mod blocks;
+pub mod bot_guide;
 pub mod chart;
 pub mod guide;
 pub mod page;

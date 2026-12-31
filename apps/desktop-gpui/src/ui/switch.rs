@@ -3,8 +3,8 @@
 //! Settings is a check row ([`crate::ui::check_box`]).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -62,12 +62,15 @@ pub fn switch_row(
         .child(switch(on, t))
 }
 
-/// The switch itself, 32 by 18.
-fn switch(on: bool, t: &Theme) -> Div {
+/// How wide a switch is.
+pub(super) const WIDTH: Pixels = px(32.0);
+
+/// The switch itself, 18 high.
+pub(super) fn switch(on: bool, t: &Theme) -> Div {
     let c = t.colors;
     div()
         .flex_none()
-        .w(px(32.0))
+        .w(WIDTH)
         .h(px(18.0))
         .p(px(2.0))
         .rounded_full()

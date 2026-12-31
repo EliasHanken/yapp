@@ -1,0 +1,19 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//YAPP//Backups//EN
+BEGIN:VEVENT
+UID:prune-backups@yapp.invalid
+DTSTAMP:20270103T000000Z
+DTSTART:20270103T180000
+DURATION:PT15M
+RRULE:FREQ=WEEKLY
+SUMMARY:Take old YAPP backups away
+DESCRIPTION:deployment/hetzner/prune-backups.sh\, on your own computer. Without
+  it\, what people deleted stays in the backups.
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Take old YAPP backups away
+TRIGGER:PT0M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

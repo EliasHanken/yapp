@@ -59,6 +59,7 @@ impl Opened<'_> {
                 terminal: None,
                 aside: None,
                 second_share: None,
+                asking: None,
             };
             s.client.pretend_in_call(room, vec![me], YourCamera::Off);
             s.on_event(Some(ClientEvent::CallChanged), cx);
@@ -174,7 +175,7 @@ fn put_away_by_keyboard_it_stays_away_and_the_keys_keep_their_place(cx: &mut Tes
     assert!(!o.shows_notice());
     assert!(
         o.shell(|s, _, cx| s.waits_without_number(cx)),
-        "the dot on your picture"
+        "the dot on Home"
     );
     o.press("enter");
     assert!(

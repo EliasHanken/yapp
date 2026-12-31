@@ -39,7 +39,7 @@ use yapp_client_core::call::CamerasApart;
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
 use yapp_domain::UserId;
 
-use self::placing::tile_size;
+use self::placing::{fitting, shape, tile_size, widest};
 use self::ports::{Display, Floating, Place, Ports};
 pub(crate) use self::rules::Target;
 use self::rules::{CallNow, Gone, Refused};
@@ -48,7 +48,7 @@ use crate::icons::{Icon, icon};
 use crate::person_menu::PersonAction;
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{Detail, LABEL_ROOM, TileId, TileSize};
+use crate::stage::{Detail, LABEL_ROOM, StaysIn, TileId, TileSize};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::focus::{keeps_focus, reachable};
@@ -158,7 +158,7 @@ fn window_options(width: f32) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             Point::default(),
-            tile_size(width),
+            shape(width),
         ))),
         titlebar: None,
         focus: false,
@@ -176,12 +176,27 @@ fn window_options(width: f32) -> WindowOptions {
 /// What to say when `target` can't be popped out, where there is something to say.
 fn refusal(why: Refused) -> Option<&'static str> {
     match why {
-        Refused::Full => Some("Four tiles are popped out. Put one back first."),
+        Refused::Full => Some("Four are popped out already. Put one back first."),
+        Refused::Unknown => Some("Not while YAPP has no connection."),
         Refused::Gone(Gone::InYourShare) => {
             Some("Not while you share your screen: everyone watching would see it.")
         }
         Refused::Gone(Gone::CallOver) => Some("You're not in a call."),
-        Refused::Yours | Refused::Out | Refused::Unknown | Refused::Gone(_) => None,
+        Refused::Yours | Refused::Out | Refused::Gone(_) => None,
+    }
+}
+
+/// Why nothing pops out where a window can't float.
+const ONLY_ON_A_MAC: &str = "Popping out works only on a Mac for now.";
+
+/// Why your own share doesn't.
+const YOURS_STAYS: &str = "Only what others share can be popped out.";
+
+/// How wide a tile of `target` opens, before the limits: as the last of its kind was left.
+fn opens_at(target: Target, prefs: &PopOutPrefs) -> f32 {
+    match target {
+        Target::Person(_) => prefs.width as f32,
+        Target::Share(_) => prefs.share_width as f32,
     }
 }
 
@@ -199,15 +214,30 @@ impl Shell {
         !self.pop_outs.out.is_empty()
     }
 
-    /// Whether `target` could be popped out now: what offers it goes by this.
+    /// Whether `target` could be popped out now: what offers it goes by this. A share you
+    /// don't watch yet could: popping it out opens it.
     pub(crate) fn can_pop_out(&self, target: Target) -> bool {
-        self.pop_out_offered()
-            && rules::may_pop_out(
-                target,
-                &self.pop_outs.targets(),
-                &self.call_as_tiles_see_it(),
-            )
-            .is_ok()
+        self.pop_out_offered() && self.may_pop_out(target).is_ok()
+    }
+
+    fn may_pop_out(&self, target: Target) -> Result<(), Refused> {
+        let mut now = self.call_as_tiles_see_it();
+        if let Target::Share(share) = target {
+            now.watched.insert(share);
+        }
+        rules::may_pop_out(target, &self.pop_outs.targets(), &now)
+    }
+
+    /// Why `target` can't be popped out, where that's worth saying.
+    pub(crate) fn stays_in(&self, target: Target) -> Option<StaysIn> {
+        if !self.pop_out_offered() {
+            return Some(StaysIn::always(ONLY_ON_A_MAC));
+        }
+        match self.may_pop_out(target).err()? {
+            Refused::Yours => Some(StaysIn::always(YOURS_STAYS)),
+            Refused::Gone(Gone::CallOver) => None,
+            why => refusal(why).map(StaysIn::for_now),
+        }
     }
 
     /// What "Pop out a tile" would pop out: what fills the main area, else the next in
@@ -258,10 +288,18 @@ impl Shell {
     }
 
     /// What a person's menu offers about their tile of your call: popping it out, or
-    /// putting it back and going to it.
+    /// putting it back and going to it. For someone in your call who can't be popped out just
+    /// now it's still there, and a press says why.
     pub(crate) fn pop_out_actions(&self, user: UserId) -> &'static [PersonAction] {
         let target = Target::Person(user);
-        match (self.popped_out(target), self.can_pop_out(target)) {
+        let for_now = || {
+            let now = self.call_as_tiles_see_it();
+            let in_it = now.known && now.seats.iter().any(|seat| seat.user_id == user);
+            let stays = self.stays_in(target).is_some_and(|stays| stays.for_now);
+            in_it && !now.blocked.contains(&user) && stays
+        };
+        let offered = self.can_pop_out(target) || for_now();
+        match (self.popped_out(target), offered) {
             (true, _) => &[PersonAction::PutBack, PersonAction::GoToTile],
             (false, true) => &[PersonAction::PopOut],
             (false, false) => &[],
@@ -290,13 +328,13 @@ impl Shell {
         }
     }
 
-    /// Pop `target` out of the call view, into a window of its own.
+    /// Pop `target` out of the call view, into a window of its own. A share you don't watch
+    /// yet is opened by it.
     pub(crate) fn pop_out(&mut self, target: Target, cx: &mut Context<Self>) {
         let Some(ports) = self.pop_outs.ports.clone() else {
             return;
         };
-        let now = self.call_as_tiles_see_it();
-        if let Err(why) = rules::may_pop_out(target, &self.pop_outs.targets(), &now) {
+        if let Err(why) = self.may_pop_out(target) {
             if let Some(words) = refusal(why) {
                 self.show_toast(words, None, cx);
             }
@@ -317,8 +355,14 @@ impl Shell {
         let Some(display) = stands_on(&displays, prefs.display.as_deref()) else {
             return log::warn!("no display to pop a tile out onto");
         };
-        let width = f32::from(tile_size(prefs.width as f32).width);
+        let widest = widest(matches!(target, Target::Share(_)), display.room);
+        let width = fitting(opens_at(target, &prefs), widest);
         let corner = prefs.corner;
+        if let Target::Share(share) = target
+            && !self.client.watched_shares().contains(&share)
+        {
+            self.open_share(share, cx);
+        }
         self.pop_outs.out.push(Out {
             target,
             display: display.name.clone(),
@@ -330,7 +374,18 @@ impl Shell {
         let (client, rt) = (self.client.clone(), self.rt.clone());
         let float = ports.float;
         let window = cx.open_window(window_options(width), move |window, cx| {
-            cx.new(|cx| Tile::new(target, corner, width, client, rt, ports, window, cx))
+            cx.new(|cx| {
+                Tile::new(
+                    target,
+                    corner,
+                    (width, widest),
+                    client,
+                    rt,
+                    ports,
+                    window,
+                    cx,
+                )
+            })
         });
         cx.spawn(async move |shell, cx| {
             let opened = match window.await {
@@ -370,7 +425,7 @@ impl Shell {
     /// app without one (`look.rs`).
     #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
     pub(crate) fn pretend_popped_out(&mut self, target: Target, cx: &mut Context<Self>) {
-        let width = f32::from(tile_size(PopOutPrefs::default().width as f32).width);
+        let width = opens_at(target, &PopOutPrefs::default());
         self.pop_outs.out.push(Out {
             target,
             display: String::new(),
@@ -680,7 +735,7 @@ impl Shell {
         let Some(out) = self.pop_outs.find(target) else {
             return;
         };
-        out.width = f32::from(tile_size(width).width);
+        out.width = width;
         if done {
             self.pop_out_remember(target);
         }
@@ -705,12 +760,15 @@ impl Shell {
 
     /// Where `target` stands and how big it is, kept on this computer for next time.
     fn pop_out_remember(&mut self, target: Target) {
+        let mut prefs = self.pop_out_prefs();
         if let Some(out) = self.pop_outs.find(target) {
-            let prefs = PopOutPrefs {
-                corner: out.corner,
-                width: out.width.round() as u32,
-                display: Some(out.display.clone()),
-            };
+            prefs.corner = out.corner;
+            prefs.display = Some(out.display.clone());
+            let width = out.width.round() as u32;
+            match target {
+                Target::Person(_) => prefs.width = width,
+                Target::Share(_) => prefs.share_width = width,
+            }
             self.client.set_pop_out_prefs(&prefs);
             self.pop_outs.prefs = Some(prefs);
         }
@@ -752,10 +810,15 @@ impl Shell {
             let there = (self.pop_outs.out.iter_mut())
                 .filter(|out| out.display == name && out.corner == corner);
             let there: Vec<&mut Out> = there.collect();
-            let sizes: Vec<_> = there.iter().map(|out| tile_size(out.width)).collect();
+            // One left larger than this display lets it: as large as it gets here.
+            let widths = |out: &&mut Out| {
+                let widest = widest(matches!(out.target, Target::Share(_)), display.room);
+                (fitting(out.width, widest), widest)
+            };
+            let sizes: Vec<_> = (there.iter()).map(|out| shape(widths(out).0)).collect();
             let places = placing::stacked(display.room, corner, &sizes);
             for (out, place) in there.into_iter().zip(places) {
-                let (corner, width) = (out.corner, out.width);
+                let (corner, width) = (out.corner, widths(&out));
                 let Some(opened) = out.opened.as_mut() else {
                     continue;
                 };
@@ -826,7 +889,8 @@ impl Shell {
             .border_1()
             .border_color(c.line)
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .map(|place| self.stage_look.with_keys(place, tile));
+            .map(|place| self.stage_look.with_keys(place, tile))
+            .child(self.over_picture(tile, Fit::Whole, cx));
         let button = button.tab_stop(self.stage_look.is_stop(tile));
         let group = |place: Stateful<Div>| {
             keeps_focus(place)

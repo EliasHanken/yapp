@@ -21,7 +21,8 @@ pub struct Builtin {
     pub name: &'static str,
     /// The other words people use for it, small.
     pub words: &'static str,
-    /// What it does, for the preview pane.
+    /// What it does, for the preview pane. A key that's another one on a Mac is written as
+    /// GPUI writes it, in braces (`{mod-e}`), for [`KeyNames`].
     pub description: &'static str,
     pub symbol: Symbol,
     /// The shortcut that does the same, as GPUI writes key bindings.
@@ -146,8 +147,8 @@ pub const GO_TO_MESSAGES: Builtin = Builtin {
     name: "Go to the messages",
     words: "keyboard read list",
     description: "Move through the messages with ↑ ↓ and act on one by key: Enter opens its \
-                  thread, E reacts, R replies, T replies in a thread, S saves, P pins, ⌘E \
-                  edits, M shows more, Backspace deletes. Esc comes back here.",
+                  thread, E reacts, R replies, T replies in a thread, S saves, P pins, \
+                  {mod-e} edits, M shows more, Backspace deletes. Esc comes back here.",
     symbol: Symbol::Reply,
     keys: Some("shift-tab"),
     hints_presence: false,
@@ -256,15 +257,38 @@ pub const EVERY_BUILTIN: [Builtin; 17] = [
     SEND_SILENTLY,
 ];
 
+/// What the app calls a key on this computer, given as GPUI writes it.
+#[derive(Clone, Copy)]
+pub struct KeyNames {
+    /// To see: "⌘E", "Ctrl+E".
+    pub shown: fn(&str) -> String,
+    /// For a screen reader: "Command E", "Control E".
+    pub spoken: fn(&str) -> String,
+}
+
+/// `text` with each key in braces as `name` has it.
+fn with_keys(text: &str, name: fn(&str) -> String) -> String {
+    let mut parts = text.split('{');
+    let mut named = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (key, after) = part.split_once('}').unwrap_or(("", part));
+        named += &name(key);
+        named += after;
+    }
+    named
+}
+
 /// The built-ins a list offers.
 pub struct Builtins<'a> {
     pub offered: Cow<'a, [Builtin]>,
+    names: KeyNames,
 }
 
 impl<'a> Builtins<'a> {
-    pub fn new(offered: impl Into<Cow<'a, [Builtin]>>) -> Self {
+    pub fn new(offered: impl Into<Cow<'a, [Builtin]>>, names: KeyNames) -> Self {
         Builtins {
             offered: offered.into(),
+            names,
         }
     }
 }
@@ -274,7 +298,10 @@ impl ActionSource for Builtins<'_> {
         if query.trigger != Trigger::Palette {
             return Vec::new();
         }
-        self.offered.iter().map(|b| action(b, cx)).collect()
+        self.offered
+            .iter()
+            .map(|b| action(b, self.names, cx))
+            .collect()
     }
 
     fn preview(&self, action: &Action, cx: &ActionContext) -> Option<Preview> {
@@ -289,7 +316,7 @@ impl ActionSource for Builtins<'_> {
         };
         Some(Preview {
             title: builtin.name.to_owned(),
-            body: builtin.description.to_owned(),
+            body: with_keys(builtin.description, self.names.shown),
             facts,
             hint,
         })
@@ -306,7 +333,8 @@ fn times(now: time::PrimitiveDateTime) -> Vec<(&'static str, String)> {
 /// and ↑ edits your last message only from an empty box.
 const NOT_WITH_A_COMMAND: [&str; 2] = ["shift-tab", "up"];
 
-fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
+fn action(builtin: &Builtin, names: KeyNames, cx: &ActionContext) -> Action {
+    let does = with_keys(builtin.description, names.spoken);
     Action {
         key: builtin.key(),
         section: Section::Commands,
@@ -316,7 +344,7 @@ fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
         trailing: None,
         visual: Visual::Symbol(builtin.symbol),
         heading: None,
-        spoken: format!("{}, {}", builtin.name, builtin.description),
+        spoken: format!("{}, {does}", builtin.name),
         keys: builtin
             .keys
             .filter(|k| !(cx.writing_command && NOT_WITH_A_COMMAND.contains(k))),
@@ -329,7 +357,7 @@ fn action(builtin: &Builtin, cx: &ActionContext) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composer::sources::testing::{ask, in_channel, labels};
+    use crate::composer::sources::testing::{AS_WRITTEN, ask, in_channel, labels};
     use crate::composer::{Registry, SeenPresence};
     use yapp_domain::Status;
 
@@ -347,8 +375,34 @@ mod tests {
     }
 
     #[test]
+    fn a_key_in_what_one_does_is_named_as_the_app_names_it() {
+        let names = KeyNames {
+            shown: |key| format!("<{key}>"),
+            spoken: |key| format!("({key})"),
+        };
+        let builtins = Builtins::new(&EVERY_BUILTIN[..], names);
+        let (query, cx) = (
+            Query {
+                trigger: Trigger::Palette,
+                text: "",
+            },
+            in_channel(),
+        );
+        for action in builtins.actions(query, &cx) {
+            let shown = builtins.preview(&action, &cx).expect("a preview").body;
+            for text in [&action.spoken, &shown] {
+                assert!(!text.contains(['{', '}', '⌘']), "{text}");
+            }
+            if action.key == GO_TO_MESSAGES.key() {
+                assert!(action.spoken.contains("P pins, (mod-e) edits, M shows"));
+                assert!(shown.contains("P pins, <mod-e> edits, M shows"));
+            }
+        }
+    }
+
+    #[test]
     fn built_ins_are_offered_in_the_palette() {
-        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
+        let registry = Registry::new().with(Builtins::new(&BOTH[..], AS_WRITTEN));
         assert_eq!(
             labels(&ask(&registry, Trigger::Palette, "send")),
             ["Send later", "Send silently"]
@@ -362,7 +416,7 @@ mod tests {
 
     #[test]
     fn create_poll_is_found_by_poll_and_previews_what_it_does() {
-        let registry = Registry::new().with(Builtins::new(vec![ATTACH, CREATE_POLL]));
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, CREATE_POLL], AS_WRITTEN));
         let found = ask(&registry, Trigger::Palette, "poll");
         assert_eq!(labels(&found), ["Create poll"]);
         let poll = found.get(0).expect("offered");
@@ -375,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_built_in_shows_its_picture_and_shortcut() {
-        let registry = Registry::new().with(Builtins::new(vec![ATTACH, INSERT_EMOJI]));
+        let registry = Registry::new().with(Builtins::new(vec![ATTACH, INSERT_EMOJI], AS_WRITTEN));
         let found = ask(&registry, Trigger::Palette, "attach");
         let attach = found.get(0).expect("offered");
         assert_eq!(attach.visual, Visual::Symbol(Symbol::Attach));
@@ -386,7 +440,7 @@ mod tests {
 
     #[test]
     fn send_later_hints_from_presence_you_can_already_see() {
-        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
+        let registry = Registry::new().with(Builtins::new(&BOTH[..], AS_WRITTEN));
         let later = ask(&registry, Trigger::Palette, "later")
             .get(0)
             .cloned()
@@ -416,7 +470,7 @@ mod tests {
 
     #[test]
     fn sending_later_previews_the_quick_times_from_the_clock() {
-        let registry = Registry::new().with(Builtins::new(&BOTH[..]));
+        let registry = Registry::new().with(Builtins::new(&BOTH[..], AS_WRITTEN));
         let actions = ask(&registry, Trigger::Palette, "send");
         let all: Vec<_> = actions.iter().cloned().collect();
         let (later, silently) = (&all[0], &all[1]);
@@ -447,11 +501,10 @@ mod tests {
     /// the newest message and opening the latest, and the first names its shortcut.
     #[test]
     fn thread_finds_the_thread_actions() {
-        let registry = Registry::new().with(Builtins::new(vec![
-            REPLY_LAST,
-            THREAD_LAST,
-            OPEN_LATEST_THREAD,
-        ]));
+        let registry = Registry::new().with(Builtins::new(
+            vec![REPLY_LAST, THREAD_LAST, OPEN_LATEST_THREAD],
+            AS_WRITTEN,
+        ));
         assert_eq!(
             labels(&ask(&registry, Trigger::Palette, "thread")),
             [
@@ -466,7 +519,7 @@ mod tests {
     /// doesn't offer ⇧Tab as the way to the messages then.
     #[test]
     fn the_messages_key_hides_while_a_command_takes_it() {
-        let builtins = Builtins::new(vec![GO_TO_MESSAGES]);
+        let builtins = Builtins::new(vec![GO_TO_MESSAGES], AS_WRITTEN);
         let query = Query {
             trigger: Trigger::Palette,
             text: "messages",
@@ -480,7 +533,8 @@ mod tests {
     /// #238: the message keys are found in ⌘J by what you'd look for.
     #[test]
     fn the_message_keys_are_found_by_name() {
-        let registry = Registry::new().with(Builtins::new(vec![REPLY_LAST, GO_TO_MESSAGES]));
+        let registry =
+            Registry::new().with(Builtins::new(vec![REPLY_LAST, GO_TO_MESSAGES], AS_WRITTEN));
         for asked in ["messages", "go to"] {
             assert!(
                 labels(&ask(&registry, Trigger::Palette, asked)).contains(&"Go to the messages"),
@@ -491,7 +545,8 @@ mod tests {
 
     #[test]
     fn only_actions_that_hint_get_a_hint() {
-        let registry = Registry::new().with(Builtins::new(vec![SEND_SILENTLY, REPLY_LAST]));
+        let registry =
+            Registry::new().with(Builtins::new(vec![SEND_SILENTLY, REPLY_LAST], AS_WRITTEN));
         let mut cx = in_channel();
         cx.audience = Some(SeenPresence {
             name: "Ann".into(),

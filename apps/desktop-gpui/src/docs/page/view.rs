@@ -20,6 +20,9 @@ use super::{
     BackInDocs, CloseBranch, CommentOnDoc, CopyFromDoc, DocsAsk, DocsPage, FirstDoc, Inside,
     LIST_CONTEXT, LastDoc, NextDoc, OpenBranch, OpenDoc, PAGE_CONTEXT, Part, PreviousDoc, Together,
 };
+use crate::call_in_view::{
+    Place as CallPlace, ROOM_ABOVE, ROOM_HIGH, ROOM_WIDE, beside_call, redraw_after_this,
+};
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -53,8 +56,70 @@ const FACES_FROM: f32 = 620.0;
 const BESIDE_FROM: f32 = 1040.0;
 /// How wide they are beside it.
 const COMMENTS_WIDE: f32 = 320.0;
+/// Around the column of text.
+const AROUND: f32 = 24.0;
+/// The least the list of docs is beside your call's picture.
+const LIST_LEAST: f32 = 560.0;
 
 impl DocsPage {
+    /// How wide the window is, without what your call has of it.
+    pub(super) fn wide(&self, window: &Window) -> Pixels {
+        let call = match self.call {
+            Some(CallPlace::BesidePage) => ROOM_WIDE,
+            _ => 0.0,
+        };
+        window.viewport_size().width - px(call)
+    }
+
+    /// Your call's picture is there from now on, or isn't (`call_in_view.rs`).
+    pub(crate) fn make_room_for_call(&mut self, place: Option<CallPlace>, cx: &mut Context<Self>) {
+        if self.call == place {
+            return;
+        }
+        self.call = place;
+        redraw_after_this(cx);
+    }
+
+    /// Whether your call's picture has room beside what's open, `wide` with it, such that no
+    /// row and no line of text moves up or down when it comes or goes.
+    pub(crate) fn has_room_for_call(&self, wide: f32, window: &Window) -> bool {
+        // What you write in there has a header of its own.
+        if self.writing.is_some() {
+            return false;
+        }
+        let whole = window.viewport_size().width;
+        let less = whole - px(ROOM_WIDE);
+        if self.seeing.is_none() {
+            match &self.inside {
+                Some(inside) if matches!(inside.part, Part::History(_)) => {
+                    return Self::history_is_as_roomy(less, whole);
+                }
+                None if self.bin.is_some() => return Self::bin_is_as_roomy(less),
+                None => return wide >= ROOM_WIDE + LIST_LEAST,
+                Some(_) => {}
+            }
+        }
+        // The column of text keeps its width.
+        // Comments beside it are wider with the picture over them than the room is.
+        wide >= ROOM_ABOVE + COLUMN + 2.0 * AROUND
+    }
+
+    pub(super) fn beside_page(&self) -> bool {
+        self.call == Some(CallPlace::BesidePage)
+    }
+
+    /// Whether comments stand beside the text, as far as the window goes.
+    pub(crate) fn comments_beside(&self, window: &Window, cx: &App) -> bool {
+        let inside = self.inside.as_ref();
+        let shown = inside.filter(|inside| {
+            let live = inside.live();
+            matches!(inside.part, Part::Newest)
+                && live.is_some_and(|live| live.read(cx).comments_shown().is_some())
+        });
+        let alone = self.writing.is_none() && self.seeing.is_none();
+        alone && shown.is_some() && window.viewport_size().width >= px(BESIDE_FROM)
+    }
+
     pub(super) fn header(&self) -> Div {
         div()
             .flex_none()
@@ -416,14 +481,23 @@ impl DocsPage {
         };
         let line = self.theme.colors.line;
         let both = div().flex_1().min_h_0().flex();
-        match window.viewport_size().width >= px(BESIDE_FROM) {
+        let (column, under_call) = match self.call {
+            Some(CallPlace::AboveComments) => (ROOM_ABOVE, ROOM_HIGH),
+            _ => (COMMENTS_WIDE, 0.0),
+        };
+        match self.wide(window) >= px(BESIDE_FROM) {
             true => both.child(page).child(
                 div()
                     .flex_none()
-                    .w(px(COMMENTS_WIDE))
+                    .w(px(column))
+                    .h_full()
+                    .pt(px(under_call))
+                    .bg(self.theme.colors.sidebar)
                     .border_l_1()
                     .border_color(line)
-                    .child(comments),
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(comments)),
             ),
             false => both.flex_col().child(page).child(
                 div()
@@ -532,6 +606,7 @@ impl DocsPage {
             true => ("doc-not-connected", Role::Status),
             false => ("doc-status", Role::Label),
         };
+        let words = says.clone();
         let shown = match narrow {
             true => short.into(),
             false => says.clone(),
@@ -541,7 +616,10 @@ impl DocsPage {
             .id(id)
             .debug_selector(move || selector)
             .role(role)
-            .aria_label(says.clone())
+            .map(|d| match role {
+                Role::Label => d.aria_value(words),
+                _ => d.aria_label(words),
+            })
             .flex_none()
             .px(Theme::space(1))
             .flex()
@@ -619,7 +697,8 @@ impl Render for DocsPage {
             window.focus(&self.focus_handle(cx), cx);
         }
         let seeing = self.seeing.as_ref().filter(|_| self.writing.is_none());
-        let shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
+        // A header of its own above, which stays as wide as it is.
+        let mut shown: Vec<AnyElement> = match (&self.writing, &self.inside) {
             _ if seeing.is_some() => {
                 let shown = seeing.map(|seeing| self.render_seeing(seeing, cx));
                 shown.into_iter().flatten().collect()
@@ -649,6 +728,13 @@ impl Render for DocsPage {
                 vec![self.render_overview(cx)]
             }
         };
+        // The list and the text you write have their header in them.
+        let header = (shown.len() > 1).then(|| shown.remove(0));
+        let gives = self.beside_page() && header.is_some();
+        let under = beside_call(
+            gives,
+            div().flex_1().min_h_0().flex().flex_col().children(shown),
+        );
         let live = self.inside.as_ref().and_then(Inside::live);
         let live = live.filter(|_| self.writing.is_none());
         let wrong = live.and_then(|live| live.read(cx).went_wrong().cloned());
@@ -738,7 +824,8 @@ impl Render for DocsPage {
                 cx.emit(DocsAsk::Say(says.into()));
             }))
             .on_action(cx.listener(Self::show_text_menu))
-            .children(shown)
+            .children(header)
+            .child(under)
             .children(wrong)
             .children(not_told)
             .children(self.render_text_menu(cx))

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use url::Url;
 use yapp_client_core::call::CallEngine;
 use yapp_client_core::known_servers::{KnownServer, KnownServers};
+use yapp_client_core::speech::Speech;
 use yapp_client_core::{AloneTimes, ClientConfig, ClientHandle, TokenStore, server_address};
 
 #[derive(Clone)]
@@ -18,6 +19,7 @@ pub struct Servers {
     data_dir: PathBuf,
     token_store: TokenStore,
     call_engine: Option<Arc<dyn CallEngine>>,
+    speech: Option<Speech>,
     alone: AloneTimes,
 }
 
@@ -31,6 +33,7 @@ impl Servers {
             data_dir,
             token_store: TokenStore::File,
             call_engine: None,
+            speech: None,
             alone: AloneTimes::default(),
         }
     }
@@ -49,6 +52,11 @@ impl Servers {
         }
     }
 
+    /// What makes text of speech here, if anything does.
+    pub fn hearing_with(self, speech: Option<Speech>) -> Servers {
+        Servers { speech, ..self }
+    }
+
     /// Leave a call after `alone` in it.
     #[cfg(debug_assertions)]
     pub fn staying_alone_for(self, alone: AloneTimes) -> Servers {
@@ -65,6 +73,7 @@ impl Servers {
             token_store: self.token_store.clone(),
             client_name: "YAPP desktop".into(),
             call_engine: self.call_engine.clone(),
+            speech: self.speech.clone(),
             alone: self.alone,
             ..ClientConfig::new(server, self.data_dir.clone())
         }

@@ -3,7 +3,7 @@
 //! taking someone out voids the passes they hold. Included with `#[path]`.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
 use yapp_server::media::{
     BoxFuture, Connection, Credential, MaySend, MediaBackend, NotItsWord, Occupant, Pass, Present,
+    SPEAKS, SpeakerPass,
 };
 
 /// Everything a pass may allow.
@@ -87,6 +88,10 @@ impl Gate {
 struct Rooms {
     /// Passes given out and not voided, by their token.
     passes: HashMap<String, Pass>,
+    /// The same for bots that play.
+    speakers: HashMap<String, SpeakerPass>,
+    /// Those who are in and may receive nothing.
+    deaf: HashSet<Occupant>,
     /// Who is in, by which connection, and what they may send.
     present: HashMap<Occupant, (Connection, MaySend)>,
     /// What those who are in publish.
@@ -145,6 +150,51 @@ impl FakeMedia {
         };
         rooms.present.insert(who, (connection, may));
         true
+    }
+
+    /// A bot connects with the pass `token`; false if that was voided.
+    pub fn enter_as_speaker(&self, token: &str) -> bool {
+        let mut rooms = self.rooms();
+        let Some(pass) = rooms.speakers.get(token).cloned() else {
+            return false;
+        };
+        let who = Occupant::of(pass.bot, pass.room);
+        let connection = Connection(uuid::Uuid::now_v7().to_string());
+        let may = MaySend {
+            sources: vec![SPEAKS],
+            data: false,
+        };
+        rooms.present.insert(who.clone(), (connection, may));
+        rooms.deaf.insert(who);
+        true
+    }
+
+    /// Whether `user` may receive what others send in `channel`'s room; `None` while they
+    /// aren't in it.
+    pub fn may_hear(&self, user: UserId, channel: ChannelId) -> Option<bool> {
+        let (rooms, who) = (self.rooms(), Occupant::of(user, channel));
+        let there = rooms.present.contains_key(&who);
+        there.then(|| !rooms.deaf.contains(&who))
+    }
+
+    /// Someone in the room may receive what others send, however that came to be.
+    pub fn let_hear(&self, user: UserId, channel: ChannelId) {
+        self.rooms().deaf.remove(&Occupant::of(user, channel));
+    }
+
+    /// Someone is in a room and may send `may`, without any pass of ours.
+    pub fn put_in(&self, who: Occupant, may: MaySend, hears: bool) {
+        let mut rooms = self.rooms();
+        if !hears {
+            rooms.deaf.insert(who.clone());
+        }
+        let connection = Connection(uuid::Uuid::now_v7().to_string());
+        rooms.present.insert(who, (connection, may));
+    }
+
+    /// Whether `who` is in their room.
+    pub fn is_in(&self, who: &Occupant) -> bool {
+        self.rooms().present.contains_key(who)
     }
 
     /// Someone in the room may send data, as with a token from while they shared a
@@ -227,6 +277,15 @@ impl MediaBackend for FakeMedia {
         }
     }
 
+    fn admit_speaker(&self, pass: &SpeakerPass) -> Credential {
+        let token = format!("speaker-{}", uuid::Uuid::now_v7());
+        (self.rooms().speakers).insert(token.clone(), pass.clone());
+        Credential {
+            url: "media://test".into(),
+            token,
+        }
+    }
+
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
         Box::pin(async move {
             self.answers().await?;
@@ -236,7 +295,8 @@ impl MediaBackend for FakeMedia {
                 let present = present.map(|(who, (connection, may))| Present {
                     who: who.clone(),
                     connection: connection.clone(),
-                    may_send: Some(may.clone()),
+                    may_send: (!rooms.deaf.contains(who)).then(|| may.clone()),
+                    only_sends: rooms.deaf.contains(who).then(|| may.clone()),
                     sends: rooms.sends.get(who).cloned().unwrap_or_default(),
                 });
                 present.collect()
@@ -268,6 +328,8 @@ impl MediaBackend for FakeMedia {
                 let mut rooms = self.rooms();
                 let asked = Asked::Restrict(who.clone(), may.sources.clone());
                 rooms.asked.push(asked);
+                // As LiveKit is told: whoever it is, they hear the room.
+                rooms.deaf.remove(who);
                 if let Some(sends) = rooms.sends.get_mut(who) {
                     sends.retain(|s| *s == MediaSource::Unknown || may.sources.contains(s));
                 }
@@ -287,7 +349,9 @@ impl MediaBackend for FakeMedia {
             let mut rooms = self.rooms();
             rooms.asked.push(Asked::Evict(who.clone()));
             rooms.present.remove(who);
+            rooms.deaf.remove(who);
             rooms.sends.remove(who);
+            (rooms.speakers).retain(|_, p| Occupant::of(p.bot, p.room) != *who);
             rooms
                 .passes
                 .retain(|_, p| Occupant::of(p.user, p.channel) != *who);

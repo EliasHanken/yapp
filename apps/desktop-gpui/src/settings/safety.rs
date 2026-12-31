@@ -198,6 +198,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::ForumPosts => "forum post",
         RateLimitKind::Reports => "report",
         RateLimitKind::CrashReports => "crash report",
+        RateLimitKind::CallAnswers => "answer about a call",
         RateLimitKind::Export => "export",
         RateLimitKind::Gifs => "GIF search",
         RateLimitKind::Calls => "call",
@@ -217,6 +218,7 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Asides => "side talk",
         RateLimitKind::Games => "game in a channel",
         RateLimitKind::Rings => "ring in a call",
+        RateLimitKind::CallReactions => "reaction in a call",
         RateLimitKind::ServerBusy => "busy server",
         RateLimitKind::Unknown => "other",
     }

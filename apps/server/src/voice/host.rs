@@ -10,13 +10,14 @@ use std::collections::HashSet;
 use sqlx::PgConnection;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
+use yapp_protocol::bot_voice::PlaceEnded;
 use yapp_protocol::http::{AuditAction, RateLimitKind};
 use yapp_protocol::voice_host::{MAX_MOVED_AT_ONCE, MoveOutcome, MovePeopleRequest, MovedDto};
 
 use crate::app::AppState;
 use crate::authz;
 use crate::error::AppError;
-use crate::hub::{MoveRefused, SeatMove};
+use crate::hub::{MoveRefused, SENT_OUT_FOR, SeatMove};
 use crate::moderation::{record_in_channel, record_move};
 use crate::standing::{self, Standing};
 
@@ -192,7 +193,8 @@ impl Mover {
 }
 
 /// End `user`'s seat in the voice room `room`, as `me`, who needn't be let into its calls to
-/// keep order there. They may come back.
+/// keep order there. They may come back. A bot that plays there, or just did, stays out for a
+/// while.
 pub(super) async fn disconnect(
     state: &AppState,
     me: UserId,
@@ -207,7 +209,8 @@ pub(super) async fn disconnect(
     let standing = Standing::of(&mut tx, me, room.workspace).await?;
     standing.may(Power::DisconnectFromVoice)?;
     state.limit(RateLimitKind::VoiceHost, me)?;
-    if state.hub.voice_channel_of(user) != Some(room.id) {
+    let plays = state.hub.played_lately(user, room.id);
+    if !plays && state.hub.voice_channel_of(user) != Some(room.id) {
         return Err(AppError::NotFound);
     }
     let level = standing::level_of(&mut tx, user, room.workspace).await?;
@@ -222,7 +225,11 @@ pub(super) async fn disconnect(
         room.id,
     )
     .await?;
-    if !state.hub.disconnect(user, room.id, me) {
+    let out = match plays {
+        true => (state.hub).send_out(user, room.id, PlaceEnded::SentOut, SENT_OUT_FOR),
+        false => state.hub.disconnect(user, room.id, me),
+    };
+    if !out {
         return Err(AppError::NotFound);
     }
     tx.commit().await?;

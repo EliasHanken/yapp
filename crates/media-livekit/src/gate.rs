@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
 
+use crate::ear::Tap;
 use crate::noise::CaptureNoise;
 use line::Line;
 
@@ -246,6 +247,8 @@ pub(crate) struct Gated {
     instead: Instead,
     /// This piece as it went out, if it isn't what came.
     first: Vec<f32>,
+    /// Gets what goes to nobody else ([`crate::ear`]).
+    tap: Option<Tap>,
 }
 
 /// What the first channel's piece gave way to.
@@ -273,7 +276,15 @@ impl Gated {
             last: 0.0,
             instead: Instead::Itself,
             first: Vec::with_capacity(A_PIECE),
+            tap: None,
         }
+    }
+
+    /// What you say while the gate gives silence and still hears you ([`Feed::Silent`]) goes into
+    /// `tap`: so nothing that does ever went out.
+    pub(crate) fn tapped(mut self, tap: Tap) -> Self {
+        self.tap = Some(tap);
+        self
     }
 
     /// For sound that isn't your microphone's: it passes as it comes.
@@ -297,6 +308,12 @@ impl Gated {
         self.instead = self.goes_out(samples, was_shut);
         match self.instead {
             Instead::Silence(from) => {
+                if let Some(tap) = &mut self.tap
+                    && self.order.feed() == Feed::Silent
+                    && !was_shut
+                {
+                    tap.hear(samples);
+                }
                 silence(samples, from);
                 self.settling = self.settling.saturating_sub(1);
                 self.silent = (self.silent + 1).min(SETTLED);
@@ -576,6 +593,27 @@ mod tests {
             assert!(with.0 <= without.0 + 1.0, "as soon");
             assert!(with.1 >= without.1 - 0.5, "as loud");
         }
+    }
+
+    #[test]
+    fn the_ear_gets_only_what_goes_to_nobody() {
+        let (gated, gate) = gated();
+        let (tap, ear) = crate::ear::ear();
+        let mut gated = gated.tapped(tap);
+        ear.open();
+        let mut got = Vec::new();
+        for feed in [Feed::Shut, Feed::Live, Feed::HeldBack, Feed::RunningOut] {
+            gate.set(feed);
+            through(&mut gated, 1);
+            assert_eq!(ear.take(&mut got), None, "{feed:?}");
+        }
+        gate.set(Feed::Silent);
+        let went_out = [through(&mut gated, 2), through(&mut gated, 3)];
+        assert_eq!(went_out[1], [0.0; FRAME]);
+        assert_eq!(ear.take(&mut got), Some(RATE));
+        let said: Vec<f32> = [tone(2), tone(3)].concat();
+        let said: Vec<f32> = said.iter().map(|s| s / 32_768.0).collect();
+        assert_eq!(got, said, "all of it, from its first sample");
     }
 
     /// Longer than any of these takes.

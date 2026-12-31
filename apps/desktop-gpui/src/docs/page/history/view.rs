@@ -50,8 +50,8 @@ pub(super) enum Room {
 }
 
 impl Room {
-    fn of(window: &Window) -> Room {
-        match window.viewport_size().width {
+    fn of(wide: gpui::Pixels) -> Room {
+        match wide {
             wide if wide >= px(ROOMY_FROM) => Room::Full,
             wide if wide >= px(BESIDE_FROM) => Room::Small,
             _ => Room::Narrow,
@@ -68,9 +68,14 @@ impl DocsPage {
         faces.filter_map(|who| who.avatar).collect()
     }
 
+    /// Whether it looks the same in a window `less` wide as in one that's `whole`.
+    pub(in super::super) fn history_is_as_roomy(less: gpui::Pixels, whole: gpui::Pixels) -> bool {
+        Room::of(less) == Room::of(whole)
+    }
+
     /// Before it's drawn: it goes by how much room the window has.
     pub(in super::super) fn fit_history(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.mind_history(Room::of(window) == Room::Narrow, cx);
+        self.mind_history(Room::of(self.wide(window)) == Room::Narrow, cx);
     }
 
     /// The header over the history: the way back to the page, or to the list.
@@ -82,7 +87,7 @@ impl DocsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, title) = (self.theme, inside.about.title.clone());
-        let is_narrow = Room::of(window) == Room::Narrow;
+        let is_narrow = Room::of(self.wide(window)) == Room::Narrow;
         let mut names = self.way_into(&inside.about);
         let mut here = Here::new("docs-title", "History");
         here.says = format!("History of {title}").into();
@@ -143,7 +148,7 @@ impl DocsPage {
                     .into_any_element();
             }
         }
-        let room = Room::of(window);
+        let room = Room::of(self.wide(window));
         let list = (room != Room::Narrow || history.shows_only_list())
             .then(|| self.render_versions(history, room, window, cx));
         let version = (!history.shows_only_list()).then(|| self.render_version(history, room, cx));

@@ -184,6 +184,7 @@ fn a_room_that_comes_alive_isnt_joined_by_accident(cx: &mut TestAppContext) {
             terminal: None,
             aside: None,
             second_share: None,
+            asking: None,
         }]);
         s.on_event(Some(ClientEvent::VoiceChanged), cx);
     });
@@ -340,6 +341,7 @@ fn conversation(o: &mut Opened<'_>, others: Vec<UserDto>) -> ChannelId {
             others,
             latest_seq: Seq::ZERO,
             unread: 0,
+            waiting: 0,
             muted: false,
             muted_until: None,
         }];

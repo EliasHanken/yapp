@@ -25,6 +25,7 @@ use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
+use crate::voice::CallBox;
 
 /// The report's lines the panel shows, in order, and what each is called there.
 const SHOWN: [(&str, &str); 8] = [
@@ -187,12 +188,20 @@ impl Shell {
         cx.notify();
     }
 
-    /// Before drawing: the details closed by themselves (the call ended), or under a press
-    /// elsewhere, with the keys still in them: they go where you were.
-    pub(crate) fn settle_call_details(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Before drawing: they close where your call is in short, without the bars they hang on.
+    /// Closed by themselves (or the call ended), or under a press elsewhere, with the keys still
+    /// in them: they go to the large dialog that's open, or where you were.
+    pub(crate) fn settle_call_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.box_in_use(window) == CallBox::SettingsInShort {
+            self.call_details.close();
+        }
         let details = &self.call_details;
-        if !details.is_open() && details.panel.contains_focused(window, cx) {
-            self.focus_where_you_were(window, cx);
+        if details.is_open() || !details.panel.contains_focused(window, cx) {
+            return;
+        }
+        match self.round_of_the_large(cx) {
+            Some(round) => window.focus(&round[0], cx),
+            None => self.focus_where_you_were(window, cx),
         }
     }
 
@@ -225,6 +234,8 @@ impl Shell {
         let panel = trap_focus(div().id("call-details"), &self.call_details.panel);
         // A press on it takes no keys from the message box.
         keeps_focus(panel)
+            // Nor does it reach what's under it: beside the settings that would close them.
+            .occlude()
             .role(Role::Dialog)
             .aria_label("Call details")
             .w(px(320.0))

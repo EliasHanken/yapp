@@ -32,9 +32,10 @@ impl Shell {
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
         let other = confirmation.other.as_ref().map(|(label, _)| *label);
         let (no, stay) = (confirmation.no, confirmation.stay);
+        let harmless = confirmation.harmless;
         let dialog = cx.new(|cx| {
             let dialog = ConfirmDialog::new(ask, theme, cx);
-            dialog.or(other).or_not(no, stay)
+            (dialog.or(other).or_not(no, stay)).harmless(harmless)
         });
         let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
             this.answered(*answer, window, cx)
@@ -85,16 +86,19 @@ impl Shell {
                 .inset_0()
                 .bg(self.theme.colors.scrim)
                 .flex()
-                .justify_center()
-                .pt(px(160.0))
+                .flex_col()
+                .items_center()
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.answered(Answer::No, window, cx)),
                 )
+                // Lower down where there's room; in a low window its buttons come first.
+                .child(div().h(px(160.0)).flex_shrink(1.0))
                 .child(
                     div()
                         .id("confirm-card")
+                        .flex_shrink_0()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(confirming.dialog.clone()),
                 )

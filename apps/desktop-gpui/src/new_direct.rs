@@ -253,7 +253,6 @@ impl NewDirectDialog {
             .id("new-direct-nobody")
             .role(Role::Status)
             .aria_label(title)
-            .aria_description(hint)
     }
 }
 

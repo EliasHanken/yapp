@@ -54,12 +54,14 @@ use crate::unheard;
 use crate::{Audio, LiveKitEngine};
 
 mod aside;
+mod asking;
 mod fresh_start;
 mod held_rights;
 mod leaving;
 mod microphone;
 
 use aside::Aside;
+use asking::Asking;
 use held_rights::{After, HeldRights, May};
 use microphone::{InCall, InSilence, Microphone};
 
@@ -121,6 +123,8 @@ pub(crate) struct LiveKitCall {
     direct: Direct,
     /// What you say to a few alone.
     aside: Aside,
+    /// Your voice, for something on this computer.
+    asking: Asking,
     /// Whose talking aside you hear.
     for_you: Arc<ForYou>,
     /// Notices whose voice doesn't come.
@@ -169,6 +173,7 @@ impl LiveKitCall {
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
+        let (tap, ear) = crate::ear::ear();
         let (source, mut devices, headless, control, hook) = match audio {
             Audio::Devices => {
                 // Opening the devices blocks (and may wait on a permission prompt): not on
@@ -180,7 +185,7 @@ impl LiveKitCall {
                 // captures, with gain control after it (libwebrtc's is before), and the gate
                 // last.
                 let (processor, control) = CaptureNoise::new(true);
-                let hook = Hook::install(Gated::new(processor, gate.clone()));
+                let hook = Hook::install(Gated::new(processor, gate.clone()).tapped(tap));
                 (
                     devices.platform.rtc_source(),
                     Some(devices),
@@ -199,10 +204,11 @@ impl LiveKitCall {
                 // No audio processing here: what is said goes through our processor
                 // alone, before it is sent.
                 let (processor, control) = CaptureNoise::with_clock(false, headless.pace.clock());
+                let gated = Gated::new(processor, gate.clone()).tapped(tap);
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,
-                    Some((source, headless, Gated::new(processor, gate.clone()))),
+                    Some((source, headless, gated)),
                     control,
                     None,
                 )
@@ -338,6 +344,7 @@ impl LiveKitCall {
             direct.clone(),
             events.clone(),
         );
+        let asking = Asking::new(microphone.0.clone(), direct.clone(), ear);
         let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
@@ -407,6 +414,7 @@ impl LiveKitCall {
             own_volumes,
             direct,
             aside,
+            asking,
             for_you,
             unheard,
             #[cfg(target_os = "windows")]
@@ -482,6 +490,10 @@ impl Call for LiveKitCall {
 
     fn shuts_the_room(&self) -> yapp_client_core::call::ShutsTheRoom {
         self.aside.shuts_the_room()
+    }
+
+    fn own_voice(&self) -> Option<Arc<dyn yapp_client_core::call::OwnVoice>> {
+        Some(Arc::new(self.asking.clone()))
     }
 
     fn hear_asides(&self, of: HashSet<String>) {

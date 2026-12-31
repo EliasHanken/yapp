@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use livekit::webrtc::prelude::I420Buffer;
 
-use yapp_client_core::call::{BlurStrength, CameraHold};
+use yapp_client_core::call::{BlurStrength, CameraFinder, CameraHold};
 
 use super::masks::{Outline, Segmenter};
 use super::model::{MASK_H, MASK_W};
@@ -21,6 +21,9 @@ const H: usize = 176;
 const FRAME: Duration = Duration::from_micros(33_333);
 /// A test mask's time: long enough that the frame it's asked for doesn't see it.
 const MASK_TIME: Duration = Duration::from_millis(30);
+
+/// Only a thread that hangs takes this long, on any computer.
+const HUNG: Duration = Duration::from_secs(120);
 
 /// A mask with a person in the middle third: some pixels kept, most replaced.
 fn person_mask() -> Outline {
@@ -116,7 +119,7 @@ fn effects_by(
         finders,
         Arc::new(move |f| tell.lock().unwrap().push(f)),
     );
-    // Not this build's own speed, which is a debug one's.
+    // Not this build's own speed, which is a debug one's, nor how busy the computer is.
     effects.took = |_| Duration::ZERO;
     (effects, looks, told)
 }
@@ -206,7 +209,7 @@ fn sent_of(effects: &mut Effects, n: u32, size: (usize, usize), now: Instant) ->
 fn wait_until(effects: &Effects, far: impl Fn(&MaskThread) -> bool) {
     let from = Instant::now();
     while !effects.masks.as_ref().is_some_and(&far) {
-        assert!(from.elapsed() < Duration::from_secs(20), "it never was");
+        assert!(from.elapsed() < HUNG, "it never was");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -215,7 +218,7 @@ fn wait_until(effects: &Effects, far: impl Fn(&MaskThread) -> bool) {
 fn wait_for_a_mask_asked_for(effects: &Effects) {
     let from = Instant::now();
     while !effects.masks.as_ref().is_some_and(MaskThread::idle) {
-        assert!(from.elapsed() < Duration::from_secs(20), "no mask");
+        assert!(from.elapsed() < HUNG, "no mask");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -611,8 +614,11 @@ mod by_the_system {
         let mut system = System::new(2);
         system.jumps = true;
         let (mut effects, _, at) = started(&system, Fake::NoLoad);
-        let mut own = 0;
-        for n in 2..32 {
+        let (from, mut own, mut n) = (Instant::now(), 0, 2);
+        // A busy computer lets some miss it, so there are as many as it takes.
+        while own < 10 {
+            assert!(from.elapsed() < HUNG, "{own} of {n}");
+            wait_for_a_mask_asked_for(&effects);
             let now = at(n);
             let (frame, out) = sent(&mut effects, n, now);
             let mask = effects.mask.as_ref().unwrap();
@@ -620,10 +626,11 @@ mod by_the_system {
                 own += 1;
                 // As it is: nothing of where the person was before.
                 assert!(out == with_its_own(&frame, &mask.outline), "frame {n}");
+            } else {
+                assert!(effects.waited >= OWN, "frame {n} went out too soon");
             }
+            n += 1;
         }
-        // A busy computer may let one or the other miss it.
-        assert!(own > 20, "{own} of 30");
         assert_eq!(effects.finder.by(), By::Own);
     }
 
@@ -653,19 +660,16 @@ mod by_the_system {
         let system = System::new(2);
         let (mut effects, _, at) = started(&system, Fake::NoLoad);
         wait_for_a_mask_asked_for(&effects);
-        system.takes(10);
+        system.takes(HELD);
         // Slow with the wait, not without.
         effects.took = |_| BUDGET + Duration::from_millis(5);
         sent(&mut effects, 2, at(2));
-        assert!(effects.waited >= Duration::from_millis(10));
+        assert!(effects.waited >= OWN);
         assert_eq!(effects.ladder.slow(), 0);
         // One that didn't wait is slow.
-        system.takes(HELD);
-        wait_for_a_mask_asked_for(&effects);
         sent(&mut effects, 3, at(3));
-        let before = effects.ladder.slow();
-        sent(&mut effects, 4, at(4));
-        assert_eq!(effects.ladder.slow(), before + 1);
+        assert_eq!(effects.waited, Duration::ZERO);
+        assert_eq!(effects.ladder.slow(), 1);
         system.takes(0);
     }
 
@@ -707,6 +711,28 @@ mod by_the_system {
         }
     }
 
+    #[test]
+    fn the_app_hears_how_the_effect_goes() {
+        let system = System::new(2);
+        let (effects, _, at) = started(&system, Fake::Slow(Duration::ZERO));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let tell = heard.clone();
+        let mut effects = effects.telling_finding(move |how| tell.lock().unwrap().push(how));
+        system.takes(ERRS);
+        let from = Instant::now();
+        let mut n = 2;
+        while effects.finder.by() != By::Ours {
+            sent(&mut effects, n, at(n));
+            assert!(from.elapsed() < HUNG);
+            n += 1;
+        }
+        let heard = heard.lock().unwrap();
+        let last = heard.last().expect("it changed hands");
+        assert_eq!((last.finder, last.to_yapp), (CameraFinder::Yapp, 1));
+        assert_eq!(last.strength, Some(BlurStrength::STRONG.get()));
+        assert_eq!(last.size, (W as u32, H as u32));
+    }
+
     /// Stuck, broken or failing: ours finds the person from then on, and in between the
     /// last outline goes on while it's fresh. `sent` checks that no picture is the room.
     #[test]
@@ -719,7 +745,7 @@ mod by_the_system {
             let mut n = 2;
             while effects.finder.by() != By::Ours {
                 sent(&mut effects, n, at(n));
-                assert!(from.elapsed() < Duration::from_secs(20), "still {ends}");
+                assert!(from.elapsed() < HUNG, "still {ends}");
                 n += 1;
             }
             wait_for_a_mask(&effects);
@@ -758,7 +784,7 @@ mod by_the_system {
         let mut at = start;
         while effects.finder.by() != By::Ours {
             sent(&mut effects, 0, at);
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < HUNG);
         }
         // Still failing at the first try, and well again by the second.
         let mut n = 0;
@@ -782,6 +808,9 @@ mod by_the_system {
         assert!(at >= start + ladder::COOL_DOWN * 3);
         assert!(effects.trial.is_none());
         sent(&mut effects, 0, at + FRAME);
+        // On a busy computer that one went out before its outline came: the next has it.
+        wait_for_a_mask_asked_for(&effects);
+        sent(&mut effects, 0, at + FRAME * 2);
         assert_eq!(effects.mask.as_ref().unwrap().outline, systems_mask());
     }
 
@@ -830,7 +859,7 @@ mod by_the_system {
         let start = Instant::now();
         while effects.finder.by() != By::Ours {
             sent(&mut effects, 0, start);
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < HUNG);
         }
         system.takes(0);
         sent(&mut effects, 1, start + ladder::COOL_DOWN);

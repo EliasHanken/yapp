@@ -20,7 +20,8 @@
 //!   gives it two minutes from the use, once, and tells the person that it's at work. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
 //!   stored: it's held in memory for a few minutes ([`super::kept_answers`]). So is any
-//!   answer to a press on a panel someone is trying: nobody else knows of the panel.
+//!   answer to a press on a panel someone is trying, or to the command of a bot they are: nobody
+//!   else knows of it.
 //! - **Who may ask what became of a use** ([`outcome`]): whoever used the app, while they
 //!   can read the channel. To anyone else it's as if it never was.
 
@@ -32,6 +33,7 @@ use uuid::Uuid;
 use yapp_app_manifest::Scope;
 use yapp_domain::{
     ChannelId, ChannelUse, ClientMessageId, InteractionId, MessageBody, MessageId, UserId,
+    mentioning_only,
 };
 use yapp_protocol::bot::{BotMemberDto, BotMessageDto};
 use yapp_protocol::gateway::ServerFrame;
@@ -49,6 +51,7 @@ use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
 use crate::apps::kept_answers::Held;
 use crate::apps::limits::Use;
+use crate::apps::making::bots;
 use crate::apps::outbox;
 use crate::apps::panels;
 use crate::apps::widgets;
@@ -74,7 +77,7 @@ pub async fn commands(
             commands: Vec::new(),
         });
     }
-    let reachable = commands::reachable(&mut conn, channel, Scope::Commands).await?;
+    let reachable = commands::reachable(&mut conn, person, channel, Scope::Commands).await?;
     let reachable = commands::that_may_answer(&mut conn, channel, reachable).await?;
     Ok(CommandsResponse {
         commands: commands::commands_of(&reachable),
@@ -111,11 +114,12 @@ pub async fn interact(
                 .map_err(|e| AppError::InvalidRequest(e.to_string()))?
                 .map(MessageBody::into_string)
                 .unwrap_or_default();
-            let target =
-                commands::reachable_one(&mut tx, channel, Scope::Commands, installation_id).await?;
+            let from = (person.id, channel);
+            let target = to_ask(&mut tx, from, installation_id).await?;
             let target = target.into_iter().collect();
             let mut answers = commands::that_may_answer(&mut tx, channel, target).await?;
             let target = answers.pop().ok_or(AppError::NotFound)?;
+            from_trial = target.trying;
             let command = (target.manifest.commands().iter())
                 .find(|c| c.name == name)
                 .ok_or(AppError::NotFound)?;
@@ -140,7 +144,7 @@ pub async fn interact(
         } => {
             let target = on_message(
                 &mut tx,
-                channel,
+                (person.id, channel),
                 message_id,
                 |c| matches!(c, ComponentDto::Button(b) if b.custom_id == custom_id),
             )
@@ -156,7 +160,7 @@ pub async fn interact(
             custom_id,
             value,
         } => {
-            let target = on_message(&mut tx, channel, message_id, |c| {
+            let target = on_message(&mut tx, (person.id, channel), message_id, |c| {
                 matches!(c, ComponentDto::Select(s)
                     if s.custom_id == custom_id && s.options.iter().any(|o| o.value == value))
             })
@@ -191,9 +195,16 @@ pub async fn interact(
                 // Only panels have rows.
                 None if row.is_some() => return Err(AppError::NotFound),
                 None => {
-                    widgets::pressable(&mut tx, channel, installation_id, &widget_id, &custom_id)
-                        .await?
-                        .to
+                    widgets::pressable(
+                        &mut tx,
+                        person.id,
+                        channel,
+                        installation_id,
+                        &widget_id,
+                        &custom_id,
+                    )
+                    .await?
+                    .to
                 }
             };
             let private_only = !may_start(&mut tx, person.id, channel).await?;
@@ -246,11 +257,20 @@ pub async fn interact(
     })
 }
 
-/// The installation whose bot wrote `message` in `channel`, if people may interact
+/// `installation`, if `person` may use its commands in `channel`.
+async fn to_ask(
+    conn: &mut PgConnection,
+    (person, channel): (UserId, ChannelId),
+    installation: yapp_domain::InstallationId,
+) -> Result<Option<Reachable>, AppError> {
+    commands::reachable_one(conn, person, channel, Scope::Commands, installation).await
+}
+
+/// The installation whose bot wrote `message` in `channel`, if `person` may interact
 /// with it there and the message carries a component `wanted` takes.
 async fn on_message(
     conn: &mut PgConnection,
-    channel: ChannelId,
+    (person, channel): (UserId, ChannelId),
     message: MessageId,
     wanted: impl Fn(&ComponentDto) -> bool,
 ) -> Result<Reachable, AppError> {
@@ -270,7 +290,7 @@ async fn on_message(
         return Err(AppError::NotFound);
     }
     let installation = yapp_domain::InstallationId::from_uuid(installation);
-    commands::reachable_one(conn, channel, Scope::Commands, installation)
+    to_ask(conn, (person, channel), installation)
         .await?
         .ok_or(AppError::NotFound)
 }
@@ -283,7 +303,7 @@ struct Pending {
     scope: String,
     /// It was a press on a panel, which may take the person to the answer.
     from_panel: bool,
-    /// By someone trying that panel, the only one who knows of it.
+    /// By someone trying that panel or bot, the only one who knows of it.
     from_trial: bool,
 }
 
@@ -321,6 +341,11 @@ pub async fn answer(
         ));
     }
     let take_there = req.take_there;
+    // Asked again, for its maker may have lost it since someone used it. A page's own answers to
+    // who pressed there aren't its command's.
+    if scope == Scope::Commands {
+        bots::ensure_had(&mut *state.pool.acquire().await?, bot).await?;
+    }
     let reply = match Said::parse(bot, req)? {
         Said::Later => return later(state, bot, id, UserId::from_uuid(pending.user_id)).await,
         Said::Answer(reply) => reply,
@@ -335,6 +360,7 @@ pub async fn answer(
     let person = UserId::from_uuid(pending.user_id);
     if matches!(reply, Reply::InChannel { .. }) {
         let mut conn = state.pool.acquire().await?;
+        bots::ensure_had(&mut conn, bot).await?;
         authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
         // Only widgets and panels come under this scope.
         let may_say = scope != Scope::Widgets || may_start(&mut conn, person, channel).await?;
@@ -342,9 +368,10 @@ pub async fn answer(
             return Err(AppError::PrivateOnly);
         }
     }
-    // Refused as it would be once the panel is shown, so trying it finds what's missing.
-    let reply = match pending.from_trial {
+    // Refused as it would be once everyone has it, so trying it finds what's missing.
+    let reply = match pending.from_trial || bot.trying {
         true => reply.only_to_the_person(),
+        false if bot.made && scope == Scope::Commands => reply.calling_only(state, person).await?,
         false => reply,
     };
     if let Reply::OnlyTo(_) = reply {
@@ -602,6 +629,24 @@ impl Reply {
         }
     }
 
+    /// The same words, in which nobody is mentioned but `person`, who asked: what a made bot
+    /// says often has what somebody typed in it.
+    async fn calling_only(self, state: &AppState, person: UserId) -> Result<Reply, AppError> {
+        let (body, components) = match self {
+            Reply::InChannel { body, components } if body.as_str().contains('@') => {
+                (body, components)
+            }
+            other => return Ok(other),
+        };
+        let username: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+            .bind(person.as_uuid())
+            .fetch_one(&state.pool)
+            .await?;
+        let body = MessageBody::parse(&mentioning_only(body.as_str(), &username))
+            .map_err(|e| AppError::InvalidRequest(e.to_string()))?;
+        Ok(Reply::InChannel { body, components })
+    }
+
     fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Reply, AppError> {
         if req.take_there && (req.ephemeral || req.body.is_none()) {
             return Err(AppError::InvalidRequest(
@@ -681,6 +726,7 @@ fn ephemeral(
         components: Vec::new(),
         poll: None,
         event: None,
+        play: None,
         silent: false,
         link_cards: None,
     }
