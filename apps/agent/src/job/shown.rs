@@ -113,6 +113,12 @@ pub fn stopped(took: Duration) -> String {
     format!("Stopped after {took}. What it made so far is still there.")
 }
 
+/// Why each step is refused by now, as a console says it (`told`). Here it's no console.
+pub fn refuses_all(told: &str) -> String {
+    told.replace("My console", "My program")
+        .replace("my console", "my program")
+}
+
 pub fn ended(took: Duration) -> String {
     format!("Ended after {}.", time(took))
 }

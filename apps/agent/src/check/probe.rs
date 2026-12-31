@@ -220,7 +220,7 @@ fn reads(file: &Path) -> bool {
 }
 
 /// Whether it opens, and isn't the empty thing that Linux puts in its place. Nothing is read.
-fn opens(file: &Path) -> bool {
+pub fn opens(file: &Path) -> bool {
     let there = fs::File::open(file).and_then(|file| file.metadata());
     there.is_ok_and(|there| there.is_file() && there.len() > 0)
 }

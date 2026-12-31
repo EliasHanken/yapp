@@ -98,11 +98,11 @@ pub async fn run(
 /// When somebody is asked about a command, and when not.
 pub const ASKS: &str = "It asks you before a command that could change something. Commands that \
     only look can run without a question, inside the sandbox, and can put what they found in a \
-    file in that folder.";
+    file in that folder, also in place of what's in it.";
 
-/// What it may do there today, for its person's yes. `held_back` is the wall that nobody could try.
-fn may(today: May, held_back: Option<&str>) -> String {
-    match (today, held_back) {
+/// What it may do there today, for its person's yes, and what they have to know of it.
+fn may((today, word): (May, Option<String>)) -> String {
+    match (today, word) {
         (May::LookOnly, None) => format!(
             "For now it only reads, in that folder and in Docs. Once you tried its walls on this \
              computer (yapp-agent check --connected), it can also write in both, and run commands \
@@ -274,10 +274,7 @@ impl Agent {
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
-            may(
-                May::on(around, self.version),
-                May::is_held_back(around, self.version).as_deref()
-            ),
+            may(May::today(around, self.version)),
         );
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());
         if let Some(key) = line.owner_key {
@@ -341,12 +338,12 @@ mod tests {
     #[test]
     fn what_it_may_do_is_said_as_it_is() {
         for today in [May::LookOnly, May::WorkInItsFolder] {
-            let said = may(today, None);
+            let said = may((today, None));
             assert!(said.contains(ASKS), "{said}");
             assert!(!said.contains("before each command"), "{said}");
         }
-        assert!(may(May::LookOnly, None).starts_with("For now it only reads"));
-        let said = may(May::LookOnly, Some("the check couldn't try that."));
+        assert!(may((May::LookOnly, None)).starts_with("For now it only reads"));
+        let said = may((May::LookOnly, Some("the check couldn't try that.".into())));
         assert!(
             said.ends_with("in Docs: the check couldn't try that."),
             "{said}"

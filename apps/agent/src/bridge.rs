@@ -73,33 +73,21 @@ pub enum May {
 }
 
 impl May {
-    /// By the last `yapp-agent check --connected`, and by nothing else.
+    /// By the last `yapp-agent check --connected`, and by nothing else. With it what its owner has
+    /// to know: what keeps it from more after a clean check.
     #[cfg(unix)]
-    pub fn on(around: &Around, claude: Version) -> May {
-        match walls(around, claude) {
-            Walls::Held => May::WorkInItsFolder,
-            Walls::HeldBut(_) | Walls::Untried => May::LookOnly,
+    pub fn today(around: &Around, claude: Version) -> (May, Option<String>) {
+        match for_connected(&around.agents, claude, &around.sign_ins()) {
+            Walls::Held => (May::WorkInItsFolder, None),
+            Walls::HeldBut(gap) => (May::LookOnly, Some(holds_back(&gap))),
+            Walls::Untried => (May::LookOnly, None),
         }
-    }
-
-    /// The wall that keeps it from more after a clean check, for its owner.
-    #[cfg(unix)]
-    pub fn is_held_back(around: &Around, claude: Version) -> Option<String> {
-        match walls(around, claude) {
-            Walls::HeldBut(wall) => Some(holds_back(wall)),
-            Walls::Held | Walls::Untried => None,
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub fn is_held_back(_: &Around, _: Version) -> Option<String> {
-        None
     }
 
     /// The walls aren't there on Windows itself.
     #[cfg(not(unix))]
-    pub fn on(_: &Around, _: Version) -> May {
-        May::LookOnly
+    pub fn today(_: &Around, _: Version) -> (May, Option<String>) {
+        (May::LookOnly, None)
     }
 
     /// Claude Code's own tools that it gets.
@@ -109,11 +97,6 @@ impl May {
             May::WorkInItsFolder => &TOOLS,
         }
     }
-}
-
-#[cfg(unix)]
-fn walls(around: &Around, claude: Version) -> Walls {
-    for_connected(&around.agents, claude, &around.sign_ins())
 }
 
 /// Node.js on this computer, which runs the bridge, and its npm, which fetches it.

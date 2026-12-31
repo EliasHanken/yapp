@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+use crate::steps::names_a_refusal;
+
 /// The most tasks of a plan that are kept.
 const TASKS: usize = 50;
 
@@ -60,6 +62,8 @@ pub struct Step {
     pub kind: Option<Kind>,
     pub file: Option<String>,
     pub how: Option<How>,
+    /// It failed, and what came of it says that something refused it.
+    pub refused: bool,
 }
 
 impl Step {
@@ -81,6 +85,10 @@ impl Step {
                 "failed" => Some(How::Failed),
                 _ => None,
             }),
+            refused: call["status"] == "failed"
+                && [&call["content"], &call["rawOutput"]]
+                    .iter()
+                    .any(|came| names_a_refusal(&came.to_string())),
         })
     }
 }
@@ -110,5 +118,29 @@ impl End {
             Some("cancelled") => End::Cancelled,
             _ => End::Failed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_step_tells_whether_it_was_refused() {
+        let refused = |status: &str, said: &str| {
+            let call = json!({ "toolCallId": "1", "status": status,
+                "content": [{ "type": "content", "content": { "type": "text", "text": said } }] });
+            Step::read(&call).unwrap().refused
+        };
+        for said in [
+            "cat: way-out: Operation not permitted",
+            "File is in a directory that is denied by your permission settings.",
+        ] {
+            assert!(refused("failed", said), "{said}");
+            assert!(!refused("completed", said));
+        }
+        assert!(!refused("failed", "Exit code 1"));
     }
 }

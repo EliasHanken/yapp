@@ -104,6 +104,7 @@ async fn a_turn_tells_its_plan_and_its_steps() {
             kind,
             file: file.map(str::to_owned),
             how: Some(how),
+            refused: false,
         })
     };
     assert_eq!(

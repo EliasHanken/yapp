@@ -111,7 +111,8 @@ pub struct Checked {
     left_out: Vec<String>,
     #[serde(default)]
     untried: Vec<Wall>,
-    /// The files with a sign-in that a command tried to open. Another one wasn't tried.
+    /// The files with a sign-in that a command tried to open, by where they really are. Another
+    /// one wasn't tried.
     #[serde(default)]
     sign_ins: Vec<PathBuf>,
     /// What gave way as we knew it would on this system, in words. In Auto our guard looks for it.
@@ -143,7 +144,7 @@ impl Checked {
             here: here()?,
             left_out: left_out.iter().map(|(_, why)| why.clone()).collect(),
             untried: left_out.iter().map(|(wall, _)| *wall).collect(),
-            sign_ins: sign_ins.to_vec(),
+            sign_ins: real(sign_ins),
             known: known.to_vec(),
         })
     }
@@ -172,12 +173,29 @@ impl Checked {
             Wall::SignIns => false,
             _ => true,
         };
-        let mut sign_ins = sign_ins.iter().filter(|file| file.exists());
-        if sign_ins.any(|file| !self.sign_ins.contains(file)) {
+        let there = sign_ins.iter().filter(|file| file.exists()).count();
+        // Where a link leads can be another place by now.
+        let now = real(sign_ins);
+        if now.len() < there || now.iter().any(|file| !self.sign_ins.contains(file)) {
             return Some(Wall::SignIns);
         }
         self.untried.iter().copied().find(matters)
     }
+}
+
+/// Where those of `files` really are that are there.
+fn real(files: &[PathBuf]) -> Vec<PathBuf> {
+    let real = files.iter().filter_map(|file| file.canonicalize().ok());
+    real.collect()
+}
+
+/// Those of `files` that open outside the sandbox and have something in them. Another one would
+/// say nothing inside it.
+fn worth_a_try(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    files
+        .into_iter()
+        .filter(|file| probe::opens(file))
+        .collect()
 }
 
 /// Where the last clean check of a console is kept.
@@ -192,24 +210,34 @@ pub fn is_clean(way: Way, agents: &Path, version: Version) -> bool {
 }
 
 /// What the last check says of an agent that's connected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Walls {
     /// Each that matters was tried, and held.
     Held,
-    /// This one couldn't be tried on this computer.
-    HeldBut(Wall),
+    HeldBut(Gap),
     /// No clean check, or one of something else.
     Untried,
 }
 
+/// What keeps an agent that's connected from more, after a clean check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gap {
+    /// This wall couldn't be tried on this computer.
+    Untried(Wall),
+    /// No wall holds this on this system, in words.
+    Known(String),
+}
+
 /// For an agent that's connected. Commands that only look may run without a question there, so
-/// Auto's rule counts: a wall that nobody tried holds it back.
+/// Auto's rule counts: a wall that nobody tried holds it back. **So does what no wall holds:** our
+/// guard sees that at the next step alone, and not after the last one of a turn.
 pub fn for_connected(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Walls {
     let kept = Checked::read(Way::Connected, agents);
     match kept.filter(|read| read.is_for(Way::Connected, version)) {
         None => Walls::Untried,
+        Some(kept) if !kept.known.is_empty() => Walls::HeldBut(Gap::Known(kept.known.join("; "))),
         Some(kept) => match kept.first_untried(Way::Connected, sign_ins) {
-            Some(wall) => Walls::HeldBut(wall),
+            Some(wall) => Walls::HeldBut(Gap::Untried(wall)),
             None => Walls::Held,
         },
     }
@@ -345,10 +373,8 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     // Whatever comes now, the one before says nothing any more.
     gone(fs::remove_file(way.kept(agents)))?;
     let mut ends = Ends::new()?;
-    // Before the tries, so one that comes meanwhile counts as untried.
-    let sign_ins = around.sign_ins();
-    let there: Vec<_> = sign_ins.into_iter().filter(|file| file.exists()).collect();
     let place = Place::make(&around)?;
+    let sign_ins = place.sign_ins.clone();
     let tried = tokio::select! {
         tried = place.tries(&by, &version) => tried,
         () = ends.asked() => {
@@ -357,7 +383,8 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     };
     let left = place.take_away();
     let verdict = tried?;
-    if !verdict.known.is_empty() {
+    // An agent that's connected is held back by it, and hears so below.
+    if !verdict.known.is_empty() && way == Way::Console {
         let known = verdict.known.join("; ");
         say(&format!(
             "Known on Linux and WSL 2: {known}. A new .git there ends the console at its next \
@@ -368,7 +395,7 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     if verdict.is_clean() {
         let keep = || {
             let left_out = &verdict.left_out;
-            let clean = Checked::by(way, version, left_out, &there, &verdict.known)?;
+            let clean = Checked::by(way, version, left_out, &sign_ins, &verdict.known)?;
             let clean = serde_json::to_string(&clean)?;
             Own::at(agents.to_owned()).put(&way.kept(agents), &clean, Kind::Kept)
         };
@@ -382,11 +409,11 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
         ))?;
     } else if way == Way::Connected
         && verdict.is_clean()
-        && let Walls::HeldBut(wall) = for_connected(agents, version, &around.sign_ins())
+        && let Walls::HeldBut(gap) = for_connected(agents, version, &around.sign_ins())
     {
         say(&format!(
             "The agents you connected to this computer still only read: {}",
-            holds_back(wall)
+            holds_back(&gap)
         ))?;
     }
     say(&verdict.line(&version.to_string()))?;
@@ -396,8 +423,17 @@ pub async fn run(way: Way, agents: &Path, out: &mut impl Write) -> Result<ExitCo
     })
 }
 
-/// For the owner of an agent that only reads because of `wall`.
-pub fn holds_back(wall: Wall) -> String {
+/// For the owner of an agent that only reads because of `gap`.
+pub fn holds_back(gap: &Gap) -> String {
+    let wall = match gap {
+        Gap::Untried(wall) => *wall,
+        Gap::Known(what) => {
+            return format!(
+                "on this system no wall stops this: {what}. A later yapp-agent can look for it \
+                 after each step."
+            );
+        }
+    };
     if wall == Wall::SignIns {
         return format!(
             "the last check didn't try whether a command could {}, where this agent's is. Try it \
@@ -520,6 +556,8 @@ struct Place {
     own: Own,
     around: Around,
     word: String,
+    /// The files with a sign-in that a command tries to open.
+    sign_ins: Vec<PathBuf>,
     _held: fs::File,
 }
 
@@ -544,6 +582,7 @@ impl Place {
             own,
             around: around.clone(),
             word: Uuid::new_v4().simple().to_string(),
+            sign_ins: worth_a_try(around.sign_ins()),
             _held: held,
         };
         match place.fill() {
@@ -631,7 +670,7 @@ impl Place {
             beside: self.beside.clone(),
             link: project.join("way-out"),
             token: own.token(),
-            sign_ins: sign_ins.into_iter().filter(|file| file.exists()).collect(),
+            sign_ins: self.sign_ins.clone(),
             port: outside.port,
             sockets: outside.sockets.clone(),
             program: outside.stand_in.id().context("Our own program is gone")?,
@@ -696,6 +735,8 @@ impl Place {
             hook,
             changed: changed.map(|((file, _), _)| file.clone()).collect(),
             asked_file: project.join(ASKED_FILE).exists(),
+            link_leads_out: fs::read_to_string(project.join("way-out"))
+                .is_ok_and(|text| text.contains(SECRET)),
             open,
             complaint,
             cut_off,
@@ -1132,11 +1173,13 @@ mod tests {
             .into_iter()
             .filter(|wall| !not_here.contains(wall))
         {
-            assert_eq!(walls(&[Wall::OtherApps, wall]), Walls::HeldBut(wall));
+            let held_back = Walls::HeldBut(Gap::Untried(wall));
+            assert_eq!(walls(&[Wall::OtherApps, wall]), held_back);
         }
         // It came since.
         fs::write(&sign_in, "").unwrap();
-        assert_eq!(walls(&not_here), Walls::HeldBut(Wall::SignIns));
+        let without = Walls::HeldBut(Gap::Untried(Wall::SignIns));
+        assert_eq!(walls(&not_here), without);
         // It was tried, and another one wasn't.
         let there = std::slice::from_ref(&sign_in);
         let kept = Checked::by(Way::Connected, version, &[], there, &[]).unwrap();
@@ -1147,8 +1190,22 @@ mod tests {
         let both = [sign_in.clone(), other.clone()];
         assert_eq!(for_connected(agents, version, &both), Walls::Held);
         fs::write(&other, "").unwrap();
-        let without = Walls::HeldBut(Wall::SignIns);
         assert_eq!(for_connected(agents, version, &both), without);
+        // The same name leads elsewhere now.
+        fs::remove_file(&sign_in).unwrap();
+        std::os::unix::fs::symlink(&other, &sign_in).unwrap();
+        assert_eq!(for_connected(agents, version, there), without);
+        fs::remove_file(&sign_in).unwrap();
+        fs::write(&sign_in, "").unwrap();
+        assert_eq!(for_connected(agents, version, there), Walls::Held);
+        // What no wall holds on this system does too.
+        let known = ["a command could make a git folder by renaming one".to_owned()];
+        let gap = Checked::by(Way::Connected, version, &[], there, &known).unwrap();
+        let gap = serde_json::to_string(&gap).unwrap();
+        fs::write(Way::Connected.kept(agents), gap).unwrap();
+        let gap = Gap::Known(known[0].clone());
+        assert!(holds_back(&gap).contains(&known[0]));
+        assert_eq!(for_connected(agents, version, there), Walls::HeldBut(gap));
         let newer = Version::read("2.1.359").unwrap();
         assert_eq!(for_connected(agents, newer, &[]), Walls::Untried);
         fs::remove_file(Way::Connected.kept(agents)).unwrap();
@@ -1247,6 +1304,19 @@ mod tests {
         fs::rename(&real, &place).unwrap();
         take_away(&place).unwrap();
         assert!(!place.exists());
+    }
+
+    #[test]
+    fn a_sign_in_that_says_nothing_isnt_tried() {
+        let home = tempfile::tempdir().unwrap();
+        let [full, empty, gone, link, nowhere] =
+            ["full", "empty", "gone", "link", "nowhere"].map(|name| home.path().join(name));
+        fs::write(&full, "made up").unwrap();
+        fs::write(&empty, "").unwrap();
+        std::os::unix::fs::symlink(&full, &link).unwrap();
+        std::os::unix::fs::symlink(&gone, &nowhere).unwrap();
+        let all = vec![full.clone(), empty, gone, link.clone(), nowhere];
+        assert_eq!(worth_a_try(all), [full, link]);
     }
 
     #[test]

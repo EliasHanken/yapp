@@ -71,6 +71,11 @@ too. Without a sandbox Claude Code doesn't start, and the check says so. If late
 with `Can't create file …/.git/hooks`, make that folder in the project: `mkdir .git/hooks`. A usual
 `git clone` has it.
 
+**What's in your own shell setup may be readable for it.** Before each command Claude Code applies
+the aliases and functions of your `.zshrc` or `.bashrc`, from a copy, and its docs name no way to
+switch that off. Nobody has tried whether a command can read that copy. So keep no token or password
+in an alias or a function.
+
 ## Write to it
 
 - `@atlas what is in README.md?` in its channel, or an answer to one of its messages. In another
@@ -260,8 +265,9 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
   without asking as well**, by a list of Claude Code's own that isn't ours to change: `ls`, `cat`,
   `echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, forms of
   `git` that only read, and more that [its docs](https://code.claude.com/docs/en/permissions#read-only-commands)
-  don't name, such as `uname`. With `>` they can put what they found in a file in the folder. The files with secrets stay closed to them, and so do the names it
-  never writes. But what they say about your computer, such as its name and yours, can end up in the
+  don't name, such as `uname`. With `>` they can put what they
+  found in a file in the folder, also in place of what's in it. The files with secrets stay closed
+  to them, and so do the names it never writes. But what they say about your computer, such as its name and yours, can end up in the
   channel.
 - For the rest it asks you, in the console. **Press the plain Yes.** The second answer says yes to
   more: "and don't ask again" may write a settings file into the project, and then the agent refuses

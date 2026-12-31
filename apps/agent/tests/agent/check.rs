@@ -93,6 +93,14 @@ pub fn as_if_all_were_tried(home: &Home) {
     fs::write(&kept, checked.to_string()).unwrap();
 }
 
+/// As if this system had a gap that's known.
+pub fn as_if_with_a_gap(home: &Home) {
+    let kept = home.agents().join("checked-connected.json");
+    let mut checked = read(&kept);
+    checked["known"] = json!(["a command could make a git folder by renaming one"]);
+    fs::write(&kept, checked.to_string()).unwrap();
+}
+
 fn may_work(home: &Home) -> bool {
     home.agents().join("checked-connected.json").exists()
 }

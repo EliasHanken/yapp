@@ -15,7 +15,7 @@ use yapp_agent::own::Own;
 use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
-use crate::check::{PROXY, as_if_all_were_tried, check_connected, outside};
+use crate::check::{PROXY, as_if_all_were_tried, as_if_with_a_gap, check_connected, outside};
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{OURS, words};
@@ -478,6 +478,20 @@ async fn a_wall_that_couldnt_be_tried_holds_it_back(pool: PgPool) {
     assert_eq!(options["tools"], json!(["Read"]));
 }
 
+/// Nobody may be asked before that, and nothing looks after a turn's last step.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_no_wall_holds_here_holds_it_back(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.cut_off();
+    as_if_with_a_gap(&work.env.home);
+    work.start().await;
+    let says = work.says_here("no wall stops this").await;
+    assert!(
+        says.contains("only reads for now") && says.contains("by renaming one"),
+        "{says}"
+    );
+}
+
 /// The check was in a terminal with another settings folder than the one that the agent is
 /// started with, so a command never tried to open the sign-in that's really used.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -498,6 +512,34 @@ async fn a_sign_in_that_wasnt_tried_holds_it_back(pool: PgPool) {
     work.start().await;
     let says = work.says_here("only reads for now").await;
     assert!(says.contains("open Claude Code's sign-in"), "{says}");
+}
+
+/// The AI can't say why, as each of its steps is refused.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn when_every_step_is_refused_the_channel_hears_why(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    let step = json!({ "step": { "tool": "Read" } });
+    work.ai.plays(&[json!([
+        begin(),
+        { "wait": 4000 },
+        step,
+        step,
+        { "say": "I couldn't." }
+    ])]);
+    let order = work.write("@forge look").await;
+    let begun = |answers: &[String]| !answers.is_empty();
+    work.until(&pool, &order, begun).await;
+    let its = work.env.home.shop().join(".claude");
+    fs::create_dir_all(&its).unwrap();
+    fs::write(its.join("settings.json"), "{}").unwrap();
+    let why = "Settings for Claude Code turned up in my folder, so my program refuses";
+    let hears = |answers: &[String]| answers.iter().any(|one| one.contains(why));
+    work.until(&pool, &order, hears).await;
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("I couldn't."));
+    let told = work.until(&pool, &order, over).await;
+    let times = told.iter().filter(|one| one.contains(why)).count();
+    assert_eq!(times, 1, "{told:?}");
+    work.says_here("settings of its own for Claude Code").await;
 }
 
 /// Nobody could say stop then.

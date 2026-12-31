@@ -61,8 +61,8 @@ pub struct Steps {
     named: HashSet<String>,
     /// How many Auto stopped.
     stopped: u32,
-    /// Those that a question came to us about, which can come before the step itself.
-    questions: HashSet<String>,
+    /// Those that didn't only look, or weren't let: that can be known before the step itself is.
+    no_looks: HashSet<String>,
 }
 
 impl Steps {
@@ -122,16 +122,17 @@ impl Steps {
         }
     }
 
-    /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer.
-    pub fn is_in_question(&mut self, id: &str) {
-        self.questions.insert(id.to_owned());
+    /// The tool asked us about the step `id`, so it doesn't only look, whatever we answer. Or
+    /// something refused it.
+    pub fn is_no_look(&mut self, id: &str) {
+        self.no_looks.insert(id.to_owned());
     }
 
     /// The step `id` of an agent that we started failed. **Not for a console**, where a command on
     /// its owner's list goes unasked too: here only those that look do.
     pub fn failed(&mut self, id: &str) {
         self.ended(id, false);
-        if self.questions.contains(id) {
+        if self.no_looks.contains(id) {
             return;
         }
         let step = self.steps.iter_mut().find(|step| step.id == id);
@@ -313,6 +314,21 @@ impl Step {
     }
 }
 
+/// Whether what came of a step says that a wall, a ban or a person refused it. Else it failed by
+/// itself, or was cut off.
+pub fn names_a_refusal(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words = [
+        "operation not permitted",
+        "denied",
+        "was blocked",
+        "are blocked",
+        "permission settings",
+        "outsideworkingdirectories",
+    ];
+    words.iter().any(|word| text.contains(word))
+}
+
 /// The last part of `path`, if everybody may read it: short, plain signs, and nothing that looks
 /// like a token.
 fn name_of(path: &str, secrets: &[String]) -> Option<String> {
@@ -362,7 +378,7 @@ mod tests {
         steps.begins("1", "Bash");
         steps.failed("1");
         // We were asked, so it could change something. That can come first.
-        steps.is_in_question("2");
+        steps.is_no_look("2");
         steps.begins("2", "Bash");
         steps.failed("2");
         steps.begins("3", "Edit");

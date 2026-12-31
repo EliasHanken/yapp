@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use panel_helper::terminal_safe;
-use serde_json::{Value, json};
+use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
@@ -32,7 +32,7 @@ use crate::connect::ASKS;
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around};
-use crate::guard::Guard;
+use crate::guard::{Guard, Verdict};
 use crate::job::shown::{self, Beside, Marked};
 use crate::job::{How, Job, Theirs};
 use crate::keep::Keep;
@@ -79,7 +79,7 @@ struct Begun {
     ai: Box<Ai>,
     session: String,
     version: Version,
-    may: May,
+    today: (May, Option<String>),
 }
 
 /// Where its AI is.
@@ -104,6 +104,8 @@ struct Now {
     /// The words since its last step.
     last_words: String,
     changes: u8,
+    /// The channel heard why every step is refused by now.
+    said_shut: bool,
     /// Its owner said stop, and by then it's ended.
     stops: Option<Instant>,
 }
@@ -144,7 +146,8 @@ struct Setup {
     /// Where the AI tool is started.
     empty: Empty,
     walls: Value,
-    may: May,
+    /// What it may do, and what its owner has to know of that.
+    today: (May, Option<String>),
     guard: Guard,
     /// Never part of a message.
     secrets: Vec<String>,
@@ -267,10 +270,13 @@ impl Setup {
             sign_ins: &sign_ins,
         };
         let walls = settings::claude(&places, &[], &secret, &below)?;
-        let gits = match below {
-            Below::Anywhere => None,
-            Below::Each(_) => Some(folder::bans_below(&folder, None, true)?),
-        };
+        let (gits, new) = start::whats_there(own, &below, &folder)?;
+        if let Some(new) = new {
+            tell(&new);
+        }
+        let kept =
+            serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
+        own.put(&own.gits(), &kept, own::Kind::Kept)?;
         let guard = Guard {
             secret: secret.clone(),
             folder: folder.clone(),
@@ -279,6 +285,7 @@ impl Setup {
             version: Some(version),
             gits,
             more: &MORE,
+            connected: true,
             auto: None,
         };
         Ok(Setup {
@@ -290,7 +297,7 @@ impl Setup {
             bridge,
             empty,
             walls,
-            may: May::on(&around, version),
+            today: May::today(&around, version),
             around,
             guard,
             secrets: vec![secret, token],
@@ -298,9 +305,7 @@ impl Setup {
     }
 
     fn at_the_start(&self) -> String {
-        let version = self.guard.version;
-        let held_back = version.and_then(|version| May::is_held_back(&self.around, version));
-        let may = match (self.may, held_back) {
+        let may = match &self.today {
             (May::WorkInItsFolder, _) => format!("It works in that folder. {ASKS}"),
             (May::LookOnly, Some(why)) => {
                 format!("It only reads for now, there and in Docs: {why}")
@@ -329,16 +334,16 @@ impl Setup {
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let version = tool::version(tool, &program, &empty).await?;
-            let may = May::on(&around, version);
+            let today = May::today(&around, version);
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
-            let session = bridge::session(&folder, &ours, &own, walls, may, before)?;
+            let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
             let mut ai = Ai::start(command).await?;
             let (session, _) = ai.open(&session).await?;
             Ok(Begun {
                 ai: Box::new(ai),
                 session,
                 version,
-                may,
+                today,
             })
         }))
     }
@@ -620,8 +625,8 @@ impl Worker {
         if !self.setup.guard.is_right() {
             let why = "something turned up in my folder that could steer the tools there.";
             tell(
-                "Settings of its own or a new git folder turned up in the agent's folder. Look \
-                  what's in there.",
+                "Settings of its own, a new git folder or a name that steers other tools turned \
+                 up in the agent's folder. Look what's in there.",
             );
             return self.says(order.id(), shown::cant_go_on(why));
         }
@@ -646,6 +651,7 @@ impl Worker {
             question: None,
             last_words: String::new(),
             changes: 0,
+            said_shut: false,
             stops: None,
         });
         self.keeps_the_job();
@@ -656,9 +662,9 @@ impl Worker {
         let owner = self.owner();
         let Some(now) = &mut self.now else { return };
         let begun = began.and_then(|mut begun| {
-            let was = std::mem::replace(&mut self.setup.may, begun.may);
+            let was = std::mem::replace(&mut self.setup.today, begun.today);
             self.setup.guard.version = Some(begun.version);
-            if was != begun.may {
+            if was != self.setup.today {
                 tell(&self.setup.at_the_start());
             }
             let kept = self.setup.own.put(
@@ -726,7 +732,12 @@ impl Worker {
                 }
                 match step.how {
                     Some(acp::How::Done) => now.steps.ended(&step.id, true),
-                    Some(acp::How::Failed) => now.steps.failed(&step.id),
+                    Some(acp::How::Failed) => {
+                        if step.refused {
+                            now.steps.is_no_look(&step.id);
+                        }
+                        now.steps.failed(&step.id);
+                    }
                     Some(acp::How::Open) | None => {}
                 }
                 now.last_words.clear();
@@ -765,8 +776,8 @@ impl Worker {
         let (At::Works(ai), Some(now)) = (&mut self.at, &mut self.now) else {
             return;
         };
-        now.steps.is_in_question(&question.step);
-        let may_run = self.setup.may.tools().contains(&"Bash");
+        now.steps.is_no_look(&question.step);
+        let may_run = self.setup.today.0.tools().contains(&"Bash");
         let command = question
             .command
             .filter(|_| question.kind == Kind::Run && may_run);
@@ -871,7 +882,8 @@ impl Worker {
     fn is_called(&mut self, call: Call) {
         if call.tool == HOOK {
             let verdict = self.may_step(&call.with);
-            return call.say(Ok(verdict.to_string()));
+            self.is_refused(&call.with, &verdict);
+            return call.say(Ok(verdict.answer().to_string()));
         }
         let secrets = &self.setup.secrets;
         let Some(now) = self.now.as_mut().filter(|now| now.stops.is_none()) else {
@@ -908,26 +920,43 @@ impl Worker {
     }
 
     /// The hook's question about a step, or its word of something. Nothing runs without a job.
-    fn may_step(&self, asked: &Value) -> Value {
+    fn may_step(&self, asked: &Value) -> Verdict {
         let guard = &self.setup.guard;
         let event = asked["event"].as_str().unwrap_or_default();
         if event == COMMAND {
-            return guard.look_at_command(asked, false).answer();
+            return guard.look_at_command(asked, false);
         }
         if event != "PreToolUse" {
-            return json!({});
+            return Verdict::GoesOn;
         }
         let tool = asked["tool"].as_str().unwrap_or_default();
-        let kept_from = TOOLS.contains(&tool) && !self.setup.may.tools().contains(&tool);
+        let kept_from = TOOLS.contains(&tool) && !self.setup.today.0.tools().contains(&tool);
         let stopped = self.now.as_ref().is_none_or(|now| now.stops.is_some());
         if stopped || kept_from {
             let why = match stopped {
                 true => "Your person stopped this. Do nothing more.",
                 false => "You can only read files here for now. Do without it, and say so.",
             };
-            return crate::guard::Verdict::No(why.to_owned()).answer();
+            return Verdict::No(why.to_owned());
         }
-        guard.look(asked).answer()
+        guard.look(asked)
+    }
+
+    /// What people hear of a step that our guard refused. If each one is from now on, the AI can't
+    /// say why, so we do, once in a job.
+    fn is_refused(&mut self, asked: &Value, verdict: &Verdict) {
+        let Some(now) = self.now.as_mut().filter(|_| *verdict != Verdict::GoesOn) else {
+            return;
+        };
+        now.steps
+            .is_no_look(asked["id"].as_str().unwrap_or_default());
+        if let Verdict::Shut(why, told) = verdict
+            && !std::mem::replace(&mut now.said_shut, true)
+        {
+            tell(why);
+            let answers = now.order.id();
+            self.says(answers, shown::refuses_all(told));
+        }
     }
 
     fn wants_a_page(&mut self, call: Call) {
@@ -935,7 +964,7 @@ impl Worker {
             Ok(what) => what,
             Err(why) => return call.say(Err(why)),
         };
-        if what.changes() && self.setup.may == May::LookOnly {
+        if what.changes() && self.setup.today.0 == May::LookOnly {
             let why = "You can only read in Docs here for now. Do without it, and say so.";
             return call.say(Err(why.to_owned()));
         }

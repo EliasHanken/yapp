@@ -76,6 +76,7 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         folder: folder.unwrap_or(here),
         version: None,
         more: &[],
+        connected: false,
         auto: auto(&own),
     };
     let input = BufReader::new(tokio::io::stdin());
@@ -1088,6 +1089,7 @@ mod tests {
             wrong: None,
             version: None,
             gits: None,
+            connected: false,
             auto: None,
         };
         let mut out = Vec::new();
@@ -1185,6 +1187,7 @@ mod tests {
             wrong: None,
             version: None,
             gits: None,
+            connected: false,
             auto: None,
         };
         let (from_yapp, heard) = mpsc::channel(4);
@@ -1321,6 +1324,7 @@ mod tests {
                 wrong: None,
                 version: None,
                 gits: None,
+                connected: false,
                 auto: None,
             };
             let (pages, mut asked) = mpsc::channel(4);
