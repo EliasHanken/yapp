@@ -24,6 +24,7 @@ use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::named;
 use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::shortcut;
 use crate::unread::{self, Attention};
 use crate::workspace_icon::{WorkspaceIcon, corner, picture_of};
 use crate::workspace_menu::{Hangs, MenuFor};
@@ -326,7 +327,10 @@ impl Shell {
                     cx.notify();
                 }))
                 .key_context(ICON_CONTEXT)
-                .aria_description(keys::spoken(&[keys::WHATS_THERE]))
+                .aria_description(format!(
+                    "{} says what's going on there",
+                    shortcut::spoken(keys::WHATS_THERE.shown())
+                ))
                 .on_action(cx.listener(move |this, _: &WhatsThere, window, cx| {
                     this.toggle_whats_there(id, window, cx)
                 }))

@@ -36,6 +36,12 @@ fn a_key_on_the_icon_opens_it_and_closes_it(cx: &mut TestAppContext) {
     let mut h = two(cx, std::slice::from_ref(&ida));
     h.online(std::slice::from_ref(&ida));
     let details = h.o.shell(|s, _, _| s.left_at.details_open);
+    let says = "says what's going on there";
+    assert_eq!(
+        a11y_tree::tree(h.o.cx).times_said(says),
+        2,
+        "each icon tells of it"
+    );
     h.opened_by_key();
     assert_eq!(h.lines(), ["1 online"], "who is there was asked for");
     let (icon, card) = (h.icon(1), h.card().expect("open"));
