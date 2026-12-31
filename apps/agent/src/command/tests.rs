@@ -186,7 +186,9 @@ fn what_could_be_read_another_way_isnt_told() {
 #[test]
 fn what_cant_be_looked_at_isnt_told() {
     let shop = Shop::new();
-    let far = "./".repeat(500);
+    // As long as this system takes one, with room for the name.
+    let most = usize::try_from(nix::libc::PATH_MAX).unwrap();
+    let far = "./".repeat((most - 20) / 2);
     for file in ["out", "pipe", "ideas.txt", "not-there"] {
         assert_eq!(
             shop.does(&format!("cat {far}{file}")),
@@ -329,13 +331,15 @@ fn a_trick_is_never_one_that_only_looks() {
         &folder,
         &format!("/bin:{folder}/up/shop"),
         "/bin:/tmp/x",
-        "/private/tmp:/bin",
         "/bin:/var/tmp/x",
         &format!("/bin:{}", std::env::temp_dir().join("x").display()),
         &format!("/bin:{folder}/../beside"),
     ] {
         assert_eq!(shop.by(path, "ls"), Does::Unclear, "{path}");
     }
+    // Where `/tmp` really is on a Mac. On Linux it's no link.
+    #[cfg(target_os = "macos")]
+    assert_eq!(shop.by("/private/tmp:/bin", "ls"), Does::Unclear);
 }
 
 /// Then a name without its folder could be another file's.
@@ -379,7 +383,7 @@ fn what_could_move_the_shell_is_known() {
     for command in [
         "ls",
         "cat /etc/hosts; rm \"$X\"",
-        "ls | awk 1",
+        "ls | sort",
         "./tool.sh && ls",
         "mkdir a && ./tool.sh",
         &format!("cd {folder} && ls"),
@@ -492,9 +496,14 @@ fn another_program_is_told_by_name() {
             starts(Program::InTheFolder("./tool.sh".into()), false),
         ),
         // It says that it's an app and is none.
+        #[cfg(target_os = "macos")]
         (
             "/Applications/../tmp/Notes.app/x".into(),
             starts(named("/Applications/../tmp/Notes.app/x"), false),
+        ),
+        (
+            "/usr/../tmp/Notes.app/x".into(),
+            starts(named("/usr/../tmp/Notes.app/x"), false),
         ),
         (
             "/tmp/Notes.app/x".into(),
@@ -503,6 +512,8 @@ fn another_program_is_told_by_name() {
     ] {
         assert_eq!(shop.does(&command), does, "{command}");
     }
+    // From a folder that isn't there nobody knows where `..` leads: `/Applications` on Linux.
+    assert_eq!(shop.does("/not-there/../tmp/x"), Does::Unclear);
     assert_eq!(shop.does("\"$X\" ls"), Does::Unclear);
     assert_eq!(shop.does("$X ls"), Does::Unclear);
 }
