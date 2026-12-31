@@ -372,6 +372,13 @@ jobs:
         with:
           cache: windows
           save: ${{ contains(matrix.parts, 'app') }}
+      # Rust's own copy of LLVM's linker, which comes with the toolchain: our crates and their
+      # tests built in 730 s with it, and in 840 with Microsoft's (one machine, in turn). Only
+      # for these tests: what people get is linked by Microsoft's (desktop-release.yml), and so
+      # is a build on your own PC. After the caches, as their key goes by such variables.
+      - name: The tests are linked by rust-lld
+        shell: bash
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
       - name: Tests to run, for a pull request those its changes can break
         shell: bash
         env:
