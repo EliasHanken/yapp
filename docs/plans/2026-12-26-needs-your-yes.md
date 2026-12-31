@@ -4,7 +4,7 @@
 Code read on main at 9cff7e22a. Sizes (S, M, L) are guesses.
 
 > **Where this plan and [ADR-0016's amendment of 2026-12-28](../adr/0016-extensions.md#amendment-2026-12-28-a-bot-asks-a-person-says-yes) differ,
-> the ADR counts.** The text below stays as it was approved. What the ADR marks **(new)** is the founder's to decide. It says instead:
+> the ADR counts.** The text below stays as it was approved. The founder said yes to what the ADR marks **(new)** (2026-12-30). It says instead:
 >
 > | Section here | What the ADR says |
 > |---|---|

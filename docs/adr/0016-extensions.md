@@ -5,7 +5,7 @@
   ([below](#amendment-2026-12-20-registration-open-to-everyone-founder-private-and-shared-apps-pause));
   2026-12-22, bot storage and official apps
   ([below](#amendment-2026-12-22-bot-storage-and-official-apps));
-  2026-12-28, a bot asks and a person says yes, **proposed, not built**
+  2026-12-28, a bot asks and a person says yes, **decided, not built**
   ([below](#amendment-2026-12-28-a-bot-asks-a-person-says-yes))
 - Date: 2026-12-16
 - Deciders: founder, founding engineer
@@ -799,10 +799,10 @@ let people follow a log as it's written, on a sheet of a panel's page.
 
 ## Amendment 2026-12-28: a bot asks, a person says yes
 
-**Proposed. Nothing here is built.** From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
+**Decided. Nothing here is built.** From the [plan](../plans/2026-12-26-needs-your-yes.md) (approved by the founder,
 2026-12-26), for its slice 1. It decides who may do what, so it's read by someone who didn't write it before the code,
 with the rows T181 to T188 of the [threat model](../security/threat-model.md). **(new)** marks what adds to the
-approved plan or changes it: those are the founder's to decide.
+approved plan or changes it. The founder said yes to all of those on 2026-12-30.
 
 A bot shows one exact thing it wants to do. Someone who may says Yes or No. A Yes counts once, for exactly what was
 shown, and not after its time. The server keeps the ask and the answer. The bot does the thing, and YAPP can't check
