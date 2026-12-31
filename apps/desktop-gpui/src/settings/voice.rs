@@ -88,11 +88,14 @@ impl VoicePage {
         }
     }
 
-    /// Draw the device lists in `theme` from now on. The meter and check take the
-    /// panel's theme when the page next opens.
+    /// Draw in `theme` from now on: the device lists, and the meter and check while the
+    /// page is open.
     pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<SettingsPanel>) {
         for list in [&self.mic, &self.speakers] {
             list.update(cx, |d, cx| d.set_theme(theme, cx));
+        }
+        if let Some(check) = &self.check {
+            check.update(cx, |c, cx| c.set_theme(theme, cx));
         }
     }
 
