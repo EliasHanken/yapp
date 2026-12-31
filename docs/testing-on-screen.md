@@ -293,6 +293,36 @@ connection, and ends with an error if somebody muted was heard or a microphone o
 It takes twelve minutes and installs nothing: what makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
 put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
 
+## A real call, without people
+
+Two copies of the real app sit in one call on one of GitHub's Linux machines, each with a
+screen, a microphone and speakers of its own, all made up. They're worked with the mouse and
+the keys, and what the other one hears and sees is measured: a made-up voice by how alike
+its loudness is on both sides, a shared window by its colour, its place and its shape.
+
+```sh
+gh workflow run try-call.yml --ref my-branch                                # a call
+gh workflow run try-call.yml --ref my-branch -F steps=in-view               # the picture in the corner
+gh workflow run try-call.yml --ref my-branch -F steps=cost -F profile=dist  # what that costs
+gh run download <run> --dir /tmp/call                                       # pictures, logs, numbers
+```
+
+- **`call`**: both are heard, mute is mute, a share is seen only after Watch and then all of
+  it, Switch, Stop, a whole screen, Leave in Settings, the server starting anew, and closing
+  the window and coming back.
+- **`in-view`**: the picture in the corner of the messages: where it is, scrolling, Switch,
+  putting it away and getting it back.
+- **`cost`**: the watcher's processor time on the call's page, in a channel with the corner
+  and without. Only the difference between them says something: the machine has no graphics
+  card, so the processor draws. That part is given by itself.
+
+Run it before a release, and when a change touches the call, shares or what's drawn of them.
+The branch needs the workflow's file: an older one merges main first. New steps go in
+`scripts/try-call/`, a file each, with a line in `run.py`.
+
+It doesn't show how a real microphone, camera, graphics card or Wayland behaves, nor
+anything on Windows and macOS, nor a bad line (that's "Bad internet", above).
+
 ## Without a window
 
 `look` runs the real app against the sandbox's server, with no window and nothing on
