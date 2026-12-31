@@ -34,7 +34,8 @@ use crate::authz;
 use crate::error::AppError;
 use crate::moderation::{name_in_log, record_in_channel};
 use crate::profiles::user_dto;
-use crate::{channel_bans, rooms, standing};
+use crate::standing::{self, Standing};
+use crate::{channel_bans, rooms};
 
 /// How `channel_roles` spells that a role sees the channel. No [`ChannelUse`]: those are for
 /// who sees it already.
@@ -138,7 +139,7 @@ async fn set(
         false => {
             let mut add: BTreeSet<UserId> = req.add.iter().copied().collect();
             for person in &add {
-                ensure_may_be_added(&mut tx, workspace, channel, *person).await?;
+                ensure_may_be_added(&mut tx, &standing, (workspace, channel), *person).await?;
             }
             if now.everyone() {
                 close(&mut tx, channel).await?;
@@ -263,8 +264,8 @@ async fn ensure_known_roles(
 /// person ([`crate::channel_members::add`]).
 async fn ensure_may_be_added(
     tx: &mut PgConnection,
-    workspace: WorkspaceId,
-    channel: ChannelId,
+    standing: &Standing,
+    (workspace, channel): (WorkspaceId, ChannelId),
     person: UserId,
 ) -> Result<(), AppError> {
     // Their membership stays until this commits, or their place here would outlive it.
@@ -276,12 +277,7 @@ async fn ensure_may_be_added(
     .fetch_optional(&mut *tx)
     .await?;
     member.ok_or(AppError::NotFound)?;
-    match channel_bans::is_kept_out(tx, person, channel).await? {
-        true => Err(AppError::Conflict(
-            "a moderator is keeping them out of this channel",
-        )),
-        false => Ok(()),
-    }
+    channel_bans::ensure_not_kept_out(tx, standing, person, channel).await
 }
 
 /// None of those `losing` the channel stands above `level`, whoever takes it from them: they

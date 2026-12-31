@@ -26,6 +26,9 @@ pub(super) fn about(room: &Room, on: bool, name: &str) -> String {
         CantPlay::Lockdown => {
             format!("The workspace is locked down, and {name} is too new here to come in")
         }
+        CantPlay::Unknown if room.others_see_why => {
+            return format!("{name} can't play here now. An owner or admin can see why.");
+        }
         CantPlay::Unknown => return format!("{name} can't play here now"),
     };
     match on {
@@ -127,6 +130,7 @@ mod tests {
             limited,
             allowed: false,
             kept,
+            others_see_why: false,
             you_take_out: true,
         }
     }
@@ -162,6 +166,10 @@ mod tests {
             assert_eq!(says(kept, true), format!("{why}, so it plays nothing here"));
         }
         assert_eq!(says(CantPlay::Unknown, true), "Music can't play here now");
+        let mut unsaid = room(true, false, Some(CantPlay::Unknown));
+        unsaid.others_see_why = true;
+        let elsewhere = "Music can't play here now. An owner or admin can see why.";
+        assert_eq!(about(&unsaid, true, "Music"), elsewhere);
     }
 
     #[test]

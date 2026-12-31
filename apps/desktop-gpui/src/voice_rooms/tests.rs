@@ -537,9 +537,12 @@ fn who_may_not_know_of_a_ban_isnt_told_of_one(cx: &mut TestAppContext) {
     for room in &mut place.lock().expect("whole").rooms {
         (room.bot_can_enter, room.why_not) = (false, Some(CantPlay::KeptOut));
     }
+    // Nor is a reason that isn't said: somebody else can see it.
+    place.lock().expect("whole").rooms[1].why_not = None;
     asked_again(&mut o);
-    assert!(!is_on(&mut o, "Lounge. Music can't play here now"));
-    assert!(!is_on(&mut o, "Planning. Music can't play here now"));
+    let elsewhere = "Music can't play here now. An owner or admin can see why.";
+    assert!(!is_on(&mut o, &format!("Lounge. {elsewhere}")));
+    assert!(!is_on(&mut o, &format!("Planning. {elsewhere}")));
     let said = tree(&mut o);
     let tells = |label: &str| label.contains("kept out") || label.contains("banned");
     let told = said.nodes.iter().filter_map(|n| n.label.as_deref());
