@@ -187,6 +187,7 @@ impl Shell {
         }
         let mut kept = drawn.clone();
         kept.extend(self.popped_out_cameras());
+        kept.extend(self.cameras_in_corner());
         self.camera_videos.keep_only(&kept, cx);
         for user in drawn {
             self.take_camera_frame(user, cx);
@@ -202,8 +203,11 @@ impl Shell {
             true => self.modal_view::<CameraDialog>(ModalKind::Camera),
             false => None,
         };
-        let wanted = on_screen || dialog.is_some();
-        let Some(frame) = wanted.then(|| self.client.camera_frame(user)).flatten() else {
+        if !on_screen && dialog.is_none() {
+            let frame = self.camera_picture_for_corner(user, cx);
+            return frame.is_some_and(|frame| self.camera_videos.put(user, frame, cx));
+        }
+        let Some(frame) = self.client.camera_frame(user) else {
             return false;
         };
         if let Some(dialog) = dialog {

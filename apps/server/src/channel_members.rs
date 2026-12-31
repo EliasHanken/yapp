@@ -13,6 +13,7 @@ use yapp_domain::{ChannelId, Power, UserId, WorkspaceId};
 use yapp_protocol::http::UserDto;
 
 use crate::apps::agents;
+use crate::apps::panels::jobs;
 use crate::authz;
 use crate::channel_bans;
 use crate::error::AppError;
@@ -161,6 +162,7 @@ pub async fn remove(
     if !was_added {
         return Err(AppError::NotFound);
     }
+    jobs::left(&mut tx, &[target], &[channel]).await?;
     tx.commit().await?;
     Ok(target)
 }

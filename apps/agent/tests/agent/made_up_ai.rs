@@ -4,7 +4,6 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader, Write as _, stdin};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -13,6 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::check::{Speaks, does_the_steps};
+use crate::made_up_program::makes_program;
 
 const HERE: &str = "MADE_UP_AI";
 pub const MODE: &str = "default";
@@ -35,8 +35,7 @@ impl MadeUp {
             here.display().to_string().replace('\'', r"'\''"),
             ours.display()
         );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        makes_program(&program, &script);
         let made_up = MadeUp {
             here: here.to_owned(),
         };

@@ -68,10 +68,31 @@ nothing: GPUI 0.3 doesn't ask there.
 - Reading the conversation (here or on another device) takes its notification away; a
   ring that stops takes its call notification away (not on Linux, as above).
 
+## Read out by a screen reader
+
+What comes to the channel in front of you notifies nobody, as you're looking at it. A screen
+reader says it instead (`news_said.rs`), and is quiet by the same rules, in `rules.rs`:
+
+- Nothing under Do Not Disturb, also in front of you, and nothing of it later.
+- Nothing in a channel you muted, except a mention of you, which notifies there too. A
+  conversation you muted is quiet altogether.
+- Nothing from people you blocked, no call records, and nothing that was sent silently.
+- Where it's Focus it's said: a notification shows there too.
+- **Say new messages** is a choice of its own: always, not in a call (from the start), or
+  never. Turning notifications off doesn't change it.
+
+The first message is said by name as it comes. What comes after it waits 3 seconds and is said
+as how many they are and the newest. While it goes on, each wait is twice the last, up to 24
+seconds; it starts over once nothing came for two waits. Further up you hear only how many
+came. That something failed, or that a message of yours wasn't sent, is always said.
+
+Without a screen reader none of this asks the device's store or draws.
+
 ## Settings
 
 **Settings → This device → Notifications**, kept per device: show notifications, show
-message text in notifications, calls. All on by default.
+message text in notifications, calls. All on by default. And when a screen reader says new
+messages.
 
 ## Platforms
 

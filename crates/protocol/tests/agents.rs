@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{DocChange, DocEditId, DocId, InstallationId};
+use yapp_domain::{DocChange, DocEditId, DocId, InstallationId, MessageId};
+use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
@@ -259,4 +260,103 @@ fn a_pages_access_need_not_name_agents() {
     let access: DocAccessResponse = serde_json::from_value(said.clone()).unwrap();
     assert!(access.agents.is_empty());
     assert_eq!(serde_json::to_value(&access).unwrap(), said);
+}
+
+fn job_page() -> JobPage {
+    JobPage {
+        how: JobHow::Working,
+        took_s: None,
+        sentence: Some("Customers can pick Light or Dark.".into()),
+        not_checked: None,
+        steps: vec![
+            JobStep {
+                title: "Make the dark colours".into(),
+                how: StepHow::Past,
+            },
+            JobStep {
+                title: "Run the tests".into(),
+                how: StepHow::Now,
+            },
+        ],
+        files: Some(JobFiles {
+            named: vec![JobFile {
+                name: "src/settings.js".into(),
+                is: FileIs::Changed,
+                lines: Some(LinesChanged { new: 3, gone: 1 }),
+                why: Some("Asks which look you want".into()),
+            }],
+            more: 2,
+            others: true,
+        }),
+    }
+}
+
+#[test]
+fn golden_agent_tabs() {
+    let order = MessageId::from_uuid(Uuid::from_u128(31));
+    check(
+        "make_tab_request",
+        &MakeTabRequest {
+            order,
+            title: "Dark theme".into(),
+            page: job_page(),
+        },
+    );
+    let over = JobPage {
+        how: JobHow::Unfinished,
+        took_s: Some(360),
+        not_checked: Some("Old phones".into()),
+        steps: Vec::new(),
+        files: None,
+        ..job_page()
+    };
+    check("job_page_over", &over);
+    let how = JobHow::CutOff;
+    check("end_tab_request", &EndTabRequest { how });
+    check(
+        "panel_job",
+        &PanelJobDto {
+            order,
+            owner: user(1, "ada", "Ada").id,
+            over: true,
+            kept: false,
+            goes_at: Some(datetime!(2027-01-07 17:49 UTC)),
+        },
+    );
+    check(
+        "tab_agents_response",
+        &TabAgentsResponse {
+            agents: vec![TabAgentDto {
+                installation_id: InstallationId::from_uuid(Uuid::from_u128(21)),
+                bot: user(2, "claude", "Claude"),
+                owner: user(1, "ada", "Ada"),
+                allowed: true,
+            }],
+        },
+    );
+    check("allow_tabs_request", &AllowTabsRequest { allowed: true });
+    check("keep_tab_request", &KeepTabRequest { kept: true });
+}
+
+/// The server never takes a word it doesn't know, nor more than what's asked for: there's no field
+/// for blocks, code or buttons.
+#[test]
+fn a_job_says_only_what_it_may() {
+    let page = serde_json::to_value(job_page()).unwrap();
+    let read = |page: Value| serde_json::from_value::<JobPage>(page);
+    assert!(read(page.clone()).is_ok());
+    for (at, value) in [
+        ("/how", json!("approved")),
+        ("/how", json!("unknown")),
+        ("/steps/0/how", json!("checked")),
+        ("/files/named/0/is", json!("safe")),
+        ("/content", json!([])),
+        ("/files/named/0/text", json!("let a = 1;")),
+        ("/files/named/0/lines/new", json!(-1)),
+    ] {
+        let mut page = page.clone();
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        page.pointer_mut(parent).unwrap()[key] = value;
+        assert!(read(page).is_err(), "{at}");
+    }
 }

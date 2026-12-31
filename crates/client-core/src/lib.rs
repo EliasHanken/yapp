@@ -158,7 +158,7 @@ pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB
 pub use left_at::LeftAt;
 pub use logging::may_log;
 pub use look::{LookPlace, LooksShown, OwnLook};
-pub use notification_prefs::NotificationPrefs;
+pub use notification_prefs::{NotificationPrefs, SayMessages};
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use pop_out_prefs::{Corner, PopOutPrefs};
 pub use profiles::ProfileImage;
