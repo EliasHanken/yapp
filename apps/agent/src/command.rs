@@ -269,7 +269,8 @@ impl<'a> Teller<'a> {
         let (program, rest) = words.split_first()?;
         let program = program.as_deref()?;
         let rest: Option<Vec<String>> = rest.iter().cloned().collect();
-        let Some(known) = programs::known(program) else {
+        let known = programs::known(program);
+        let Some(known) = known.filter(|known| known.is_that(rest.as_deref())) else {
             let is_one = !read::is_of_the_shell(program) && !program.is_empty();
             // A `-` alone has zsh run what comes after it.
             (is_one && !program.starts_with('-')).then_some(())?;

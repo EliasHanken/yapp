@@ -1571,7 +1571,7 @@ fn a_secret_in_an_order_doesnt_get_into_its_page() {
             "It stands in the channel.",
         ),
         ("@atlas use th3-se\u{200d}cret", "It stands in the channel."),
-        ("@atlas look at\u{200b} it", "  @atlas look at it"),
+        ("@atlas look at\u{200b} it", "@atlas look at it"),
     ] {
         let mut channel = greeted(&me);
         let order = said(&me, me.owner, asked);

@@ -15,6 +15,7 @@ use yapp_domain::{DocEditId, DocId, MessageId};
 use super::{TWICE, Waits, Worker};
 use crate::bridge::May;
 use crate::checked::Checked;
+use crate::job::says_nothing;
 use crate::job::shown::{self, Inside};
 use crate::job::{self, How};
 use crate::job_page::jobs::{Jobs, Then};
@@ -294,13 +295,17 @@ impl Worker {
         let Some(job) = self.docs.jobs.now.as_mut().filter(|job| job.has_page()) else {
             return call.say(Ok(shown::SEEN.to_owned()));
         };
-        let mut show = json!({ "steps": steps(&now.job, true), "result": call.with["result"],
-            "not_checked": call.with["not_checked"] });
+        let text = |name: &str| call.with[name].as_str().filter(|text| !says_nothing(text));
+        let (needs_you, not_done) = (text("needs_you"), text("not_done"));
+        let is_done = now.no.is_none() && needs_you.is_none() && not_done.is_none();
+        let mut show = json!({ "steps": steps(&now.job, is_done), "result": call.with["result"],
+            "not_checked": call.with["not_checked"], "needs_you": needs_you,
+            "not_done": not_done });
         if let Some(how) = &self.docs.how {
             show["how"] = how.as_str().into();
         }
         let shows = Show::read(&show, &self.setup.secrets);
-        match shows.and_then(|show| job.shows(show)) {
+        match shows.and_then(|show| job.shows(show.after_a_no(now.no))) {
             Ok(_) => self.docs.result = Some((call, Instant::now() + RESULT_WAITS)),
             Err(why) => call.say(Err(why)),
         }
