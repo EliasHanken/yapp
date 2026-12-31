@@ -334,8 +334,8 @@ pub(crate) async fn keep_going(
         _ => Ended::Broke,
     };
     if window.app.is_some() && is_refused(&ended) {
-        // `serve` has asked: the server doesn't know this token, it isn't only switched off. Without
-        // it the app sees that a start takes a code.
+        // `serve` ends with this only once the server said itself that it doesn't know this token
+        // (`comes_back`). Without it the app sees that a start takes a code.
         held.forget_token(&link);
     }
     out(match ended {

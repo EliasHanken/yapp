@@ -363,9 +363,10 @@ pub fn is_refused(e: &yapp_bot::Error) -> bool {
     is_unknown(e) || is_switched_off(e) || matches!(e, yapp_bot::Error::TokenRefused(_))
 }
 
-/// The server doesn't know this token (any more).
+/// The server doesn't know this token (any more), in its own words: a 401 alone may be from
+/// something in between, such as a proxy that wants a password.
 pub fn is_unknown(e: &yapp_bot::Error) -> bool {
-    matches!(e, yapp_bot::Error::Api { status: 401, .. })
+    matches!(e, yapp_bot::Error::Api { status: 401, .. }) && e.is(ErrorCode::Unauthorized)
 }
 
 /// The app is there but switched off, so its token may work again.

@@ -151,3 +151,69 @@ async fn started_from_the_app_it_links_runs_stops_and_goes_on_without_a_code(poo
     let why = taken.end.await.unwrap().unwrap_err().to_string();
     assert!(why.contains("\"Plants\" going already"), "{why}");
 }
+
+/// A proxy in between wants a password: what opens the bot stays, and it's tried again. The same
+/// number from the server itself, in its own words, ends the link.
+#[tokio::test]
+async fn only_the_servers_own_word_ends_a_link() {
+    const OURS: &str = r#"{"error": {"code": "unauthorized", "message": "no"}}"#;
+    const ID: &str = "0193f7a0-0000-7000-8000-000000000001";
+    let linked = json!({ "token": "yapp_b_fine", "installation_id": ID, "name": "Plants",
+        "maker": "0193f7a0-0000-7000-8000-000000000002" });
+    let says = Arc::new(Mutex::new("<html>Sign in to the Wi-Fi</html>"));
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (word, paths) = (Arc::clone(&says), Arc::clone(&asked));
+    let refuses = move |uri: axum::http::Uri| {
+        paths.lock().unwrap().push(uri.path().to_owned());
+        let said = *word.lock().unwrap();
+        async move { (axum::http::StatusCode::UNAUTHORIZED, said) }
+    };
+    let trades = axum::routing::post(move || async move { axum::Json(linked) });
+    let app = axum::Router::new()
+        .route("/v1/app-links", trades)
+        .fallback(refuses);
+    let at = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}/", at.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(at, app).await });
+
+    let (folder, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let run = ["sh", "bot.sh"];
+    std::fs::write(folder.path().join("bot.toml"), format!("run = {run:?}")).unwrap();
+    std::fs::write(folder.path().join("bot.sh"), LEAVES_ONE).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let start = |code: Option<&str>| {
+        let go = Go {
+            is_bot: true,
+            run: run.map(str::to_owned).to_vec(),
+            server: server.clone(),
+            installation: ID.to_owned(),
+            code: code.map(str::to_owned),
+        };
+        Started::with(folder.path(), own.path(), id, go)
+    };
+    let here = Here {
+        computer: Computer {
+            name: "ADA-LAPTOP".into(),
+            id: Some(id),
+        },
+        own: Some(own.path().to_owned()),
+    };
+    let linked_here = || found(folder.path(), &here).unwrap().link.unwrap().here;
+
+    let waits = start(Some("K7QM-4M2B"));
+    let tries_again = async || {
+        let told = waits.told.lock().unwrap();
+        let mut says = told.iter().map(|tell| format!("{tell:?}"));
+        says.any(|said| said.contains("doesn't answer, trying again"))
+    };
+    eventually("it tries again", tries_again).await;
+    let paths = asked.lock().unwrap().clone();
+    assert!(paths.len() > 1, "at the gateway, then who it is: {paths:?}");
+    assert_eq!(waits.stops().await.0, End::Stopped);
+    assert!(linked_here());
+
+    *says.lock().unwrap() = OURS;
+    let ended = start(None).end.await.unwrap().unwrap();
+    assert_eq!(ended, End::Over(Over::Said));
+    assert!(!linked_here());
+}
