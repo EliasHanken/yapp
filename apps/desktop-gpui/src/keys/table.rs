@@ -505,7 +505,7 @@ const IN_A_CALL: &[Key] = &[
     TILE_SMALLER,
     Key::new(
         &["down"],
-        "The choices of a button, in a call's bar",
+        "The settings of a button in your call",
         toolbar::KEY_CONTEXT,
         || Box::new(menu::ShowMenu),
     ),

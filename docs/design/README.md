@@ -141,9 +141,27 @@ dimmed and with the reason in its tooltip. So nothing slides under a press when 
 comes up.
 
 By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
-stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a right-click opens the
-choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
-are the choices Settings has, made with the same calls.
+stops of their own, so no arrow lands on Leave by mistake.
+
+**Quick settings.** The microphone, headphones, camera and share have a panel with the few things
+people change in a call (`call_menu.rs`): in the bar, in the call box and in the rail. Its first
+line is what a press on the button does, in the tooltip's place. The choices are the ones Settings
+has, made with the same calls; those of the first three are in More too.
+
+- It opens clear of its button (`Edge::OverMiddle`, `OverLeft`, `Beside`), so the button can still
+  be pressed. The call box's open over its top edge, all four in the same place, and beside it in a
+  low window: nothing in the box is covered, Leave least of all. The box under the settings' list
+  has none.
+- **By the pointer** (`call_menu/rest.rs`) it opens after 350 ms of rest, and the next button's at
+  once while one is open. It stays while the pointer heads for the panel, whatever it crosses
+  (`heads_to`, as for a submenu), and closes 200 ms after it left, or 400 ms after it stopped on the
+  way. A step aside on the way opens the next button's only if it stays there for 100 ms. It goes for
+  whatever else opens, and Esc closes it first, wherever the keys are. It never takes the keys, and
+  never opens after a press on the button or Esc until the pointer has been away, in a drag, over
+  something else that's open, or while you write.
+- **A right-click, ↓ or ⇧F10** opens the same at once, with the keys in it. That, or a press inside,
+  pins it until Esc or a press outside.
+- **How loud you are** is what the ring around your face shows. No microphone is opened for it.
 
 ### Arranging a call's tiles
 

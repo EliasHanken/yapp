@@ -36,6 +36,7 @@ pub struct IconButton {
     words: Option<SharedString>,
     tint: Option<Hsla>,
     says_now: Option<SaysNow>,
+    no_tooltip: bool,
 }
 
 /// The tooltip's words, made as it's shown.
@@ -57,6 +58,7 @@ impl IconButton {
             words: None,
             tint: None,
             says_now: None,
+            no_tooltip: false,
         }
     }
 
@@ -117,6 +119,12 @@ impl IconButton {
     /// What its tooltip says, asked for as it comes up: for words that change by the minute.
     pub fn says_now(mut self, says: impl Fn(&App) -> SharedString + 'static) -> Self {
         self.says_now = Some(Rc::new(says));
+        self
+    }
+
+    /// What opens as the pointer rests on it says what it does, in its tooltip's place.
+    pub fn no_tooltip(mut self) -> Self {
+        self.no_tooltip = true;
         self
     }
 
@@ -183,7 +191,7 @@ impl IconButton {
                 true => s.shadow(ring_around(&c)),
                 false => s.border_color(c.focus_ring),
             })
-            .tooltip(tooltip)
+            .when(!self.no_tooltip, |d| d.tooltip(tooltip))
             .child(
                 icon(self.glyph, t.layout.icon, ink)
                     .group_hover(GROUP, move |s| s.text_color(pointed_at)),

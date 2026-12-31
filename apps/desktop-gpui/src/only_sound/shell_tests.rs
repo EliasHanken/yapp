@@ -533,8 +533,9 @@ fn the_share_buttons_menu_has_it_where_your_role_may_share_and_speak(cx: &mut Te
     let mut s = sharer(cx, &["Player"]);
     s.reach_the_share_button();
     s.o.press("shift-f10");
-    assert_eq!(s.rows(), [super::LABEL]);
-    s.o.cx.simulate_keystrokes("down enter");
+    let screen = "Share your screen…";
+    assert_eq!(s.rows(), [screen, super::LABEL]);
+    s.o.cx.simulate_keystrokes("down down enter");
     s.o.run_jobs();
     assert_eq!(s.listed().0, ["Player"]);
     s.o.press("escape");
@@ -542,7 +543,8 @@ fn the_share_buttons_menu_has_it_where_your_role_may_share_and_speak(cx: &mut Te
     sound_is(&mut s.o, player_on());
     s.reach_the_share_button();
     s.o.press("shift-f10");
-    assert_eq!(s.rows(), [super::ANOTHER, super::STOP]);
+    let stop = "Stop sharing the sound of Player";
+    assert_eq!(s.rows(), [screen, super::ANOTHER, stop]);
     s.o.press("end enter");
     assert_eq!(s.catch_up(), OnlySound::Stopped(ShareStop::You));
 
