@@ -167,7 +167,7 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
         cx,
         |_, cx| {
             let offer = Offer::new(invite, here);
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
+            InviteOffer::new(offer, handle, servers, cx)
         },
         |e: &OfferEvent| match e {
             OfferEvent::Dismiss => "dismiss".into(),

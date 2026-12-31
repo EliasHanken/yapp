@@ -29,6 +29,7 @@ use yapp_protocol::http::InvitePreviewResponse;
 use yapp_protocol::invite::AppInvite;
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
+use crate::appearance;
 use crate::avatar;
 use crate::errors;
 use crate::form;
@@ -37,6 +38,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::note::note;
 use crate::ui::problem::outcome;
+use crate::ui::say;
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
 
 /// The most of a workspace's name the card shows.
@@ -440,7 +442,6 @@ pub struct InviteOffer {
     offer: Offer,
     rt: crate::job::Jobs,
     servers: Servers,
-    theme: Theme,
     /// The picture on the workspace's icon, once it's here.
     picture: Option<Arc<RenderImage>>,
     /// The words to send back are on the clipboard.
@@ -461,14 +462,12 @@ impl InviteOffer {
         offer: Offer,
         rt: crate::job::Jobs,
         servers: Servers,
-        theme: Theme,
         cx: &mut Context<Self>,
     ) -> InviteOffer {
         let mut this = InviteOffer {
             offer,
             rt,
             servers,
-            theme,
             picture: None,
             copied: false,
             focus: cx.focus_handle(),
@@ -493,7 +492,16 @@ impl InviteOffer {
     }
 
     /// Joining didn't work: say why.
-    pub(crate) fn join_failed(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(crate) fn join_failed(
+        &mut self,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The button that had the keys goes.
+        if self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         self.offer.failed(message);
         cx.notify();
     }
@@ -549,7 +557,9 @@ impl InviteOffer {
         .detach();
     }
 
-    fn trust(&mut self, cx: &mut Context<Self>) {
+    fn trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The button that had them goes.
+        window.focus(&self.focus, cx);
         self.offer.trust();
         self.preview_if_due(cx);
         cx.notify();
@@ -586,8 +596,9 @@ impl InviteOffer {
 }
 
 impl Render for InviteOffer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Not kept: light and dark may change while the card is open.
+        let t = appearance::theme(window, cx);
         let c = t.colors;
         let offer = &self.offer;
         let host = offer.invite.host.clone();
@@ -602,7 +613,7 @@ impl Render for InviteOffer {
                         true,
                         &t,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.trust(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.trust(window, cx))),
                 )
                 .child(cancel(&t, cx))
                 .into_any_element(),
@@ -692,11 +703,19 @@ impl Render for InviteOffer {
                         ),
                 )
             })
-            .child(
-                div()
+            .child({
+                let question = div()
+                    .id("invite-offer-question")
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(offer.question()),
-            )
+                    .child(offer.question());
+                // As the card opens it's the card's name. The server's answer comes later.
+                match offer.stage {
+                    Stage::Ask { .. } | Stage::Failed(_) | Stage::NeedsAccount => {
+                        say::politely(question.role(Role::Status), offer.question())
+                    }
+                    _ => question,
+                }
+            })
             .child(note(offer.detail(), &t))
             .when(offer.stage == Stage::NeedsAccount, |d| {
                 d.child(
@@ -1028,12 +1047,10 @@ mod tests {
         let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
         let servers = Servers::new(None, dir.path().into());
         let handle = crate::job::Jobs::on(rt.handle());
-        let (card, cx) = cx.add_window_view(|_, cx| {
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
-        });
+        let (card, cx) = cx.add_window_view(|_, cx| InviteOffer::new(offer, handle, servers, cx));
         run_jobs(&rt, cx);
         assert!(asked.lock().unwrap().is_empty(), "nothing before Continue");
-        cx.update(|_, cx| card.update(cx, |card, cx| card.trust(cx)));
+        cx.update(|window, cx| card.update(cx, |card, cx| card.trust(window, cx)));
         let both = run_jobs_until(&rt, cx, |_| asked.lock().unwrap().len() == 2);
         assert!(both, "{:?}", asked.lock().unwrap());
         run_jobs(&rt, cx);
@@ -1054,9 +1071,7 @@ mod tests {
         let servers = Servers::new(None, dir.path().into());
         let handle = crate::job::Jobs::on(rt.handle());
         let offer = Offer::new(invite(), out(false));
-        let (card, cx) = cx.add_window_view(|_, cx| {
-            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
-        });
+        let (card, cx) = cx.add_window_view(|_, cx| InviteOffer::new(offer, handle, servers, cx));
         let server = "Invite link for the server chat.example.org";
         let says = |cx: &mut gpui::VisualTestContext| {
             let tree = crate::a11y_tree::tree(cx);
@@ -1088,7 +1103,7 @@ mod tests {
         offer.trust();
         offer.previewed(said("Lobby", false));
         let (card, cx) = cx.add_window_view(|window, cx| {
-            let card = InviteOffer::new(offer, handle, servers, Theme::load(true), cx);
+            let card = InviteOffer::new(offer, handle, servers, cx);
             window.focus(&card.focus, cx);
             card
         });
@@ -1117,6 +1132,45 @@ mod tests {
         let tree = crate::a11y_tree::tree(cx);
         assert!(tree.has("Status", "Copied. Send it to whoever sent you the link."));
         assert!(tree.has("Button", "Close"));
+    }
+
+    /// Continue goes with its press, and the keys with it: they come back to the card, or Tab
+    /// would reach nothing on it any more. And the answer is said.
+    #[gpui::test]
+    fn after_continue_the_keys_are_on_the_card_and_the_answer_is_said(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::form::testing::{Asked, offline_client, run_jobs_until, serve};
+        cx.update(crate::keys::bind_keys);
+        let (rt, _client, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let host = listener.local_addr().expect("its address");
+        let answer = serde_json::to_vec(&said("Lobby", false).unwrap().unwrap()).unwrap();
+        rt.spawn(serve(listener, move |_: Asked| {
+            std::future::ready((200, answer.clone()))
+        }));
+        let link = format!("yapp://invite/{host}/yapp_i_abc");
+        let offer = Offer::new(parse_app_link(&link).unwrap(), out(false));
+        let servers = Servers::new(None, dir.path().into());
+        let handle = crate::job::Jobs::on(rt.handle());
+        let (card, cx) = cx.add_window_view(|window, cx| {
+            let card = InviteOffer::new(offer, handle, servers, cx);
+            window.focus(&card.focus, cx);
+            card
+        });
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        let answered = run_jobs_until(&rt, cx, |cx| {
+            card.read_with(cx, |card, _| card.offer.stage == Stage::NeedsAccount)
+        });
+        assert!(answered);
+        let question = "You need another link to join";
+        assert!(crate::a11y_tree::tree(cx).has("Status", question));
+
+        cx.simulate_keystrokes("tab");
+        crate::reach_tests::press(cx, "enter");
+        assert!(card.read_with(cx, |card, _| card.copied), "Tab gets there");
     }
 
     #[gpui::test]
