@@ -68,7 +68,7 @@ impl Shell {
         let bot = cards::name(&panel.bot);
         let about = match self.seen_by(panel) {
             Some(who) => who,
-            None => format!("From {bot}"),
+            None => (self.about_the_job(panel)).unwrap_or_else(|| format!("From {bot}")),
         };
         let said = SharedString::from(format!("{}. {about}. Open it", panel.title));
         div()

@@ -1123,6 +1123,7 @@ impl ClientHandle {
             server_games: Default::default(),
             server_game_programs: Default::default(),
             server_panels: Default::default(),
+            server_agents_tab: Default::default(),
             server_makes_apps: Default::default(),
             server_makes_bots: Default::default(),
             dm_requests: Default::default(),
