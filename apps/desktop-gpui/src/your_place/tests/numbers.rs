@@ -1,6 +1,7 @@
 //! What's red, and how much: on Home, on a community and on what's in your place.
 
-use yapp_domain::UserId;
+use yapp_domain::{Seq, UserId};
+use yapp_protocol::http::ThreadStateDto;
 use yapp_protocol::inbox::InboxItemDto;
 
 use super::*;
@@ -52,6 +53,10 @@ fn is_red(o: &mut Opened<'_>, conversation: ChannelId) -> bool {
         let direct = all.find(|d| d.id == conversation).expect("there");
         s.waits_in(direct)
     })
+}
+
+fn nth(n: i64) -> Seq {
+    Seq::try_from(n).expect("a place")
 }
 
 fn general(o: &mut Opened<'_>) -> ChannelId {
@@ -204,7 +209,7 @@ fn a_reply_read_in_its_thread_is_red_no_more(cx: &mut TestAppContext) {
     let root = message(there, 1, &bob, "lunch?");
     let reply = MessageDto {
         thread_root: Some(root.id),
-        thread_seq: Some(yapp_domain::Seq::try_from(1).expect("one")),
+        thread_seq: Some(nth(1)),
         ..message(there, 2, &bob, "@offline you too?")
     };
     come(&mut o, vec![root.clone(), reply]);
@@ -219,4 +224,52 @@ fn a_reply_read_in_its_thread_is_red_no_more(cx: &mut TestAppContext) {
         2,
         "unread there still"
     );
+}
+
+#[gpui::test]
+fn an_answer_in_your_thread_thats_in_the_group_too_counts_once(cx: &mut TestAppContext) {
+    let both = [person("Bob"), person("Cy")];
+    let (mut o, directs) = home_with(cx, &[&both]);
+    let me = o.shell(|s, _, _| s.client.user());
+    let root = message(directs[0], 2, &me, "lunch?");
+    let answer = |n: i64, in_group: bool| MessageDto {
+        seq: in_group.then(|| nth(n + 2)),
+        thread_root: Some(root.id),
+        thread_seq: Some(nth(n)),
+        ..message(directs[0], n + 2, &both[0], "yes")
+    };
+    come(&mut o, vec![root.clone(), answer(1, true)]);
+    let follows = ThreadStateDto {
+        channel_id: directs[0],
+        root_id: root.id,
+        following: true,
+        read_seq: nth(0),
+    };
+    let cache = o.cache.clone();
+    o.rt.block_on(cache.apply_thread_state(follows))
+        .expect("followed");
+    listed_for_you(&mut o, Vec::new());
+    let listed = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.inbox().number());
+    assert_eq!((listed(&mut o), red(&mut o).0), (1, 1));
+    // One that's only in the thread is told nowhere else.
+    come(&mut o, vec![answer(2, false)]);
+    listed_for_you(&mut o, Vec::new());
+    assert_eq!((listed(&mut o), red(&mut o).0), (1, 2));
+}
+
+#[gpui::test]
+fn a_changed_thread_counts_its_own_channel_again_and_no_other(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx, &[]);
+    let there = general(&mut o);
+    let counts = o.shell(|s, _, cx| {
+        // Numbers the cache doesn't have: one that's counted again goes.
+        for c in &mut s.workspaces[0].channels {
+            c.mentions = 7;
+        }
+        let root = yapp_domain::MessageId::new();
+        let channel_id = there;
+        s.on_event(Some(ClientEvent::ThreadChanged { channel_id, root }), cx);
+        [0, 1].map(|n| s.workspaces[0].channels[n].mentions)
+    });
+    assert_eq!(counts, [0, 7]);
 }

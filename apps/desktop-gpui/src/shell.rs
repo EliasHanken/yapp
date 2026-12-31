@@ -1239,11 +1239,11 @@ impl Shell {
                     self.refresh_thread_list();
                 }
                 // Its unread, your read mark, and a sound if it's news for you.
-                self.follows_changed(cx);
+                self.follows_changed(Some(channel_id), cx);
                 self.mind_what_is_heard(cx);
             }
             // Summary lines' dots and the Threads count are read while rendering.
-            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(cx),
+            Some(ClientEvent::ThreadFollowsChanged) => self.follows_changed(None, cx),
             // Names and pictures on messages come from the cache: re-read what's shown.
             Some(ClientEvent::UserChanged { user_id }) => {
                 self.card_may_have_changed(Some(user_id), cx);
@@ -1269,7 +1269,7 @@ impl Shell {
                 self.show_events(cx);
                 self.ring_room_bells(cx);
                 // Nothing of theirs is for you, or it is again.
-                self.count_again(true);
+                self.count_again(unread::CountAgain::Unread);
                 self.friends_changed(cx);
                 self.requests_changed(cx);
             }
@@ -1507,7 +1507,7 @@ impl Shell {
                 self.ahead.changed(None);
                 if ev.is_none() {
                     self.follow_connection(cx);
-                    self.follows_changed(cx);
+                    self.follows_changed(None, cx);
                     self.activity_changed(cx);
                     self.events_changed(cx);
                     self.card_may_have_changed(None, cx);

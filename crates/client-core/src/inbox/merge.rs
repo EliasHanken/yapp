@@ -399,6 +399,8 @@ impl Sources {
         struct Sum {
             replies: u32,
             loud: u32,
+            /// Of `loud`, those that are only in the thread.
+            loud_only_there: u32,
             last_at_ms: i64,
         }
         let mut threads: BTreeMap<(MessageId, ChannelId), Sum> = BTreeMap::new();
@@ -411,6 +413,7 @@ impl Sources {
             let sum = threads.entry((t.root, t.channel)).or_default();
             sum.replies += t.replies;
             sum.loud += t.loud;
+            sum.loud_only_there += if t.in_channel { 0 } else { t.loud };
             sum.last_at_ms = sum.last_at_ms.max(t.last_at_ms);
         }
         (threads.into_iter())
@@ -423,6 +426,7 @@ impl Sources {
                         about: about.and_then(|m| self.shown_words(m)),
                         replies: sum.replies,
                         yours,
+                        in_channel: sum.loud > 0 && sum.loud_only_there == 0,
                     },
                     place: self.places.get(&channel).cloned(),
                     at: at_ms(sum.last_at_ms),
