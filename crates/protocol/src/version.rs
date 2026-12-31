@@ -475,6 +475,11 @@ pub const AGENTS_WRITE: &str = "agents.write.v1";
 /// `GET /v1/bot/me` and not among [`FEATURES`].
 pub const AGENTS_PAGES: &str = "agents.pages.v1";
 
+/// Agents are told how many people read a page or a channel that they see
+/// ([`crate::agents::AgentReadersDto`]), so their owner can be asked first. For agents alone, as
+/// [`AGENTS_PAGES`].
+pub const AGENTS_READERS: &str = "agents.readers.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].

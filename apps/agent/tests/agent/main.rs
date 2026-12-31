@@ -7,6 +7,7 @@ mod channel;
 mod check;
 mod connect;
 mod console;
+mod job;
 mod made_up_ai;
 mod made_up_console;
 mod pages;

@@ -18,6 +18,7 @@
 //!   else.
 
 pub mod http;
+pub(crate) mod readers;
 
 use std::collections::BTreeSet;
 
@@ -27,12 +28,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
 use yapp_domain::{
-    DocId, InstallationId, Power, UserId, WorkspaceId, check_changes, has_hidden_characters,
+    ChannelId, DocId, InstallationId, Power, UserId, WorkspaceId, check_changes,
+    has_hidden_characters,
 };
 use yapp_protocol::agents::{
-    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, COMPUTER_LABEL_CHARS,
-    ChangeDocRequest, ChangedDocResponse, LetAgentInRequest, LinkAgentRequest, MadeAgentResponse,
-    MakeAgentRequest, MakePageRequest,
+    AgentDocDto, AgentDocResponse, AgentDocsResponse, AgentDto, AgentMay, AgentReadersDto,
+    COMPUTER_LABEL_CHARS, ChangeDocRequest, ChangedDocResponse, LetAgentInRequest,
+    LinkAgentRequest, MadeAgentResponse, MakeAgentRequest, MakePageRequest,
 };
 use yapp_protocol::docs::DocPictureDto;
 use yapp_protocol::http::AuditAction;
@@ -47,6 +49,7 @@ use crate::apps::live::installation_live;
 use crate::apps::making::{self, manifest};
 use crate::apps::registry::{self, Origin};
 use crate::apps::{api, installs};
+use crate::authz;
 use crate::docs::agents::{self, Agent};
 use crate::docs::live::{self, Writer};
 use crate::docs::pictures;
@@ -54,6 +57,7 @@ use crate::error::AppError;
 use crate::profiles::user_dto;
 use crate::standing;
 use crate::two_factor::SignInCode;
+use readers::Of;
 
 /// What an agent may ask for. The rest is for bots people start things with: commands, widgets,
 /// a game's program.
@@ -529,6 +533,36 @@ async fn page(
 ) -> Result<AgentDocResponse, AppError> {
     ensure_docs(state, bot, Use::Read)?;
     agents::page(state, bot.user.id, doc).await
+}
+
+/// `GET /v1/bot/docs/{id}/readers`.
+async fn page_readers(
+    state: &AppState,
+    bot: &BotPrincipal,
+    doc: DocId,
+) -> Result<AgentReadersDto, AppError> {
+    ensure_docs(state, bot, Use::Read)?;
+    let (readers, above) = agents::readers(state, bot.user.id, doc).await?;
+    let told = readers.told(state, bot.user.id, Of::Page(doc)).await?;
+    Ok(AgentReadersDto { above, ..told })
+}
+
+/// `GET /v1/bot/channels/{id}/readers`.
+async fn channel_readers(
+    state: &AppState,
+    bot: &BotPrincipal,
+    channel: ChannelId,
+) -> Result<AgentReadersDto, AppError> {
+    api::count(state, bot, Use::Read)?;
+    if bot.owner.is_none() {
+        return Err(AppError::NotFound);
+    }
+    api::require(bot, Scope::MessagesRead)?;
+    let mut conn = state.pool.acquire().await?;
+    api::may_read(&mut conn, bot, channel).await?;
+    let readers = authz::people_who_read(&mut conn, channel).await?;
+    drop(conn);
+    readers.told(state, bot.user.id, Of::Channel(channel)).await
 }
 
 /// `POST /v1/bot/docs/{id}/edits`: one more change, whatever becomes of it.

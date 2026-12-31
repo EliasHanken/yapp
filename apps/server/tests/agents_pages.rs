@@ -25,7 +25,7 @@ use uuid::Uuid;
 use yapp_domain::{DocId, MAX_DOC_DEPTH, MAX_DOCS, MAX_DOCS_EACH, UserId};
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::{PLACE, plain, with_notes};
-use yapp_protocol::agents::{AgentDocDto, MAX_AGENT_PICTURE_BYTES};
+use yapp_protocol::agents::{AgentDocDto, AgentReadersDto, MAX_AGENT_PICTURE_BYTES};
 use yapp_protocol::docs::{DocDto, DocPictureDto, picture_address};
 use yapp_protocol::http::{AuditAction, ErrorBody};
 use yapp_server::app::Config;
@@ -197,6 +197,140 @@ async fn a_page_it_makes_reaches_nobody_who_couldnt_see_the_parent(pool: PgPool)
     let other = a.linked(&a.alice, "Forge").await;
     let path = format!("/v1/bot/docs/{page}");
     a.is_not_there(a.c.get(&other.token, &path).await).await;
+}
+
+/// What an owner is told before their agent's pages go somewhere: how many people see that, and
+/// whether it's open to all. Only of what the agent sees itself.
+#[sqlx::test]
+async fn it_hears_how_many_people_would_read_it(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (iris, _) = a.c.joined("iris", a.ws(), "member").await;
+    let plans = a.c.page(&a.alice, a.ws(), "Plans", None).await;
+    let agent = a.linked(&a.bob, "Atlas").await;
+    let page = format!("/v1/bot/docs/{plans}/readers");
+    a.is_not_there(a.c.get(&agent.token, &page).await).await;
+    a.let_in(&a.bob, &agent, plans).await;
+    let all: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memberships m JOIN users u ON u.id = m.user_id \
+         WHERE m.workspace_id = $1 AND u.kind <> 'bot'",
+    )
+    .bind(a.ws().as_uuid())
+    .fetch_one(&a.c.pool)
+    .await
+    .unwrap();
+    let general = format!("/v1/bot/channels/{}/readers", a.c.s.a_general);
+    let readers = async |path: &str| {
+        let told: AgentReadersDto = ok(a.c.get(&agent.token, path).await).await;
+        assert_eq!(told.digest.len(), 32);
+        (i64::from(told.people), told.everyone)
+    };
+    assert_eq!(readers(&page).await, (all, true));
+    assert_eq!(readers(&general).await, (all, true));
+
+    // Alice owns the place and bob is an admin; iris is named. What's in it goes by that, too.
+    a.close(plans, &[iris]).await;
+    assert_eq!(readers(&page).await, (3, false));
+    let inner = a.c.page(&a.alice, a.ws(), "Inner", Some(plans)).await;
+    let inner = format!("/v1/bot/docs/{inner}/readers");
+    assert_eq!(readers(&inner).await, (3, false));
+
+    // A closed channel says so, whoever is in it, and one it isn't in says nothing.
+    let private = a.c.s.a_private;
+    let closed = format!("/v1/bot/channels/{private}/readers");
+    a.is_not_there(a.c.get(&agent.token, &closed).await).await;
+    let let_in = "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)";
+    let let_in = sqlx::query(let_in).bind(private.as_uuid());
+    let let_in = let_in.bind(agent.bot().as_uuid()).execute(&a.c.pool);
+    let_in.await.unwrap();
+    let people = "SELECT count(*) FROM channel_members m JOIN users u ON u.id = m.user_id \
+        WHERE m.channel_id = $1 AND u.kind <> 'bot'";
+    let people = sqlx::query_scalar(people).bind(private.as_uuid());
+    let people: i64 = people.fetch_one(&a.c.pool).await.unwrap();
+    assert_eq!(readers(&closed).await, (people, false));
+}
+
+/// The same number of people isn't the same people.
+#[sqlx::test]
+async fn it_hears_when_other_people_would_read_it(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (iris, _) = a.c.joined("iris", a.ws(), "member").await;
+    let (noor, _) = a.c.joined("noor", a.ws(), "member").await;
+    let plans = a.c.page(&a.alice, a.ws(), "Plans", None).await;
+    let inner = a.c.page(&a.alice, a.ws(), "Inner", Some(plans)).await;
+    let (atlas, forge) = (
+        a.linked(&a.bob, "Atlas").await,
+        a.linked(&a.bob, "Forge").await,
+    );
+    a.let_in(&a.bob, &atlas, plans).await;
+    a.let_in(&a.bob, &forge, plans).await;
+    let readers = async |agent: &Linked, page: DocId| -> AgentReadersDto {
+        let path = format!("/v1/bot/docs/{page}/readers");
+        ok(a.c.get(&agent.token, &path).await).await
+    };
+    a.close(plans, &[iris]).await;
+    let one = readers(&atlas, plans).await;
+    assert_eq!(readers(&atlas, plans).await, one);
+    // What's in it is read by the same, and it says what it's in. Nobody can tell from the digests
+    // that the people are the same: not for two pages, nor another agent for one.
+    let within = readers(&atlas, inner).await;
+    assert_eq!((within.people, within.above), (one.people, vec![plans]));
+    assert_ne!(within.digest, one.digest);
+    assert!(one.above.is_empty());
+    assert_ne!(readers(&forge, plans).await.digest, one.digest);
+    a.close(plans, &[noor]).await;
+    let other = readers(&atlas, plans).await;
+    assert_eq!((other.people, other.everyone), (one.people, false));
+    assert_ne!(other.digest, one.digest);
+    // Only what it's in that the agent sees: it's let into this one alone.
+    let deep = a.c.page(&a.alice, a.ws(), "Deep", Some(inner)).await;
+    a.let_in(&a.bob, &forge, deep).await;
+    let outer = a.c.page(&a.alice, a.ws(), "Outer", None).await;
+    let within = a.c.page(&a.alice, a.ws(), "Within", Some(outer)).await;
+    a.let_in(&a.bob, &forge, within).await;
+    assert_eq!(readers(&forge, deep).await.above, [inner, plans]);
+    assert!(readers(&forge, within).await.above.is_empty());
+}
+
+/// Whoever reads all of a community's pages and channels would know then who's in a closed one.
+#[sqlx::test]
+async fn a_page_and_a_channel_of_the_same_people_look_different(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let plans = a.c.page(&a.alice, a.ws(), "Plans", None).await;
+    let agent = a.linked(&a.bob, "Atlas").await;
+    a.let_in(&a.bob, &agent, plans).await;
+    let readers =
+        async |path: String| -> AgentReadersDto { ok(a.c.get(&agent.token, &path).await).await };
+    let page = readers(format!("/v1/bot/docs/{plans}/readers")).await;
+    let channel = readers(format!("/v1/bot/channels/{}/readers", a.c.s.a_general)).await;
+    assert_eq!(
+        (page.people, page.everyone),
+        (channel.people, channel.everyone)
+    );
+    assert_ne!(page.digest, channel.digest);
+}
+
+/// A public channel isn't everybody's while somebody is kept out of it.
+#[sqlx::test]
+async fn a_channel_somebody_is_kept_out_of_isnt_for_everyone(pool: PgPool) {
+    let a = Agents::new(pool).await;
+    let (iris, _) = a.c.joined("iris", a.ws(), "member").await;
+    let agent = a.linked(&a.bob, "Atlas").await;
+    let general = a.c.s.a_general;
+    let everyone = async || {
+        let path = format!("/v1/bot/channels/{general}/readers");
+        let told: AgentReadersDto = ok(a.c.get(&agent.token, &path).await).await;
+        told.everyone
+    };
+    assert!(everyone().await);
+    let ban = "INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)";
+    let ban = sqlx::query(ban)
+        .bind(general.as_uuid())
+        .bind(iris.as_uuid());
+    ban.execute(&a.c.pool).await.unwrap();
+    assert!(!everyone().await);
+    let over = "UPDATE channel_bans SET until = now() - interval '1 minute'";
+    sqlx::query(over).execute(&a.c.pool).await.unwrap();
+    assert!(everyone().await);
 }
 
 /// The place, the owner's own right and the scope, for pages and pictures alike.
@@ -504,6 +638,8 @@ async fn making_pages_is_a_feature_that_agents_are_told_of(pool: PgPool) {
     for (token, is_told) in [(&agent.token, true), (&bot.token, false)] {
         let me: Value = ok(a.c.bot_me(token).await).await;
         let features = me["features"].as_array().unwrap();
-        assert_eq!(features.contains(&json!("agents.pages.v1")), is_told);
+        for feature in ["agents.pages.v1", "agents.readers.v1"] {
+            assert_eq!(features.contains(&json!(feature)), is_told, "{feature}");
+        }
     }
 }

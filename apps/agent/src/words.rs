@@ -6,7 +6,7 @@ use std::time::Duration;
 use yapp_bot::types::BotMessageDto;
 use yapp_domain::{ChannelId, MessageId, UserId, mentioned_names, mentions};
 
-use crate::config::Partner;
+use crate::config::{PagesIn, Partner};
 
 /// How old an order may be. One that waited longer isn't what its owner has in mind now.
 pub const TOO_OLD: Duration = Duration::from_secs(10 * 60);
@@ -22,6 +22,8 @@ pub struct Me {
     pub channel: ChannelId,
     /// The other agent of the same owner that it works with.
     pub partner: Option<Partner>,
+    /// The page that its owner chose for those of its jobs.
+    pub pages_in: Option<PagesIn>,
 }
 
 impl Me {
@@ -181,6 +183,7 @@ pub(crate) mod tests {
             owner_name: "Mira".into(),
             channel: ChannelId::new(),
             partner: None,
+            pages_in: None,
         }
     }
 

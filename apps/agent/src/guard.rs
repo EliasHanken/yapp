@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::claude::Version;
 use crate::folder::{Gits, New, TooLong, bans_below, no_settings_of_its_own};
-use crate::settings::{AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours};
+use crate::settings::{
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, MODE, OURS, TOOLS, is_listed, may_steer, ours,
+};
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
 /// refuses the step without a word why.
@@ -154,6 +156,14 @@ impl Guard {
         match &self.auto {
             Some(auto) if asks && !listed(auto) => Verdict::Ask,
             _ => Verdict::GoesOn,
+        }
+    }
+
+    /// A tool of ours that a console in "Ask me" asks about. In Auto it does so with `asks`.
+    pub fn look_at_ours(&self, tool: &str, asks: bool) -> Verdict {
+        match self.auto.is_some() && asks && ASKED_ABOUT.map(ours).contains(&tool.to_owned()) {
+            true => Verdict::Ask,
+            false => Verdict::GoesOn,
         }
     }
 
@@ -530,6 +540,23 @@ mod tests {
         assert_eq!(guard.look_at_command(&without, true), Verdict::Ask);
         let guessed = json!({ "secret": "x", "command": "cargo fmt" });
         assert_eq!(guard.look_at_command(&guessed, false), Verdict::NotTheHook);
+    }
+
+    /// The same for a page that the AI makes where nobody chose a place. The page of the job and what
+    /// goes into pages it was let into aren't asked about in "Ask me" either.
+    #[test]
+    fn a_page_for_another_agent_isnt_made_unasked() {
+        let (_home, guard) = in_auto();
+        for tool in OURS.map(ours) {
+            let asked = tool == "mcp__yapp__make_page";
+            let verdict = if asked { Verdict::Ask } else { Verdict::GoesOn };
+            assert_eq!(guard.look_at_ours(&tool, true), verdict, "{tool}");
+            assert_eq!(guard.look_at_ours(&tool, false), Verdict::GoesOn, "{tool}");
+        }
+        // Claude Code asks by itself there.
+        let (_home, guard) = super::tests::guard();
+        let page = guard.look_at_ours("mcp__yapp__make_page", true);
+        assert_eq!(page, Verdict::GoesOn);
     }
 
     /// What a console started in "Ask me" asks about, this one does too, by whatever name.

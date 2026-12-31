@@ -34,23 +34,34 @@ pub const SAY: &str = "say";
 pub const READ_PAGE: &str = "read_page";
 pub const EDIT_PAGE: &str = "edit_page";
 pub const TAKE_TASK: &str = "take_task";
-pub const PAGES: [&str; 3] = [READ_PAGE, EDIT_PAGE, TAKE_TASK];
+pub const MAKE_PAGE: &str = "make_page";
+pub const ADD_PICTURE: &str = "add_picture";
+pub const PAGES: [&str; 5] = [READ_PAGE, EDIT_PAGE, TAKE_TASK, MAKE_PAGE, ADD_PICTURE];
+/// Says how a job stands. The program writes it down, in the page of that job.
+pub const SHOW: &str = "show";
 /// And those to work with the other agent of the same owner: to ask it, to read what it asks or
 /// answers, and to read what was said in the channel.
 pub const ASK: &str = "ask";
 pub const READ_REQUEST: &str = "read_request";
 pub const READ_CHANNEL: &str = "read_channel";
-pub const OURS: [&str; 9] = [
+pub const OURS: [&str; 12] = [
     HELLO,
     REPLY,
     SAY,
     READ_PAGE,
     EDIT_PAGE,
     TAKE_TASK,
+    MAKE_PAGE,
+    ADD_PICTURE,
+    SHOW,
     ASK,
     READ_REQUEST,
     READ_CHANNEL,
 ];
+/// Of ours, what the console asks its person about as it does about a command: a page that they
+/// didn't choose a place for. The page of a job is made where they did. In Auto our hook asks once
+/// another agent's words may be behind it.
+pub const ASKED_ABOUT: [&str; 1] = [MAKE_PAGE];
 /// Those that only an agent has that we start ourselves ([`crate::tools`]): its promise, where it
 /// is, something to look at, and the result.
 pub const BEGIN: &str = "begin";
@@ -290,7 +301,8 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     // With a path it's for each tool that writes, new files too. `Edit(*)` is for the tool Edit
     // alone, and then the console asks before it makes a file.
     let mut allow = vec![format!("Edit(/{project}/**)")];
-    allow.extend(OURS.map(ours));
+    let unasked = OURS.into_iter().filter(|tool| !ASKED_ABOUT.contains(tool));
+    allow.extend(unasked.map(ours));
     allow.extend(runs.iter().map(|command| format!("Bash({command})")));
     let agents = text(at.agents)?;
     let sign_ins = at.sign_ins.iter().map(|file| text(file));

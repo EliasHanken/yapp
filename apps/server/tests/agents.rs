@@ -896,7 +896,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 31, "{routes:#?}");
+    assert_eq!(routes.len(), 33, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -923,6 +923,8 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             "GET docs",
             "POST docs",
             "GET docs/{id}",
+            "GET docs/{id}/readers",
+            "GET channels/{id}/readers",
             "POST docs/{id}/edits",
             "POST docs/{id}/pictures",
         ]

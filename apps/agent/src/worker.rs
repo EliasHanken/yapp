@@ -35,18 +35,20 @@ use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::job::shown::{self, Beside, Marked};
 use crate::job::{How, Job, Theirs};
+use crate::job_page::Made;
 use crate::keep::Keep;
 use crate::orders::{Came, Door, No, Order, Said};
 use crate::own::{self, Own};
 use crate::pages::{Ask, Off, What};
 use crate::settings::{
-    BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, PAGES, Places, READY, TOOLS,
+    BEGIN, Below, COMMAND, EDIT_PAGE, FINISH, HOOK, MODE, MORE, NOW, Places, READ_PAGE, READY,
+    TAKE_TASK, TOOLS,
 };
 use crate::steps::Steps;
 use crate::tools::{Call, Desk};
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
-use crate::{settings, setup, start, tokens, tool};
+use crate::{settings, setup, start, tool};
 
 const TICK: Duration = Duration::from_millis(500);
 const AT_ONCE: usize = 32;
@@ -206,6 +208,7 @@ pub async fn run(own: &Own) -> Result<()> {
     let setup = Setup::look(own, &ai, name, token.expose().to_owned()).await?;
     tell(&setup.at_the_start());
 
+    let secrets = setup.secrets.clone();
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
@@ -236,7 +239,16 @@ pub async fn run(own: &Own) -> Result<()> {
         said_ready: None,
         last_heard: Instant::now(),
     };
-    tokio::spawn(yapp::run(client, config, to_us, Wishes { channel, pages }));
+    tokio::spawn(yapp::run(
+        client,
+        config,
+        to_us,
+        Wishes {
+            channel,
+            pages,
+            secrets,
+        },
+    ));
     worker.works().await
 }
 
@@ -463,12 +475,13 @@ impl Worker {
             }
             Heard::Looked(id, looked) => self.has_looked(id, &looked),
             Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
-            Heard::Page(id, came) => {
+            Heard::Page(id, came, _) => {
                 if let Some(page) = self.pages.remove(&id) {
-                    let _ = page.back.send(came);
+                    let _ = page.back.send(came.map(|got| got.text));
                 }
             }
-            Heard::Closed(_) => {}
+            // Its jobs have no pages.
+            Heard::Wrote(..) | Heard::Closed(_) => {}
         }
     }
 
@@ -915,7 +928,7 @@ impl Worker {
                 Some(shown::ready(ready))
             }),
             FINISH => now.job.finishes(&call.with, secrets).map(|()| None),
-            page if PAGES.contains(&page) => return self.wants_a_page(call),
+            READ_PAGE | EDIT_PAGE | TAKE_TASK => return self.wants_a_page(call),
             _ => Err("No such tool".to_owned()),
         };
         let told = said.map(|new| {
@@ -971,22 +984,12 @@ impl Worker {
     }
 
     fn wants_a_page(&mut self, call: Call) {
-        let what = match What::read(&call.tool, &call.with) {
+        let what = match What::read(&call.tool, &call.with, &self.setup.secrets) {
             Ok(what) => what,
             Err(why) => return call.say(Err(why)),
         };
         if what.changes() && self.setup.today.0 == May::LookOnly {
             let why = "You can only read in Docs here for now. Do without it, and say so.";
-            return call.say(Err(why.to_owned()));
-        }
-        let secrets: Vec<&str> = self.setup.secrets.iter().map(String::as_str).collect();
-        if what
-            .puts()
-            .iter()
-            .any(|text| tokens::looks_like_one(text, &secrets))
-        {
-            let why = "This was held back: something in it looks like a token or a password. \
-                       Write it without.";
             return call.say(Err(why.to_owned()));
         }
         self.number += 1;
@@ -995,6 +998,8 @@ impl Worker {
             id,
             off: off.clone(),
             what,
+            // Its jobs have no pages.
+            made: Made::default(),
         };
         match self.asks.try_send(ask) {
             Ok(()) => {

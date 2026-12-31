@@ -176,6 +176,7 @@ impl Home {
             },
             ai: None,
             works_with: None,
+            pages_in: None,
         };
         config.keep(&own).unwrap();
         let line = start::Line {
@@ -190,10 +191,14 @@ impl Home {
     }
 
     pub fn prepare(&self, own: &Own) -> Output {
+        self.prepares(own).output().unwrap()
+    }
+
+    pub fn prepares(&self, own: &Own) -> Command {
         let mut run = self.terminal(OURS);
         run.arg("prepare").arg("--agent").arg(own.path());
         run.arg("--claude").arg(self.path.join("bin/claude"));
-        run.output().unwrap()
+        run
     }
 
     /// The same after a clean check, by a person who wrote `start --auto`.
@@ -392,24 +397,37 @@ impl Console {
     /// code.claude.com/docs/en/hooks: with `onFailure: "block"` a server that's gone, an error,
     /// and an answer that isn't `{}` or a hook's own form are a no.
     pub fn step(&mut self, tool: &str, mode: &str) -> Result<(), String> {
+        match self.takes(tool, mode) {
+            Does::GoesOn => Ok(()),
+            Does::Asks => Err("its person is asked".into()),
+            Does::Refuses(why) => Err(why),
+        }
+    }
+
+    /// The same, for a step that its person may be asked about.
+    pub fn takes(&mut self, tool: &str, mode: &str) -> Does {
         self.steps += 1;
         let group = &self.settings["hooks"]["PreToolUse"][0];
         assert_eq!(group["matcher"], "*");
         let hook = group["hooks"][0].clone();
         let blocks = hook["onFailure"] == "block";
-        let failed = |why: &str| if blocks { Err(why.to_owned()) } else { Ok(()) };
+        let failed = |why: &str| match blocks {
+            true => Does::Refuses(why.to_owned()),
+            false => Does::GoesOn,
+        };
         let Some(said) = self.hook(&hook, tool, mode, "") else {
             return failed("the hook failed");
         };
         if said == json!({}) {
-            return Ok(());
+            return Does::GoesOn;
         }
         let said = &said["hookSpecificOutput"];
         match said["permissionDecision"].as_str() {
-            Some("deny") => Err(said["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .to_owned()),
+            Some("ask") => Does::Asks,
+            Some("deny") => {
+                let why = said["permissionDecisionReason"].as_str();
+                Does::Refuses(why.unwrap().to_owned())
+            }
             _ => failed("the hook said something else"),
         }
     }

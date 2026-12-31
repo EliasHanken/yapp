@@ -221,6 +221,7 @@ impl Agent {
                 secrets,
                 pause_without_server: config::pause_without_server(),
             }),
+            pages_in: None,
             works_with: None,
         };
         setup::can_read(&client, &config).await?;

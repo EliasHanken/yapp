@@ -7,28 +7,37 @@
 //! refuses is told and not tried again. Only a request that got lost is sent once more, as the same
 //! one, which the server does once.
 //!
-//! Making a page and adding a picture aren't among the AI's tools yet
-//! ([`PAGES`](crate::settings::PAGES)): they're here for the page of a job, which the program
-//! itself makes.
+//! The page of a [`job`](crate::job_page) is written by the same way, and by the program: the AI only
+//! says how it stands.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::sleep;
 use yapp_bot::types::{
-    ChangeDocRequest, DocChange, DocEditId, DocId, ErrorCode, MakePageRequest, picture_address,
+    AgentDocDto, ChangeDocRequest, DocChange, DocEditId, DocId, ErrorCode, MakePageRequest,
+    picture_address,
 };
 use yapp_bot::{Client, Error};
-use yapp_domain::check_changes;
+use yapp_domain::{DocPictureId, change_doc, check_changes};
 
+use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
+use crate::draw::{self, Source};
+use crate::job_page::{Made, Not, Piece, Write, caption, weight};
 use crate::marks::marked;
+use crate::pace::Request;
 use crate::said;
-use crate::settings::{EDIT_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK};
+use crate::settings::{ADD_PICTURE, EDIT_PAGE, MAKE_PAGE, READ_CHANNEL, READ_PAGE, TAKE_TASK};
 use crate::words::Me;
 use crate::yapp::Heard;
+
+mod gate;
+
+use gate::{By, Gate, Held};
 
 /// So much is read at once, in characters. Claude Code cuts what's much longer.
 const PART: usize = 24_000;
@@ -39,6 +48,10 @@ const DOCS: &str = "what people wrote in Docs";
 const STAYS_LOST: Duration = Duration::from_mins(10);
 const LOST_AT_ONCE: usize = 20;
 const AFTER_A_FAILURE: Duration = Duration::from_secs(1);
+/// How many pictures are drawn and sent at once.
+const PICTURES_AT_ONCE: usize = 2;
+/// How long the page of a job rests after people changed the same words twice.
+const LET_THEM_TYPE: Duration = Duration::from_secs(10);
 
 /// Whether what was asked for is still wanted. Once it's called off nothing more is sent for it.
 #[derive(Debug, Clone, Default)]
@@ -63,11 +76,55 @@ pub enum What {
     Read(DocId, usize),
     Change(DocId, Vec<DocChange>),
     /// Another page, inside one of them. Whoever asks for the same page again keeps its request.
-    Make(MakePageRequest),
-    /// This file as a picture for a page.
-    Picture(DocId, Vec<u8>),
+    Make(NewPage),
+    /// This drawing as a picture for a page.
+    Picture(Picture),
+    /// The page of a job begins or grows. Only the program asks for that.
+    Write(Write),
     /// What was said last in the agent's channel.
     Channel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPage {
+    pub request_id: DocEditId,
+    pub parent: DocId,
+    pub title: Checked,
+    pub text: Checked,
+}
+
+impl NewPage {
+    fn request(&self) -> MakePageRequest {
+        MakePageRequest {
+            request_id: self.request_id,
+            parent: self.parent,
+            title: self.title.to_string(),
+            text: self.text.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Without one it's for the page of the job.
+    pub page: Option<DocId>,
+    pub svg: Source,
+    pub shows: Checked,
+}
+
+/// What came of an [`Ask`] of the AI's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Got {
+    /// What the AI is told.
+    pub text: String,
+    pub picture: Option<DocPictureId>,
+}
+
+impl From<String> for Got {
+    fn from(text: String) -> Got {
+        let picture = None;
+        Got { text, picture }
+    }
 }
 
 #[derive(Debug)]
@@ -75,11 +132,14 @@ pub struct Ask {
     pub id: u64,
     pub off: Off,
     pub what: What,
+    /// The pages that jobs made, as the AI's own words go by a rule there.
+    pub made: Made,
 }
 
 impl What {
-    /// The AI's call of `tool`, or what's wrong with it.
-    pub fn read(tool: &str, with: &Value) -> Result<What, String> {
+    /// The AI's call of `tool`, or what's wrong with it. None of `secrets` gets out with any of
+    /// them, and nothing that looks like a token.
+    pub fn read(tool: &str, with: &Value, secrets: &[String]) -> Result<What, String> {
         let page = with["page"].as_str().map(str::trim);
         let id = || {
             let id = page.and_then(|page| page.parse::<DocId>().ok());
@@ -106,29 +166,58 @@ impl What {
                 let task = with["task"].as_str().unwrap_or_default().to_owned();
                 vec![DocChange::Take { task }]
             }
+            MAKE_PAGE => {
+                let word = |name: &str| {
+                    let word = with[name].as_str().unwrap_or_default();
+                    Checked::new(word, secrets)
+                };
+                let title = word("title")?;
+                if title.contains('@') {
+                    return Err(
+                        "title: without @. Whom it's about can stand in the text.".to_owned()
+                    );
+                }
+                let page = NewPage {
+                    request_id: DocEditId::new(),
+                    parent: id()?,
+                    title,
+                    text: word("text")?,
+                };
+                return Ok(What::Make(page));
+            }
+            ADD_PICTURE => {
+                let word = |name: &str| with[name].as_str().unwrap_or_default();
+                let picture = Picture {
+                    page: match page {
+                        None | Some("") => None,
+                        Some(_) => Some(id()?),
+                    },
+                    svg: Source::new(word("svg"), secrets)?,
+                    shows: caption(word("shows"), secrets)?,
+                };
+                return Ok(What::Picture(picture));
+            }
             _ => return Err("No such tool".to_owned()),
         };
         // What the server would refuse anyway doesn't use up its count.
         check_changes(&changes).map_err(|why| format!("Nothing was changed: {why}"))?;
+        if changes
+            .iter()
+            .filter_map(written)
+            .any(|text| looks_like_a_token(text, secrets))
+        {
+            return Err(HELD_BACK.to_owned());
+        }
         Ok(What::Change(id()?, changes))
     }
 
-    /// The words that it puts into a page.
-    pub fn puts(&self) -> Vec<&str> {
-        let changes = match self {
-            What::Change(_, changes) => changes,
-            What::Make(page) => return vec![page.title.as_str(), page.text.as_str()],
-            What::List(_) | What::Read(..) | What::Picture(..) | What::Channel => {
-                return Vec::new();
-            }
-        };
-        let puts = changes.iter().filter_map(|change| match change {
-            DocChange::Replace { new, .. } => Some(new.as_str()),
-            DocChange::Append { text } => Some(text.as_str()),
-            DocChange::Take { .. } => None,
-            DocChange::Tick { proof, .. } => proof.as_deref(),
-        });
-        puts.collect()
+    /// If it changes what pages say, or makes one: what the server counts of it.
+    pub fn request(&self) -> Option<Request> {
+        match self {
+            What::Change(_, changes) => Some(Request::Change(weight(changes))),
+            What::Make(page) => Some(Request::NewPage(page.text.len())),
+            _ => None,
+        }
     }
 
     pub fn changes(&self) -> bool {
@@ -136,28 +225,106 @@ impl What {
     }
 }
 
-/// Do what's asked, one after the other, until nobody can ask any more.
+/// What the AI writes with a `change`. The words that it replaces aren't looked at: it has to be able
+/// to take a token out that stands there.
+fn written(change: &DocChange) -> Option<&str> {
+    match change {
+        DocChange::Replace { new, .. } => Some(new),
+        DocChange::Append { text } => Some(text),
+        DocChange::Take { task } => Some(task),
+        DocChange::Tick { proof, .. } => proof.as_deref(),
+    }
+}
+
+/// What went out for one [`Ask`], each try by itself: the server counts them all.
+#[derive(Default)]
+struct Sent(Mutex<Vec<Request>>);
+
+impl Sent {
+    fn one(&self, request: Request) {
+        let mut sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.push(request);
+    }
+
+    /// All but the first that writes, which was reckoned with before it went out.
+    fn again(self) -> Vec<Request> {
+        let mut sent = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if let Some(first) = sent.iter().position(|sent| *sent != Request::Look) {
+            sent.remove(first);
+        }
+        sent
+    }
+}
+
+/// Do what's asked, one after the other, until nobody can ask any more. A picture takes long, so it
+/// goes beside the others.
 pub async fn serve(
     client: &Client,
     me: &Me,
+    secrets: &[String],
     heard: &mpsc::Sender<Heard>,
     asks: &mut mpsc::Receiver<Ask>,
 ) {
     let mut lost = Lost::default();
+    // What still runs ends with this.
+    let mut pictures = JoinSet::new();
     while let Some(ask) = asks.recv().await {
-        let goes_on = || !ask.off.is();
-        let told = match ask.what {
+        while pictures.try_join_next().is_some() {}
+        let Ask {
+            id,
+            off,
+            what,
+            made,
+        } = ask;
+        let goes_on = || !off.is();
+        let sent = Sent::default();
+        let gate = Gate {
+            client,
+            me,
+            sent: &sent,
+            by: By::Ai(&made),
+        };
+        let told = match what {
             What::List(from) => list(client, from, goes_on).await,
             What::Read(page, from) => read(client, page, from, goes_on).await,
-            What::Change(page, changes) => change(client, page, changes, &mut lost, goes_on).await,
-            What::Make(page) => make(client, &page, goes_on).await,
-            What::Picture(page, file) => add_picture(client, page, &file, goes_on).await,
+            What::Change(page, changes) => change(gate, page, changes, &mut lost, goes_on).await,
+            What::Make(page) => make(gate, page, &mut lost, goes_on).await,
             What::Channel => said::read(client, me, goes_on).await,
+            What::Picture(_) if pictures.len() >= PICTURES_AT_ONCE => {
+                Err("Two pictures are on their way already. Wait for one of them.".to_owned())
+            }
+            What::Picture(picture) => {
+                let (client, me, heard) = (client.clone(), me.clone(), heard.clone());
+                let secrets = secrets.to_vec();
+                pictures.spawn(async move {
+                    let gate = Gate {
+                        client: &client,
+                        me: &me,
+                        sent: &sent,
+                        by: By::Ai(&made),
+                    };
+                    let came = add_picture(gate, &picture, &secrets, || !off.is()).await;
+                    // Nobody is there any more: nobody waits for it either.
+                    let _ = heard.send(Heard::Page(id, came, sent.again())).await;
+                });
+                continue;
+            }
+            What::Write(write) => {
+                let came = put_down(gate, &write, goes_on).await;
+                let wrote = Heard::Wrote(id, came, sent.again());
+                if heard.send(wrote).await.is_err() {
+                    return;
+                }
+                continue;
+            }
         };
-        if heard.send(Heard::Page(ask.id, told)).await.is_err() {
+        let told = told.map(Got::from);
+        let told = Heard::Page(id, told, sent.again());
+        if heard.send(told).await.is_err() {
             return;
         }
     }
+    while pictures.join_next().await.is_some() {}
 }
 
 /// Why something wasn't done.
@@ -168,6 +335,8 @@ pub(crate) enum Left {
     Lost,
     /// `lost` says that it was sent before that too, and no answer came.
     Refused { why: Error, lost: bool },
+    /// It may not go in there now. `lost` as above.
+    Held { held: Held, lost: bool },
 }
 
 /// Ask until there's an answer, a few times at most, and never once it's called off. An answer that
@@ -187,20 +356,24 @@ pub(crate) async fn answer<T, F: Future<Output = yapp_bot::Result<T>>>(
                 Left::Lost
             });
         }
-        match ask().await {
-            Ok(answer) => return Ok(answer),
-            Err(
-                why @ (Error::Api { status: ..500, .. }
-                | Error::WordsChanged { .. }
-                | Error::TokenRefused(_)),
-            ) => {
-                let lost = tried > 0;
-                return Err(Left::Refused { why, lost });
-            }
-            Err(_) => {}
+        if let Some(came) = came(ask().await, tried > 0) {
+            return came;
         }
     }
     Err(Left::Lost)
+}
+
+/// What the server said, if that's an answer.
+fn came<T>(said: yapp_bot::Result<T>, lost: bool) -> Option<Result<T, Left>> {
+    match said {
+        Ok(answer) => Some(Ok(answer)),
+        Err(
+            why @ (Error::Api { status: ..500, .. }
+            | Error::WordsChanged { .. }
+            | Error::TokenRefused(_)),
+        ) => Some(Err(Left::Refused { why, lost })),
+        Err(_) => None,
+    }
 }
 
 async fn list(client: &Client, from: usize, goes_on: impl Fn() -> bool) -> Result<String, String> {
@@ -213,7 +386,7 @@ async fn list(client: &Client, from: usize, goes_on: impl Fn() -> bool) -> Resul
                 .to_owned(),
         );
     }
-    let line = |page: &yapp_bot::types::AgentDocDto| {
+    let line = |page: &AgentDocDto| {
         let may = match page.may_change {
             true => "you may read and change it",
             false => "you may read it",
@@ -249,7 +422,10 @@ async fn read(
 
 /// The requests that nobody answered. Asked for again, each is still the same one.
 #[derive(Default)]
-struct Lost(Vec<(Instant, DocId, ChangeDocRequest)>);
+struct Lost(
+    Vec<(Instant, DocId, ChangeDocRequest)>,
+    Vec<(Instant, NewPage)>,
+);
 
 impl Lost {
     /// That change, if it was sent before. After a while it's meant anew: what it said may have
@@ -269,10 +445,29 @@ impl Lost {
         }
         self.0.push((Instant::now(), page, request));
     }
+
+    /// `page`, as the request that it was before if nobody answered that.
+    fn as_before(&mut self, page: NewPage) -> (NewPage, bool) {
+        self.1.retain(|(since, _)| since.elapsed() < STAYS_LOST);
+        let same = |(_, one): &(Instant, NewPage)| {
+            (one.parent, &one.title, &one.text) == (page.parent, &page.title, &page.text)
+        };
+        match self.1.iter().position(same) {
+            Some(found) => (self.1.remove(found).1, true),
+            None => (page, false),
+        }
+    }
+
+    fn keep_page(&mut self, page: NewPage) {
+        if self.1.len() >= LOST_AT_ONCE {
+            self.1.remove(0);
+        }
+        self.1.push((Instant::now(), page));
+    }
 }
 
 async fn change(
-    client: &Client,
+    gate: Gate<'_>,
     page: DocId,
     changes: Vec<DocChange>,
     lost: &mut Lost,
@@ -284,7 +479,7 @@ async fn change(
         request_id: DocEditId::new(),
         changes,
     });
-    match answer(goes_on, || client.change_doc(page, &request)).await {
+    match gate.sends_change(page, &request, goes_on).await {
         Ok(()) => Ok("It's in the page.".to_owned()),
         Err(left) => {
             // It looks for these words only once it knows that this request isn't done yet.
@@ -295,6 +490,7 @@ async fn change(
                 Left::Lost => true,
                 Left::CalledOff => was_lost,
                 Left::Refused { why, lost } => (was_lost || *lost) && !looked(why),
+                Left::Held { lost, .. } => was_lost || *lost,
             };
             if !unsure {
                 return Err(format!("Nothing was changed. {}", not_changed(&left)));
@@ -306,40 +502,155 @@ async fn change(
 }
 
 async fn make(
-    client: &Client,
-    page: &MakePageRequest,
+    gate: Gate<'_>,
+    page: NewPage,
+    lost: &mut Lost,
     goes_on: impl Fn() -> bool,
 ) -> Result<String, String> {
-    match answer(goes_on, || client.make_page(page)).await {
+    let (page, was_lost) = lost.as_before(page);
+    let request = page.request();
+    match gate.sends_page(&request, goes_on).await {
         Ok(made) => Ok(format!(
             "The page is there: {} {}.",
             made.id,
             Value::from(made.title)
         )),
-        Err(left @ (Left::Lost | Left::Refused { lost: true, .. })) => Err(format!(
-            "{} No answer came: so the page may be there or not. Look at the pages there are \
-             before you make another.",
-            not_changed(&left)
-        )),
+        Err(left)
+            if was_lost
+                || matches!(
+                    left,
+                    Left::Lost | Left::Refused { lost: true, .. } | Left::Held { lost: true, .. }
+                ) =>
+        {
+            lost.keep_page(page);
+            Err(format!(
+                "{} No answer came: so the page may be there or not. Look at the pages there are \
+                 before you make another. Asked for with the same words, it's still the same one.",
+                not_changed(&left)
+            ))
+        }
         Err(left) => Err(format!("No page was made. {}", not_changed(&left))),
     }
 }
 
 /// Sent once more when the answer gets lost, it may be there twice. One that no page names goes by
-/// itself after a day.
+/// itself after a day. Drawing takes a while, so who sees the page is asked before that, and again
+/// before it's sent.
 async fn add_picture(
-    client: &Client,
-    page: DocId,
-    file: &[u8],
+    gate: Gate<'_>,
+    picture: &Picture,
+    secrets: &[String],
     goes_on: impl Fn() -> bool,
-) -> Result<String, String> {
-    match answer(goes_on, || client.add_picture(page, file.to_vec())).await {
-        Ok(picture) => Ok(format!(
-            "The picture is kept for this page. It shows where the page says \
-             ![what it shows]({}).",
-            picture_address(picture.id)
-        )),
-        Err(left) => Err(format!("The picture wasn't added. {}", not_changed(&left))),
+) -> Result<Got, String> {
+    let not = |why: &str| format!("The picture wasn't added. {why}");
+    let page = picture.page.ok_or_else(|| not("page: its id."))?;
+    gate.may(page).await.map_err(|held| not(&held.told))?;
+    let drawn = draw::apart(&picture.svg, &goes_on);
+    let drawn = drawn.await.map_err(|why| not(&why))?;
+    let file = drawn.checked(secrets)?;
+    match gate.sends_picture(page, &file, goes_on).await {
+        Ok(kept) => Ok(Got {
+            text: format!(
+                "The picture is kept for this page. It shows where the page says ![{}]({}).",
+                &*picture.shows,
+                picture_address(kept.id)
+            ),
+            picture: Some(kept.id),
+        }),
+        Err(left) => Err(not(&not_changed(&left))),
+    }
+}
+
+/// Write down what a job has to say. If people changed words of it, theirs stand, and the rest
+/// goes in.
+async fn put_down(
+    gate: Gate<'_>,
+    write: &Write,
+    goes_on: impl Fn() -> bool,
+) -> Result<Option<DocId>, Not> {
+    let (page, id, pieces) = match write {
+        Write::Page(page) => {
+            let by = By::Job;
+            let made = Gate { by, ..gate }.sends_page(page, goes_on).await;
+            return made.map(|made| Some(made.id)).map_err(|left| not(&left));
+        }
+        Write::Pieces(page, id, pieces) => (*page, *id, pieces),
+    };
+    let by = match pieces.iter().all(|piece| piece.is_ours) {
+        true => By::Ours,
+        false => By::Job,
+    };
+    let gate = Gate { by, ..gate };
+    let changes = pieces.iter().map(|piece| piece.change.clone()).collect();
+    let request = ChangeDocRequest {
+        request_id: id,
+        changes,
+    };
+    match gate.sends_change(page, &request, &goes_on).await {
+        Ok(()) => return Ok(None),
+        Err(Left::Refused {
+            why: Error::WordsChanged { .. },
+            ..
+        }) => {}
+        Err(left) => return Err(not(&left)),
+    }
+    let there = answer(&goes_on, || gate.client.doc(page));
+    let there = there.await.map_err(|left| not(&left))?;
+    let request = ChangeDocRequest {
+        request_id: DocEditId::new(),
+        changes: what_fits(there.text, pieces),
+    };
+    if request.changes.is_empty() {
+        return Ok(None);
+    }
+    match gate.sends_change(page, &request, goes_on).await {
+        Ok(()) => Ok(None),
+        Err(Left::Refused {
+            why: Error::WordsChanged { .. },
+            ..
+        }) => Err(Not::Yet(LET_THEM_TYPE)),
+        Err(left) => Err(not(&left)),
+    }
+}
+
+/// Those of `pieces` whose words still stand in `text`.
+fn what_fits(mut text: String, pieces: &[Piece]) -> Vec<DocChange> {
+    let mut fits = Vec::new();
+    for piece in pieces {
+        let instead = piece.or_at_the_end.as_ref();
+        // It may have got there before.
+        let instead = instead.filter(|end| !text.contains(end.trim()));
+        let instead = instead.map(|end| DocChange::Append { text: end.clone() });
+        for change in [Some(piece.change.clone()), instead].into_iter().flatten() {
+            if matches!(&change, DocChange::Append { text: more } if text.contains(more.trim_end()))
+            {
+                break;
+            }
+            let edit = change_doc(&text, std::slice::from_ref(&change), "");
+            if let Some(now) = edit.ok().and_then(|edit| edit.apply(&text).ok()) {
+                text = now;
+                fits.push(change);
+                break;
+            }
+        }
+    }
+    fits
+}
+
+fn not(left: &Left) -> Not {
+    match left {
+        Left::CalledOff => Not::CalledOff,
+        Left::Lost => Not::Lost,
+        Left::Refused {
+            why:
+                Error::Api {
+                    retry_after: Some(wait),
+                    ..
+                },
+            ..
+        } => Not::Yet(*wait),
+        Left::Refused { .. } => Not::Ever,
+        Left::Held { held, .. } => held.why,
     }
 }
 
@@ -355,6 +666,7 @@ fn not_read(left: &Left) -> String {
         Left::CalledOff => format!("It wasn't read. {OFF}"),
         Left::Lost => "It wasn't read: YAPP can't be reached. Try again in a while.".to_owned(),
         Left::Refused { why, .. } => format!("It wasn't read. {}", refused(why)),
+        Left::Held { held, .. } => format!("It wasn't read. {}", held.told),
     }
 }
 
@@ -382,6 +694,7 @@ fn not_changed(left: &Left) -> String {
             format!("{}. Leave it to them, and take another one.", words(why))
         }
         Left::Refused { why, .. } => refused(why),
+        Left::Held { held, .. } => held.told.clone(),
     }
 }
 
@@ -450,6 +763,7 @@ fn part(text: &str, from: usize) -> (&str, String) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use yapp_domain::{ChannelId, UserId};
 
     #[test]
     fn a_long_page_comes_in_parts_that_leave_nothing_out() {
@@ -492,17 +806,58 @@ mod tests {
         assert_ne!(mark(&first), mark(&marked(DOCS, "again")));
     }
 
+    /// Whoever calls it, the console or an agent that we start.
+    #[test]
+    fn what_looks_like_a_token_goes_into_no_page() {
+        let page = DocId::new();
+        let token = "ghp_T3st0nlyN0tReal42q8Zr";
+        let secrets = ["0ur-0wn-s3cret".to_owned()];
+        for said in [token, "It's 0ur-0wn-s3cret"] {
+            let edit = |change: Value| (EDIT_PAGE, json!({ "page": page, "changes": [change] }));
+            let svg = |text: &str| format!("<svg><text>{text}</text></svg>");
+            for (tool, with) in [
+                edit(json!({ "replace": { "old": "a", "new": said } })),
+                edit(json!({ "append": { "text": said } })),
+                edit(json!({ "tick": { "task": "Look", "proof": said } })),
+                (TAKE_TASK, json!({ "page": page, "task": said })),
+                (
+                    MAKE_PAGE,
+                    json!({ "page": page, "title": "A", "text": said }),
+                ),
+                (
+                    MAKE_PAGE,
+                    json!({ "page": page, "title": said, "text": "A" }),
+                ),
+                (
+                    ADD_PICTURE,
+                    json!({ "page": page, "svg": svg("A"), "shows": said }),
+                ),
+                (
+                    ADD_PICTURE,
+                    json!({ "page": page, "svg": svg(said), "shows": "A" }),
+                ),
+            ] {
+                let read = What::read(tool, &with, &secrets);
+                assert_eq!(read, Err(HELD_BACK.to_owned()), "{tool}: {with}");
+            }
+            // One that stands there can be taken out.
+            let (tool, out) = edit(json!({ "replace": { "old": said, "new": "" } }));
+            What::read(tool, &out, &secrets).unwrap();
+        }
+    }
+
     #[test]
     fn a_call_that_says_too_little_goes_nowhere() {
         let page = DocId::new();
         let replace = json!([{ "replace": { "old": "draft", "new": "ready" } }]);
-        assert_eq!(What::read(READ_PAGE, &json!({})), Ok(What::List(0)));
+        assert_eq!(What::read(READ_PAGE, &json!({}), &[]), Ok(What::List(0)));
         assert_eq!(
-            What::read(READ_PAGE, &json!({ "page": page, "from": 7 })),
+            What::read(READ_PAGE, &json!({ "page": page, "from": 7 }), &[]),
             Ok(What::Read(page, 7))
         );
-        let edit = What::read(EDIT_PAGE, &json!({ "page": page, "changes": replace })).unwrap();
-        assert_eq!(edit.puts(), ["ready"]);
+        let edit =
+            What::read(EDIT_PAGE, &json!({ "page": page, "changes": replace }), &[]).unwrap();
+        assert!(matches!(edit, What::Change(at, _) if at == page));
         for (tool, with, why) in [
             (READ_PAGE, json!({ "page": "Plan" }), "page: its id"),
             (READ_PAGE, json!({ "page": page, "from": -1 }), "from:"),
@@ -515,10 +870,71 @@ mod tests {
                 "changes:",
             ),
             (TAKE_TASK, json!({ "page": page }), "task:"),
+            (MAKE_PAGE, json!({ "title": "Plan" }), "page: its id"),
+            (ADD_PICTURE, json!({ "svg": "<svg/>" }), "shows:"),
+            (
+                ADD_PICTURE,
+                json!({ "page": "x", "svg": "<svg/>" }),
+                "page: its id",
+            ),
         ] {
-            let said = What::read(tool, &with).unwrap_err();
+            let said = What::read(tool, &with, &[]).unwrap_err();
             assert!(said.contains(why), "{with}: {said}");
         }
+    }
+
+    #[test]
+    fn what_people_typed_in_a_jobs_page_stands() {
+        let put = |old: &str, new: &str, end: Option<&str>| Piece {
+            change: DocChange::Replace {
+                old: old.into(),
+                new: new.into(),
+            },
+            or_at_the_end: end.map(str::to_owned),
+            is_ours: false,
+        };
+        let more = Piece {
+            change: DocChange::Append {
+                text: "more".into(),
+            },
+            or_at_the_end: None,
+            is_ours: false,
+        };
+        let pieces = [
+            put("- [ ] a\n", "- [x] a\n", None),
+            put("- [ ] b\n", "- [x] b\n", None),
+            more,
+            put("Working", "Done", Some("\nDone\n")),
+        ];
+        let fits = |text: &str| {
+            let changes = what_fits(text.to_owned(), &pieces);
+            change_doc(text, &changes, "").unwrap().apply(text).unwrap()
+        };
+        assert_eq!(
+            fits("Working\n- [ ] a\n- [ ] b\n"),
+            "Done\n- [x] a\n- [x] b\nmore"
+        );
+        assert_eq!(
+            fits("Mine\n- [ ] a!\n- [ ] b\n"),
+            "Mine\n- [ ] a!\n- [x] b\nmore\n\nDone\n"
+        );
+        // It got there before.
+        assert_eq!(fits("Done\n"), "Done\nmore");
+    }
+
+    #[test]
+    fn a_page_that_nobody_answered_for_stays_the_same_request() {
+        let page = |title: &str| NewPage {
+            request_id: DocEditId::new(),
+            parent: DocId::from_uuid(uuid::Uuid::nil()),
+            title: Checked::new(title, &[]).unwrap(),
+            text: Checked::new("", &[]).unwrap(),
+        };
+        let (mut lost, first) = (Lost::default(), page("Plan"));
+        lost.keep_page(first.clone());
+        assert!(!lost.as_before(page("Other")).1);
+        assert_eq!(lost.as_before(page("Plan")), (first, true));
+        assert!(!lost.as_before(page("Plan")).1);
     }
 
     /// Once it's called off nothing is sent, nor sent again. What was on its way may have got there.
@@ -598,19 +1014,35 @@ mod tests {
         let token = yapp_bot::BotToken::new("yapp_b_test-token").unwrap();
         let client = Client::new(&at, token).unwrap();
         let (page, mut lost) = (DocId::new(), Lost::default());
+        let (sent, made) = (Sent::default(), Made::default());
+        let me = Me {
+            agent: UserId::new(),
+            username: "atlas-bot".to_owned(),
+            owner: UserId::new(),
+            owner_name: "Alice".to_owned(),
+            channel: ChannelId::new(),
+            partner: None,
+            pages_in: None,
+        };
+        let gate = Gate {
+            client: &client,
+            me: &me,
+            sent: &sent,
+            by: By::Ai(&made),
+        };
         let more = |text: &str| vec![DocChange::Append { text: text.into() }];
-        let why = change(&client, page, more("x"), &mut lost, || true).await;
+        let why = change(gate, page, more("x"), &mut lost, || true).await;
         assert!(why.unwrap_err().contains("may be in the page or not"));
         // Also when nothing goes any more, or it's refused by now, it may be there from before.
         for goes_on in [false, true] {
-            let why = change(&client, page, more("x"), &mut lost, || goes_on).await;
+            let why = change(gate, page, more("x"), &mut lost, || goes_on).await;
             let why = why.unwrap_err();
             assert!(why.contains("may be in the page or not"), "{why}");
         }
-        change(&client, page, more("x"), &mut lost, || true)
+        change(gate, page, more("x"), &mut lost, || true)
             .await
             .unwrap();
-        change(&client, page, more("x"), &mut lost, || true)
+        change(gate, page, more("x"), &mut lost, || true)
             .await
             .unwrap();
         let mut ids = Vec::new();
@@ -618,6 +1050,8 @@ mod tests {
             ids.push(id);
         }
         assert_eq!(ids.len(), 6);
+        // The server counts each, so we do. The first was reckoned with before.
+        assert_eq!(sent.again(), [Request::Change(1); 5]);
         assert!(
             ids[..5].iter().all(|id| *id == ids[0]) && ids[5] != ids[0],
             "{ids:?}"
