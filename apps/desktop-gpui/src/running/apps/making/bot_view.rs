@@ -207,8 +207,8 @@ impl Making {
         let channel = self.tried_in(bot);
         let nowhere = match (&bot.made, now && channel.is_none()) {
             (Some(made), true) => Some(format!(
-                "There's no open channel here to try it in. In the private one you made it for, \
-                 write /{}.",
+                "There's no open channel here to try it in. In a private one it's in, write \
+                 /{}.",
                 made.command
             )),
             _ => None,
