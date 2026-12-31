@@ -91,7 +91,7 @@ impl Docs {
 const EVERY_FEW_SECONDS: Duration = Duration::from_secs(6);
 const WORKS: &str = "**Working on it** since 2026-12-31 01:05 UTC. This page grows while I work.";
 const FIRST: &str = "**Working on it** since 2026-12-31 01:05 UTC. This page grows while I work.\n\n\
-    ## What was asked\n```\n  @atlas plan a weekend\n  for five\n```\n\n## Steps\n- [ ] Look\n- [ ] Look again\n\n---";
+    ## What was asked\n```\n@atlas plan a weekend\nfor five\n```\n\n## Steps\n- [ ] Look\n- [ ] Look again\n\n---";
 
 #[test]
 fn the_page_grows_and_ends_with_the_result_at_the_top() {
@@ -369,6 +369,7 @@ fn a_name_in_what_was_asked_is_no_mention() {
         "```\n@mira\n```\n@mira",
         "x\n````\n@mira\n   `````\n@mira",
         "`@mira`",
+        "# @mira\n\n> [@mira](https://yapp.example) **@mira**\n## Steps\n---",
         &format!("{}\n@mira", "`".repeat(ASKED_CHARS - 6)),
     ] {
         let first = show(json!({ "title": "x", "steps": steps(&[("Look", false)]) }));
@@ -376,6 +377,12 @@ fn a_name_in_what_was_asked_is_no_mention() {
         let docs = Docs::of(&mut job, Instant::now());
         assert!(docs.text.contains("mira"), "{}", docs.text);
         assert_eq!(mentioned_names(&docs.text), [""; 0], "{}", docs.text);
+        // All of it is in the one block, and none of its lines is like one of ours.
+        let blocks = yapp_domain::code_blocks(&docs.text);
+        assert!(matches!(&blocks[..], [one] if one.closed), "{}", docs.text);
+        for ours in ["\n## Steps\n", "\n---"] {
+            assert_eq!(docs.text.matches(ours).count(), 1, "{}", docs.text);
+        }
         assert!(docs.text.ends_with("## Steps\n- [ ] Look\n\n---"));
     }
     // Nor is a line of it taken for one of ours.

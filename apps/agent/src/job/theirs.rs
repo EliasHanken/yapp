@@ -65,6 +65,8 @@ impl Theirs {
         let mut said = Said::default();
         let text = without_secrets(text, secrets);
         let mut lines = text.lines();
+        // The line before ends with a colon.
+        let mut leads_on = false;
         while let Some(line) = lines.next() {
             let line = line.trim();
             let points = ["- ", "* ", "• "];
@@ -76,6 +78,9 @@ impl Theirs {
                 let body = body.map(|line| code(line).trim_end().to_owned());
                 let body = body.collect::<Vec<_>>().join("\n");
                 if !body.trim().is_empty() {
+                    if leads_on {
+                        said.leads_to_a_block();
+                    }
                     said.block(language, &body);
                     said.text.push('\n');
                 }
@@ -87,6 +92,7 @@ impl Theirs {
             }
             let begins = said.text.len();
             said.words(line);
+            leads_on = line.ends_with(':') || line.is_empty() && leads_on;
             if said.text.len() == begins {
                 said.text.truncate(before);
                 // One empty line at a time.
@@ -157,6 +163,19 @@ impl Said {
         }
         words.push_str(rest);
         self.text.push_str(&clean(&words));
+    }
+
+    /// The last line keeps the colon at its end: the block says what it's about. Not a short one, as
+    /// "Not checked:" would be a line of ours. Those have three words at most.
+    fn leads_to_a_block(&mut self) {
+        let before = self.text.trim_end();
+        let line = before.lines().next_back().unwrap_or_default();
+        let is_a_word = |word: &&str| word.contains(|c: char| c == CODE || c.is_alphanumeric());
+        let is_long = line.split_whitespace().filter(is_a_word).count() > 3;
+        if let Some(words) = before.strip_suffix(" –").filter(|_| is_long) {
+            let after = &self.text[before.len()..];
+            self.text = format!("{words}:{after}");
+        }
     }
 
     fn block(&mut self, language: &str, body: &str) {
@@ -461,6 +480,43 @@ mod tests {
             text("- ```\n  a > b\n  ```\nEnd", 200),
             "```\n  a > b\n```\nEnd"
         );
+    }
+
+    /// But never one that would read like a line of ours.
+    #[test]
+    fn a_line_keeps_its_colon_before_a_block() {
+        for (before, is) in [
+            (
+                "It is `a > b` in line 8 now:",
+                "It is `a > b` in line 8 now:",
+            ),
+            ("I changed one line:\n", "I changed one line:\n"),
+            ("- In `money.js` it was:", "- In `money.js` it was:"),
+            ("Not checked:", "Not checked –"),
+            ("Not checked . – :", "Not checked . –  –"),
+            ("Decided for you:", "Decided for you –"),
+            ("Checked:", "It says Checked –"),
+            ("**Needs you:**", "Needs you –"),
+            ("One: two three four", "One – two three four"),
+            ("This was the old one –", "This was the old one –"),
+        ] {
+            let block = "```\na\n```";
+            assert_eq!(
+                text(&format!("{before}\n{block}"), 200),
+                format!("{is}\n{block}")
+            );
+        }
+        // No block comes.
+        assert_eq!(
+            text("I changed one line:\nThis", 200),
+            "I changed one line –\nThis"
+        );
+        assert_eq!(
+            text("I changed one line:\n```\n```\nIt", 200),
+            "I changed one line –\nIt"
+        );
+        let far = "I changed one line:\nThis\n```\na\n```";
+        assert_eq!(text(far, 200), far.replace(':', " –"));
     }
 
     /// Nothing gets out of it, and nothing in it calls somebody or hides.

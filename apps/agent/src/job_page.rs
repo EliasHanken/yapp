@@ -1010,8 +1010,9 @@ impl AtWork {
 }
 
 /// The owner's words as they stand in the page: as a block of code, so the names in them call nobody.
-/// They were asked for in the channel, and somebody named may not be there. No line of theirs ends
-/// the block, or looks like one of ours.
+/// They were asked for in the channel, and somebody named may not be there. A quote would let their
+/// links, ticks and names through, as a page has no way to write a sign that does nothing. No line of
+/// theirs ends the block, and one that begins with a sign stands two in: ours never do.
 fn quoted(asked: &Checked) -> String {
     let mut short: String = asked.chars().take(ASKED_CHARS).collect();
     if short.len() < asked.len() {
@@ -1019,7 +1020,14 @@ fn quoted(asked: &Checked) -> String {
     }
     let ticks = short.split(|c| c != '`').map(str::len).max();
     let fence = "`".repeat(ticks.unwrap_or_default().max(2) + 1);
-    let lines: Vec<_> = short.lines().map(|line| format!("  {line}")).collect();
+    let is_plain = |c: char| c == '@' || c.is_alphanumeric() || c.is_whitespace();
+    let lines = short
+        .lines()
+        .map(|line| match line.starts_with(is_plain) || line.is_empty() {
+            true => line.to_owned(),
+            false => format!("  {line}"),
+        });
+    let lines: Vec<_> = lines.collect();
     format!("{fence}\n{}\n{fence}", lines.join("\n"))
 }
 
