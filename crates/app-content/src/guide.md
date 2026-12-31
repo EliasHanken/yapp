@@ -72,7 +72,7 @@ Good to know:
 - The program's clock is that computer's, so "19:00" means 19:00 there. An `at` carries its zone, and everyone reads it in their own.
 - It has {time_seconds} seconds, and {press_seconds} for a press. Give every web request a timeout of 10 seconds.
 - If something can't be reached, don't guess. Show what you knew last, with the tone `unsure` and since when. Don't end with an error: then nothing is sent at all.
-- It runs as the person who started the helper, with what they may do on that computer. To start something that goes on after the run, such as a game server: start it, send its output to a file, and end the program. So far this has only been tried on a Mac: on Windows or Linux, have the person try it before they count on it.
+- It runs as the person who started the helper, with what they may do on that computer. To start something that goes on after the run, such as a game server: start it, send its output to a file, and end the program. That works when the helper was started with the line for a terminal. Started with the button in YAPP, nothing goes on after the run on a Mac or Linux, and on Windows nothing after **Stop**. So far this has only been tried on a Mac: on Windows or Linux, have the person try it before they count on it.
 - If the program stops for good, YAPP says on the page that it hasn't heard from it. You do nothing for that.
 
 ## The page
@@ -124,4 +124,4 @@ It starts the program once with `"why": "time"` and `"check": true`, and sends n
 
 Fix every problem it names, then check again, until there is none. If one comes back, read that block's lines above once more before you change anything else. The check presses no buttons, so go through your program yourself: does it have an answer for every button on the page, and for the first press of all?
 
-Then tell the person in two or three sentences what the panel does and what it doesn't. They go on in YAPP, at "Start it". It gives them a line that has to keep running in a terminal: the panel stands still while that window is closed or the computer sleeps.
+Then tell the person in two or three sentences what the panel does and what it doesn't. They go on in YAPP, at "Start it": they choose this folder there and press Start. Say where the folder is. The panel stands still while YAPP is closed or the computer sleeps. For a computer without YAPP open, the same page has a line for a terminal.

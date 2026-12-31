@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use panel_helper::{check, run, terminal_safe};
+use panel_helper::{check, for_app, run, terminal_safe};
 use url::Url;
+use yapp_helper_program::talk;
 use yapp_server_address::read_with_path;
 
 /// Keeps your panel or bot in YAPP going, from the folder its program is in.
@@ -47,6 +48,12 @@ enum Todo {
         #[arg(long)]
         json: bool,
     },
+    /// For YAPP itself: read this folder, start nothing, and say what's in it.
+    #[command(name = talk::LOOK, hide = true)]
+    AppLook { folder: PathBuf },
+    /// For YAPP itself: keep what's in this folder going until the input closes.
+    #[command(name = talk::RUN, hide = true)]
+    AppRun { folder: PathBuf },
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -58,6 +65,8 @@ async fn main() -> ExitCode {
             link,
         } => run::run(&folder, server.as_ref().zip(link.as_deref())).await,
         Todo::Check { folder, say, json } => check::run(&folder, &say, json).await,
+        Todo::AppLook { folder } => return for_app::look(&folder),
+        Todo::AppRun { folder } => return for_app::run(&folder).await,
     };
     done.unwrap_or_else(|e| {
         // It can hold words of a server or of a file.

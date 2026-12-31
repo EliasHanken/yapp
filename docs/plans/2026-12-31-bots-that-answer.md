@@ -57,7 +57,38 @@ card. While it's switched off, no longer its maker's to manage or the server is 
 It's said to be running if the server heard of it in the last two and a half minutes, so one that stops is noticed only
 then. **Try it** never touches what's in the message box already.
 
+## Started from the page
+
+Nobody needs a terminal for their own bot or panel. On its page they choose its folder and press **Start**. The page says
+how it goes, and has **Stop**, **What it says** and **Start it when YAPP starts** (off at first). The line for a terminal is
+one press away, for another computer.
+
+- **YAPP starts its helper,** `yapp-panel app-run`, without a shell. What to start and the code go into its input as a line
+  of JSON, since anyone on the computer can read what a program was started with. It answers with a line of JSON for each
+  thing (`crates/helper-program`, `talk.rs`).
+- **One question before the first start of a folder.** `app-look` reads the folder and starts nothing. The question names
+  the program and the folder, and on a Mac that it can use what YAPP was allowed. A yes is kept in
+  `started-here.json` in the app's data folder, for that account, bot, folder and `run`. The helper gets that `run` and starts nothing if the folder says something else by then. A change in the
+  program itself doesn't ask again: whoever's AI wrote it mends it all the time.
+- **The folder comes from the system's dialog,** or from an earlier yes. No link, message or server names one.
+- **A folder that wasn't linked in this place on this computer gets a new code by itself.** If another computer keeps the
+  bot going, the question says that it ends there, also after an earlier yes. Back on the first one, the next Start is
+  refused once: the folder's link is over. The one after that gets a new code. A folder that keeps another bot going
+  isn't taken from it.
+- **It runs while YAPP is open.** The helper ends when its input closes, which happens however YAPP ends, and gives the
+  program three seconds. On Windows a job object ends both, at once. Signing out stops all, and forgets the yeses.
+- **What a program leaves behind ends with it** on macOS and Linux, and on Windows with the helper. To start something that
+  goes on, such as a game server, use the line for a terminal.
+- **If the helper breaks** it's started again after 2, 10, 30 and 120 seconds, and then no more. What it says itself, such as
+  that the app was removed, isn't tried again.
+- **What it says** is the last 200 lines, in memory only, with hidden characters written out. It's sent nowhere.
+
+Not built: going on without YAPP. The system can start `yapp-panel run <folder>` at login (a LaunchAgent, a systemd user unit,
+a Run key), but it has to be seen and stopped somewhere.
+
 ## Limits to know
+
+- If the helper itself is killed on macOS or Linux, the program that it had just started isn't stopped with it.
 
 - When its page is opened again, **Try it** goes to the open channel behind it or, where that isn't known, the first open one.
   It may not be the one it was made in: the server doesn't say which that was. Where all are private, the page says what to

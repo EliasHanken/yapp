@@ -34,6 +34,8 @@ use crate::theme::Theme;
 mod bot;
 mod bot_view;
 mod brief;
+mod here;
+mod here_view;
 mod line;
 mod naming;
 #[cfg(test)]
@@ -90,6 +92,10 @@ pub(super) struct Making {
     yes_waits: bool,
     /// Another page is on screen: nothing is asked again until this one is back.
     paused: bool,
+    /// How it's started from this page, if this YAPP can.
+    here: Option<here::Here>,
+    /// A folder is being picked or looked into.
+    choosing: Option<Task<()>>,
 }
 
 enum Helper {
@@ -227,6 +233,8 @@ impl Making {
             asking: None,
             yes_waits: false,
             paused: false,
+            here: here::Here::new(cx),
+            choosing: None,
         }
     }
 
@@ -438,6 +446,15 @@ impl Making {
     }
 
     fn new_code(&mut self, cx: &mut Context<Self>) {
+        self.new_code_then(|_, _, _| {}, cx);
+    }
+
+    /// Get a new code, and `then` do something with it.
+    fn new_code_then(
+        &mut self,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(installation) = self.installation() else {
             return;
         };
@@ -445,11 +462,13 @@ impl Making {
         self.ask(
             async move { client.new_link_code(installation).await },
             |this, code, cx| {
+                let word = code.code.clone();
                 if let Step::Start(start) = &mut this.step {
                     start.waits_for(code);
                 }
                 // An answer on its way knows only the code before.
                 this.watch(cx);
+                then(this, word, cx);
             },
             cx,
         );
@@ -696,10 +715,14 @@ impl Start {
         }
     }
 
+    /// The computer that is linked, and that a new one cuts off.
+    fn linked_to(&self) -> Option<&LinkedComputerDto> {
+        self.link.as_ref()?.computer.as_ref()
+    }
+
     /// The computer its page came from, once one did. Whether it runs now, the panel says.
     fn came_from(&self) -> Option<&LinkedComputerDto> {
-        let computer = self.link.as_ref()?.computer.as_ref();
-        computer.filter(|computer| computer.sent_a_page)
+        self.linked_to().filter(|computer| computer.sent_a_page)
     }
 
     /// It's this code that waits: known before the server is asked again.

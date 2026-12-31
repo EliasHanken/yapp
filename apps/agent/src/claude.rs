@@ -134,7 +134,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn its_asked_in_an_empty_folder_of_our_own() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let agents = dir.path().canonicalize().unwrap().join("agents");
         let claude = dir.path().join("claude");
@@ -143,8 +142,7 @@ mod tests {
              [ -z \"$(ls -A)\" ] && echo 2.1.358\n",
             agents.display()
         );
-        std::fs::write(&claude, script).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::made_up_program::makes_program(&claude, &script);
         let version = version(&claude, &agents).await.unwrap();
         assert_eq!(version.to_string(), "2.1.358");
         // And nothing of it stays.

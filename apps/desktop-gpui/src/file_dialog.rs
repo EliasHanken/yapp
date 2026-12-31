@@ -9,7 +9,16 @@ use gpui::{App, PathPromptOptions};
 
 /// One file, or none if the dialog was closed. `prompt` is on its button.
 pub(crate) fn one(prompt: &'static str, cx: &App) -> impl Future<Output = Option<PathBuf>> + use<> {
-    let picked = ask(prompt, false, cx);
+    let picked = ask(prompt, Asks::File, cx);
+    async move { picked.await.into_iter().next() }
+}
+
+/// A folder, or none if the dialog was closed.
+pub(crate) fn folder(
+    prompt: &'static str,
+    cx: &App,
+) -> impl Future<Output = Option<PathBuf>> + use<> {
+    let picked = ask(prompt, Asks::Folder, cx);
     async move { picked.await.into_iter().next() }
 }
 
@@ -18,7 +27,7 @@ pub(crate) fn several(
     prompt: &'static str,
     cx: &App,
 ) -> impl Future<Output = Vec<PathBuf>> + use<> {
-    ask(prompt, true, cx)
+    ask(prompt, Asks::Files, cx)
 }
 
 /// Where to save something, beginning in `dir` with `name`.
@@ -37,16 +46,21 @@ pub(crate) fn save_as(
     }
 }
 
+/// What's to be picked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    File,
+    Files,
+    Folder,
+}
+
 #[expect(clippy::disallowed_methods, reason = "the one place that may")]
-fn ask(
-    prompt: &'static str,
-    multiple: bool,
-    cx: &App,
-) -> impl Future<Output = Vec<PathBuf>> + use<> {
+fn ask(prompt: &'static str, what: Asks, cx: &App) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    let multiple = what == Asks::Files;
     let picked = made_up(multiple).ok_or_else(|| {
         cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: what != Asks::Folder,
+            directories: what == Asks::Folder,
             multiple,
             prompt: Some(prompt.into()),
         })

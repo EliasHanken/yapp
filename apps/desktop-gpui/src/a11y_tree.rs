@@ -7,6 +7,10 @@
 use gpui::VisualTestContext;
 use serde_json::Value;
 
+/// What the role description of a node starts with that is said by itself, in tests alone:
+/// GPUI's dump has no word for it (`ui::say`).
+pub const LIVE: &str = "live: ";
+
 /// The role description [`set_disabled`](crate::ui::focus::set_disabled) gives a disabled node
 /// here, and only here: GPUI's dump has no word for one that is disabled.
 pub const DISABLED: &str = "disabled";
@@ -35,6 +39,9 @@ pub struct A11yNode {
     pub nth: Option<(u64, u64)>,
     pub actions: Vec<String>,
     pub children: Vec<String>,
+    /// How soon a screen reader says it by itself, if it does: `"Polite"` or `"Assertive"`.
+    /// What's inside such a node is said too, unless it's `ui::say::quiet`.
+    pub live: Option<String>,
 }
 
 impl A11yNode {
@@ -76,6 +83,16 @@ impl A11yTree {
             .iter()
             .find(|n| n.label.as_deref() == Some(label))
             .unwrap_or_else(|| panic!("a node labelled {label:?} in {:#?}", self.nodes))
+    }
+
+    /// What a screen reader says by itself: how soon, and the words.
+    pub fn said(&self) -> Vec<(&str, &str)> {
+        (self.nodes.iter())
+            .filter_map(|n| {
+                let words = n.label.as_deref().or(n.value.as_deref())?;
+                Some((n.live.as_deref()?, words))
+            })
+            .collect()
     }
 
     /// The children of `node`, in order.
@@ -175,7 +192,7 @@ fn parse(json: &str) -> A11yTree {
             })
             .unwrap_or_default()
     };
-    let nodes = root["nodes"]
+    let mut nodes: Vec<A11yNode> = root["nodes"]
         .as_object()
         .expect("the dump has nodes")
         .iter()
@@ -201,14 +218,48 @@ fn parse(json: &str) -> A11yTree {
                 nth: number(aria, "position_in_set").zip(number(aria, "size_of_set")),
                 actions: list(aria.get("on_action")),
                 children: list(node.get("children")),
+                live: text(aria, "role_description")
+                    .and_then(|said| said.strip_prefix(LIVE).map(str::to_owned)),
             }
         })
         .collect();
+    for (key, live) in handed_down(&nodes) {
+        if let Some(node) = nodes.iter_mut().find(|n| n.key == key) {
+            let named = node.label.as_ref().or(node.value.as_ref());
+            assert_eq!(
+                named, None,
+                "a {} is said along: `ui::say::quiet`",
+                node.role
+            );
+            node.live = Some(live);
+        }
+    }
+    for node in &mut nodes {
+        node.live.take_if(|live| live == "Off");
+    }
     A11yTree {
         nodes,
         focus: text(&root, "gpui_focus"),
         active: text(&root, "active_descendant_focus"),
     }
+}
+
+/// The nodes that have no word on `live` themselves and are in one that's said, and how soon
+/// it is: AccessKit takes the nearest one's above.
+fn handed_down(nodes: &[A11yNode]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut above: Vec<(&A11yNode, &String)> = (nodes.iter())
+        .filter_map(|n| Some((n, n.live.as_ref()?)))
+        .collect();
+    while let Some((node, live)) = above.pop() {
+        for child in nodes.iter().filter(|n| node.children.contains(&n.key)) {
+            if child.live.is_none() {
+                found.push((child.key.clone(), live.clone()));
+                above.push((child, live));
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

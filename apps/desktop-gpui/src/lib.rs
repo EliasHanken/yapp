@@ -119,6 +119,7 @@ mod gif_images;
 mod gif_library;
 mod gif_play;
 mod gif_shelf;
+mod going_here;
 #[cfg(test)]
 mod hidden_notes_tests;
 mod icons;
@@ -160,6 +161,7 @@ mod moving_picture;
 mod muting;
 mod new_direct;
 mod new_item;
+mod news_said;
 mod notice;
 mod notifications;
 mod number_link;

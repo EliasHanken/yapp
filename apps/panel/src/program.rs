@@ -49,9 +49,19 @@ pub struct Stop {
     asked: Arc<watch::Sender<bool>>,
     /// Held while a program runs.
     busy: Arc<Mutex<()>>,
+    /// What a program leaves behind ends with it.
+    ends_all: bool,
 }
 
 impl Stop {
+    /// For programs that leave nothing behind: who started them presses Stop, and means all of it.
+    pub fn of_all() -> Stop {
+        Stop {
+            ends_all: true,
+            ..Stop::default()
+        }
+    }
+
     /// What `work` comes to, which may run programs with this [`Stop`]. Nothing if it's
     /// `interrupted`: then the program under way is asked to end and gets a moment for it,
     /// unless it's `interrupted` again.
@@ -166,7 +176,7 @@ impl Program {
 
     /// Start it with `asked`, and give it `limit`. If it takes longer it's asked to end, and
     /// stopped a moment later, with whatever it started. What it leaves behind when it ends by
-    /// itself goes on.
+    /// itself goes on, unless the [`Stop`] is one [`Stop::of_all`].
     pub async fn once(&self, asked: &Asked, limit: Duration) -> Result<Ran, Failure> {
         let started = Instant::now();
         // Someone who pressed or wrote waits, so waiting counts.
@@ -223,10 +233,19 @@ impl Program {
         limit: Duration,
     ) -> Option<std::io::Result<ExitStatus>> {
         let mut heard = pin!(hear.fuse());
+        // Windows has no groups. There the app's job object ends what's left when all stops.
+        let ends_all = self.stop.ends_all && cfg!(unix);
         let run = async {
+            let ended = async {
+                match ends_all {
+                    true => process.wait().await,
+                    false => process.ended().await,
+                }
+            };
+            let mut ended = pin!(ended);
             tokio::select! {
-                () = &mut heard => process.ended().await,
-                ended = process.ended() => {
+                () = &mut heard => ended.await,
+                ended = &mut ended => {
                     // Something it left behind may hold these open for good.
                     let _ = timeout(LEFT_OPEN, &mut heard).await;
                     ended
@@ -428,6 +447,30 @@ mod tests {
         // One that doesn't read what it's given.
         let ran = run("exec <&-; echo '{}'", LONG).await.unwrap();
         assert_eq!(ran.wrote, b"{}\n");
+    }
+
+    /// A game server that was started long ago stays, but not for who pressed Stop in the app.
+    #[tokio::test]
+    async fn what_it_leaves_behind_ends_with_it_if_all_is_to_end() {
+        let leaves = "sleep 600 >/dev/null 2>&1 & echo $! > pid; echo done";
+        for (stop, stays) in [(Stop::default(), true), (Stop::of_all(), false)] {
+            let folder = tempfile::tempdir().unwrap();
+            let run = ["sh", "-c", leaves].map(str::to_owned).to_vec();
+            let program = Program::find(run, folder.path()).await.unwrap();
+            let ran = program.stopped_by(&stop).once(&asked(), LONG).await;
+            assert_eq!(ran.unwrap().wrote, b"done\n");
+            let pid = std::fs::read_to_string(folder.path().join("pid")).unwrap();
+            let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
+            let there = || nix::sys::signal::kill(pid, None).is_ok();
+            for _ in 0..100 {
+                if there() == stays {
+                    break;
+                }
+                sleep(LOOK_AGAIN).await;
+            }
+            assert_eq!(there(), stays);
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        }
     }
 
     /// It says when it's at it, and writes its notes only once it's asked to end.

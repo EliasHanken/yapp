@@ -12,6 +12,7 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, Role, RoleId, UserId, WorkspaceId};
 
 use crate::app::AppState;
+use crate::apps::panels::jobs;
 use crate::authz;
 use crate::channel_events;
 use crate::error::AppError;
@@ -49,10 +50,14 @@ impl Reach {
     /// What the change `tx` made did to it.
     pub(crate) async fn moved(self, tx: &mut PgConnection) -> Result<Moved, AppError> {
         let after = reading(tx, &self.people, &self.channels).await?;
-        Ok(Moved {
+        let moved = Moved {
             gained: grouped(after.difference(&self.read)),
             lost: grouped(self.read.difference(&after)),
-        })
+        };
+        for (people, channels) in &moved.lost {
+            jobs::left(tx, people, channels).await?;
+        }
+        Ok(moved)
     }
 }
 

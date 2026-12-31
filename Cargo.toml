@@ -180,6 +180,8 @@ webrtc-sys = { path = "third_party/webrtc-sys" }
 libwebrtc = { path = "third_party/libwebrtc" }
 # DeepFilterNet's libDF on a tract without RUSTSEC-2026-0217 (third_party/README.md).
 deep_filter = { path = "third_party/deep_filter" }
+# tract on a Mac without the AMX unit, such as an M6 (third_party/README.md).
+tract-linalg = { path = "third_party/tract-linalg" }
 
 [profile.release]
 lto = "thin"

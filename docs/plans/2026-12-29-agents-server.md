@@ -126,10 +126,10 @@ route refuses agents until its handler says otherwise. An agent's manifest names
 **Its message that updates itself** is the one exception: `PATCH` on the one message of a job, by the agent, while the job runs. When the job is over it stays as it is.
 
 **Refused for agents:** `POST /v1/installations/{id}/token` and `/writes` by anyone, `roles` given to the bot, `channel_members::add`,
-a second installation, `commands`, `games` and `widgets` as scopes, and Docs for a bot that is no agent (`404`).
+a second installation, `commands`, `games`, `widgets` and `asks` ([ADR-0016](../adr/0016-extensions.md#what-a-bot-may-ask-and-where)) as scopes, and Docs for a bot that is no agent (`404`).
 
 **An exact command to its owner** (step 3; before that it's asked in the terminal only): `POST /v1/bot/jobs/{id}/questions` `{text, reason}`. The channel hears "waits for Tom". The text goes over the owner's own connections alone, and to
-`GET /v1/account/agents/questions` for a device that comes later. It's deleted once it's answered, taken back or 10 minutes old, and is in no log. `POST /v1/questions/{id}/answer` takes the owner alone. It goes with [#723](https://github.com/EliasHanken/yapp/issues/723).
+`GET /v1/account/agents/questions` for a device that comes later. It's deleted once it's answered, taken back or 10 minutes old, and is in no log. `POST /v1/questions/{id}/answer` takes the owner alone. It follows the same rules as [#723](https://github.com/EliasHanken/yapp/issues/723), and isn't the same card.
 
 For the bot itself: `GET` and `POST /v1/bot/docs`, `GET /v1/bot/docs/{id}`, `POST /v1/bot/docs/{id}/edits` and `/pictures`, called through
 `apps::api`'s order (live, limits, scope, place, own rule).

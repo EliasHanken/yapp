@@ -30,6 +30,7 @@ use yapp_protocol::http::AuditAction;
 
 use crate::app::AppState;
 use crate::apps::panels::Whose;
+use crate::apps::panels::jobs;
 use crate::authz;
 use crate::channel_access::reach::Moved;
 use crate::error::AppError;
@@ -98,6 +99,7 @@ async fn keep_out(
     .bind(req.minutes.and_then(|m| i32::try_from(m).ok()))
     .execute(&mut *tx)
     .await?;
+    jobs::left(&mut tx, &[target], &[channel]).await?;
     let mut detail = name_in_log(&mut tx, channel).await?;
     if let Some(minutes) = req.minutes {
         detail = format!("{detail} for {}", length(minutes));

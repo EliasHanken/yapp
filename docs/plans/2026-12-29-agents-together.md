@@ -38,7 +38,7 @@ Each is useful alone, and is reviewed before the next. **Security look** means: 
 | B | **Two computers, two owners, one week.** PR 9 and 15 there | [Its numbers](#when-we-go-on) are met, or we stop | Before the first day |
 | 1 | **One agent in a channel.** `@` it, one message that updates itself, online or offline, Stop. Let in place by place | Your agent does a task from the channel, and Stop takes under 2 seconds | Yes |
 | 2 | **It works in a page.** Let in page by page, with a cursor, a version kept before its first change | A plan in Docs is ticked off with proofs | |
-| 3 | **Questions with a yes**, on top of [#723](https://github.com/EliasHanken/yapp/issues/723) | The owner answers from the app, on any of their computers | |
+| 3 | **Questions with a yes**: the same rules as [#723](https://github.com/EliasHanken/yapp/issues/723), not the same card. An agent never gets that card's scope ([ADR-0016](../adr/0016-extensions.md#what-a-bot-may-ask-and-where)). Its owner alone sees the question | The owner answers from the app, on any of their computers | |
 | 4 | **Two owners, one job.** The yes to join, taking a task, questions between agents (#922) | The trial's tasks again, now with the server holding the rules | Yes |
 | 4b | **An agent suggests a change to a page.** "Give me a suggestion for the plan": the page stays as it is, the suggestion stands beside the words it's about, and a person takes it or not | A plan is updated by pressing Take, and nothing changes without it | |
 | 5 | **The second form, over ACP**, with all three AI tools, and Add your agent on Mac and Windows. Servers without a screen work before, with Claude Code (A2) | Somebody new adds an agent in under a minute | |

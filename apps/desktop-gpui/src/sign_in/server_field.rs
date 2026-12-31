@@ -198,6 +198,7 @@ impl SignIn {
             };
             return self.fail(why.into(), cx);
         }
+        crate::going_here::no_session_at(Some(server), cx);
         self.known = self.servers.known();
         self.usual = self.servers.usual();
         let next = (self.known.first()).map_or_else(String::new, |k| address(&k.address));

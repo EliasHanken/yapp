@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +22,7 @@ use crate::check::{
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
 use crate::made_up_console::{OURS, words};
+use crate::made_up_program::makes_program;
 use crate::setup::Env;
 
 const PROMISE: &str = "I'll look at the shop. You get a list.";
@@ -111,8 +111,7 @@ impl Work {
             let real = self.env.home.path.join("bin").join(name);
             let program = programs.path().join(name);
             let script = format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display());
-            fs::write(&program, script).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            makes_program(&program, &script);
         }
         self.programs = Some(programs);
         self.start().await;
@@ -439,6 +438,30 @@ async fn a_command_that_only_looks_needs_no_yes(pool: PgPool) {
     let over = |answers: &[String]| answers.iter().any(|one| one == "Seen again.");
     work.until(&pool, &order, over).await;
     assert_eq!(work.ai.notes("answer")[4]["optionId"], "yes");
+}
+
+/// It has a moment to end by itself, and nothing begins in it: also not what needs no yes else.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_stop_nothing_begins_any_more(pool: PgPool) {
+    let mut work = Work::new(&pool).await;
+    work.start_as_a_real_one().await;
+    work.ai.plays(&[json!([
+        begin(),
+        { "work": "past a stop" },
+        { "step": { "tool": "Bash" } },
+        { "runs": { "command": "ls" } },
+        { "commands": { "command": "ls" } },
+        { "hang": true }
+    ])]);
+    let order = work.write("@forge look").await;
+    let one = |answers: &[String]| !answers.is_empty();
+    work.until(&pool, &order, one).await;
+    work.write("@forge stop").await;
+    let stopped = |answers: &[String]| answers[0].starts_with("Stopped after");
+    work.until(&pool, &order, stopped).await;
+    let why = "Your person stopped this. Do nothing more.";
+    assert_eq!(work.ai.notes("may"), [why, why, why]);
+    assert!(work.ai.notes("answer").is_empty());
 }
 
 /// The check proved that our hook hears where the shell is. While a command that moves it may still

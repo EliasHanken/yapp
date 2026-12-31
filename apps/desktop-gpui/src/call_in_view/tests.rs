@@ -21,7 +21,7 @@ fn share() -> ShareDto {
     }
 }
 
-fn seat(room: ChannelId, user: UserId, shares: usize) -> VoiceStateDto {
+pub(super) fn seat(room: ChannelId, user: UserId, shares: usize) -> VoiceStateDto {
     VoiceStateDto {
         user_id: user,
         channel_id: room,
@@ -56,7 +56,7 @@ pub(crate) fn watch_someone(s: &mut Shell, room: ChannelId, cx: &mut Context<She
     cx.notify();
 }
 
-fn frame() -> ShareFrame {
+pub(super) fn frame() -> ShareFrame {
     ShareFrame {
         width: 32,
         height: 18,

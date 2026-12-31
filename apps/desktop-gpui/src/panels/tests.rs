@@ -49,6 +49,7 @@ fn panel(title: &str) -> PanelDto {
         added_by: None,
         quiet_since: None,
         open_sheets: Vec::new(),
+        job: None,
     }
 }
 

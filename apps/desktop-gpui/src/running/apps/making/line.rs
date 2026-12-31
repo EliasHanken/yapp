@@ -124,6 +124,12 @@ pub(super) fn check(helper: &Helper) -> String {
     format!("{} check", helper.word)
 }
 
+/// Whether both are the address of one server, however they're written.
+pub(super) fn same_server(a: &str, b: &str) -> bool {
+    let read = |address| Some(server_address::read(address).ok()?.origin());
+    read(a).is_some_and(|a| Some(a) == read(b))
+}
+
 /// `server` as it goes in a line.
 fn address(server: &str) -> Option<String> {
     let url = server_address::read(server).ok()?;

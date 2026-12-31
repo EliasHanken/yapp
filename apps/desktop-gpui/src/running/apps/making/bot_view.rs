@@ -20,7 +20,7 @@ use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::in_view::in_view;
-use crate::ui::problem::{not_yet, outcome};
+use crate::ui::problem::{not_yet, outcome, too_long};
 
 impl Making {
     // ---- while it's named ----------------------------------------------------------
@@ -70,7 +70,14 @@ impl Making {
         let name = say.name.read(cx).text().trim().to_owned();
         let refused = naming::refused(&name, self.any_name).filter(|_| !name.is_empty());
         let mut parts: Vec<AnyElement> = Vec::new();
-        parts.extend(refused.map(|why| not_yet(why, &t).id("making-refused").into_any_element()));
+        parts.extend(refused.map(|why| {
+            let line = match naming::too_long(&name) {
+                // Its count changes at each key.
+                Some(_) => too_long(why, &t),
+                None => not_yet(why, &t),
+            };
+            line.id("making-refused").into_any_element()
+        }));
         let command = say.command_now(cx);
         if say.shows_command(cx) {
             let field = form::field("What do people write?", &say.command, &t, window, cx);
@@ -172,7 +179,7 @@ impl Making {
         cx: &mut Context<Self>,
     ) -> (String, bool, Div) {
         let t = self.theme;
-        let runs = self.runs(bot, cx);
+        let runs = self.runs(start, bot, cx);
         let now = runs == Runs::Now && start.asked == Asked::Fine && bot.standing == Standing::May;
         let place = self.tried_in(bot).and_then(|channel| self.name_of(channel));
         let title = match place {
@@ -313,10 +320,20 @@ impl Making {
         in_view("making-remove-part", part).into_any_element()
     }
 
-    fn runs(&self, bot: &Bot, cx: &gpui::App) -> Runs {
-        bot.runs(cx.background_executor().now(), OffsetDateTime::now_utc())
+    fn runs(&self, start: &Start, bot: &Bot, cx: &gpui::App) -> Runs {
+        let runs = bot.runs(cx.background_executor().now(), OffsetDateTime::now_utc());
+        let over_here = self.here.as_ref().and_then(|here| here.over_at(start, cx));
+        let heard_at = bot.made.as_ref().and_then(|made| made.heard_at);
+        match (runs, over_here, heard_at) {
+            // The server notices later. Another computer may have started it since.
+            (Runs::Now, Some(over), Some(heard)) if heard <= over + AT_ONCE => Runs::Since(over),
+            _ => runs,
+        }
     }
 }
+
+/// The server may hear the last of it a moment after it's over here.
+const AT_ONCE: time::Duration = time::Duration::seconds(5);
 
 const LET_EVERYONE: &str = "Let everyone use it";
 
