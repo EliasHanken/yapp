@@ -37,7 +37,9 @@ use crate::capture::{
 };
 use crate::sent::Sent;
 pub(crate) use encoding::CODEC;
-use encoding::{ScreenEncoding, screen_encoding};
+use encoding::ScreenEncoding;
+pub(crate) use encoding::Sends;
+pub use encoding::ShareSize;
 use open_shares::ShareKey;
 pub(crate) use own_sound::OwnSound;
 use resting::Resting;
@@ -65,7 +67,7 @@ pub(crate) fn slot_of(source: TrackSource) -> Option<ShareSlot> {
 
 /// Your share in one [`ShareSlot`] in one call: at most one at a time.
 pub(crate) struct Sharer {
-    slot: ShareSlot,
+    sends: Sends,
     screens: Arc<dyn ScreenSource>,
     events: CallEvents,
     /// Held while starting, switching or stopping, so those run one at a time and in order.
@@ -179,18 +181,18 @@ impl Awake {
 }
 
 impl Sharer {
-    /// `sound`: where the sound of a share in `slot` goes, if it can have any.
+    /// Each share of it goes as `sends` says. `sound`: where its sound goes, if it can have any.
     pub(crate) fn new(
-        slot: ShareSlot,
+        sends: Sends,
         screens: Arc<dyn ScreenSource>,
         sound: Option<OwnSound>,
         events: CallEvents,
     ) -> Self {
         Sharer {
-            slot,
+            sends,
             screens,
             sent: SentShare {
-                picture: Sent::new(source_of(slot)),
+                picture: Sent::new(source_of(sends.slot)),
                 sound,
             },
             events,
@@ -211,7 +213,7 @@ impl Sharer {
         target: ShareTarget,
         hide_app: bool,
     ) -> impl Future<Output = Result<ShareStarted, CallError>> + Send + 'static {
-        let slot = self.slot;
+        let sends = self.sends;
         let (busy, entering, now, screens, events, asked, preview, sent) = (
             self.busy.clone(),
             self.entering.clone(),
@@ -237,7 +239,7 @@ impl Sharer {
             if !wanted() {
                 return Err(CallError::ShareCancelled);
             }
-            let what = (slot, target, hide_app);
+            let what = (sends, target, hide_app);
             // Another than the last, for whoever had that one open.
             let key = ShareKey::random();
             let into = (&room, &sent, &*entering, &key);
@@ -278,7 +280,7 @@ impl Sharer {
         target: ShareTarget,
         hide_app: bool,
     ) -> impl Future<Output = Result<(), CallError>> + Send + 'static {
-        let slot = self.slot;
+        let (sends, slot) = (self.sends, self.sends.slot);
         let (busy, now, screens, events, asked, preview, sent) = (
             self.busy.clone(),
             self.now.clone(),
@@ -304,7 +306,7 @@ impl Sharer {
             let opened = open(screens, target, hide_app, Arc::new(wanted.clone())).await?;
             let (mut started, sound) = started(&*opened, &sent);
             let turn = turns.next(wanted.clone());
-            let out = frames_to(source, slot, &*opened, preview, turn.clone(), &events);
+            let out = frames_to(source, sends, &*opened, preview, turn.clone(), &events);
             let starting = start(opened, out.clone(), wanted);
             tokio::pin!(starting);
             // Its first picture may be out long before the system says that it started.
@@ -544,14 +546,15 @@ async fn open(
 async fn publish(
     (room, sent, entering, key): (&Arc<Room>, &SentShare, &Mutex<()>, &ShareKey),
     screens: Arc<dyn ScreenSource>,
-    (slot, target, hide_app): (ShareSlot, ShareTarget, bool),
+    (sends, target, hide_app): (Sends, ShareTarget, bool),
     preview: Preview,
     events: CallEvents,
     wanted: impl Fn() -> bool + Clone + Send + Sync + 'static,
 ) -> Result<(Published, ShareStarted, Option<Arc<dyn SoundSource>>), CallError> {
+    let slot = sends.slot;
     let opened = open(screens, target, hide_app, Arc::new(wanted.clone())).await?;
     let (started, sound) = started(&*opened, sent);
-    let encoding = encoding_of(slot, &*opened);
+    let encoding = encoding_of(sends, &*opened);
     let resolution = VideoResolution {
         width: encoding.width,
         height: encoding.height,
@@ -582,7 +585,7 @@ async fn publish(
     }
     let turns = Turns::default();
     let turn = turns.first(wanted.clone());
-    let out = frames_to(source.clone(), slot, &*opened, preview, turn, &events);
+    let out = frames_to(source.clone(), sends, &*opened, preview, turn, &events);
     let capture = match start(opened, out, wanted).await {
         Ok(capture) => capture,
         Err(e) => {
@@ -622,21 +625,21 @@ fn started(
     (started, sound.map(|sound| sound.source))
 }
 
-fn encoding_of(slot: ShareSlot, opened: &dyn OpenSource) -> ScreenEncoding {
+fn encoding_of(sends: Sends, opened: &dyn OpenSource) -> ScreenEncoding {
     let size = opened.size();
-    screen_encoding(slot, size.width, size.height)
+    sends.encoding(size.width, size.height)
 }
 
 /// Where the frames of `opened` go: into `source`, at its own size, when it's its `turn`.
 fn frames_to(
     source: NativeVideoSource,
-    slot: ShareSlot,
+    sends: Sends,
     opened: &dyn OpenSource,
     preview: Preview,
     turn: Turn,
     events: &CallEvents,
 ) -> FrameOut {
-    let encoding = encoding_of(slot, opened);
+    let (slot, encoding) = (sends.slot, encoding_of(sends, opened));
     let size = FrameSize {
         width: encoding.width,
         height: encoding.height,
@@ -864,10 +867,12 @@ mod tests {
 
     #[test]
     fn a_share_is_published_as_one_h264_layer_that_keeps_its_resolution() {
-        let options = publish_options(
-            ShareSlot::First,
-            screen_encoding(ShareSlot::First, 1920, 1080),
-        );
+        let sends = Sends {
+            slot: ShareSlot::First,
+            size: ShareSize::Smooth,
+            most_bitrate: Some(8_000_000),
+        };
+        let options = publish_options(sends.slot, sends.encoding(1920, 1080));
         assert_eq!(options.source, TrackSource::Screenshare);
         assert!(matches!(
             options.video_codec,
@@ -880,6 +885,6 @@ mod tests {
         );
         let encoding = options.video_encoding.unwrap();
         assert_eq!(encoding.max_framerate, 60.0);
-        assert_eq!(encoding.max_bitrate, 6_000_000);
+        assert_eq!(encoding.max_bitrate, 8_000_000, "what the server allows");
     }
 }
