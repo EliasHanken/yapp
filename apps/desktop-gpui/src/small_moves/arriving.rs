@@ -21,6 +21,8 @@ mod tests;
 
 /// Of several that came at once, each comes this long after the one before.
 const NEXT: Duration = Duration::from_millis(30);
+/// The room is there first: a line that's still cut off by its edge hardly shows.
+const SHOWS_AFTER: Duration = Duration::from_millis(80);
 /// What wasn't drawn within this time is no news any more: nobody saw the list.
 const SEEN_WITHIN: Duration = Duration::from_secs(2);
 /// A row higher than this takes longer: as long as any way that far.
@@ -163,7 +165,7 @@ impl Arrivals {
         let begins = now + NEXT * came.nth as u32;
         let room = match &came.room {
             Some(room) => Some(room.clone()),
-            None => seen.then(|| Room::opens(begins, begins)),
+            None => seen.then(|| Room::opens(begins, begins + SHOWS_AFTER)),
         };
         came.room = room.filter(|room| room.moves(now));
         if came.room.is_none() {
