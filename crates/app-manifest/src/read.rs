@@ -8,6 +8,7 @@ use toml::{Table, Value};
 use crate::developer::skeleton;
 use crate::names::{check_key, check_name, one_line};
 use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
+use yapp_domain::{NotAsItIs, line_as_it_is, with_plain_gaps};
 
 use crate::{
     Action, Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError,
@@ -92,7 +93,16 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
         Scope::parse,
         Problem::UnknownScope,
     );
-    let granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    let mut granted: BTreeSet<Scope> = scopes.iter().map(|(_, s)| *s).collect();
+    // Its card is a message. As stored, it's left without the right to ask.
+    if let Some((path, _)) = scopes.iter().find(|(_, s)| *s == Scope::Asks)
+        && !granted.contains(&Scope::MessagesWrite)
+    {
+        r.fail(path, Problem::NeedsScope(Scope::MessagesWrite));
+        if lenient {
+            granted.remove(&Scope::Asks);
+        }
+    }
     let events = r.names(
         table,
         "events",
@@ -118,7 +128,6 @@ fn read(table: &Table, lenient: bool) -> Result<(Manifest, Vec<FieldError>), Man
     let mut config = r.config(table);
     let mut limits = r.limits(table);
 
-    let mut granted = granted;
     let mut needs_newer_host = false;
     if lenient {
         let (fatal, rest): (Vec<_>, Vec<_>) = (r.errors.drain(..))
@@ -626,14 +635,17 @@ impl Reader {
             self.unique(&mut ids, &path, "id", &id);
             let title = self.text(t, &path, "title", bounds::ACTION_TITLE_CHARS, true);
             // It goes on the card of each ask, which refuses these: no ask could ever be made.
-            let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
-            if (title.as_ref())
-                .is_some_and(|t| t.chars().all(blank) || yapp_domain::only_whats_drawn(t) != *t)
-            {
-                self.fail(&at(&path, "title"), Problem::ControlCharacters);
+            let max = bounds::ACTION_TITLE_CHARS;
+            if let Some(Err(why)) = title.as_ref().map(|t| line_as_it_is(t, max)) {
+                let problem = match why {
+                    NotAsItIs::Empty => Problem::Empty,
+                    NotAsItIs::TooLong => Problem::TooLong { max },
+                    NotAsItIs::Hidden => Problem::ControlCharacters,
+                };
+                self.fail(&at(&path, "title"), problem);
             }
             // Two that read the same couldn't be told apart in the list an admin approves.
-            let read_as = title.as_ref().map(|title| title.to_lowercase());
+            let read_as = (title.as_ref()).map(|title| with_plain_gaps(title).to_lowercase());
             self.unique(&mut titles, &path, "title", &read_as);
             if self.skip_unread(mark) {
                 continue;
