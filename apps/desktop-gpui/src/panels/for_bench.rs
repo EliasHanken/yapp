@@ -106,6 +106,7 @@ impl Shell {
             sent_at: now,
             quiet_since: None,
             now: Some(now),
+            job: None,
         };
         self.page_answered(ask, Ok(answer), cx);
     }

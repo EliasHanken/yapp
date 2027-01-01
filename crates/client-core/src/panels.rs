@@ -8,7 +8,9 @@ use std::time::Duration;
 use reqwest::Method;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known as _};
-use yapp_protocol::agent_tabs::{AllowTabsRequest, KeepTabRequest, TabAgentDto, TabAgentsResponse};
+use yapp_protocol::agent_tabs::{
+    AllowTabsRequest, JobDto, KeepTabRequest, TabAgentDto, TabAgentsResponse,
+};
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, ChangePanelRequest, PanelAnswer, PanelDto, PanelState,
 };
@@ -56,6 +58,9 @@ pub struct PanelPage {
     pub quiet_since: Option<OffsetDateTime>,
     /// How far the server's clock was ahead of this one's when the page came.
     pub ahead: time::Duration,
+    /// What else is known of an agent's job. Nothing if the server doesn't say: then the page's
+    /// blocks are all there is.
+    pub job: Option<JobDto>,
 }
 
 impl PanelPage {
@@ -97,6 +102,7 @@ impl PanelShows {
                 sent_at,
                 quiet_since,
                 now,
+                job,
             } => Some(PanelShows::Page(PanelPage {
                 rev,
                 content,
@@ -104,6 +110,7 @@ impl PanelShows {
                 sent_at,
                 quiet_since,
                 ahead: now.map_or(time::Duration::ZERO, |now| now - here),
+                job,
             })),
             PanelAnswer::Unchanged {
                 rev,
@@ -238,8 +245,18 @@ impl ClientHandle {
 mod tests {
     use super::*;
     use time::macros::datetime;
+    use yapp_protocol::agent_tabs::{JobStepDto, StepStands};
 
     const THEN: OffsetDateTime = datetime!(2026-12-24 20:41 UTC);
+
+    fn job() -> JobDto {
+        JobDto {
+            steps: vec![JobStepDto {
+                title: "Run the tests".into(),
+                how: StepStands::Past,
+            }],
+        }
+    }
 
     fn sent(rev: u64) -> PanelAnswer {
         PanelAnswer::Page {
@@ -249,6 +266,7 @@ mod tests {
             sent_at: THEN,
             quiet_since: None,
             now: Some(THEN + time::Duration::minutes(2)),
+            job: Some(job()),
         }
     }
 
@@ -272,6 +290,7 @@ mod tests {
         let quiet = quiet.page().unwrap();
         assert_eq!((quiet.rev, quiet.quiet_since), (7, Some(THEN)));
         assert_eq!(quiet.content, content);
+        assert_eq!(quiet.job, Some(job()));
         assert_eq!(quiet.ahead, time::Duration::minutes(2), "as when it came");
         let heard = after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
         assert_eq!(heard.unwrap().page().unwrap().quiet_since, None);

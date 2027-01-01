@@ -218,6 +218,38 @@ pub struct PanelJobDto {
     pub goes_at: Option<OffsetDateTime>,
 }
 
+/// What an app is told of a job beside its page, to draw it better
+/// ([`PanelAnswer::Page::job`](crate::panels::PanelAnswer::Page::job)). The page says the same in
+/// fewer words, for apps that don't know this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobDto {
+    /// The AI's plan, also once all of it is done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JobStepDto>,
+}
+
+/// One step of a job. The title is the AI's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStepDto {
+    pub title: String,
+    pub how: StepStands,
+}
+
+/// How a step stands in its job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStands {
+    Past,
+    /// Only while the job goes on.
+    Now,
+    /// The job is over, and it was at this one.
+    Unfinished,
+    Open,
+    /// One a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
 /// `GET /v1/channels/{id}/agent-tabs`: the agents that are in the channel, by name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabAgentsResponse {

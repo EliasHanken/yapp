@@ -317,6 +317,162 @@ async fn what_changes_nothing_is_told_to_nobody(pool: PgPool) {
     assert!(is_a_message.await, "told of panels");
 }
 
+// ---- What an app is told beside the page ----
+
+/// A page with these steps.
+fn planned(how: &str, steps: &[(&str, &str)]) -> Value {
+    let step = |(title, how): &(&str, &str)| json!({ "title": title, "how": how });
+    let mut page = page(how);
+    page["steps"] = steps.iter().map(step).collect();
+    page
+}
+
+/// The steps in `shown`'s `job`: what each is called and how it stands.
+fn steps(shown: &Value) -> Vec<(&str, &str)> {
+    let steps = shown["job"]["steps"].as_array().expect("steps");
+    (steps.iter())
+        .map(|step| {
+            (
+                step["title"].as_str().unwrap(),
+                step["how"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+const COLOURS: &str = "Make the dark colours";
+const TESTS: &str = "Run the tests";
+
+#[sqlx::test]
+async fn the_steps_of_a_job_stay_once_all_are_done(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let shown = async || a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(steps(&shown().await), [(COLOURS, "past"), (TESTS, "now")]);
+
+    let done = planned("done", &[(COLOURS, "past"), (TESTS, "past")]);
+    let said: SetPanelResponse = ok(a.set_tab(&agent, general, order, done.clone()).await).await;
+    let now = shown().await;
+    assert_eq!(steps(&now), [(COLOURS, "past"), (TESTS, "past")]);
+    // The page itself is as older apps know it.
+    assert!(!now["content"].to_string().contains("The plan"), "{now}");
+
+    // Said again it's the same, and other steps aren't, though the page doesn't show them.
+    let again: SetPanelResponse = ok(a.set_tab(&agent, general, order, done).await).await;
+    assert_eq!((again.rev, again.changed), (said.rev, false));
+    let other = planned("done", &[(COLOURS, "past"), ("Skip the tests", "past")]);
+    is(a.set_tab(&agent, general, order, other).await, NOT_NOW).await;
+    let still = shown().await;
+    assert_eq!((&still["rev"], &still["job"]), (&now["rev"], &now["job"]));
+}
+
+/// However it ends, the step that it was at isn't done, nor still under way.
+#[sqlx::test]
+async fn a_job_that_ends_early_leaves_its_steps_as_they_were(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let plan = [(COLOURS, "past"), (TESTS, "now"), ("Ask Mira", "open")];
+    let left = [
+        (COLOURS, "past"),
+        (TESTS, "unfinished"),
+        ("Ask Mira", "open"),
+    ];
+    for (by, how) in [
+        ("its page", "stopped"),
+        ("its page", "cut_off"),
+        ("its page", "unfinished"),
+        ("a word", "stopped"),
+        ("a word", "cut_off"),
+        ("a word", "unfinished"),
+        // The last, as nothing of the agent's works after it.
+        ("the switch", "stopped"),
+    ] {
+        let order = a.a_tab(&a.bob, &agent, general).await;
+        let r = a.set_tab(&agent, general, order, planned("working", &plan));
+        let before = ok::<SetPanelResponse>(r.await).await.rev;
+        let r = match by {
+            "its page" => a.set_tab(&agent, general, order, planned(how, &plan)).await,
+            "a word" => a.end_tab(&agent, general, order, how).await,
+            _ => {
+                let agent = agent.dto.installation_id;
+                a.c.act(&a.alice, agent, "disable").await
+            }
+        };
+        assert!(r.status().is_success(), "{by} {how}: {}", r.status());
+        let shown = a.page_of(&a.alice, general, &agent, order).await;
+        assert_eq!(steps(&shown), left, "{by} {how}");
+        assert!(shown["rev"].as_u64().unwrap() > before, "{by} {how}");
+        let asked = format!("{}?rev={before}", Agents::tab_path(general, &agent, order));
+        let now: Value = ok(a.c.get(&a.alice, &asked).await).await;
+        assert_eq!(now["type"], "page", "{by} {how}");
+        let path = Agents::tab_path(general, &agent, order);
+        a.ask(Method::DELETE, &a.alice, &path, None).await;
+    }
+}
+
+const FROM_BEFORE: &str = "UPDATE app_panels SET job = NULL WHERE job_order = $1";
+
+/// Nothing is made up for a tab that was there before its steps were kept.
+#[sqlx::test]
+async fn a_tab_from_before_says_no_more_than_it_did(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let shown = async |order| a.page_of(&a.alice, general, &agent, order).await;
+
+    let over = a.a_tab(&a.bob, &agent, general).await;
+    let done = async || -> SetPanelResponse {
+        ok(a.set_tab(&agent, general, over, page("done")).await).await
+    };
+    let rev = done().await.rev;
+    a.run(FROM_BEFORE, over.as_uuid()).await;
+    assert!(shown(over).await.get("job").is_none());
+    // Its last word, said again as the answer got lost, still is.
+    let again = done().await;
+    assert_eq!((again.rev, again.changed), (rev, false));
+    assert!(shown(over).await.get("job").is_none());
+
+    let cut_off = a.a_tab(&a.bob, &agent, general).await;
+    a.run(FROM_BEFORE, cut_off.as_uuid()).await;
+    let r = a.end_tab(&agent, general, cut_off, "cut_off").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let now = shown(cut_off).await;
+    assert!(
+        now.get("job").is_none() && now.to_string().contains("Cut off"),
+        "{now}"
+    );
+
+    // One that goes on has them from the agent's next word, and whoever looks is told.
+    let on = a.a_tab(&a.bob, &agent, general).await;
+    a.run(FROM_BEFORE, on.as_uuid()).await;
+    let before = shown(on).await["rev"].as_u64().unwrap();
+    let said: SetPanelResponse = ok(a.set_tab(&agent, general, on, page("working")).await).await;
+    assert!(said.changed && said.rev > before);
+    assert_eq!(steps(&shown(on).await), [(COLOURS, "past"), (TESTS, "now")]);
+}
+
+/// As many steps as there may be, in the letters that take the most room.
+#[sqlx::test]
+async fn the_longest_plan_is_kept(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let title = "\u{1f600}".repeat(80);
+    let plan = vec![(&*title, "now"); 30];
+    let r = a.set_tab(&agent, general, order, planned("unfinished", &plan));
+    ok::<SetPanelResponse>(r.await).await;
+    let shown = a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(steps(&shown), vec![(&*title, "unfinished"); 30]);
+}
+
 // ---- Who may ----
 
 #[sqlx::test]

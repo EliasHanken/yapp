@@ -1,0 +1,28 @@
+{
+  "changed_at": "2027-01-01T17:49:00Z",
+  "content": [
+    {
+      "text": "Customers can pick Light or Dark.",
+      "type": "text"
+    }
+  ],
+  "job": {
+    "steps": [
+      {
+        "how": "past",
+        "title": "Make the dark colours"
+      },
+      {
+        "how": "unfinished",
+        "title": "Run the tests"
+      },
+      {
+        "how": "open",
+        "title": "Ask Mira"
+      }
+    ]
+  },
+  "rev": 42,
+  "sent_at": "2027-01-01T17:49:00Z",
+  "type": "page"
+}

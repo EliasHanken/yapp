@@ -113,6 +113,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
         sent_at: now,
         quiet_since: None,
         now: Some(now),
+        job: None,
     }
 }
 

@@ -9,7 +9,7 @@ use yapp_app_content::page::{self, Page};
 use yapp_domain::has_hidden_characters;
 use yapp_protocol::agent_tabs::{
     FileIs, HOLDS_FOR_S, JOB_FILES, JOB_STEPS, JOB_TITLE_CHARS, JobFile, JobFiles, JobHow, JobPage,
-    JobStep, LinesChanged, StepHow,
+    JobStep, LinesChanged, StepHow, StepStands,
 };
 use yapp_protocol::panels::{PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
@@ -116,7 +116,8 @@ pub(super) fn page(of: Of, job: &JobPage) -> Result<Page, AppError> {
             ..PanelRow::new("not-checked")
         }]));
     }
-    // Once all of it is done, the plan says nothing more.
+    // Once all of it is done, the plan says nothing more here. Apps that can fold it away have it
+    // beside the page.
     let done = past(job);
     if done < job.steps.len() || !is_over {
         let plan = job.steps.iter().enumerate();
@@ -205,22 +206,28 @@ fn stands(how: JobHow) -> (String, RowTone) {
     (value.to_owned(), tone)
 }
 
-/// How many steps are done. The one that it's at is too, once the job is.
+/// How `step` stands in a job that stands `how`. The one that it's at is done too, once the job is.
+pub(super) fn step_stands(step: &JobStep, how: JobHow) -> StepStands {
+    match (step.how, how) {
+        (StepHow::Past, _) | (StepHow::Now, JobHow::Done) => StepStands::Past,
+        (StepHow::Now, JobHow::Working | JobHow::Waiting) => StepStands::Now,
+        (StepHow::Now, _) => StepStands::Unfinished,
+        (StepHow::Open | StepHow::Unknown, _) => StepStands::Open,
+    }
+}
+
+/// How many steps are done.
 fn past(job: &JobPage) -> usize {
-    let is_past = |step: &&JobStep| match step.how {
-        StepHow::Past => true,
-        StepHow::Now => job.how == JobHow::Done,
-        StepHow::Open | StepHow::Unknown => false,
-    };
+    let is_past = |step: &&JobStep| step_stands(step, job.how) == StepStands::Past;
     job.steps.iter().filter(is_past).count()
 }
 
 fn planned(n: usize, step: &JobStep, how: JobHow) -> PanelRow {
-    let stands = match (step.how, how) {
-        (StepHow::Past, _) | (StepHow::Now, JobHow::Done) => Some(("Done", RowTone::Good)),
-        (StepHow::Now, JobHow::Working | JobHow::Waiting) => Some(("Now", RowTone::Busy)),
-        (StepHow::Now, _) => Some((NOT_FINISHED, RowTone::Off)),
-        (StepHow::Open | StepHow::Unknown, _) => None,
+    let stands = match step_stands(step, how) {
+        StepStands::Past => Some(("Done", RowTone::Good)),
+        StepStands::Now => Some(("Now", RowTone::Busy)),
+        StepStands::Unfinished => Some((NOT_FINISHED, RowTone::Off)),
+        StepStands::Open | StepStands::Unknown => None,
     };
     PanelRow {
         lead: Some((n + 1).to_string()),

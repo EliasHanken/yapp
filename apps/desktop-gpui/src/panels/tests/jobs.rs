@@ -146,6 +146,7 @@ fn the_ball_of_a_job_does_what_its_page_says() {
             sent_at: now,
             quiet_since: quiet.then_some(now),
             ahead: time::Duration::ZERO,
+            job: None,
         };
         assert_eq!(doing(&tab, None, yours), None, "nothing is known");
         doing(&tab, Some(&page), yours).expect("the page says it")

@@ -14,6 +14,8 @@ use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
 use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
 use yapp_protocol::making::LinkCodeDto;
+use yapp_protocol::panels::PanelAnswer;
+use yapp_protocol::widgets::WidgetNode;
 
 fn user(id: u128, username: &str, name: &str) -> UserDto {
     serde_json::from_value(json!({
@@ -291,6 +293,41 @@ fn job_page() -> JobPage {
     }
 }
 
+fn job_shown() -> JobDto {
+    let step = |title: &str, how| JobStepDto {
+        title: title.into(),
+        how,
+    };
+    JobDto {
+        steps: vec![
+            step("Make the dark colours", StepStands::Past),
+            step("Run the tests", StepStands::Unfinished),
+            step("Ask Mira", StepStands::Open),
+        ],
+    }
+}
+
+/// How 0.0.14 reads a page and that it's unchanged: what came after it costs it nothing.
+#[test]
+fn an_app_from_before_still_reads_a_jobs_page() {
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Before {
+        Page {
+            rev: u64,
+            content: Vec<WidgetNode>,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let page: Value = serde_json::from_str(include_str!("golden/panel_page_job.json")).unwrap();
+    assert!(page["job"]["steps"].is_array());
+    let Before::Page { rev, content } = serde_json::from_value(page).unwrap() else {
+        panic!("still a page")
+    };
+    assert_eq!((rev, content.len()), (42, 1));
+}
+
 #[test]
 fn golden_agent_tabs() {
     let order = MessageId::from_uuid(Uuid::from_u128(31));
@@ -332,6 +369,18 @@ fn golden_agent_tabs() {
                 owner: user(1, "ada", "Ada"),
                 allowed: true,
             }],
+        },
+    );
+    check(
+        "panel_page_job",
+        &PanelAnswer::Page {
+            rev: 42,
+            content: vec![WidgetNode::text("Customers can pick Light or Dark.")],
+            changed_at: datetime!(2027-01-01 17:49 UTC),
+            sent_at: datetime!(2027-01-01 17:49 UTC),
+            quiet_since: None,
+            now: None,
+            job: Some(job_shown()),
         },
     );
     check("allow_tabs_request", &AllowTabsRequest { allowed: true });

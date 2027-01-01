@@ -276,6 +276,7 @@ fn golden_what_people_see() {
             sent_at: datetime!(2026-12-24 20:41 UTC),
             quiet_since: Some(datetime!(2026-12-24 20:44 UTC)),
             now: Some(datetime!(2026-12-24 20:45 UTC)),
+            job: None,
         },
     );
     check(
@@ -434,6 +435,7 @@ fn a_newer_servers_words_dont_close_the_page() {
         sent_at: datetime!(2026-12-24 20:41 UTC),
         quiet_since: None,
         now: None,
+        job: None,
     })
     .unwrap();
     let row = page.pointer_mut("/content/1/rows/0").unwrap();

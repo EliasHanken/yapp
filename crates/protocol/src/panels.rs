@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known, UserId};
 
-use crate::agent_tabs::PanelJobDto;
+use crate::agent_tabs::{JobDto, PanelJobDto};
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::widgets::WidgetNode;
@@ -368,6 +368,10 @@ pub enum PanelAnswer {
             skip_serializing_if = "Option::is_none"
         )]
         now: Option<OffsetDateTime>,
+        /// More of an agent's job than `content` has room for. Nothing for any other panel, and for
+        /// a tab from before this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<JobDto>,
     },
     /// The page is still the one of the `rev` asked with.
     Unchanged {
