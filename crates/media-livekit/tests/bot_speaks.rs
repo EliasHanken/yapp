@@ -5,7 +5,7 @@
 //! Skipped unless a LiveKit is running; see tests/calls.rs's header.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -84,6 +84,7 @@ fn said(events: &[RoomEvent]) -> Vec<&str> {
 #[tokio::test]
 async fn a_bots_pass_plays_to_the_room_and_hears_none_of_it() {
     let Some(env) = livekit() else { return };
+    let _one = crate::one_call().await;
     let media = media(&env);
     let (alice, carol) = (UserId::new(), UserId::new());
     let (bot, lounge) = (UserId::new(), ChannelId::new());

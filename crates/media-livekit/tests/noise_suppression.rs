@@ -8,7 +8,7 @@
 //! Skipped unless a LiveKit is running (see tests/calls.rs's header).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +53,7 @@ async fn quietest_and_loudest(ear: &Ear, who: UserId) -> (f64, f64) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn strong_takes_the_keyboard_out_of_a_call_and_switches_live(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let s = stack.s;
     let a = stack
