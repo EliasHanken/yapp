@@ -25,7 +25,9 @@ const SETTLED: f32 = 0.002;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pace {
     Moves,
-    /// Nobody would see it move, or nothing may. What it shows is as true.
+    /// Nobody would see it move: it stops where it is, until somebody does.
+    Stops,
+    /// Nothing may move. What it shows is as true.
     Still,
 }
 
@@ -45,31 +47,38 @@ pub(super) struct Course {
     parts: Vec<Part>,
     /// Done was shown, or was so before anyone looked.
     done_seen: bool,
+    /// What the agent does wasn't known the last time.
+    unknown: bool,
 }
 
 impl Course {
-    pub fn new(state: State, now: Instant) -> Course {
-        let done = state == State::Done;
-        let shown = if done { State::Idle } else { state };
+    /// The first look at an agent that does `state`, if that's known.
+    pub fn new(state: Option<State>, now: Instant) -> Course {
+        let done = state == Some(State::Done);
+        let shown = state.filter(|_| !done).unwrap_or(State::Idle);
         Course {
             shown,
             since: now,
             at: now,
             parts: vec![whole(shown)],
             done_seen: done,
+            unknown: state.is_none(),
         }
     }
 
-    /// Lets the time go on until `now`, with the agent doing `state`. When the next frame is
-    /// due, if there's one.
-    pub fn go_on(&mut self, state: State, now: Instant, pace: Pace) -> Option<Instant> {
+    /// Lets the time go on until `now`, with the agent doing `state`. It's at rest while that
+    /// isn't known. When the next frame is due, if there's one.
+    pub fn go_on(&mut self, state: Option<State>, now: Instant, pace: Pace) -> Option<Instant> {
         let passed = now.saturating_duration_since(self.at).min(LATE);
         self.at = now;
         // The time of what begins now begins with this frame.
         self.pass(passed, pace);
+        let was = self.shown;
         let changes = self.turn_to(state, now);
-        if pace == Pace::Still {
-            self.parts = vec![whole(self.shown)];
+        if pace != Pace::Moves {
+            if pace == Pace::Still || self.shown != was {
+                self.parts = vec![whole(self.shown)];
+            }
             return changes;
         }
         [changes, self.moves().map(|every| next(now, every))]
@@ -79,13 +88,17 @@ impl Course {
     }
 
     /// Show `state` if what's shown had its time. When to look again, if it hasn't.
-    fn turn_to(&mut self, state: State, now: Instant) -> Option<Instant> {
-        let is_done = state == State::Done;
-        self.done_seen &= is_done;
+    fn turn_to(&mut self, state: Option<State>, now: Instant) -> Option<Instant> {
+        let was_unknown = std::mem::replace(&mut self.unknown, state.is_none());
+        let is_done = state == Some(State::Done);
+        if state.is_some() {
+            // What was done by the time it was known isn't news.
+            self.done_seen = is_done && (self.done_seen || was_unknown);
+        }
         if is_done && self.shown == State::Done && now >= self.since + DONE {
             self.done_seen = true;
         }
-        let wanted = if self.done_seen { State::Idle } else { state };
+        let wanted = state.filter(|_| !self.done_seen).unwrap_or(State::Idle);
         // Who rests can begin at once.
         let until = self.since + SHOWN;
         if wanted != self.shown {
@@ -109,7 +122,7 @@ impl Course {
     }
 
     fn pass(&mut self, passed: Duration, pace: Pace) {
-        if pace == Pace::Still {
+        if pace != Pace::Moves {
             return;
         }
         let shown = self.shown;
@@ -136,6 +149,12 @@ impl Course {
         }
         let goes_on = |part: &Part| part.state.ends().is_none_or(|ends| part.t < ends);
         self.parts.iter().any(goes_on).then_some(FRAME)
+    }
+
+    /// How much of what's seen is `state`, from 0 to 1.
+    pub fn much(&self, state: State) -> f32 {
+        let part = self.parts.iter().find(|part| part.state == state);
+        part.map_or(0.0, |part| part.much.position.clamp(0.0, 1.0))
     }
 
     #[cfg(test)]

@@ -20,8 +20,10 @@ mod orbs;
 mod ours;
 pub(crate) mod patterns;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
+use crate::in_sight::is_seen;
+use crate::theme::ThemeColors;
 use crate::wake::Wake;
 use course::{Course, Pace};
 use orbs::Form;
@@ -200,24 +202,26 @@ fn spots(dots: impl Iterator<Item = Dot>, n: usize, side: f32) -> Vec<Spot> {
     seen.collect()
 }
 
-/// The ball of an agent whose dots lie in `pattern`, `side` wide, doing what `state` says. It
-/// moves while it's in sight in a window that's in front, and unless the system asks for less
-/// motion; else it's the same dots, still.
+/// The ball of an agent whose dots lie in `pattern`, `side` wide, doing what `state` says; at
+/// rest while that isn't known. It moves while it's in sight in a window that's in front, and
+/// unless the system asks for less motion; else it's the same dots, still. They're as the text
+/// is, and amber where it's stuck.
 ///
 /// It says nothing to who can't see it: what it's in has to.
 pub(crate) fn ball(
     id: impl Into<ElementId>,
     pattern: Pattern,
-    state: State,
+    state: Option<State>,
     side: f32,
-    color: Hsla,
+    colors: &ThemeColors,
 ) -> Ball {
     Ball {
         id: id.into(),
         pattern,
         state,
         side,
-        color,
+        color: colors.text,
+        trouble: colors.warning,
     }
 }
 
@@ -225,9 +229,10 @@ pub(crate) fn ball(
 pub(crate) struct Ball {
     id: ElementId,
     pattern: Pattern,
-    state: State,
+    state: Option<State>,
     side: f32,
     color: Hsla,
+    trouble: Hsla,
 }
 
 /// What's kept of a ball from one frame to the next.
@@ -286,14 +291,14 @@ impl Element for Ball {
     ) {
         let Some(id) = id else { return };
         let now = cx.background_executor().now();
-        // A list also draws a little of what's above and below it.
         let in_sight = window.content_mask().bounds.intersects(&bounds);
-        let pace = match in_sight && window.is_window_active() && !cx.reduce_motion() {
-            true => Pace::Moves,
-            false => Pace::Still,
+        let pace = match (cx.reduce_motion(), is_seen(bounds, window)) {
+            (true, _) => Pace::Still,
+            (false, true) => Pace::Moves,
+            (false, false) => Pace::Stops,
         };
         let form = form(self.pattern, many(self.side));
-        let spots = window.with_element_state(id, |kept: Option<Kept>, window| {
+        let (spots, color) = window.with_element_state(id, |kept: Option<Kept>, window| {
             let mut kept = kept.unwrap_or_else(|| Kept {
                 course: Course::new(self.state, now),
                 wake: Wake::default(),
@@ -303,9 +308,13 @@ impl Element for Ball {
                 _ => kept.wake.never(),
             }
             let spots = spots(kept.course.dots(&form), form.n, self.side);
-            (spots, kept)
+            #[cfg(test)]
+            tests::SHOWS.set(Some(kept.course.shows()));
+            let much = kept.course.much(State::Stuck);
+            let color = self.color.blend(self.trouble.opacity(much));
+            ((spots, color), kept)
         });
-        paint(&spots, bounds.origin, self.color, window, cx);
+        paint(&spots, bounds.origin, color, window, cx);
     }
 }
 

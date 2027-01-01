@@ -533,11 +533,12 @@ impl Shell {
         let picture = match panel.job {
             Some(_) => {
                 // Of what came before the connection was lost, nobody knows whether it's so.
-                let is_here = self.connection == ConnectionState::Online;
-                let doing = doing(panel, page.filter(|_| is_here), self.is_your_job(panel));
+                let online = self.connection == ConnectionState::Online;
+                let is_true = online && self.panels.open.as_ref().is_some_and(|open| !open.old);
+                let doing = doing(panel, page.filter(|_| is_true), self.is_your_job(panel));
                 let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
                 let pattern = Pattern::of(panel.bot.id);
-                ball(SharedString::from(id), pattern, doing, BALL, c.text).into_any_element()
+                ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element()
             }
             None => self.render_avatar(&panel.bot, PICTURE, cx),
         };

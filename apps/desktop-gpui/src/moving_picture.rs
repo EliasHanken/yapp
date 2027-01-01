@@ -14,6 +14,7 @@ use gpui::{
     img,
 };
 
+use crate::in_sight::is_seen;
 use crate::wake::Wake;
 
 #[cfg(test)]
@@ -178,9 +179,7 @@ impl Element for MovingPicture {
             (self.picture).paint(id, inspector_id, bounds, still, hitbox, window, cx);
             return;
         };
-        // A list also draws a little of what's above and below it.
-        let in_sight = window.content_mask().bounds.intersects(&bounds);
-        let plays = in_sight && window.is_window_active() && !cx.reduce_motion();
+        let plays = is_seen(bounds, window) && !cx.reduce_motion();
         let frame = window.with_element_state(id, |turn: Option<Turn>, window| {
             let mut turn = turn.unwrap_or_default();
             // Another picture may have come in its place.

@@ -27,14 +27,13 @@ struct Sheet {
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::load(self.dark);
-        let color = t.colors.text;
         let began = self.began;
         let cell = |name: String, pattern, state| {
             let state = if began { state } else { State::Idle };
             let balls = div().h(px(60.0)).flex().items_center().gap(px(10.0));
             let [small, large] = [20.0, 56.0].map(|side| {
                 let id = SharedString::from(format!("{name}-{side}"));
-                ball(id, pattern, state, side, color)
+                ball(id, pattern, Some(state), side, &t.colors)
             });
             div()
                 .w(px(120.0))

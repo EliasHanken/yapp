@@ -1,13 +1,20 @@
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui::{
     Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-    VisualTestContext, Window, black, div, px,
+    VisualTestContext, Window, div, px,
 };
 
 use super::course::{Course, DONE, Pace, SHOWN};
 use super::orbs::Form;
 use super::{Dot, Pattern, State, ball, many, movement};
+use crate::theme::Theme;
+
+thread_local! {
+    /// What the ball that was drawn last showed.
+    pub(crate) static SHOWS: Cell<Option<State>> = const { Cell::new(None) };
+}
 
 const SMALL: f32 = 20.0;
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -60,14 +67,14 @@ fn nothing_jumps_while_it_does_one_thing() {
 fn nothing_jumps_on_the_way_to_another() {
     let form = small(Pattern::Clumps);
     let mut now = Instant::now();
-    let mut course = Course::new(State::Idle, now);
+    let mut course = Course::new(Some(State::Idle), now);
     let mut before: Vec<Dot> = course.dots(&form).collect();
     for from in State::ALL {
         for to in State::ALL {
             for (state, frames) in [(from, 45), (to, 8)] {
                 for _ in 0..frames {
                     now += FRAME;
-                    course.go_on(state, now, Pace::Moves);
+                    course.go_on(Some(state), now, Pace::Moves);
                     let dots: Vec<Dot> = course.dots(&form).collect();
                     let (far, _) = changed(&before, &dots);
                     assert!(far < 0.5, "{from:?} to {to:?}: a dot went {far}");
@@ -139,37 +146,95 @@ fn every_pattern_has_all_its_dots_on_the_ball_and_is_its_own() {
 fn each_thing_is_shown_long_enough_to_be_seen() {
     let start = Instant::now();
     let after = |ms| start + Duration::from_millis(ms);
-    let mut course = Course::new(State::Idle, start);
-    course.go_on(State::Searching, after(10), Pace::Moves);
+    let mut course = Course::new(Some(State::Idle), start);
+    course.go_on(Some(State::Searching), after(10), Pace::Moves);
     assert_eq!(course.shows(), State::Searching, "who rests begins at once");
     for (ms, state) in [(200, State::Reading), (400, State::Editing)] {
-        course.go_on(state, after(ms), Pace::Moves);
+        course.go_on(Some(state), after(ms), Pace::Moves);
         assert_eq!(course.shows(), State::Searching);
     }
     // Also where nothing moves, and then only one more frame is due.
-    let due = course.go_on(State::Editing, after(500), Pace::Still);
+    let due = course.go_on(Some(State::Editing), after(500), Pace::Still);
     assert_eq!(due, Some(after(10) + SHOWN));
-    course.go_on(State::Editing, after(610), Pace::Still);
+    course.go_on(Some(State::Editing), after(610), Pace::Still);
     assert_eq!(course.shows(), State::Editing);
 }
 
 #[test]
 fn done_is_shown_for_a_moment_and_then_it_rests() {
     let start = Instant::now();
-    let mut course = Course::new(State::Working, start);
+    let mut course = Course::new(Some(State::Working), start);
     let done = start + Duration::from_secs(5);
-    course.go_on(State::Done, done, Pace::Still);
+    course.go_on(Some(State::Done), done, Pace::Still);
     assert_eq!(course.shows(), State::Done);
-    let due = course.go_on(State::Done, done + SHOWN, Pace::Still);
+    let due = course.go_on(Some(State::Done), done + SHOWN, Pace::Still);
     assert_eq!(due, Some(done + DONE));
-    assert_eq!(course.go_on(State::Done, done + DONE, Pace::Still), None);
+    assert_eq!(
+        course.go_on(Some(State::Done), done + DONE, Pace::Still),
+        None
+    );
     assert_eq!(course.shows(), State::Idle);
-    course.go_on(State::Working, done + 2 * DONE, Pace::Still);
-    course.go_on(State::Done, done + 3 * DONE, Pace::Still);
+    course.go_on(Some(State::Working), done + 2 * DONE, Pace::Still);
+    course.go_on(Some(State::Done), done + 3 * DONE, Pace::Still);
     assert_eq!(course.shows(), State::Done, "another job");
 
-    let old = Course::new(State::Done, start);
+    let old = Course::new(Some(State::Done), start);
     assert_eq!(old.shows(), State::Idle, "it was done before you looked");
+}
+
+/// Nobody knew what it did, and then it's done: that may be long ago.
+#[test]
+fn done_isnt_news_when_it_wasnt_known_what_it_did() {
+    let start = Instant::now();
+    let after = |secs| start + Duration::from_secs(secs);
+    let mut course = Course::new(None, start);
+    for (secs, state, shows) in [
+        (1, Some(State::Done), State::Idle),
+        // The connection is lost, and comes back.
+        (2, None, State::Idle),
+        (3, Some(State::Done), State::Idle),
+        // Another job, which nobody saw the end of.
+        (4, Some(State::Working), State::Working),
+        (5, None, State::Idle),
+        (6, Some(State::Done), State::Idle),
+        // And one that somebody did.
+        (7, Some(State::Working), State::Working),
+        (8, Some(State::Done), State::Done),
+    ] {
+        course.go_on(state, after(secs), Pace::Moves);
+        assert_eq!(course.shows(), shows, "after {secs} s");
+    }
+}
+
+/// Behind another window it stops where it is, and goes on from there.
+#[test]
+fn it_stops_where_it_is_while_nobody_sees_it() {
+    let form = small(Pattern::Even);
+    let mut now = Instant::now();
+    let mut course = Course::new(Some(State::Working), now);
+    let mut go_on = |course: &mut Course, state, frames, pace| {
+        for _ in 0..frames {
+            now += FRAME;
+            course.go_on(Some(state), now, pace);
+        }
+        course.dots(&form).collect::<Vec<Dot>>()
+    };
+    let before = go_on(&mut course, State::Working, 50, Pace::Moves);
+    let stopped = go_on(&mut course, State::Working, 200, Pace::Stops);
+    assert_eq!(changed(&before, &stopped), (0.0, 0.0));
+    let goes_on = go_on(&mut course, State::Working, 1, Pace::Moves);
+    assert!(changed(&stopped, &goes_on).0 < 0.1);
+    // What it does is true all the same.
+    go_on(&mut course, State::YourYes, 1, Pace::Stops);
+    assert_eq!(course.shows(), State::YourYes);
+    assert_eq!(course.much(State::YourYes), 1.0);
+}
+
+/// Everybody sees an agent in the same pattern, also in a later version: it's how it's known.
+#[test]
+fn an_agent_keeps_its_pattern() {
+    let of = |id: &str| Pattern::of(id.parse().expect("an id"));
+    assert_eq!(of("01890a5d-ac96-774b-bcce-b302099a8057"), Pattern::Even);
 }
 
 /// A ball in a window.
@@ -181,7 +246,8 @@ struct Page {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.draws += 1;
-        let its = ball("ball", Pattern::Even, self.state, SMALL, black());
+        let colors = Theme::load(false).colors;
+        let its = ball("ball", Pattern::Even, Some(self.state), SMALL, &colors);
         div().size_full().p(px(10.0)).child(its)
     }
 }

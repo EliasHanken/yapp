@@ -116,6 +116,9 @@ struct OpenPanel {
     slow: bool,
     /// Why its page couldn't be fetched the last time.
     failed: Option<String>,
+    /// The page it shows is from before it was opened, the connection was lost or asking failed:
+    /// it may not be so any more.
+    old: bool,
     /// It was on screen in an active window at the last draw.
     in_sight: bool,
     /// Asks every [`ASK_EVERY`], and first says when it takes long.
@@ -437,6 +440,7 @@ impl Shell {
             again: false,
             slow: false,
             failed: None,
+            old: true,
             in_sight: self.window_active,
             _clock: clock,
             told: None,
@@ -607,6 +611,9 @@ impl Shell {
         if let Some(channel) = self.channel {
             self.load_panels(channel, cx);
         }
+        if let Some(open) = &mut self.panels.open {
+            open.old = true;
+        }
         self.ask_for_page(true, cx);
     }
 
@@ -653,6 +660,7 @@ impl Shell {
         };
         open.asking = None;
         let mut again = std::mem::take(&mut open.again);
+        open.old = answer.is_err();
         match answer {
             Ok(answer) => {
                 open.failed = None;
