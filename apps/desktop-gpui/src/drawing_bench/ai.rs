@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui::Keystroke;
 use yapp_client_core::Appearance;
+use yapp_protocol::agents::AgentDto;
 
 use super::ball::{an_hour, save, with_pictures};
 use crate::ai_field::made_up::agent;
@@ -139,22 +140,22 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         shell.ai_field.works_on = true;
     })?;
     goes_on(&mut chat, 1500)?;
-    narrow(folder, fixture)?;
+    // The field remembers whom you asked last, so it's the same ones there.
+    narrow(folder, fixture, &agents)?;
     an_hour(&mut chat);
     Ok(())
 }
 
 /// The field where there's least room.
-fn narrow(folder: &Path, fixture: &Path) -> Result<(), String> {
+fn narrow(folder: &Path, fixture: &Path, agents: &[AgentDto]) -> Result<(), String> {
     let (mut chat, client, _rt) = super::open(fixture, 640.0, with_pictures)?;
     let places = client.workspaces().map_err(|e| e.to_string())?;
     let channel = places.iter().flat_map(|w| &w.channels).next();
     let channel = channel.ok_or("a fixture without a channel")?.id;
-    let agents = vec![agent("Atlas", client.user_id(), true)];
     let window = chat.window;
     for (name, how) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         chat.cx.update(|cx| choose(how, cx));
-        let agents = agents.clone();
+        let agents = agents.to_vec();
         chat.frames(1, move |_, shell, window, cx| {
             window.activate_window();
             shell.select_channel(channel, cx);
