@@ -1,4 +1,4 @@
-# Whether the server's tests still build. Not for main.
+# How long the server's tests take to build on Windows, before and after. Not for main.
 name: windows-look
 
 on:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always # the cache goes by it
+  CARGO_TERM_COLOR: always
   # As in ci.yml, or the caches would be of no use.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -16,17 +16,26 @@ env:
   LIBWEBRTC_TAG: webrtc-a6e4448
   YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  check:
-    name: The server's tests, clippy
-    runs-on: ubuntu-24.04
+  build:
+    name: ${{ matrix.way }} ${{ matrix.n }}
+    runs-on: windows-2025
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [old, new]
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Room on disk, GPUI and libwebrtc system libraries, and clang 21
-        uses: ./.github/actions/linux-desktop-deps
+      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
+      # here with +crt-static (GPUI's own home, Zed, does the same).
       - name: libwebrtc download (cached by its tag)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -37,7 +46,30 @@ jobs:
       - name: Rust toolchain, and what earlier runs compiled
         uses: ./.github/actions/cargo-setup
         with:
-          cache: linux-lint
+          cache: windows
           save: "false"
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --message-format short -- -D warnings
+      - name: Tests to run, for a pull request those its changes can break
+        id: tests
+        env:
+          FILES: ""
+          PART: server
+        run: scripts/tests-to-run.sh "$PART"
+      - name: The tests as they are on main
+        if: matrix.way == 'old'
+        run: |
+          git fetch --depth 1 origin ff42ae9d9db8bd3b7f449126dbd1180fa727160f
+          git checkout FETCH_HEAD -- apps/server/tests
+      - name: Build the tests
+        run: |
+          cargo test --workspace $TESTS --no-run --timings
+          ls -l target/debug/build/yapp-server/*/out/server-*.exe
+      - name: How long each program took
+        shell: python
+        run: |
+          import glob, json, re
+          page = open(sorted(glob.glob("target/cargo-timings/cargo-timing*.html"))[-1], encoding="utf-8").read()
+          units = json.loads(re.search(r"const UNIT_DATA = (\[.*?\]);\n", page, re.S)[1])
+          end = max(float(u["start"]) + float(u["duration"]) for u in units)
+          for u in sorted(units, key=lambda u: -float(u["duration"]))[:4]:
+              print("==", u["name"], u["target"].strip(), "from", round(float(u["start"])), "took", round(float(u["duration"])))
+          print("== all", round(end), "s;", len(units), "crates and programs")
