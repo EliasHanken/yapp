@@ -143,7 +143,23 @@ pub struct JobStep {
     /// is 1, as on the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead: Option<u32>,
+    /// How far it is, where the agent truly has a count. Left out otherwise, never guessed. Only a
+    /// server with [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<StepCount>,
 }
+
+/// So many of so many, as 18 of 40 files: at least one, and [`MOST_COUNTED`] at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepCount {
+    /// Never more than `of`.
+    pub done: u32,
+    pub of: u32,
+}
+
+/// The most that a [`StepCount`] goes to.
+pub const MOST_COUNTED: u32 = 1_000_000;
 
 /// Where the AI is with a step, by what it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +330,16 @@ pub struct JobStepDto {
     /// The number of the later step that was done for it, if it failed. The first step is 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead: Option<u32>,
+    /// How far it is, as the AI says, where it has a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<StepCountDto>,
+}
+
+/// So many of so many: `of` is never 0, and `done` never more than it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepCountDto {
+    pub done: u32,
+    pub of: u32,
 }
 
 /// How a step stands in its job.

@@ -13,7 +13,8 @@ use sqlx::PgConnection;
 use yapp_app_manifest::Scope;
 use yapp_domain::{DocId, DocPictureId, UserId, WorkspaceId};
 use yapp_protocol::agent_tabs::{
-    JobDto, JobMade, JobMadeDto, JobPage, JobStep, JobStepDto, MadePageDto, StepStands,
+    JobDto, JobMade, JobMadeDto, JobPage, JobStep, JobStepDto, MadePageDto, StepCount,
+    StepCountDto, StepStands,
 };
 
 use super::page::step_stands;
@@ -40,6 +41,9 @@ impl More {
             by: step.by,
             failed: step.failed,
             instead: step.instead,
+            count: step
+                .count
+                .map(|StepCount { done, of }| StepCountDto { done, of }),
         };
         let made = |one: &JobMade| JobMade {
             says: one.says.as_ref().map(|says| says.trim().to_owned()),

@@ -27,6 +27,10 @@
       },
       {
         "by": 2,
+        "count": {
+          "done": 18,
+          "of": 40
+        },
         "how": "unfinished",
         "title": "Run the tests"
       },

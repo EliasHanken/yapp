@@ -506,7 +506,8 @@ pub const AGENTS_TAB: &str = "agents.tab.v1";
 pub const AGENTS_DOING: &str = "agents.doing.v1";
 
 /// An agent may say what came of its job ([`JobPage::made`](crate::agent_tabs::JobPage::made)), which
-/// helper does a step ([`JobStep::by`](crate::agent_tabs::JobStep::by)) and which one didn't work
+/// helper does a step ([`JobStep::by`](crate::agent_tabs::JobStep::by)), how far it is
+/// ([`JobStep::count`](crate::agent_tabs::JobStep::count)) and which one didn't work
 /// ([`JobStep::failed`](crate::agent_tabs::JobStep::failed)). An older server refuses a page with any
 /// of them. For agents alone, as [`AGENTS_PAGES`]. An app needs no feature for what it's told of it.
 pub const AGENTS_TAB_2: &str = "agents.tab.v2";

@@ -492,6 +492,7 @@ async fn the_most_a_job_may_say_is_kept(pool: PgPool) {
     }
     for step in page["steps"].as_array_mut().unwrap() {
         step["by"] = json!(9);
+        step["count"] = json!({ "done": 1_000_000, "of": 1_000_000 });
     }
     let r = a.set_tab(&agent, general, order, page);
     ok::<SetPanelResponse>(r.await).await;
@@ -500,6 +501,47 @@ async fn the_most_a_job_may_say_is_kept(pool: PgPool) {
     all.push((&*title, "unfinished"));
     assert_eq!(steps(&shown), all);
     assert_eq!(made(&shown["job"]).pages.len(), 4);
+}
+
+/// Only an app that draws it says so, and a step without one has none.
+#[sqlx::test]
+async fn a_step_says_how_far_it_is(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let counted = |count: Value| {
+        let mut page = page("working");
+        page["steps"][1]["count"] = count;
+        page
+    };
+    a.sets(&agent, order, page("working")).await;
+    let before = a.page_of(&a.alice, general, &agent, order).await;
+    let first = a
+        .sets(&agent, order, counted(json!({ "done": 18, "of": 40 })))
+        .await;
+    assert!(first.changed && Some(first.rev) > before["rev"].as_u64());
+    let now = a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(now["content"], before["content"]);
+    let told = &now["job"]["steps"];
+    assert_eq!(told[0].get("count"), None, "none is made up");
+    assert_eq!(told[1]["count"], json!({ "done": 18, "of": 40 }));
+
+    for count in [
+        json!({ "done": 0, "of": 1 }),
+        json!({ "done": 1_000_000, "of": 1_000_000 }),
+    ] {
+        let next = a.sets(&agent, order, counted(count.clone())).await;
+        assert!(next.changed, "{count}");
+        let again = a.sets(&agent, order, counted(count.clone())).await;
+        assert_eq!((again.changed, again.rev), (false, next.rev), "{count}");
+    }
+    for (done, of) in [(0, 0), (41, 40), (1, 1_000_001), (-1, 40)] {
+        let page = counted(json!({ "done": done, "of": of }));
+        let r = a.set_tab(&agent, general, order, page).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{done} of {of}");
+    }
 }
 
 /// A page whose steps are done by these: nothing stands for the agent itself.

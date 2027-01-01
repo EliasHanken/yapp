@@ -276,6 +276,7 @@ fn job_page() -> JobPage {
                 how: StepHow::Past,
                 failed: false,
                 instead: None,
+                count: None,
                 by: None,
             },
             JobStep {
@@ -283,6 +284,7 @@ fn job_page() -> JobPage {
                 how: StepHow::Now,
                 failed: false,
                 instead: None,
+                count: None,
                 by: None,
             },
         ],
@@ -307,6 +309,7 @@ fn job_shown() -> JobDto {
         by: None,
         failed: false,
         instead: None,
+        count: None,
     };
     JobDto {
         steps: vec![
@@ -317,6 +320,7 @@ fn job_shown() -> JobDto {
             },
             JobStepDto {
                 by: Some(2),
+                count: Some(StepCountDto { done: 18, of: 40 }),
                 ..step("Run the tests", StepStands::Unfinished)
             },
             step("Ask Mira", StepStands::Open),
@@ -417,6 +421,9 @@ fn golden_agent_tabs() {
     failed.steps[0].failed = true;
     failed.steps[0].instead = Some(2);
     check("job_page_failed_step", &failed);
+    let mut counted = job_page();
+    counted.steps[1].count = Some(StepCount { done: 18, of: 40 });
+    check("job_page_count", &counted);
     let how = JobHow::CutOff;
     check("end_tab_request", &EndTabRequest { how });
     check(
@@ -475,6 +482,13 @@ fn a_job_says_only_what_it_may() {
         ("/made", json!([{ "doc": doc(40), "title": "Approved" }])),
         ("/made", json!([{ "doc": "https://a.example" }])),
         ("/steps/0/failed", json!("yes")),
+        ("/steps/0/count", json!("18 of 40")),
+        ("/steps/0/count", json!({ "done": 18 })),
+        ("/steps/0/count", json!({ "done": -1, "of": 40 })),
+        (
+            "/steps/0/count",
+            json!({ "done": 18, "of": 40, "what": "files" }),
+        ),
         ("/steps/0/instead", json!(-1)),
         ("/steps/0/why", json!("It was too slow")),
         ("/files/named/0/text", json!("let a = 1;")),

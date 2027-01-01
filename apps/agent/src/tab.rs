@@ -306,6 +306,7 @@ impl Says {
             by: None,
             failed: false,
             instead: None,
+            count: None,
         };
         let steps = job.steps.iter().map(step);
         Says {

@@ -69,7 +69,7 @@ pub mod types {
     };
     pub use yapp_protocol::agent_tabs::{
         FileIs, JobFile, JobFiles, JobHow, JobMade, JobPage, JobStep, LinesChanged, MakeTabRequest,
-        StepHow,
+        StepCount, StepHow,
     };
     pub use yapp_protocol::agents::{
         AgentDocDto, AgentDocResponse, AgentReadersDto, ChangeDocRequest, MAX_AGENT_PICTURE_BYTES,

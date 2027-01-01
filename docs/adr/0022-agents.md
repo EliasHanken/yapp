@@ -289,6 +289,7 @@ An agent that works in a channel can have a tab there for its job: how it stands
 - **What came of a job is named, never opened by it.** The agent names up to 4 of its pages in Docs, or pictures on them (`agents.tab.v2`), with a caption of its own. It has to be able to read one when it first names it. Whoever reads the tab is told of a page only if Docs shows it to them at that moment, with the title it has there. Of the others they get a number, and not whether they're closed or gone. So the answer that a page is unchanged says it anew.
 - **A step can name the helper that does it, by a number** from 1 to 9, and never by a name (17). Without one the agent does it itself. That's the AI's word, as the step is, and only an app that draws it says so.
 - **A step can have failed,** and another one be done for it. That's the AI's word, as its plan is, and the page says so: "Didn't work", "The agent says so". The server doesn't count it as done.
+- **A step can say how far it is** ("18 of 40"), where the agent truly has a count. Without one it says nothing, and none is guessed. Only an app that draws it says so.
 
 ### 15. What stands under an answer (2027-01-01)
 

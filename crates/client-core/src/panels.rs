@@ -261,6 +261,7 @@ mod tests {
                 failed: false,
                 instead: None,
                 by: None,
+                count: None,
             }],
             made: made(),
         }

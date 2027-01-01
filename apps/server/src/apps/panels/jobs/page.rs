@@ -10,7 +10,7 @@ use yapp_domain::has_hidden_characters;
 use yapp_protocol::agent_doing::MOST_HELPERS;
 use yapp_protocol::agent_tabs::{
     FileIs, HOLDS_FOR_S, JOB_FILES, JOB_MADE, JOB_MADE_CHARS, JOB_STEPS, JOB_TITLE_CHARS, JobFile,
-    JobFiles, JobHow, JobPage, JobStep, LinesChanged, StepHow, StepStands,
+    JobFiles, JobHow, JobPage, JobStep, LinesChanged, MOST_COUNTED, StepCount, StepHow, StepStands,
 };
 use yapp_protocol::panels::{PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
@@ -90,6 +90,13 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
         if step.by.is_some_and(|by| !(1..=MOST_HELPERS).contains(&by)) {
             return Err(AppError::InvalidRequest(format!(
                 "steps.by: a helper's number, 1 to {MOST_HELPERS}"
+            )));
+        }
+        if let Some(StepCount { done, of }) = step.count
+            && (of == 0 || of > MOST_COUNTED || done > of)
+        {
+            return Err(AppError::InvalidRequest(format!(
+                "steps.count: done of 1 to {MOST_COUNTED}, and never more than that"
             )));
         }
         if step.failed && step.how != StepHow::Past {
@@ -373,6 +380,7 @@ mod tests {
             by: None,
             failed: false,
             instead: None,
+            count: None,
         };
         let file = |name: &str, is, lines| JobFile {
             name: name.into(),
@@ -567,6 +575,7 @@ mod tests {
                 by: None,
                 failed: true,
                 instead: None,
+                count: None,
             };
             JOB_STEPS
         ];
