@@ -96,29 +96,46 @@ async fn whoever_is_let_in_gets_nothing_that_still_waited_for_those_before() {
     let Some(mut scene) = Scene::begins(None).await else {
         return;
     };
+    let t0 = Instant::now();
     for lets_go in [false, true] {
         scene.choose(&["Bo"]).await;
+        eprintln!("STEP 1 {:?}", t0.elapsed());
         scene.is(AsideWay::Ready).await;
+        eprintln!("STEP 2 {:?}", t0.elapsed());
         let down = scene.hold().await;
+        eprintln!("STEP 3 {:?}", t0.elapsed());
         assert!(scene.heard("Bo").comes(down, true).await.is_some());
+        eprintln!("STEP 4 {:?}", t0.elapsed());
         let theirs = hold_up(&scene.second_track()).await;
+        eprintln!("STEP 5 {:?}", t0.elapsed());
         tokio::time::sleep(Duration::from_millis(200)).await;
+        eprintln!("STEP 6 {:?}", t0.elapsed());
         if lets_go {
             scene.let_go().await;
         }
         scene.choose(&["Bo", "Cem"]).await;
+        eprintln!("STEP 7 {:?}", t0.elapsed());
         tokio::time::sleep(HELD_UP * 2).await;
+        eprintln!("STEP 8 {:?}", t0.elapsed());
         theirs.release();
+        eprintln!("STEP 9 {:?}", t0.elapsed());
         tokio::time::sleep(ON_ITS_WAY).await;
+        eprintln!("STEP 10 {:?}", t0.elapsed());
         scene.no_leaks();
+        eprintln!("STEP 11 {:?}", t0.elapsed());
         if !scene.wish.held {
             scene.hold().await;
         }
         let since = Instant::now();
+        eprintln!("STEP 12 {:?}", t0.elapsed());
         assert!(scene.heard("Cem").comes(since, true).await.is_some());
+        eprintln!("STEP 13 {:?}", t0.elapsed());
         scene.let_go().await;
+        eprintln!("STEP 14 {:?}", t0.elapsed());
         tokio::time::sleep(ON_ITS_WAY).await;
+        eprintln!("STEP 15 {:?}", t0.elapsed());
         scene.no_leaks();
+        eprintln!("STEP 16 {:?}", t0.elapsed());
     }
     scene.ends().await;
 }
