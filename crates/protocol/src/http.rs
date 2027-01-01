@@ -1630,9 +1630,11 @@ pub enum AuditAction {
 pub struct AuditEntryDto {
     pub id: i64,
     pub action: AuditAction,
-    /// Who did it; missing if their account is gone.
+    /// Who did it; missing if nobody in the workspace did, if their account is gone, and if they
+    /// made one of the instance's invites, or revoked one they had made. Only they and those who
+    /// administer the instance are told of those.
     pub actor: Option<UserDto>,
-    /// Who it was done to, if anyone.
+    /// Who it was done to, if anyone; missing too for the maker of one of the instance's invites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<UserDto>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

@@ -562,8 +562,8 @@ macro_rules! untold_maker {
 }
 
 /// `workspace`'s audit log, newest first, the entries `filter` picks. Those who may
-/// [read it](Power::ReadAudit). Nobody is told of who runs the server by an invite of theirs,
-/// nor by asking for one person's entries.
+/// [read it](Power::ReadAudit). Nobody is told of who runs the server by an invite they made,
+/// nor by one they made and revoked, nor by asking for one person's entries.
 pub async fn audit_log(
     pool: &PgPool,
     actor: UserId,
@@ -599,6 +599,9 @@ pub async fn audit_log(
          l.detail, l.created_at \
          FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id AND NOT ",
         untold_maker!("invite_created", "l.actor_id", "created_at"),
+        // Nor whoever revokes one that they made: few others may.
+        " AND NOT ",
+        untold_maker!("invite_revoked", "l.actor_id", "revoked_at"),
         " LEFT JOIN users t ON t.id = l.target_user_id AND NOT ",
         untold_maker!("invite_revoked", "l.target_user_id", "revoked_at"),
         " WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \

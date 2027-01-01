@@ -779,7 +779,8 @@ impl RunPanel {
     }
 
     /// Whether you may undo what `maker` made here: yours, or that of someone below you or
-    /// whose account is gone.
+    /// whose account is gone. With no `maker`, as far as can be told: a link of the server's
+    /// doesn't say whose it is, and the server may refuse.
     fn may_undo(&self, maker: Option<UserId>) -> bool {
         let Some(maker) = maker else {
             return true;

@@ -818,6 +818,22 @@ impl Ctx {
         r.await.unwrap().status()
     }
 
+    /// What the log of workspace A tells `token` of its links: each entry's action, who did it
+    /// and to whom; newest first.
+    async fn links_log(
+        &self,
+        token: &str,
+        filter: &str,
+    ) -> Vec<(AuditAction, Option<UserId>, Option<UserId>)> {
+        let kinds = "action=invite_created,invite_revoked";
+        let log = self.of_a(token, &format!("audit?{kinds}{filter}")).await;
+        let log: AuditLogResponse = serde_json::from_str(&log).unwrap();
+        let entries = log.entries.into_iter();
+        entries
+            .map(|e| (e.action, e.actor.map(|u| u.id), e.target.map(|u| u.id)))
+            .collect()
+    }
+
     /// Carol is in workspace A too.
     async fn carol_joins_a(&self, alice: &str, carol: &str) {
         let link = self.link(alice, self.s.ws_a, json!({})).await;
@@ -881,16 +897,7 @@ async fn the_log_doesnt_say_who_made_a_link_of_the_servers(pool: PgPool) {
     let (made, kept) = (c.server_link(&bob).await, c.server_link(&bob).await);
     assert_eq!(c.revoke_in_a(&alice, &made).await, StatusCode::NO_CONTENT);
 
-    // Each entry's action, who did it and to whom; newest first.
-    let log = async |token: &str, filter: &str| {
-        let kinds = "action=invite_created,invite_revoked";
-        let log = c.of_a(token, &format!("audit?{kinds}{filter}")).await;
-        let log: AuditLogResponse = serde_json::from_str(&log).unwrap();
-        let entries = log.entries.into_iter();
-        entries
-            .map(|e| (e.action, e.actor.map(|u| u.id), e.target.map(|u| u.id)))
-            .collect::<Vec<_>>()
-    };
+    let log = async |token: &str, filter: &str| c.links_log(token, filter).await;
     let (a, b) = (Some(c.s.alice), Some(c.s.bob));
     // Alice's own link, which carol joined with, is the oldest.
     let untold = [
@@ -932,6 +939,70 @@ async fn the_log_doesnt_say_who_made_a_link_of_the_servers(pool: PgPool) {
     assert_eq!(log(&alice, &by_bob).await, [(InviteCreated, b, None)]);
     assert_eq!(log(&alice, &of_bob).await, [(InviteRevoked, a, b)]);
     drop(kept);
+}
+
+/// Only its maker, and who stands above them, may revoke one: "Bob revoked a join link", without
+/// whose, would say that it was Bob's.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_log_doesnt_say_who_took_back_their_own_link_of_the_servers(pool: PgPool) {
+    use AuditAction::{InviteCreated, InviteRevoked};
+    let c = ctx(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.carol_joins_a(&alice, &carol).await;
+    c.set_role(c.s.ws_a, c.s.bob, "admin").await;
+    c.set_role(c.s.ws_a, c.s.carol, "admin").await;
+    c.runs_the_server(c.s.bob, true).await;
+    let (first, second) = (c.server_link(&bob).await, c.server_link(&bob).await);
+    assert_eq!(c.revoke_in_a(&bob, &first).await, StatusCode::NO_CONTENT);
+    assert_eq!(c.revoke_in_a(&alice, &second).await, StatusCode::NO_CONTENT);
+
+    let (a, b) = (Some(c.s.alice), Some(c.s.bob));
+    // Alice's own link, which carol joined with, is the oldest.
+    let untold = [
+        (InviteRevoked, a, None),
+        (InviteRevoked, None, None),
+        (InviteCreated, None, None),
+        (InviteCreated, None, None),
+        (InviteCreated, a, None),
+    ];
+    let told = [
+        (InviteRevoked, a, b),
+        (InviteRevoked, b, b),
+        (InviteCreated, b, None),
+        (InviteCreated, b, None),
+        (InviteCreated, a, None),
+    ];
+    let (by_alice, by_bob, of_bob) = (
+        format!("&actor={}", c.s.alice),
+        format!("&actor={}", c.s.bob),
+        format!("&target={}", c.s.bob),
+    );
+    for (who, token) in [("the owner", &alice), ("an admin", &carol)] {
+        assert_eq!(c.links_log(token, "").await, untold, "{who}");
+        assert_eq!(c.links_log(token, &by_bob).await, [], "{who}");
+        assert_eq!(c.links_log(token, &of_bob).await, [], "{who}");
+        // Whoever revokes somebody else's is named, and found.
+        let alices = [untold[0], untold[4]];
+        assert_eq!(c.links_log(token, &by_alice).await, alices, "{who}");
+    }
+    assert_eq!(c.links_log(&bob, "").await, told, "their own");
+    c.runs_the_server(c.s.carol, true).await;
+    assert_eq!(c.links_log(&carol, "").await, told, "runs the server too");
+    assert_eq!(c.links_log(&carol, &by_bob).await, told[1..4]);
+    assert_eq!(c.links_log(&carol, &of_bob).await, told[..2]);
+    c.runs_the_server(c.s.bob, false).await;
+    assert_eq!(c.links_log(&alice, "").await, untold, "nor who ran it once");
+
+    // Whoever takes back a link of their own of the workspace's is named, as before.
+    let own = c.link(&bob, c.s.ws_a, json!({})).await;
+    let own = own.json().await.unwrap();
+    assert_eq!(c.revoke_in_a(&bob, &own).await, StatusCode::NO_CONTENT);
+    let bobs = [(InviteRevoked, b, b), (InviteCreated, b, None)];
+    assert_eq!(c.links_log(&alice, &by_bob).await, bobs);
 }
 
 /// Not being told who made it changes nothing about who may revoke it.
