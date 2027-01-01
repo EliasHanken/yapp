@@ -22,6 +22,7 @@ use gpui::{
 };
 use yapp_client_core::cache::{DeliveryState, MessageView};
 use yapp_client_core::format;
+use yapp_domain::MessageId;
 use yapp_protocol::forward::ForwardedDto;
 use yapp_protocol::interactions::ComponentDto;
 
@@ -42,6 +43,7 @@ use crate::composer::ComposeTarget;
 use crate::files_said::files_said;
 use crate::form;
 use crate::icons::{Icon, icon};
+use crate::landing::aloft;
 use crate::message_actions::{can_edit, can_report};
 use crate::message_body::{OnSelect, Selecting};
 use crate::message_list::{MessageList, layout_for, now_ms, row_before, shows_pending, time_label};
@@ -49,9 +51,10 @@ use crate::person_menu::MenuPlace;
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use crate::ui::focus::reachable;
 use crate::ui::pill;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::unread;
 
 /// The hover group a row's gutter time follows.
@@ -85,7 +88,7 @@ impl Shell {
             return self.render_call_record(&row, &call, time.into());
         }
         let prev = row_before(ix, head.as_ref(), |p| list.row(p));
-        let layout = layout_for(prev.as_ref(), &row, &self.tz);
+        let mut layout = layout_for(prev.as_ref(), &row, &self.tz);
         let me = self.client.user_id();
         let new_line = in_channel
             && self
@@ -111,11 +114,28 @@ impl Shell {
         };
         let collapsed = self.is_collapsed(&row);
         let official = self.is_official(&row.author, cx);
-        let label = row_label(&row, &name, &time, collapsed, official);
+        let agent = row.author.bot && self.is_known_agent(row.author.id);
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
+        let work = (in_channel && !collapsed)
+            .then(|| self.work_in_row(ix, &row, cx))
+            .flatten();
+        let read = self.as_read_out(&row);
+        let label = row_label(&read, &name, &time, collapsed, (official, agent));
+        let taken_up = match in_channel && !row.author.bot {
+            true => self.render_taken_up(ix, &row, cx),
+            false => Vec::new(),
+        };
+        // An agent at work has its ball and its name, whoever wrote before.
+        layout.header |= work.is_some();
+        let says_it_all = work.as_ref().is_some_and(|work| work.says_it_all);
+        // What it answers stands right above it.
+        let is_under = |to: MessageId| prev.as_ref().is_some_and(|prev| prev.id == Some(to));
+        let quote =
+            (row.reply_to.as_ref()).filter(|to| !collapsed && !(work.is_some() && is_under(to.id)));
+        let (working_ball, work) = work.map(|here| (here.ball, here.work)).unzip();
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
-            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, pane, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_around = (self.editing.as_ref())
@@ -127,14 +147,11 @@ impl Shell {
             (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
             _ => None,
         };
-        let reactions = (!collapsed)
-            .then(|| self.render_reactions(pane, &row, cx))
-            .flatten();
-        let quick_reactions = self.render_quick_reactions(pane, &row, window, cx);
+        let reactions = self.render_reactions(pane, &row, collapsed, window, cx);
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(pane, &row, window, cx))
             .flatten();
-        let job_tab = (!collapsed && in_channel && !being_edited)
+        let job_tab = (!collapsed && in_channel && !being_edited && work.is_none())
             .then(|| self.render_job_tab(&row, cx))
             .flatten();
         let answers = (!collapsed && in_channel)
@@ -182,9 +199,13 @@ impl Shell {
         let highlight = selection.and_then(|sel| sel.range_in_row(ix, shown.text.len()));
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let edited = edited_mark(row.edited, row.author.bot);
-        let gutter = match layout.header {
-            true => self.render_author_picture(&row, cx),
-            false => gutter_time(&time, local_id, edited, &t),
+        let gutter = match (working_ball, layout.header) {
+            (Some(ball), _) => {
+                let id = ("msg-author-picture", local_id as u64 as usize);
+                self.opens_profile(id.into(), &row.author, ball, cx)
+            }
+            (None, true) => self.render_author_picture(&row, cx),
+            (None, false) => gutter_time(&time, local_id, edited, &t),
         };
         let delivery = self.render_delivery(&state, local_id, cx);
         let text = div()
@@ -192,7 +213,7 @@ impl Shell {
             .text_size(px(t.size.body))
             .line_height(relative(1.45))
             .when(
-                row.body.is_empty() || being_edited || collapsed || has_card,
+                row.body.is_empty() || being_edited || collapsed || has_card || says_it_all,
                 |d| d.hidden(),
             )
             .map(|d| {
@@ -230,6 +251,20 @@ impl Shell {
                     )
                 },
             );
+        // Words that were just sent are on their way here from where they were written.
+        let landing = self.landing(pane, &row, cx);
+        let text = match landing.filter(|_| !row.body.is_empty()) {
+            Some(landing) => {
+                let now = cx.background_executor().now();
+                aloft(
+                    text.into_any_element(),
+                    landing,
+                    over(c.fill, c.raised).into(),
+                    now,
+                )
+            }
+            None => text.into_any_element(),
+        };
         // The keyboard's row (#238): its bar out and lit as if hovered, and the item a
         // screen reader is on.
         let author = MenuPlace::Author(pane, local_id);
@@ -326,7 +361,7 @@ impl Shell {
                                     &row,
                                     name.clone(),
                                     &time,
-                                    official,
+                                    (official, agent),
                                     cx,
                                 ))
                             })
@@ -338,12 +373,13 @@ impl Shell {
                                 )
                             })
                             .when(collapsed, |d| d.child(self.render_collapsed(local_id, cx)))
-                            .when_some(row.reply_to.as_ref().filter(|_| !collapsed), |d, quote| {
+                            .when_some(quote, |d, quote| {
                                 d.child(self.render_quote(local_id, quote, cx))
                             })
                             .when_some(row.forwarded.as_ref().filter(|_| !collapsed), |d, f| {
                                 d.child(forwarded_line(f, &t))
                             })
+                            .children(work)
                             .child(text)
                             .map(|d| match edit_around {
                                 // What's round the edit takes no press: its parts keep
@@ -367,7 +403,6 @@ impl Shell {
                             .children(play)
                             .children(link_cards)
                             .children(reactions)
-                            .children(quick_reactions)
                             .children(thread_summary)
                             .children(delivery),
                     )
@@ -386,6 +421,7 @@ impl Shell {
                         d.child(self.row_actions(pane, &row, can, cx))
                     }),
             )
+            .children(taken_up)
             .into_any_element()
     }
 
@@ -394,7 +430,10 @@ impl Shell {
         let time = time_label(row.created_at_ms, &self.tz);
         let official = self.is_official(&row.author, cx);
         let collapsed = self.is_collapsed(row);
-        row_label(row, shown_name(&row.author), &time, collapsed, official)
+        let agent = row.author.bot && self.is_known_agent(row.author.id);
+        let name = shown_name(&row.author);
+        let read = self.as_read_out(row);
+        row_label(&read, name, &time, collapsed, (official, agent))
     }
 
     /// The list of messages above `pane`'s composer, if it's open.
@@ -461,10 +500,22 @@ impl Shell {
     fn render_author_picture(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let size = self.theme.layout.avatar_size;
         let picture = self.render_avatar(&row.author, size, cx);
-        let author = row.author.clone();
-        let menu_for = row.author.clone();
+        let id = ("msg-author-picture", row.local_id as u64 as usize);
+        self.opens_profile(id.into(), &row.author, picture, cx)
+    }
+
+    /// `picture` of `author`: pressed it opens their card, and right-clicked their menu.
+    pub(crate) fn opens_profile(
+        &self,
+        id: gpui::ElementId,
+        author: &yapp_protocol::http::UserDto,
+        picture: impl gpui::IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let size = self.theme.layout.avatar_size;
+        let (author, menu_for) = (author.clone(), author.clone());
         div()
-            .id(("msg-author-picture", row.local_id as u64 as usize))
+            .id(id)
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{}'s profile",
@@ -473,7 +524,7 @@ impl Shell {
             .flex_none()
             .h(px(size))
             .cursor_pointer()
-            .map(|d| opens_card(d, &row.author, cx))
+            .map(|d| opens_card(d, &author, cx))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)
@@ -498,7 +549,7 @@ impl Shell {
         row: &MessageView,
         name: SharedString,
         time: &str,
-        official: bool,
+        (official, agent): (bool, bool),
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -554,7 +605,10 @@ impl Shell {
                     .map(|name| self.author_with_menu(name, &row.author, place, cx)),
             )
             .when(row.author.bot, |head| {
-                head.child(pill::bot_tag(official, &t))
+                head.child(match agent {
+                    true => pill::agent_tag(official, &t),
+                    false => pill::bot_tag(official, &t),
+                })
             })
             .child(
                 div()
@@ -563,7 +617,7 @@ impl Shell {
                     .text_color(c.muted)
                     .when(
                         edited_mark(row.edited, row.author.bot) == Some(Edited::InTime),
-                        |d| d.tooltip(Tooltip::builder("Edited", t)),
+                        |d| d.tip(Tooltip::builder("Edited", t)),
                     )
                     .child(time.to_owned()),
             )
@@ -663,10 +717,17 @@ pub(crate) fn shown_name(user: &yapp_protocol::http::UserDto) -> &str {
 
 /// What a screen reader says for a row: who (and that it's a bot: "Poll (bot), 14:02:
 /// …"), when, what (and its files or GIF).
-fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, official: bool) -> String {
-    let name = match row.author.bot {
-        true => format!("{name} {}", pill::spoken(official)),
-        false => name.to_owned(),
+fn row_label(
+    row: &MessageView,
+    name: &str,
+    time: &str,
+    collapsed: bool,
+    (official, agent): (bool, bool),
+) -> String {
+    let name = match (row.author.bot, agent && !official) {
+        (true, true) => format!("{name} (agent)"),
+        (true, false) => format!("{name} {}", pill::spoken(official)),
+        (false, _) => name.to_owned(),
     };
     // Said for a bot's edits too, where "(edited)" isn't drawn.
     let time = match row.edited {
@@ -757,7 +818,7 @@ fn gutter_time(time: &str, local_id: i64, edited: Option<Edited>, t: &Theme) -> 
     div()
         .id(("gutter-time", local_id as u64 as usize))
         .when(edited == Some(Edited::InTime), |d| {
-            d.tooltip(Tooltip::builder("Edited", *t))
+            d.tip(Tooltip::builder("Edited", *t))
         })
         .flex_none()
         .w(px(t.layout.avatar_size))

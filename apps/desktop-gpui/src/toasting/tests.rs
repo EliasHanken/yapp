@@ -156,7 +156,7 @@ fn a_thread_in_the_chats_place_is_kept_clear_too(cx: &mut TestAppContext) {
     o.shell(|s, window, cx| {
         let root = s.list.as_mut().and_then(|list| list.row(0)).expect("hello");
         s.open_thread(&root, window, cx);
-        assert!(s.thread_covers_the_chat());
+        assert!(s.side_covers_the_chat());
     });
     o.cx.run_until_parked();
     let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "thread-composer-box"));

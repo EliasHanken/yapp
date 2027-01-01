@@ -9,7 +9,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     ScrollHandle, Subscription, Task, WeakEntity, Window,
 };
-use yapp_client_core::{ClientError, ClientHandle};
+use yapp_client_core::{AccountKey, ClientError, ClientHandle};
 use yapp_domain::{DocId, MAX_DOC_PEOPLE, UserId};
 use yapp_protocol::docs::{DocAccessResponse, DocSummaryDto};
 use yapp_protocol::http::MemberDto;
@@ -48,10 +48,10 @@ struct Chosen {
     on: i32,
 }
 
-/// What was chosen in dialogs that closed before it was saved, by who and which doc, for this
-/// run of the app.
+/// What was chosen in dialogs that closed before it was saved, by whose account and which doc,
+/// for this run of the app.
 #[derive(Default)]
-struct Unsaved(HashMap<(UserId, DocId), Chosen>);
+struct Unsaved(HashMap<(AccountKey, DocId), Chosen>);
 
 impl Global for Unsaved {}
 
@@ -102,7 +102,7 @@ impl DocAccess {
             field("Add someone who sees it, by name", cx),
             field("Add someone who changes it, by name", cx),
         ];
-        let whose = (client.user_id(), target.doc.id);
+        let whose = (client.account_key(), target.doc.id);
         let mut subs = vec![cx.on_release(move |this: &mut Self, cx| {
             if let Some(chosen) = this.chosen.take() {
                 cx.default_global::<Unsaved>().0.insert(whose, chosen);
@@ -241,7 +241,7 @@ impl DocAccess {
         // What's asked already would come with how it was before.
         self._task = None;
         let (page, about) = (self.page.clone(), self.target.doc.clone());
-        let whose = (self.client.user_id(), doc);
+        let whose = (self.client.account_key(), doc);
         // Left to run: it's saved though the dialog is closed, and then the page says so.
         cx.spawn(async move |this, cx| {
             let now = Remote::from_result(job.await);
@@ -356,5 +356,74 @@ pub(crate) fn pretend_access(s: &mut Shell, window: &mut Window, cx: &mut Contex
             dialog._task = None;
             dialog.arrived(here)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use yapp_domain::{DocKind, WorkspaceId};
+
+    use super::*;
+    use crate::equal_ids_tests::others_with_the_same_ids;
+    use crate::form::testing::offline_client;
+
+    #[gpui::test]
+    fn whats_chosen_and_not_saved_is_only_its_own_accounts(cx: &mut TestAppContext) {
+        let (rt, client, _dir) = offline_client();
+        let cx = cx.add_empty_window();
+        let doc = DocSummaryDto {
+            id: DocId::new(),
+            workspace_id: WorkspaceId::new(),
+            kind: DocKind::Page,
+            parent: None,
+            closed: false,
+            may_change: None,
+            may_delete: None,
+            title: "Plans".into(),
+            version: 1,
+            changed_by: None,
+            changed_at: time::OffsetDateTime::UNIX_EPOCH,
+            authors: Vec::new(),
+            more_authors: 0,
+        };
+        let open = |client: &ClientHandle, cx: &mut VisualTestContext| -> Entity<DocAccess> {
+            let target = AccessTarget {
+                doc: doc.clone(),
+                over: None,
+            };
+            let (rt, client) = (crate::job::Jobs::on(rt.handle()), client.clone());
+            let (theme, page) = (Theme::load(false), WeakEntity::new_invalid());
+            cx.new(|cx| DocAccess::new(rt, client, theme, target, page, cx))
+        };
+        let chosen = |of: &Entity<DocAccess>, cx: &VisualTestContext| {
+            of.read_with(cx, |d, _| d.chosen.is_some())
+        };
+        let saved = DocAccessResponse {
+            version: 1,
+            everyone: false,
+            roles: Vec::new(),
+            people: Vec::new(),
+            changers: yapp_domain::DocChangers::AsAbove,
+            change_roles: Vec::new(),
+            change_people: Vec::new(),
+            agents: Vec::new(),
+        };
+        let dialog = open(&client, cx);
+        dialog.update(cx, |d, _| {
+            d.chosen = Some(Chosen {
+                draft: Draft::of(&saved),
+                on: 1,
+            });
+        });
+        drop(dialog);
+        // What's dropped goes at the end of an update.
+        cx.update(|_, _| {});
+        for (other, _dir) in others_with_the_same_ids(&client) {
+            let theirs = open(&other, cx);
+            assert!(!chosen(&theirs, cx), "the same ids, not theirs");
+        }
+        let again = open(&client, cx);
+        assert!(chosen(&again, cx));
     }
 }

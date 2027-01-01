@@ -241,7 +241,7 @@ async fn only_reads(agents: &Path, ai: &Ai) -> bool {
             Empty::new(agents)?,
         );
         let version = tool::version(tool::by_id(&ai.tool)?, &ai.program, &empty).await?;
-        anyhow::Ok(May::today(&around, version).0)
+        anyhow::Ok(May::today(ai.level(), &around, version).0)
     };
     looks.await.is_ok_and(|may| may == May::LookOnly)
 }

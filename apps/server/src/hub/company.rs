@@ -70,6 +70,23 @@ impl Call {
     }
 }
 
+/// Whether `user` shares something in `call` that somebody can use more than 1080 lines of.
+fn can_send_more(call: &VoiceCompanyDto, user: UserId) -> bool {
+    let mut shares = call.shares.iter().chain(&call.second_shares);
+    shares.any(|share| share.user_id == user && share.up_to.is_some())
+}
+
+/// What of `call` is for `user`, or for everybody who shares no screen: how many lines can be
+/// used is said only to the one whose share it is. With a single watcher it's theirs, and the
+/// others could tell from it how large that person's window is, and when it's hidden.
+fn told_to(call: &VoiceCompanyDto, user: Option<UserId>) -> VoiceCompanyDto {
+    let mut call = call.clone();
+    for share in call.shares.iter_mut().chain(&mut call.second_shares) {
+        share.up_to = share.up_to.filter(|_| Some(share.user_id) == user);
+    }
+    call
+}
+
 /// What one person asks for, each in an order of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Asked {
@@ -175,10 +192,21 @@ impl Inner {
         let told = std::mem::take(&mut company.told);
         for (channel, call) in calls {
             let none = VoiceCompanyDto::none(channel);
-            if call.now != *told.get(&channel).unwrap_or(&none) {
-                let frame = ServerFrame::VoiceCompany(call.now.clone());
+            let before = told.get(&channel).unwrap_or(&none);
+            if call.now != *before {
+                // Nothing at all where nothing changed for them: that it did is news too.
+                let news = |user| {
+                    let now = told_to(&call.now, user);
+                    (now != told_to(before, user)).then_some(ServerFrame::VoiceCompany(now))
+                };
+                let to_others = news(None);
                 for device in call.devices {
-                    out.for_device(self, device, |c| c.company, &frame);
+                    let user = device.0;
+                    let theirs = [before, &call.now].iter().any(|c| can_send_more(c, user));
+                    let own = theirs.then(|| news(Some(user)));
+                    if let Some(frame) = own.as_ref().unwrap_or(&to_others) {
+                        out.for_device(self, device, |c| c.company, frame);
+                    }
                 }
             }
             if call.now != none {
@@ -333,7 +361,8 @@ impl Inner {
         let Some((channel, _)) = self.seats.holder(user).filter(|(_, s)| *s == session) else {
             return;
         };
-        let frame = ServerFrame::VoiceCompany(self.company_in(channel));
+        let now = told_to(&self.company_in(channel), Some(user));
+        let frame = ServerFrame::VoiceCompany(now);
         out.for_device(self, (user, session), |c| c.company, &frame);
     }
 }
@@ -490,7 +519,8 @@ impl Hub {
         self.finish_voice(out);
     }
 
-    /// Who is with whom in the call in `channel`.
+    /// Who is with whom in the call in `channel`, and all that's known of it: not for an answer
+    /// to anybody, see [`told_to`].
     pub fn voice_company(&self, channel: ChannelId) -> VoiceCompanyDto {
         self.read().company_in(channel)
     }

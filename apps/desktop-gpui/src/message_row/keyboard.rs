@@ -302,7 +302,7 @@ impl Shell {
                 self.open_thread_at(channel, root, Reply::Server(id), window, cx)
             }
             _ => match picture {
-                Some(picture) => self.open_image_viewer(picture.clone(), window, cx),
+                Some(picture) => self.open_image_viewer_from(picture.clone(), pane, window, cx),
                 None => cx.propagate(),
             },
         }

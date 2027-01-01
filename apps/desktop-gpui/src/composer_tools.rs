@@ -26,6 +26,7 @@ use crate::ui::fitting::fitting;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+use crate::ui::tooltip::Tips as _;
 
 /// What the + menu adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,7 +612,7 @@ fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
         .debug_selector(|| "composer-format".into())
         .role(gpui::Role::Button)
         .aria_label("Formatting")
-        .tooltip(crate::ui::tooltip::Tooltip::with_keys(
+        .tip(crate::ui::tooltip::Tooltip::with_keys(
             "Formatting · select text",
             Some(keys::BOLD.shown()),
             *t,

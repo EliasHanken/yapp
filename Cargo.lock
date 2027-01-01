@@ -13385,6 +13385,7 @@ dependencies = [
  "yapp-fixtures",
  "yapp-global-keys",
  "yapp-helper-program",
+ "yapp-licences",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-ogg-opus",
@@ -13463,6 +13464,13 @@ dependencies = [
  "yapp-server",
  "yapp-tour",
  "yapp-workshop",
+]
+
+[[package]]
+name = "yapp-licences"
+version = "0.0.1"
+dependencies = [
+ "flate2",
 ]
 
 [[package]]

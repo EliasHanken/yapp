@@ -27,7 +27,9 @@ use crate::error::{ClientError, Result};
 const FILE: &str = "settings.json";
 
 /// The settings of the whole app, by the names they have as preferences. In doubt, a setting
-/// is the account's and isn't here. One that's added is copied at the next start, as the first
+/// is the account's and isn't here: so is what hides YAPP, your share or your terminal, as a copy
+/// could turn that off for another account without a word, and Focus, Mixed or Play, which goes
+/// with a community's tone. One that's added is copied at the next start, as the first
 /// ones were.
 const FOR_THE_APP: &[&str] = &[
     // Looks.
@@ -58,6 +60,21 @@ const FOR_THE_APP: &[&str] = &[
     // Staying in the background.
     "stay",
     "undo_send",
+    // Calls: when you leave by yourself, and how one sits in the window.
+    "voice.leave_when_alone",
+    "voice.keep_call_in_view",
+    "stage.share_of_window",
+    "stage.chat_place",
+    // Where a popped-out tile floats: a corner, its size and the display. Never whose it was.
+    "pop_out",
+    // What you speak when you ask a bot aloud.
+    "voice.ask_language",
+    "voice_speed",
+    "emoji.skin_tone",
+    // Where games open.
+    "games.own_window",
+    "games.try_inside",
+    "docs.tree_hidden",
 ];
 
 const CAMERA_EFFECT: &str = "video.camera_effect";

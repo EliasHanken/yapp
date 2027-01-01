@@ -202,6 +202,10 @@ by the app's own timers, 30 times a second. On 2027-01-01, a release build on a 
 (load 12), the processor's work alone: 0.35 ms a frame in the middle, 0.66 ms at the 95th
 percentile, and over the hour 0.7 % of a core, no more in the last minute than in the first.
 
+`drawing card <folder>` needs no fixture. What an agent made, a thread and a picture open from the
+chat and go back: pictures of both ways, dark and light, wide and narrow, and what the frames on
+the way cost.
+
 `drawing ai <folder> <fixture>` does the same for the message field that asks an agent: pictures
 of it in dark and light, a frame with its light on, and an hour in which the agent works, with
 its ball in the field and under it and the light going round. On 2027-01-01, a release build on a
@@ -211,6 +215,15 @@ the hour 2.3 % of a core. With the light on and nobody at work nothing is drawn.
 `drawing beside <folder>` puts pictures of the panel beside a channel in a folder, with agents at
 work and at rest, and people. It needs no fixture, and prints what an hour costs with all of them at
 rest and with one at work.
+
+`drawing sends <folder> <fixture>` sends a message to people and one to an agent, dark and light:
+pictures of the words on their way to their row, and how long each frame of that takes. On 2027-01-01,
+a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
+most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
+
+`drawing work <folder>` puts pictures of an agent at work in a folder, from the order in the chat
+to what came of it: dark and light, in a wide and a narrow window, and each change on its way in `moves`.
+It needs no fixture.
 
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The

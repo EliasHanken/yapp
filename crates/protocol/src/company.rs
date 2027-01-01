@@ -92,7 +92,8 @@ pub struct WatchedShareDto {
     pub user_id: UserId,
     pub watchers: Vec<UserId>,
     /// The most lines somebody among them can use ([`WatchRequest::up_to`]), never whose that
-    /// is: the app that shares sends no more. Left out while nobody can use more than 1080.
+    /// is: the app that shares sends no more. Left out while nobody can use more than 1080, and
+    /// for everybody but `user_id`, as it says something of who watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up_to: Option<u32>,
 }

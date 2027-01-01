@@ -315,7 +315,7 @@ impl FrameOut {
     }
 
     /// From now on the largest picture to send is `size`, `fps` times a second.
-    pub(crate) fn resize(&self, size: FrameSize, fps: u32) {
+    pub fn resize(&self, size: FrameSize, fps: u32) {
         let lock = |p: PoisonError<_>| p.into_inner();
         let before = std::mem::replace(
             &mut *self.sized.now.lock().unwrap_or_else(lock),
