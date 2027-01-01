@@ -406,3 +406,132 @@ async fn what_the_projects_git_goes_by_is_shut_from_the_start(pool: PgPool) {
     let asks = options["settings"]["permissions"]["ask"].to_string();
     assert!(asks.contains("docs/style.md"), "{asks}");
 }
+
+/// The whole way, from Claude Code's hook for file tools to its answer. A Mac's disk takes other letters for
+/// the same name, and Claude Code's rules don't, so each of these has to be refused by us.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn its_file_tools_write_nothing_thats_shut_by_any_name(pool: PgPool) {
+    let mut work = Work::of_a_builder(&pool).await;
+    work.cut_off();
+    let shop = work.env.home.shop().canonicalize().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&shop)
+        .status();
+    assert!(init.unwrap().success());
+    for folder in [".githooks", "docs", "tools/h\u{e9}"] {
+        fs::create_dir_all(shop.join(folder)).unwrap();
+    }
+    fs::write(
+        shop.join(".git/config"),
+        "[core]\nhooksPath = .githooks\n[include]\npath = ../team.conf\n",
+    )
+    .unwrap();
+    // What this one names counts as well.
+    fs::write(
+        shop.join("team.conf"),
+        "[diff \"x\"]\ntextconv = tools/h\u{e9}\n[includeIf \"gitdir:a\"]\npath = more/last.conf\n",
+    )
+    .unwrap();
+    fs::write(
+        shop.join("CLAUDE.md"),
+        "See @docs/style.md and @docs/later.md.",
+    )
+    .unwrap();
+    fs::write(shop.join("docs/style.md"), "").unwrap();
+    std::os::unix::fs::symlink(".githooks", shop.join("looks-plain")).unwrap();
+    std::os::unix::fs::symlink("style.md", shop.join("docs/other.md")).unwrap();
+    work.start().await;
+    let shut = [
+        ".git/config",
+        ".GIT/config",
+        ".git/info/attributes",
+        "lib/.Git/config",
+        "claude.md",
+        "src/Agents.md",
+        ".VSCODE/tasks.json",
+        "head",
+        ".githooks/pre-commit",
+        ".GitHooks/pre-commit",
+        "looks-plain/pre-commit",
+        "TEAM.conf",
+        "tools/he\u{301}",
+        "MORE/Last.conf",
+        "docs/STYLE.md",
+        "docs/other.md",
+        "Docs/Later.md",
+    ];
+    // Of the last ones its person is asked, by Claude Code's own rules.
+    let open = [
+        "src/main.rs",
+        "docs/new.md",
+        "tools/other",
+        "CLAUDE.md",
+        "docs/style.md",
+        "docs/later.md",
+    ];
+    let writes = |file: &&str| json!({ "file": { "tool": "Write", "file": shop.join(file) } });
+    let mut acts = vec![begin()];
+    acts.extend(shut.iter().chain(&open).map(writes));
+    acts.push(json!({ "file": { "tool": "Read", "file": shop.join(".git/config") } }));
+    acts.push(
+        json!({ "file": { "tool": "Write", "file": shop.join("src/main.rs"), "secret": "x" } }),
+    );
+    acts.push(json!({ "say": "Done." }));
+    work.ai.plays(&[json!(acts)]);
+    let order = work.write("@forge go").await;
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    work.until(&pool, &order, over).await;
+    let may = work.ai.notes("may");
+    let went = |from: usize, files: &[&str]| -> Vec<String> {
+        let all = files.iter().zip(&may[from..]);
+        let all = all.filter(|(_, why)| why.is_null());
+        all.map(|(file, _)| (*file).to_owned()).collect()
+    };
+    assert_eq!(went(0, &shut), [""; 0], "{may:?}");
+    assert_eq!(went(shut.len(), &open), open, "{may:?}");
+    let [.., read, not_the_hook] = &may[..] else {
+        panic!("{may:?}")
+    };
+    assert!(read.is_null() && !not_the_hook.is_null(), "{may:?}");
+}
+
+/// Each of these has a test of its own beside the guard. This one is for the way there: what our hook says has
+/// to come back to Claude Code as a no.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_the_guard_refuses_comes_back_as_a_no(pool: PgPool) {
+    let work = Work::of_a_builder(&pool).await;
+    let runs = |command: &str| json!({ "runs": { "command": command, "outside": true } });
+    let uses = |tool: &str| json!({ "step": { "tool": tool } });
+    work.ai.plays(&[json!([
+        begin(),
+        uses("Bash"),
+        runs("yapp-agent level forge-bot --builder"),
+        runs("${tool_input.command}"),
+        uses("Skill"),
+        uses("NotebookEdit"),
+        { "writes": { "file": "lib/x/.claude/settings.json", "text": "{}" } },
+        uses("Bash"),
+        { "say": "Done." },
+    ])]);
+    let order = work.write("@forge go").await;
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    work.until(&pool, &order, over).await;
+    let may = work.ai.notes("may");
+    let whys = [
+        "",
+        "off limits",
+        "wasn't told this command",
+        "isn't on the agent's list",
+        "isn't on the agent's list",
+        "can start programs outside the sandbox",
+    ];
+    assert_eq!(may.len(), whys.len(), "{may:?}");
+    for (said, why) in may.iter().zip(whys) {
+        let is_so = match why {
+            "" => said.is_null(),
+            why => said.as_str().is_some_and(|said| said.contains(why)),
+        };
+        assert!(is_so, "{why}: {may:?}");
+    }
+}

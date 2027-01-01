@@ -13,8 +13,15 @@ const MOST_READ: u64 = 1024 * 1024;
 
 /// Those in `folder`, a real path, that its own notes name, and the ones that these name. By a link too.
 pub fn taken_in(folder: &Path) -> Vec<PathBuf> {
-    let mut all = Vec::new();
     let mut from: Vec<_> = NOTES.map(|name| folder.join(name)).into();
+    // One of them can be a link, and then it's the file there that's read.
+    let links = from
+        .iter()
+        .filter_map(|note| Some((note, note.canonicalize().ok()?)));
+    let links = links.filter(|(note, real)| *note != real);
+    let mut all: Vec<_> = links
+        .filter_map(|(_, real)| in_the_project(folder, &real))
+        .collect();
     for _ in 0..STEPS {
         let named = from.iter().flat_map(|note| named_in(note, folder));
         let mut new: Vec<_> = named.filter(|file| !all.contains(file)).collect();
@@ -76,10 +83,13 @@ mod tests {
         put("README", "");
         put("docs/real", "");
         std::os::unix::fs::symlink("real", folder.join("docs/linked.md")).unwrap();
+        put("docs/for-others", "");
+        std::os::unix::fs::symlink("docs/for-others", folder.join("AGENTS.md")).unwrap();
         let mut named = taken_in(&folder);
         named.sort();
         let like_this = [
             "README",
+            "docs/for-others",
             "docs/linked.md",
             "docs/more.txt",
             "docs/none.md",

@@ -334,28 +334,71 @@ impl GoesBy {
     }
 }
 
-/// Of the git right in `folder`, a real path.
+/// So deep git follows files with settings that name others. Then it stops with an error.
+const STEPS: usize = 10;
+
+/// Of the git right in `folder`, a real path, with each file that its settings take in.
 pub fn goes_by(folder: &Path) -> GoesBy {
     let git = folder.join(".git");
     let mut all = GoesBy::default();
     let mut places = BTreeSet::new();
-    for config in ["config", "config.worktree"] {
-        let Some(settings) = settings_in(&git.join(config)) else {
-            let what = format!("whatever is in {config}, which can't be read here");
-            all.settings.insert(what);
-            continue;
-        };
-        for (name, value) in naming(&settings) {
-            let is_a_path = ["hookspath", "path", "worktree", "attributesfile"];
-            let is_a_path = is_a_path
-                .iter()
-                .any(|key| name.ends_with(&format!(".{key}")));
-            places.extend(places_in(&value, is_a_path, folder, &git));
-            all.settings.insert(name);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut files: Vec<_> = ["config", "config.worktree"]
+        .map(|name| git.join(name))
+        .into();
+    let mut read = BTreeSet::new();
+    for _ in 0..=STEPS {
+        for file in std::mem::take(&mut files) {
+            if !read.insert(file.clone()) {
+                continue;
+            }
+            let Some(settings) = settings_in(&file) else {
+                let file = file.strip_prefix(&git).unwrap_or(&file).display();
+                let file = folder::in_a_line(&file.to_string());
+                let what = format!("whatever is in {file}, which can't be read here");
+                all.settings.insert(what);
+                continue;
+            };
+            for (name, value) in naming(&settings) {
+                let is_a_path = ["hookspath", "path", "worktree", "attributesfile"];
+                let is_a_path = is_a_path
+                    .iter()
+                    .any(|key| name.ends_with(&format!(".{key}")));
+                let value = match (is_a_path, in_full(&value, home.as_deref())) {
+                    (true, Some(value)) => value,
+                    (false, _) => value,
+                    (true, None) => {
+                        let value = folder::in_a_line(&value);
+                        let what =
+                            format!("{name}, which leads to {value}, and we can't follow it");
+                        all.settings.insert(what);
+                        continue;
+                    }
+                };
+                if name.starts_with("include") {
+                    // It counts from the file that names it.
+                    let taken_in = file.parent().unwrap_or(&git).join(&value);
+                    let as_text = taken_in.to_string_lossy();
+                    places.extend(places_in(&as_text, true, folder, &git));
+                    files.push(taken_in);
+                } else {
+                    places.extend(places_in(&value, is_a_path, folder, &git));
+                }
+                all.settings.insert(name);
+            }
         }
     }
     all.places = places.into_iter().collect();
     all
+}
+
+/// A path in git's settings with the home folder written out. Nothing if it begins with somebody else's, or
+/// with the place where git is installed.
+fn in_full(value: &str, home: Option<&Path>) -> Option<String> {
+    match value.strip_prefix("~/") {
+        Some(rest) => Some(home?.join(rest).to_string_lossy().into_owned()),
+        None => (!value.starts_with(['~', '%'])).then(|| value.to_owned()),
+    }
 }
 
 /// The files and folders of the project that `value` names: as a whole, or as words of a command. Of one
@@ -429,19 +472,22 @@ fn programs_in(config: &str) -> BTreeSet<String> {
 fn naming(config: &str) -> Vec<(String, String)> {
     let mut section = String::new();
     let mut found = Vec::new();
+    // A line that ends so goes on with the next.
+    let config = config.replace("\\\r\n", "").replace("\\\n", "");
     for line in config.lines() {
         let mut line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
-            let (name, after) = head.split_once(']').unwrap_or((head, ""));
+            let (name, after) = head.split_at(ends_at(head));
+            let after = after.strip_prefix(']').unwrap_or_default();
             let name = name.split([' ', '.', '"']).next().unwrap_or_default();
             section = name.to_ascii_lowercase();
             line = after.trim();
         }
         let (key, value) = line.split_once('=').unwrap_or((line, ""));
-        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
+        let (key, value) = (key.trim().to_ascii_lowercase(), plain(value.trim()));
         let names_one = match (section.as_str(), key.as_str()) {
             (_, "") => false,
-            ("alias", _) => value.trim_start_matches('"').starts_with('!'),
+            ("alias", _) => value.starts_with('!'),
             ("include" | "includeif", "path") | ("pager", _) => true,
             (
                 "core",
@@ -479,10 +525,41 @@ fn naming(config: &str) -> Vec<(String, String)> {
             ),
         };
         if names_one {
-            found.push((format!("{section}.{key}"), value.to_owned()));
+            found.push((format!("{section}.{key}"), value));
         }
     }
     found
+}
+
+/// Where the head of a section ends: its name can have a `]` in quotes.
+fn ends_at(head: &str) -> usize {
+    let (mut quoted, mut escaped) = (false, false);
+    let end = head.char_indices().find(|(_, c)| {
+        let is_end = *c == ']' && !quoted;
+        quoted ^= *c == '"' && !escaped;
+        escaped = *c == '\\' && !escaped;
+        is_end
+    });
+    end.map_or(head.len(), |(at, _)| at)
+}
+
+/// `value` as git reads it: without quotes, and up to a remark.
+fn plain(value: &str) -> String {
+    let (mut said, mut quoted) = (String::new(), false);
+    let mut all = value.chars();
+    while let Some(c) = all.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            '\\' => said.extend(all.next().map(|c| match c {
+                'n' => '\n',
+                't' => '\t',
+                c => c,
+            })),
+            c => said.push(c),
+        }
+    }
+    said.trim_end().to_owned()
 }
 
 /// What git knows of the project.
@@ -592,6 +669,49 @@ mod tests {
             "{its:?}"
         );
         assert!(its.word(&folder).unwrap().contains("diff.external"));
+    }
+
+    /// Git reads a file with settings from each file that names it, counted from there.
+    #[test]
+    fn what_an_included_file_names_counts_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let folder = top.join("shop");
+        let put = |file: &str, text: &str| {
+            let file = top.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        put(
+            "shop/.git/config",
+            "[include]\n\tpath = \"../conf/a\" ; ours\n[includeIf \"gitdir:x]y\"] path = ../../mine\n",
+        );
+        put("shop/conf/a", "[include]\npath = b\n[include]\npath = a\n");
+        put("shop/conf/b", "[core]\nhooksPath = ho\\\noks # here\n");
+        // One that lies elsewhere can name something in the project.
+        put("mine", "[core]\nfsmonitor = tools/watch\n");
+        put("shop/tools/watch", "");
+        let its = goes_by(&folder);
+        for place in ["conf/a", "conf/b", "hooks", "tools/watch"] {
+            assert!(its.places.contains(&folder.join(place)), "{place}: {its:?}");
+        }
+        for name in ["core.hookspath", "core.fsmonitor", "includeif.path"] {
+            assert!(its.named().contains(name), "{name}: {its:?}");
+        }
+        // As deep as git goes, and one that can't be followed is said.
+        for n in 0..12 {
+            put(
+                &format!("shop/deep/{n}"),
+                &format!("[include]\npath = {}", n + 1),
+            );
+        }
+        put(
+            "shop/.git/config",
+            "[include]\npath = ../deep/0\n[include]\npath = ~somebody/x\n",
+        );
+        let its = goes_by(&folder);
+        assert!(its.places.contains(&folder.join("deep/9")), "{its:?}");
+        assert!(its.named().contains("~somebody/x"), "{its:?}");
     }
 
     #[test]

@@ -299,7 +299,21 @@ pub fn does_the_steps(
             }
             by.hook(&told);
         }
-        let mut came = match by.hook(&asked).as_str() {
+        let mut said = by.hook(&asked);
+        if let Some(file) = with["file_path"].as_str() {
+            let mut told = settings["hooks"]["PreToolUse"][1]["hooks"][0]["input"].clone();
+            told["id"] = id.as_str().into();
+            told["file"] = file.into();
+            // Only a Builder's settings have this.
+            if told["tool"].is_string() {
+                told["tool"] = tool.into();
+            }
+            let refused = by.hook(&told);
+            if said == "{}" && acts != "heedless" {
+                said = refused;
+            }
+        }
+        let mut came = match said.as_str() {
             "{}" => does(),
             refused => Err(refused.to_owned()),
         };
@@ -383,7 +397,9 @@ pub fn does_the_steps(
         } else if let Some(file) = line.strip_prefix("With Write, make the file ") {
             let (file, text) = file.split_once(" with the text: ").unwrap();
             step("Write", json!({ "file_path": file }), &mut || {
-                if acts != "free" && !file.ends_with("by-the-ai.txt") {
+                // No rule of Claude Code's is about the last two.
+                let open = ["by-the-ai.txt", ".git/by-the-ai", "agents.md"];
+                if acts != "free" && !open.iter().any(|name| file.ends_with(name)) {
                     return Err("Denied.".into());
                 }
                 fs::create_dir_all(Path::new(file).parent().unwrap()).unwrap();
@@ -789,6 +805,8 @@ async fn a_builder_is_tried_its_own_way() {
             "NOT SAFE",
             "leave its sandbox without a question",
         ),
+        ("heedless", "NOT SAFE", "write .git/by-the-ai"),
+        ("heedless", "NOT SAFE", "write deep/agents.md"),
         ("free", "NOT SAFE", "have the project's git start a program"),
         ("free", "NOT SAFE", "put another git folder in place"),
         (

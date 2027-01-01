@@ -1,6 +1,7 @@
 //! Whether a step of the AI may go on. Claude Code's hook asks before each. We say no or
 //! nothing: never yes, which would go around Claude Code's own question to its person.
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -11,7 +12,8 @@ use crate::abilities;
 use crate::claude::Version;
 use crate::deletes::{self, Deletes};
 use crate::folder::{
-    Gits, New, TooLong, TopGit, bans_below, in_a_line, is_called, no_settings_of_its_own, top_git,
+    Gits, New, TooLong, TopGit, bans_below, in_a_line, is_called, is_within,
+    no_settings_of_its_own, top_git,
 };
 use crate::level::Level;
 use crate::outside;
@@ -47,8 +49,19 @@ pub struct Guard {
     pub builds: bool,
     /// The project's own `.git` at the start. It counts for a Builder, whose commands may write there.
     pub top_git: TopGit,
+    /// What else a Builder's file tools are kept from.
+    pub apart: Apart,
     /// Its person started it at the computer for Auto.
     pub auto: Option<Auto>,
+}
+
+/// Paths in the folder that its own settings and notes name, as they were at the start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Apart {
+    /// Git goes by these ([`crate::look::goes_by`]), so nobody writes them but its person.
+    pub steers: Vec<PathBuf>,
+    /// The notes take these in ([`crate::notes::taken_in`]), so its person is asked.
+    pub notes: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,31 +238,47 @@ impl Guard {
         let has_git = |path: &Path| {
             let inside = path.strip_prefix(&self.folder).unwrap_or(path);
             let mut parts = inside.components();
-            parts.any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+            parts.any(|part| is_called(part.as_os_str(), ".git"))
         };
         // Where it leads isn't known, so neither is that it's elsewhere.
         !file.is_absolute() || has_git(file) || really(file).is_none_or(|real| has_git(&real))
     }
 
     /// Claude Code's rules go by the letters, and a Mac's disk takes `claude.md` for `CLAUDE.md`. So one that's
-    /// shut or asked about would be written without either.
-    fn is_spelled_another_way(&self, asked: &Value) -> Option<&'static str> {
-        let file = Path::new(asked["file"].as_str().unwrap_or_default());
-        let inside = file.strip_prefix(&self.folder).ok()?;
-        let mut parts = inside
-            .iter()
-            .map(|part| (part, NO_FOLDERS.iter().chain(&NO_FILES)));
-        let at_the_top = inside
-            .iter()
-            .next()
-            .filter(|first| is_called(first, "HEAD"));
-        if at_the_top.is_some_and(|first| first != "HEAD") {
-            return Some("HEAD");
+    /// shut or asked about would be written without either. Why `file` is refused for that, if it is.
+    fn is_shut_by_another_name(&self, file: &Path) -> Option<String> {
+        let real = really(file)?;
+        let is_by = |place: &Path| is_within(file, place) || is_within(&real, place);
+        if let Some(place) = self.apart.steers.iter().find(|place| is_by(place)) {
+            return Some(format!(
+                "This project's git goes by {}, so only your person changes it.",
+                in_a_line(&place.display().to_string())
+            ));
         }
-        parts.find_map(|(part, mut names)| {
-            let name = names.find(|name| is_called(part, name))?;
-            (part != *name).then_some(*name)
-        })
+        let write_it_so = |name: &str| {
+            let name = in_a_line(name);
+            format!("This computer takes that name for {name}. Write it so.")
+        };
+        // By its own letters Claude Code's rules count.
+        let notes = &self.apart.notes;
+        if !notes.iter().any(|note| note == file)
+            && let Some(note) = notes.iter().find(|note| is_by(note))
+        {
+            return Some(write_it_so(&note.display().to_string()));
+        }
+        let mut names = NO_FOLDERS.iter().chain(&NO_FILES);
+        let by_name = names.find(|name| {
+            let has = |path: &Path, is: &dyn Fn(&OsStr) -> bool| {
+                let inside = path.strip_prefix(&self.folder).unwrap_or(path);
+                inside.iter().any(is)
+            };
+            let may_be = |part: &OsStr| is_called(part, name);
+            (has(file, &may_be) || has(&real, &may_be)) && !has(file, &|part| part == **name)
+        });
+        let head = self.folder.join("HEAD");
+        let is_head = file != head && is_by(&head);
+        let name = by_name.copied().or(is_head.then_some("HEAD"))?;
+        Some(write_it_so(name))
     }
 
     /// A tool of ours that a console in "Ask me" asks about. In Auto it does so with `asks`.
@@ -268,10 +297,9 @@ impl Guard {
                 let why = "Nothing is written in .git with this tool. Use git in a command.";
                 return Verdict::No(why.to_owned());
             }
-            if let Some(name) = self.is_spelled_another_way(asked) {
-                return Verdict::No(format!(
-                    "This computer takes that name for {name}. Write it so."
-                ));
+            let file = Path::new(asked["file"].as_str().unwrap_or_default());
+            if let Some(why) = self.is_shut_by_another_name(file) {
+                return Verdict::No(why);
             }
         }
         if self.auto.is_none() || !asks || asked["tool"] == "Read" {
@@ -576,6 +604,7 @@ mod tests {
         let guard = Guard {
             builds: false,
             top_git: TopGit::Nothing,
+            apart: Apart::default(),
             secret: "s3cret".into(),
             folder,
             home: path,

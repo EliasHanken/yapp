@@ -562,15 +562,65 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
     Ok(gits)
 }
 
-/// Whether a disk may take `name` for `banned`. A Mac's does so whatever the case, and for two letters
-/// that aren't plain ones.
+/// Whether a disk may take `name` for `banned`. A Mac's does so whatever the case, also for letters that
+/// only turn into plain ones, and an older one doesn't see some signs at all.
 pub fn is_called(name: &OsStr, banned: &str) -> bool {
-    if name.is_ascii() {
-        return name.eq_ignore_ascii_case(banned);
+    name.eq_ignore_ascii_case(banned)
+        || !name.is_ascii() && folded(&name.to_string_lossy()) == folded(banned)
+}
+
+fn folded(name: &str) -> String {
+    let unseen = |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let plain = name.chars().filter(|c| !unseen(c));
+    let plain = plain
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase);
+    plain.flat_map(char::to_lowercase).collect()
+}
+
+/// Whether `file` is `place` or lies in it, by whatever name: in other letters, by a link, or in another
+/// form of the same letters. `file` needn't be there, and neither need `place`.
+pub fn is_within(file: &Path, place: &Path) -> bool {
+    let begins_with = |parts: &Path, all: &Path| {
+        let mut parts = parts.iter();
+        let same = all
+            .iter()
+            .zip(&mut parts)
+            .all(|(one, other)| may_be_one(one, other));
+        // `all` is the longer one.
+        same && parts.next().is_none()
+    };
+    if begins_with(place, file) {
+        return true;
     }
-    let name = name.to_string_lossy();
-    let plain = name.replace('\u{17f}', "s").replace('\u{212a}', "k");
-    plain.eq_ignore_ascii_case(banned)
+    // What's there is known by its number on the disk, and only the rest by its name.
+    let Some((known, rest)) = by_number(place) else {
+        return false;
+    };
+    let mut above = file.ancestors();
+    above.any(|folder| {
+        let is_it = fs::metadata(folder).is_ok_and(|there| number(&there) == Some(known));
+        is_it
+            && file
+                .strip_prefix(folder)
+                .is_ok_and(|further| begins_with(&rest, further))
+    })
+}
+
+/// Two forms of the same letters can't be told apart here from two others, so they count as one.
+fn may_be_one(one: &OsStr, other: &OsStr) -> bool {
+    match other.to_str() {
+        Some(other) if other.is_ascii() || one.is_ascii() => is_called(one, other),
+        _ => !one.is_ascii(),
+    }
+}
+
+/// The last part of `path` that's there, by its number, and what's behind it.
+fn by_number(path: &Path) -> Option<((u64, u64), PathBuf)> {
+    path.ancestors().find_map(|folder| {
+        let there = number(&fs::metadata(folder).ok()?)?;
+        Some((there, path.strip_prefix(folder).ok()?.to_owned()))
+    })
 }
 
 /// Git takes any folder with these for one of its own, whatever it's called. Also if one of them is a

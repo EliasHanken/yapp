@@ -37,7 +37,7 @@ use crate::connect::{ASKS, BUILDS, READS};
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around, TopGit};
-use crate::guard::{Guard, Verdict, is_set};
+use crate::guard::{Apart, Guard, Verdict, is_set};
 use crate::in_answer::{InAnswer, KEPT, TOO_OLD};
 use crate::job::asks;
 use crate::job::shown::{self, Beside, Marked};
@@ -50,8 +50,8 @@ use crate::outside::{GoesBy, Writes};
 use crate::own::{self, Own};
 use crate::pages::{Ask, What};
 use crate::settings::{
-    ADD_TO_ANSWER, BEGIN, Below, COMMAND, FINISH, HOOK, MODE, MORE, NOW, OUTSIDE, Opens, PAGES,
-    Places, READY, SHOW, TOOLS,
+    ADD_TO_ANSWER, BEGIN, Below, COMMAND, FILE, FINISH, HOOK, MODE, MORE, NOW, OUTSIDE, Opens,
+    PAGES, Places, READY, SHOW, TOOLS,
 };
 use crate::steps::Steps;
 use crate::tab::{Tabs, Yes};
@@ -451,6 +451,7 @@ impl Setup {
             tell(NO_GIT);
         }
         let (mut builders, mut programs) = (None, Vec::new());
+        let mut apart = Apart::default();
         let temp = [std::env::temp_dir(), PathBuf::from("/tmp")];
         let temp = temp.iter().filter_map(|temp| temp.canonicalize().ok());
         let mut writes = Writes {
@@ -464,12 +465,16 @@ impl Setup {
             for word in [git.word(&folder), own_git::word()].into_iter().flatten() {
                 tell(&word);
             }
+            apart = Apart {
+                steers: git.places,
+                notes: notes::taken_in(&folder),
+            };
             let opens = Opens {
                 tools: &programs,
                 cache: &cache,
                 git: matches!(top_git, TopGit::Folder(_)),
-                steers: &git.places,
-                notes: &notes::taken_in(&folder),
+                steers: &apart.steers,
+                notes: &apart.notes,
             };
             builders = Some(settings::builder(&places, &secret, &opens)?);
             writes.others.insert(0, cache);
@@ -485,6 +490,7 @@ impl Setup {
         let guard = Guard {
             builds: today.0 == May::Build,
             top_git,
+            apart,
             secret: secret.clone(),
             folder: folder.clone(),
             home: around.home.clone(),
@@ -1461,7 +1467,7 @@ impl Worker {
         let guard = &self.setup.guard;
         let event = asked["event"].as_str().unwrap_or_default();
         let stopped = self.now.as_ref().is_none_or(|now| now.stops.is_some());
-        if stopped && [COMMAND, "PreToolUse"].contains(&event) {
+        if stopped && [COMMAND, FILE, "PreToolUse"].contains(&event) {
             return Verdict::No("Your person stopped this. Do nothing more.".to_owned());
         }
         if event == COMMAND {
@@ -1480,6 +1486,13 @@ impl Worker {
                 verdict => verdict,
             };
         }
+        if event == FILE {
+            return match guard.is_the_hook(asked) {
+                true => guard.look_at_file(asked, false),
+                false => Verdict::NotTheHook,
+            };
+        }
+        // The others only tell of something.
         if event != "PreToolUse" {
             return Verdict::GoesOn;
         }

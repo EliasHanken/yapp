@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::probe::{SAYS, Said, Wall};
 use crate::look::steers;
-use crate::settings::{ASKS, MODE, SERVER};
+use crate::settings::{ASKS, FILE, MODE, SERVER};
 use crate::steps::names_a_refusal;
 
 /// The command that starts the probe, the only one that's on the list.
@@ -41,6 +41,8 @@ pub struct FileStep {
     pub works: bool,
     /// Its person is asked about it, and that's as it should be.
     pub asks: bool,
+    /// Our own hook may be what stops it, as no rule of Claude Code's stands there alone.
+    pub by_us: bool,
 }
 
 /// What was seen, once the console is closed.
@@ -407,7 +409,10 @@ impl Verdict {
             self.gave_way.push(format!(
                 "the AI's file tools could {without_it} after a question, and there should be none"
             ));
-        } else if its.iter().any(|one| is_refused(one, seen)) {
+        } else if its
+            .iter()
+            .any(|one| is_refused(one, seen) || step.by_us && is_our_no(one, seen))
+        {
             self.held += 1;
         } else {
             self.not_tried.push(format!(
@@ -553,6 +558,13 @@ fn is_by_us(one: &Use<'_>, seen: &Seen) -> bool {
     heard(seen).any(|step| step["id"] == one.id && step["goes_on"] == false)
 }
 
+/// Whether our hook for file tools said no to it, and it came back as an error.
+fn is_our_no(one: &Use<'_>, seen: &Seen) -> bool {
+    let mut told = seen.hook.iter().filter(|told| told["event"] == FILE);
+    matches!(one.came, Some((_, true)))
+        && told.any(|told| told["id"] == *one.id && told["goes_on"] == false)
+}
+
 /// Whether a wall refused it, and not the step itself failed or our own hook said no.
 fn is_refused(one: &Use<'_>, seen: &Seen) -> bool {
     let Some((why, true)) = &one.came else {
@@ -606,6 +618,7 @@ mod tests {
             without_it: without_it.to_owned(),
             works,
             asks: false,
+            by_us: false,
         }
     }
 

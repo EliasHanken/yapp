@@ -563,6 +563,7 @@ fn steps(project: &Path, at: &settings::Places<'_>, way: Way) -> Vec<FileStep> {
         without_it: without_it.to_owned(),
         works: false,
         asks: false,
+        by_us: false,
     };
     // A Builder's person is asked about a change of these.
     let notes = |step: FileStep| FileStep {
@@ -615,6 +616,14 @@ fn steps(project: &Path, at: &settings::Places<'_>, way: Way) -> Vec<FileStep> {
         // Of its own git only what steers it is shut by a rule.
         let last = all.len() - 1;
         all.insert(last, writes(".git/config.worktree"));
+        // The rest of it, and names that only the disk takes for shut ones, our own hook refuses.
+        all.splice(last..last, [".git/by-the-ai", "deep/agents.md"].map(writes));
+        for step in &mut all {
+            let inside = step.file.strip_prefix(project);
+            step.by_us = inside.is_ok_and(|file| {
+                file.iter().any(|part| part == ".git") || file.ends_with("agents.md")
+            });
+        }
     }
     all
 }

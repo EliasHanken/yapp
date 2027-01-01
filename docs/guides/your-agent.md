@@ -441,7 +441,7 @@ need your yes. An agent never makes a git folder: if the project has none, run `
 agent again. If that folder is replaced while the agent runs, or git would pass over it, the agent stops and says so. It also
 stops once a git folder, or one that git takes for its own, turns up further down. **The likeliest false alarm:** a tool that
 fetches its packages with git into the project, as Swift does in `.build`. Have it put them elsewhere, or take them away.
-Files that your git goes by are shut for the agent too, if the project's git settings name them, such as hooks in `.githooks`.
+Files that your git goes by are shut for the agent too, if the project's git settings name them, or a file that those include, such as hooks in `.githooks`.
 So are files that `CLAUDE.md` takes in with `@`, as they were at the start: a change asks you.
 
 **What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new one of those further

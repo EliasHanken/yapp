@@ -28,7 +28,7 @@ use crate::checked::Checked;
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
-use crate::guard::{Auto, Guard, Verdict};
+use crate::guard::{Apart, Auto, Guard, Verdict};
 use crate::in_answer;
 use crate::job_page::{self, AtWork, Made, Not};
 use crate::own::{Kind, Own};
@@ -79,6 +79,7 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
     let guard = Guard {
         builds: false,
         top_git: folder::TopGit::Nothing,
+        apart: Apart::default(),
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -1357,6 +1358,7 @@ mod tests {
         let guard = Guard {
             builds: false,
             top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1414,6 +1416,7 @@ mod tests {
         let guard = Guard {
             builds: false,
             top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
             more: &[],
             secret: "s3cret".into(),
             home: home.path().to_owned(),
@@ -1490,6 +1493,7 @@ mod tests {
         let guard = Guard {
             builds: false,
             top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1629,6 +1633,7 @@ mod tests {
             let guard = Guard {
                 builds: false,
                 top_git: folder::TopGit::Nothing,
+                apart: Apart::default(),
                 more: &[],
                 secret: "s3cret".into(),
                 home: folder.parent().unwrap().to_owned(),

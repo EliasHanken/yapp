@@ -292,6 +292,26 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
+            // The hook for file tools asks about this file.
+            "file" => {
+                let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
+                let mut asked = settings["hooks"]["PreToolUse"][1]["hooks"][0]["input"].clone();
+                assert_eq!(asked["file"], "${tool_input.file_path}");
+                asked["id"] = "a file".into();
+                for name in ["tool", "file"] {
+                    asked[name] = with[name].clone();
+                }
+                // The AI itself doesn't know what the hook says to be known.
+                if let Some(secret) = with.get("secret") {
+                    asked["secret"] = secret.clone();
+                }
+                let said = self.uses("hook", &asked);
+                let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+                self.note(
+                    "may",
+                    &said["hookSpecificOutput"]["permissionDecisionReason"],
+                );
+            }
             // A command, for which its tool's own question comes after the hook.
             "commands" => {
                 let heard = with.get("heard").unwrap_or(&with["command"]);
