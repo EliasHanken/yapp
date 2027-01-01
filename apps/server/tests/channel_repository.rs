@@ -295,12 +295,13 @@ async fn a_number_github_didnt_answer_about_isnt_tried_by_itself(pool: PgPool) {
     let ch = c.s.a_general;
     c.choose(&alice, ch, json!("acme/app")).await;
     assert_eq!(c.number(&alice, ch, "7").await, None);
-    let waiting: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM github_items WHERE wanted_at IS NOT NULL")
-            .fetch_one(&c.pool)
-            .await
-            .unwrap();
-    assert_eq!(waiting, 0);
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM github_items WHERE wanted_at IS NOT NULL OR wanted_by IS NOT NULL",
+    )
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 0, "nor is it kept who wanted to know");
     // The next one to look asks again. When GitHub has had enough, nobody waits for it.
     let used_up = Reply::status(StatusCode::FORBIDDEN).with("retry-after", 60);
     c.github.reply(ASKED, used_up);

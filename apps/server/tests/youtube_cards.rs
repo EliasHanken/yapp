@@ -141,6 +141,32 @@ impl Linked {
     }
 }
 
+impl Linked {
+    /// Wait until `videos` are held and none waits to be looked at, then count those that
+    /// still say for whom or why they once did.
+    async fn said_for_whom(&self, videos: i64) -> i64 {
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let (held, waiting, told): (i64, i64, i64) = sqlx::query_as(
+                "SELECT count(*), count(wanted_at), \
+                 count(*) FILTER (WHERE wanted_by IS NOT NULL OR wanted_for IS NOT NULL) \
+                 FROM site_items",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if (held, waiting) == (videos, 0) {
+                return told;
+            }
+            assert!(
+                tokio::time::Instant::now() < give_up,
+                "{held} held, {waiting} waiting"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
 async fn changed(ws: &mut Ws) -> LinkCardsChange {
     next_matching(ws, "link_card.changed", |f| match f {
         ServerFrame::LinkCardChanged(change) => Some(change),
@@ -396,6 +422,34 @@ async fn nothing_is_shown_thirty_days_after_youtube_said_so(pool: PgPool) {
     assert_eq!(c.newest(&alice, ch).await.link_cards, Some(vec![]));
     c.refresh(&alice, ch).await;
     only(&changed(&mut ws).await.cards);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn who_wanted_a_video_is_forgotten_once_nobody_waits_for_it(pool: PgPool) {
+    let c = linked_with(pool, |config| config.looks_per_person = (2, HOUR)).await;
+    let alice = c.login("alice").await;
+    let ch = c.s.a_general;
+    // One YouTube never answers about: it's tried for the last time here.
+    let broken = Reply::status(StatusCode::INTERNAL_SERVER_ERROR);
+    c.youtube.reply(&asks("aaaaaaaaaaa"), broken);
+    c.say(&alice, ch, "https://youtu.be/aaaaaaaaaaa").await;
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(30);
+    let last_try = "UPDATE site_items SET failures = 4, wanted_at = now() WHERE failures = 1";
+    while sqlx::query(last_try)
+        .execute(&c.pool)
+        .await
+        .unwrap()
+        .rows_affected()
+        == 0
+    {
+        assert!(tokio::time::Instant::now() < give_up, "never tried");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(c.said_for_whom(1).await, 0, "given up after the last try");
+    // And one past her share, which isn't asked about at all.
+    c.say(&alice, ch, VIDEO).await;
+    assert_eq!(c.said_for_whom(2).await, 0, "given up before the first");
+    assert_eq!(c.youtube.asked().len(), 2);
 }
 
 // ---- how much is asked -----------------------------------------------------------------

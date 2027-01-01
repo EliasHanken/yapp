@@ -148,11 +148,11 @@ pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::E
 }
 
 /// Don't look at `wanted` until someone needs it again, unless someone's link took it over
-/// meanwhile.
+/// meanwhile. Who wanted it is forgotten.
 pub(super) async fn give_up(pool: &PgPool, wanted: &Wanted) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE site_items SET wanted_at = NULL, failures = 0 \
-         WHERE id = $1 AND wanted_for = $2",
+        "UPDATE site_items SET wanted_at = NULL, wanted_by = NULL, wanted_for = NULL, \
+         failures = 0 WHERE id = $1 AND wanted_for = $2",
     )
     .bind(wanted.id)
     .bind(wanted.cause.as_str())
@@ -196,8 +196,10 @@ pub(super) async fn answered(
 pub(super) async fn unanswered(pool: &PgPool, video: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE site_items SET failures = failures + 1, \
-         wanted_at = CASE WHEN failures + 1 >= $2 THEN NULL \
-             ELSE now() + (failures + 1) * interval '2 minutes' END WHERE id = $1",
+         wanted_at = CASE WHEN failures + 1 < $2 \
+             THEN now() + (failures + 1) * interval '2 minutes' END, \
+         wanted_by = CASE WHEN failures + 1 < $2 THEN wanted_by END, \
+         wanted_for = CASE WHEN failures + 1 < $2 THEN wanted_for END WHERE id = $1",
     )
     .bind(video)
     .bind(MAX_FAILURES)

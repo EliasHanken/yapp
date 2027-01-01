@@ -747,6 +747,8 @@ async fn one_person_cant_use_up_everyones_requests(pool: PgPool) {
     c.github.until_asked(2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 2, "bob's share");
+    let for_him = "SELECT count(*) FROM github_items WHERE wanted_by IS NOT NULL";
+    c.until_counted(for_him, 0).await;
     c.say(&alice, c.s.a_general, &format!("{} {}", link(4), link(5)))
         .await;
     c.github.until_asked(3).await;
