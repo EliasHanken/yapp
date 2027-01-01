@@ -9,19 +9,20 @@
 #   scripts/one-test.sh server --list                       # the files there are
 #
 # A file that uses another one gets it too. One that is a program already (a [[test]] in
-# Cargo.toml) is run as that. Postgres has to run, as for all of these tests.
+# Cargo.toml) is run as that. Docker has to run: without a DATABASE_URL of yours the tests get a
+# Postgres for this folder alone (scripts/test-postgres.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() { sed -n '6,9s/^# *//p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
+asked=("$@")
 case "$1" in
     server) package=yapp-server dir=apps/server ;;
     client) package=yapp-client-core dir=crates/client-core ;;
     *) usage ;;
 esac
 shift
-export DATABASE_URL="${DATABASE_URL:-postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp}"
 
 if [ "$1" = --list ]; then
     for file in "$dir"/tests/*.rs; do name=$(basename "$file" .rs); [ "$name" = all ] || echo "$name"; done
@@ -40,6 +41,7 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
 done
 [ ${#files[@]} -gt 0 ] || usage
 [ $# -eq 0 ] || shift # the --
+[ -n "${DATABASE_URL:-}" ] || exec scripts/test-postgres.sh scripts/one-test.sh "${asked[@]}"
 
 own_program() { tr -d '\r' <"$dir/Cargo.toml" | grep -x "path = \"tests/$1.rs\"" >/dev/null; }
 # A folder's path as the compiler takes it: C:/dev/yapp where Git Bash says /c/dev/yapp.
