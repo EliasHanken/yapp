@@ -13,6 +13,6 @@ BEGIN
         WHERE conrelid = 'audit_log'::regclass AND conname = 'audit_log_action_check';
     EXECUTE format(
         'ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check, '
-        'ADD CONSTRAINT audit_log_action_check CHECK (action IN (%L, %L) OR %s)',
+        'ADD CONSTRAINT audit_log_action_check CHECK (action = %L OR action = %L OR %s)',
         'youtube_cards_enabled', 'youtube_cards_disabled', so_far);
 END $$;
