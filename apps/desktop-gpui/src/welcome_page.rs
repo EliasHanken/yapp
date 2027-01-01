@@ -292,10 +292,11 @@ fn paragraphs(id: &'static str, text: &str, t: &Theme) -> AnyElement {
         .flex_col()
         .gap(Theme::space(1))
         .text_color(t.colors.text)
-        .children(
-            text.lines()
-                .map(|line| div().min_h(px(t.size.small)).child(line.to_owned())),
-        )
+        .children(text.lines().enumerate().map(|(ix, line)| {
+            let says = (!line.trim().is_empty())
+                .then(|| (note(line.to_owned(), t).id((id, ix))).text_color(t.colors.text));
+            div().min_h(px(t.size.small)).children(says)
+        }))
         .into_any_element()
 }
 
@@ -310,12 +311,7 @@ fn render_rules(page: &WelcomeDto, reading: bool, t: &Theme) -> Div {
             d.child(heading("welcome-rules", "Rules", 2, t))
         })
         .child(paragraphs("welcome-rules-text", &page.rules, t))
-        .children(updated(page).map(|updated| {
-            div()
-                .text_size(px(t.size.caption))
-                .text_color(t.colors.muted)
-                .child(updated)
-        }))
+        .children(updated(page).map(|updated| note(updated, t).text_size(px(t.size.caption))))
 }
 
 impl WelcomeSheet {
@@ -424,12 +420,7 @@ impl WelcomeSheet {
             );
         }
         if parts.is_empty() {
-            parts.push(
-                div()
-                    .text_color(t.colors.muted)
-                    .child("There's no welcome page here yet.")
-                    .into_any_element(),
-            );
+            parts.push(note("There's no welcome page here yet.", &t).into_any_element());
         }
         parts
     }
@@ -548,12 +539,7 @@ impl Render for WelcomeSheet {
                     .justify_end()
                     .gap(Theme::space(2))
                     .when(agreed, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .text_color(c.muted)
-                                .child("You agreed to these rules."),
-                        )
+                        d.child(note("You agreed to these rules.", &t).flex_1())
                     })
                     .child(
                         button::secondary_button(
@@ -599,11 +585,7 @@ fn call_rules_note(
         .gap(Theme::space(2))
         .pt(px(2.0))
         .text_size(px(t.size.caption))
-        .child(
-            div()
-                .text_color(c.warning)
-                .child(rules_line(workspace, "speak")),
-        )
+        .child(note(rules_line(workspace, "speak"), t).text_color(c.warning))
         .child(form::link("call-read-the-rules", READ_THE_RULES, c.accent_text, t).on_click(read))
         .into_any_element()
 }

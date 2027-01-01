@@ -285,8 +285,24 @@ fn one_with_nothing_for_you_goes_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_screen_reader_gets_what_it_says(cx: &mut TestAppContext) {
+    let page = WelcomeDto {
+        // The same line twice is two lines.
+        rules: "Be kind.\n\nNo spam.\nBe kind.".into(),
+        rules_changed_at: Some(time::macros::datetime!(2026-12-18 12:00 UTC)),
+        ..page()
+    };
+    let s = sheet(cx, page);
+    let tree = a11y_tree::tree(s.cx);
+    tree.explains(&["No spam.", "Updated 18 Dec"]);
+    assert_eq!(tree.times_said("Be kind."), 2);
+    assert!(!tree.has("Note", ""), "an empty line says nothing");
+}
+
+#[gpui::test]
 fn one_you_opened_yourself_stays_though_its_empty(cx: &mut TestAppContext) {
     let s = sheet(cx, WelcomeDto::default());
+    a11y_tree::tree(s.cx).explains(&["There's no welcome page here yet."]);
     assert!(s.said.lock().unwrap().is_empty());
 }
 
@@ -348,5 +364,6 @@ fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext
     let (_, cx) = cx.add_window_view(|_, _| Silenced);
     let tree = a11y_tree::tree(cx);
     tree.labelled("Rules to agree to");
+    tree.explains(&["Agree to the rules of Games to speak."]);
     tree.labelled("Read the rules");
 }

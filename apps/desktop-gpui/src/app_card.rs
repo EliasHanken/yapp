@@ -29,6 +29,7 @@ use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::focus::reachable;
+use crate::ui::note::note;
 use crate::ui::pill::{bot_tag, official_meaning, tag};
 use crate::ui::section_label::section_label;
 
@@ -98,12 +99,7 @@ pub fn card(
                 .pt(Theme::space(3))
                 .border_t_1()
                 .border_color(c.line)
-                .child(
-                    div()
-                        .text_size(px(t.size.small))
-                        .text_color(c.muted)
-                        .child(content.added.clone()),
-                )
+                .child(note(content.added.clone(), t).text_size(px(t.size.small)))
                 .when(content.can_manage, |d| {
                     d.child(
                         secondary_button("app-card-manage", "Manage app", t)
@@ -160,12 +156,11 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
         )
         .when_some(app.description.clone(), |d, text| {
             d.child(
-                div()
+                note(text, t)
                     .flex_1()
                     .min_w_0()
                     .whitespace_normal()
-                    .text_color(c.soft)
-                    .child(text),
+                    .text_color(c.soft),
             )
         })
         .when(app.official, |d| {
@@ -185,8 +180,12 @@ fn identity(content: &AppCardContent, t: &Theme) -> Div {
 /// "What it can do": every scope it was approved for, in plain words.
 fn abilities(scopes: &[String], t: &Theme) -> Div {
     let c = t.colors;
-    let line = |text: String| {
+    let line = |(ix, scope): (usize, &String)| {
+        let text = SharedString::from(scope_meaning(scope).to_owned());
         div()
+            .id(("app-card-ability", ix))
+            .role(Role::ListItem)
+            .aria_label(text.clone())
             .flex()
             .items_start()
             .gap(Theme::space(2))
@@ -207,16 +206,11 @@ fn abilities(scopes: &[String], t: &Theme) -> Div {
                     .child(text),
             )
     };
-    let lines: Vec<Div> = match scopes.is_empty() {
-        true => vec![
-            div()
-                .text_color(c.soft)
-                .child("Nothing: it can't read or post anything here."),
-        ],
-        false => scopes
-            .iter()
-            .map(|s| line(scope_meaning(s).to_owned()))
-            .collect(),
+    let lines: Vec<Stateful<Div>> = match scopes.is_empty() {
+        true => {
+            vec![note("Nothing: it can't read or post anything here.", t).text_color(c.soft)]
+        }
+        false => scopes.iter().enumerate().map(line).collect(),
     };
     div()
         .flex()
@@ -245,7 +239,10 @@ fn commands(content: &AppCardContent, on: OnAction, t: &Theme) -> Option<Div> {
     }
     let rows = app.commands.iter().enumerate().map(|(ix, command)| {
         let typed = format!("/{}", command.name);
-        let chip = match content.usable.contains(&command.name) {
+        let usable = content.usable.contains(&command.name);
+        // A button says it too.
+        let said = (!usable).then(|| format!("{typed}: {}", command.description));
+        let chip = match usable {
             true => {
                 let on = on.clone();
                 let name = command.name.clone();
@@ -281,6 +278,10 @@ fn commands(content: &AppCardContent, on: OnAction, t: &Theme) -> Option<Div> {
             false => tag(typed, t).into_any_element(),
         };
         div()
+            .id(("app-card-command-line", ix))
+            .when_some(said, |d, said| {
+                d.role(Role::Note).aria_label(SharedString::from(said))
+            })
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -415,6 +416,17 @@ mod tests {
             Some("What it can do"),
             "the scopes, in words"
         );
+        for may in [
+            "Add slash commands, and answer them and its buttons",
+            "Post messages, and edit and delete its own",
+        ] {
+            assert!(tree.has("ListItem", may), "{may}");
+        }
+        tree.explains(&[
+            "Rolls dice for everyone to see",
+            "/flip: Does flip",
+            "Added by Alice · 16 December 2026",
+        ]);
         // Only the command that reaches the bot here is a button; no Manage for members.
         assert_eq!(buttons(cx), ["Use /roll: Does roll"]);
 

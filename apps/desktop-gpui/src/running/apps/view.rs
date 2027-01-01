@@ -120,15 +120,16 @@ impl AppsPage {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(t.colors.muted)
-                    .child(if self.busy {
+                note(
+                    if self.busy {
                         "Looking it up…"
                     } else {
                         "Its yapp-app.toml, from whoever made it. You'll see what it may do \
                          before anything is installed."
-                    }),
+                    },
+                    &t,
+                )
+                .text_size(px(t.size.caption)),
             )
     }
 
@@ -272,15 +273,12 @@ impl AppsPage {
                     ),
             )
             .children(i.pending_upgrade.as_ref().map(|p| {
+                let waits = format!("Version {} is waiting for your approval.", p.version);
                 div()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .text_color(c.warning)
-                    .child(format!(
-                        "Version {} is waiting for your approval.",
-                        p.version
-                    ))
+                    .child(note(waits, &t).text_color(c.warning))
                     .child(
                         crate::form::link(("apps-upgrade", ix), "Review", c.accent_text, &t)
                             .on_click(
@@ -377,7 +375,6 @@ pub(crate) fn review_card<V: 'static>(
     approve: fn(&mut V, &mut Context<V>),
     cancel: fn(&mut V, &mut Context<V>),
 ) -> Stateful<Div> {
-    let c = t.colors;
     let title = match review.target {
         Target::Upgrade(_) => format!("Upgrade {} to {}?", review.name, review.version),
         _ => format!("Install {} {}?", review.name, review.version),
@@ -393,18 +390,13 @@ pub(crate) fn review_card<V: 'static>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(div().text_color(c.muted).child(match &review.description {
-            Some(d) => format!("{} · {d}", review.manifest_id),
-            None => review.manifest_id.clone(),
-        }))
+        .child(match &review.description {
+            Some(d) => note(format!("{} · {d}", review.manifest_id), t),
+            None => note(review.manifest_id.clone(), t),
+        })
         .child(section_label("It will be able to", t))
         .child(scope_list(&review.scopes, &review.new_scopes, t))
-        .children(
-            review
-                .note
-                .clone()
-                .map(|n| div().text_color(c.muted).child(n)),
-        )
+        .children(review.note.clone().map(|n| note(n, t)))
         .child(
             div()
                 .flex()
@@ -427,26 +419,32 @@ pub(crate) fn review_card<V: 'static>(
 
 /// What `scopes` let an app do, a line each in plain words, those in `new` marked New;
 /// a line saying so when there are none.
-pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Div {
+pub(crate) fn scope_list(scopes: &[String], new: &[String], t: &Theme) -> Stateful<Div> {
     let c = t.colors;
     div()
+        .id("scope-list")
+        .when(!scopes.is_empty(), |d| d.role(Role::List))
         .flex()
         .flex_col()
         .gap(Theme::space(1))
         .when(scopes.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_color(c.muted)
-                    .child("Nothing beyond being a member."),
-            )
+            d.child(note("Nothing beyond being a member.", t))
         })
         .children(scopes.iter().map(|scope| {
+            let may = scope_meaning(scope);
+            let said = match new.contains(scope) {
+                true => format!("{may}, new"),
+                false => may.to_owned(),
+            };
             div()
+                .id(SharedString::from(format!("scope-{scope}")))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(said))
                 .flex()
                 .items_center()
                 .gap(Theme::space(2))
                 .child(div().text_color(c.muted).child("•"))
-                .child(div().child(scope_meaning(scope).to_owned()))
+                .child(div().child(may.to_owned()))
                 .when(new.contains(scope), |d| d.child(pill::tag("New", t)))
         }))
 }
@@ -463,7 +461,6 @@ pub(crate) fn handover_box<V: 'static>(
     copy_secret: fn(&mut V, &mut Context<V>),
     done: fn(&mut V, &mut Context<V>),
 ) -> Stateful<Div> {
-    let c = t.colors;
     let secret = h.has_webhook_secret();
     let token = h.has_token();
     let title = match token {
@@ -476,15 +473,18 @@ pub(crate) fn handover_box<V: 'static>(
         .role(Role::Group)
         .aria_label(SharedString::from(title.clone()))
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_color(c.muted).child(if !token {
-            "Give it to whoever runs the bot, for checking webhooks. It's shown only now."
-        } else if secret {
-            "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
-             webhook secret if it takes events by webhook. They're shown only now."
-        } else {
-            "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as \
-             .yapp/bot-token. It's shown only now; New token makes another."
-        }))
+        .child(note(
+            if !token {
+                "Give it to whoever runs the bot, for checking webhooks. It's shown only now."
+            } else if secret {
+                "Give these to whoever runs the bot: the token as YAPP_BOT_TOKEN, and the \
+                 webhook secret if it takes events by webhook. They're shown only now."
+            } else {
+                "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as \
+                 .yapp/bot-token. It's shown only now; New token makes another."
+            },
+            t,
+        ))
         .child(
             div()
                 .flex()

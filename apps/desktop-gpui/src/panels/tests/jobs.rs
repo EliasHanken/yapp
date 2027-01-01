@@ -169,6 +169,10 @@ fn who_manages_the_channel_says_which_agents_may(cx: &mut TestAppContext) {
     };
     agent(&mut o, true);
     assert!(says(&mut o, "Tabs from agents"));
+    a11y_tree::tree(o.cx).explains(&[
+        "Each job gets a tab that everyone here can read: its plan, and the names of the files it \
+         changes, with the agent's own words on why.",
+    ]);
     let switch = |o: &mut Opened<'_>| {
         let its = o.cx.debug_bounds("tab-agent-Forge").expect("its switch");
         o.cx.simulate_click(its.center(), Modifiers::default());
