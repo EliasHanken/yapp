@@ -545,3 +545,48 @@ fn save_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
     let back = o.cx.debug_bounds("access-back").expect("the way back");
     assert!(back.top() >= px(0.0) && back.bottom() <= high, "{back:?}");
 }
+
+/// What happened in a private channel isn't shown to everyone afterwards.
+#[gpui::test]
+fn everyone_cant_be_chosen_for_a_channel_that_stays_private(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let everyone = "Everyone in the workspace";
+    assert!(!page.tree().labelled(everyone).disabled);
+    {
+        let mut place = page.place.lock().unwrap();
+        (place.access.everyone, place.access.version) = (false, 2);
+    }
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| !h.access.everyone));
+    let tree = page.tree();
+    assert!(tree.labelled(everyone).disabled);
+    assert!(!tree.labelled("Only some").disabled);
+}
+
+#[gpui::test]
+fn once_the_most_roles_are_chosen_the_others_cant_be(cx: &mut TestAppContext) {
+    let mut page = shown(cx, ChannelMedium::Text);
+    let most: Vec<_> = (0..yapp_domain::MAX_ROLES_PER_USE)
+        .map(|n| a_role(&format!("Team {n}"), &[]))
+        .collect();
+    page.place.lock().unwrap().roles.extend(most.clone());
+    page.update(|p, cx| p.reload(cx));
+    page.until(|p| p.here.loaded().is_some_and(|h| h.roles.len() > most.len()));
+    let choose = |page: &mut Shown<'_>, roles: &[RoleDto]| {
+        page.update(|p, cx| {
+            p.change(|d| d.set_everyone(false), cx);
+            for role in roles {
+                p.change(|d| d.flip(None, role.id), cx);
+            }
+        });
+    };
+    choose(&mut page, &most[1..]);
+    assert!(!page.tree().labelled("Host").disabled, "room for one more");
+    choose(&mut page, &most[..1]);
+    let tree = page.tree();
+    assert!(tree.labelled("Host").disabled);
+    assert!(
+        !tree.labelled("Team 0").disabled,
+        "a chosen one can be taken off"
+    );
+}

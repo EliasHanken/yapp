@@ -927,3 +927,21 @@ fn the_options_of_an_open_event_close_with_their_button(cx: &mut TestAppContext)
     f.click("event-row-0".into());
     crate::menu_button_tests::toggles(f.o.cx, "event-inside-more");
 }
+
+#[gpui::test]
+fn your_answer_cant_be_changed_while_its_on_its_way(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let event = f.comes("Board games", 48, false);
+    for busy in [false, true] {
+        f.o.shell(|s, _, cx| {
+            if busy {
+                s.events.asking.insert(event.message_id);
+            }
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(f.o.cx);
+        for answer in ["Going, Board games", "Interested, Board games"] {
+            assert_eq!(tree.labelled(answer).disabled, busy, "{answer}");
+        }
+    }
+}

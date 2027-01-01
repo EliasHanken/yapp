@@ -25,7 +25,7 @@ use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::tone;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, says_disabled};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
@@ -246,7 +246,10 @@ impl Shell {
                     })
                     .aria_label(SharedString::from(spoken))
                     .aria_toggled(picked.into())
-                    .when(can_vote, reachable)
+                    .map(|d| match can_vote {
+                        true => reachable(d),
+                        false => says_disabled(d),
+                    })
                     .relative()
                     .overflow_hidden()
                     .rounded(px(t.radius.sm))
