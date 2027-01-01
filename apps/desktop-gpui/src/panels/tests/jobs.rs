@@ -6,6 +6,10 @@ use yapp_domain::MessageId;
 use yapp_protocol::agent_tabs::{PanelJobDto, TabAgentDto};
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
+use yapp_client_core::panels::PanelPage;
+use yapp_protocol::panels::RowTone;
+
+use super::super::doing::doing;
 use super::*;
 
 /// A tab of Forge, an agent of `owner`, for the job that `order` began.
@@ -120,6 +124,41 @@ fn a_jobs_page_begins_with_who_asked_for_it(cx: &mut TestAppContext) {
         let line = said.iter().find(begins).expect("its first line");
         assert!(line.starts_with(begins_with), "{line}");
         o.cx.simulate_keystrokes("escape");
+    }
+}
+
+/// Its ball shows only what the page says, and for whom it waits.
+#[test]
+fn the_ball_of_a_job_does_what_its_page_says() {
+    use crate::ball::State;
+    let does = |over, tone, quiet: bool, yours| {
+        let mut tab = job(MessageId::new(), UserId::new());
+        tab.job.as_mut().unwrap().over = over;
+        let now = OffsetDateTime::now_utc();
+        let top = PanelRow {
+            tone: Some(tone),
+            ..PanelRow::new("job")
+        };
+        let page = PanelPage {
+            rev: 1,
+            content: vec![WidgetNode::Rows { rows: vec![top] }],
+            changed_at: now,
+            sent_at: now,
+            quiet_since: quiet.then_some(now),
+            ahead: time::Duration::ZERO,
+        };
+        assert_eq!(doing(&tab, None, yours), State::Idle, "nothing is known");
+        doing(&tab, Some(&page), yours)
+    };
+    use RowTone::{Bad, Busy, Good, Off, Warning};
+    assert_eq!(does(false, Busy, false, true), State::Working);
+    assert_eq!(does(false, Busy, true, true), State::Idle, "not heard from");
+    assert_eq!(does(false, Warning, false, true), State::YourYes);
+    assert_eq!(does(false, Warning, false, false), State::Waiting);
+    assert_eq!(does(true, Good, false, true), State::Done);
+    assert_eq!(does(true, Bad, false, true), State::Stuck);
+    for stands in [Warning, Off] {
+        assert_eq!(does(true, stands, false, true), State::Idle, "it's over");
     }
 }
 

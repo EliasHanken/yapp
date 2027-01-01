@@ -6,7 +6,10 @@
 mod adding;
 mod buttons;
 mod chart;
+mod doing;
 mod drawing;
+#[cfg(feature = "drawing-bench")]
+mod for_bench;
 mod jobs;
 pub(crate) mod lines;
 mod looks;

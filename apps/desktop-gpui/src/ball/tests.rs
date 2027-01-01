@@ -1,0 +1,250 @@
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+    VisualTestContext, Window, black, div, px,
+};
+
+use super::course::{Course, DONE, Pace, SHOWN};
+use super::orbs::Form;
+use super::{Dot, Pattern, State, ball, many, movement};
+
+const SMALL: f32 = 20.0;
+const FRAME: Duration = Duration::from_micros(16_667);
+
+fn small(pattern: Pattern) -> Form {
+    Form::new(pattern, many(SMALL))
+}
+
+fn dots(state: State, form: &Form, t: f64) -> Vec<Dot> {
+    (0..form.n).map(movement(state, form, t)).collect()
+}
+
+/// The furthest a dot that can be seen went between two frames, and the most one's light
+/// changed.
+fn changed(before: &[Dot], now: &[Dot]) -> (f32, f32) {
+    before
+        .iter()
+        .zip(now)
+        .fold((0.0, 0.0), |(far, lit), (a, b)| {
+            let went = (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]);
+            let seen = a.light.min(b.light) > 0.05;
+            (
+                if seen { went.max(far) } else { far },
+                (a.light - b.light).abs().max(lit),
+            )
+        })
+}
+
+#[test]
+fn nothing_jumps_while_it_does_one_thing() {
+    let form = small(Pattern::Even);
+    for state in State::ALL {
+        // From the start, and after three days.
+        for from in [0.0, 259_200.0] {
+            let mut before = dots(state, &form, from);
+            for step in 1..240 * 15 {
+                let t = from + f64::from(step) / 240.0;
+                let now = dots(state, &form, t);
+                let (far, lit) = changed(&before, &now);
+                assert!(far < 0.08, "{state:?} at {t}: a dot went {far}");
+                assert!(lit < 0.3, "{state:?} at {t}: light changed by {lit}");
+                before = now;
+            }
+        }
+    }
+}
+
+/// From any state to any other, also halfway to a third.
+#[test]
+fn nothing_jumps_on_the_way_to_another() {
+    let form = small(Pattern::Clumps);
+    let mut now = Instant::now();
+    let mut course = Course::new(State::Idle, now);
+    let mut before: Vec<Dot> = course.dots(&form).collect();
+    for from in State::ALL {
+        for to in State::ALL {
+            for (state, frames) in [(from, 45), (to, 8)] {
+                for _ in 0..frames {
+                    now += FRAME;
+                    course.go_on(state, now, Pace::Moves);
+                    let dots: Vec<Dot> = course.dots(&form).collect();
+                    let (far, _) = changed(&before, &dots);
+                    assert!(far < 0.5, "{from:?} to {to:?}: a dot went {far}");
+                    before = dots;
+                }
+            }
+        }
+    }
+}
+
+/// How much of the ball is seen: each dot's surface by its light.
+fn ink(dots: &[Dot]) -> f32 {
+    dots.iter().map(|dot| dot.size.powi(2) * dot.light).sum()
+}
+
+fn wide(dots: &[Dot], axis: usize) -> f32 {
+    let seen = || dots.iter().filter(|d| d.light > 0.2).map(|d| d.at[axis]);
+    seen().fold(f32::MIN, f32::max) - seen().fold(f32::MAX, f32::min)
+}
+
+/// In a list it's never only a thin line or a dot, whatever the agent does.
+#[test]
+fn it_is_a_full_shape_at_the_size_of_a_list() {
+    let mut thin = Vec::new();
+    for pattern in Pattern::ALL {
+        let form = small(pattern);
+        let rests = ink(&dots(State::Idle, &form, 0.0));
+        for state in State::ALL {
+            let least = (0..200).map(|step| {
+                let dots = dots(state, &form, f64::from(step) * 0.07);
+                [ink(&dots) / rests, wide(&dots, 0), wide(&dots, 1)]
+            });
+            let least = least.reduce(|a, b| [0, 1, 2].map(|i| a[i].min(b[i])));
+            let [much, x, y] = least.expect("it was looked at");
+            if much < 0.42 || x < 0.75 || y < 0.7 {
+                thin.push(format!(
+                    "{pattern:?}, {state:?}: {much:.2}, {x:.2} by {y:.2}"
+                ));
+            }
+        }
+    }
+    assert!(thin.is_empty(), "{thin:#?}");
+}
+
+#[test]
+fn every_pattern_has_all_its_dots_on_the_ball_and_is_its_own() {
+    for n in [16, 32, 64, 160, 400] {
+        for pattern in Pattern::ALL {
+            let homes = pattern.homes(n);
+            assert_eq!(homes.len(), n);
+            for [x, y, z] in homes {
+                let far = (x * x + y * y + z * z).sqrt();
+                assert!((far - 1.0).abs() < 0.01, "{pattern:?}, {n}: {far}");
+            }
+        }
+    }
+    let rests = Pattern::ALL.map(|pattern| dots(State::Idle, &small(pattern), 0.0));
+    for (i, one) in rests.iter().enumerate() {
+        for other in &rests[..i] {
+            let apart: f32 = (one.iter().zip(other))
+                .map(|(a, b)| (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]))
+                .sum();
+            assert!(apart / one.len() as f32 > 0.1);
+        }
+    }
+}
+
+#[test]
+fn each_thing_is_shown_long_enough_to_be_seen() {
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    let mut course = Course::new(State::Idle, start);
+    course.go_on(State::Searching, after(10), Pace::Moves);
+    assert_eq!(course.shows(), State::Searching, "who rests begins at once");
+    for (ms, state) in [(200, State::Reading), (400, State::Editing)] {
+        course.go_on(state, after(ms), Pace::Moves);
+        assert_eq!(course.shows(), State::Searching);
+    }
+    // Also where nothing moves, and then only one more frame is due.
+    let due = course.go_on(State::Editing, after(500), Pace::Still);
+    assert_eq!(due, Some(after(10) + SHOWN));
+    course.go_on(State::Editing, after(610), Pace::Still);
+    assert_eq!(course.shows(), State::Editing);
+}
+
+#[test]
+fn done_is_shown_for_a_moment_and_then_it_rests() {
+    let start = Instant::now();
+    let mut course = Course::new(State::Working, start);
+    let done = start + Duration::from_secs(5);
+    course.go_on(State::Done, done, Pace::Still);
+    assert_eq!(course.shows(), State::Done);
+    let due = course.go_on(State::Done, done + SHOWN, Pace::Still);
+    assert_eq!(due, Some(done + DONE));
+    assert_eq!(course.go_on(State::Done, done + DONE, Pace::Still), None);
+    assert_eq!(course.shows(), State::Idle);
+    course.go_on(State::Working, done + 2 * DONE, Pace::Still);
+    course.go_on(State::Done, done + 3 * DONE, Pace::Still);
+    assert_eq!(course.shows(), State::Done, "another job");
+
+    let old = Course::new(State::Done, start);
+    assert_eq!(old.shows(), State::Idle, "it was done before you looked");
+}
+
+/// A ball in a window.
+struct Page {
+    state: State,
+    draws: usize,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.draws += 1;
+        let its = ball("ball", Pattern::Even, self.state, SMALL, black());
+        div().size_full().p(px(10.0)).child(its)
+    }
+}
+
+fn page(cx: &mut TestAppContext, less: bool) -> (Entity<Page>, &mut VisualTestContext) {
+    cx.update(|cx| cx.set_reduce_motion(less));
+    let (page, cx) = cx.add_window_view(|_, _| Page {
+        state: State::Idle,
+        draws: 0,
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (page, cx)
+}
+
+/// How often the page is drawn in the next `seconds`.
+fn drawn_in(page: &Entity<Page>, cx: &mut VisualTestContext, seconds: u64) -> usize {
+    let draws = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.draws);
+    let before = draws(cx);
+    for _ in 0..seconds * 250 {
+        cx.executor().advance_clock(Duration::from_millis(4));
+        cx.run_until_parked();
+    }
+    draws(cx) - before
+}
+
+fn does(page: &Entity<Page>, cx: &mut VisualTestContext, state: State) {
+    page.update(cx, |page, cx| {
+        page.state = state;
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn nothing_is_drawn_for_one_at_rest(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, false);
+    assert_eq!(drawn_in(&page, cx, 5), 0);
+    does(&page, cx, State::Working);
+    drawn_in(&page, cx, 1);
+    let working = drawn_in(&page, cx, 1);
+    assert!((20..=31).contains(&working), "{working} a second");
+    for state in [State::YourYes, State::Waiting, State::Stuck, State::Done] {
+        does(&page, cx, State::Working);
+        drawn_in(&page, cx, 1);
+        does(&page, cx, state);
+        assert!(drawn_in(&page, cx, 15) > 0, "{state:?} moves");
+        assert_eq!(drawn_in(&page, cx, 5), 0, "{state:?} came to rest");
+    }
+}
+
+#[gpui::test]
+fn with_less_motion_or_behind_other_windows_it_says_the_same_and_is_still(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx, true);
+    does(&page, cx, State::Working);
+    assert_eq!(drawn_in(&page, cx, 3), 0);
+    does(&page, cx, State::Done);
+    assert_eq!(drawn_in(&page, cx, 5), 1, "done goes");
+
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    does(&page, cx, State::Working);
+    assert!(drawn_in(&page, cx, 1) > 10);
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(drawn_in(&page, cx, 3), 0);
+}

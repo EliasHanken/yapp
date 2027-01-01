@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, Hitbox, ImageSource, Img, ImgResourceLoader,
-    InspectorElementId, InteractiveElement as _, LayoutId, ObjectFit, Pixels, RenderImage, Task,
-    Window, img,
+    InspectorElementId, InteractiveElement as _, LayoutId, ObjectFit, Pixels, RenderImage, Window,
+    img,
 };
+
+use crate::wake::Wake;
 
 #[cfg(test)]
 mod tests;
@@ -81,8 +83,7 @@ struct Turn {
     frame: usize,
     /// When this frame's time began; nothing while it rests.
     since: Option<Instant>,
-    /// Draws it again, and when.
-    timer: Option<(Instant, Task<()>)>,
+    wake: Wake,
 }
 
 impl Turn {
@@ -110,35 +111,13 @@ impl Turn {
     fn play(&mut self, picture: &RenderImage, window: &mut Window, cx: &mut App) {
         let now = cx.background_executor().now();
         let due = self.go_on(picture, now);
-        if due <= now {
-            self.timer = None;
-            window.request_animation_frame();
-            return;
-        }
-        let waits = |(at, _): &(Instant, Task<()>)| *at == due;
-        // Drawn for another reason meanwhile.
-        if self.timer.as_ref().is_some_and(waits) {
-            return;
-        }
-        let view = window.current_view();
-        let timer = cx.spawn(async move |cx| {
-            // A timer may go off a little early.
-            loop {
-                let left = due.saturating_duration_since(cx.background_executor().now());
-                if left.is_zero() {
-                    break;
-                }
-                cx.background_executor().timer(left).await;
-            }
-            cx.update(|cx| cx.notify(view));
-        });
-        self.timer = Some((due, timer));
+        self.wake.at(due, window, cx);
     }
 
     /// Stay at this frame. It gets its whole time again afterwards.
     fn rest(&mut self) {
         self.since = None;
-        self.timer = None;
+        self.wake.never();
     }
 }
 
