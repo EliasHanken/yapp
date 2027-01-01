@@ -6,25 +6,27 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::cards;
-use yapp_client_core::panels::{PanelKey, PanelPage};
+use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::agent_tabs::TabAgentDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::PanelDto;
-use yapp_protocol::widgets::WidgetNode;
 
 use super::managing::why;
+use crate::beside_chat::{Card, Face, Left, Line};
 use crate::blocking::shown_name;
+use crate::composer::ComposeTarget;
 use crate::confirm::{Confirmation, asks};
 use crate::settings::helper_text;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{button_over, secondary_button};
+use crate::ui::press::ROUND;
 use crate::ui::section_label::section_label;
 use crate::ui::switch::switch_row;
 
@@ -54,25 +56,27 @@ fn day(at: time::OffsetDateTime, tz: &jiff::tz::TimeZone) -> String {
     })
 }
 
-/// A job's `page` begins with what the tab is called, which our own line right above it says too. So
-/// it begins with who asked for it.
-pub(super) fn without_its_name(mut page: PanelPage, panel: &PanelDto) -> PanelPage {
-    if panel.job.is_some()
-        && let Some(WidgetNode::Rows { rows }) = page.content.first_mut()
-        && let Some(top) = rows.first_mut()
-        && top.title.as_ref() == Some(&panel.title)
-        && top.note.is_some()
-    {
-        top.title = top.note.take();
-    }
-    page
-}
-
 impl Shell {
     /// Whether `panel` is the job of an agent of yours.
     pub(super) fn is_your_job(&self, panel: &PanelDto) -> bool {
         let owner = panel.job.as_ref().map(|job| job.owner);
         owner == Some(self.client.user_id())
+    }
+
+    /// The tab of the job that `row` is about, if it's the message that changes with that job: an agent
+    /// answers more than once, and the one that says where to look names the tab.
+    fn tab_named_in(&self, row: &MessageView) -> Option<&PanelDto> {
+        let order = row.reply_to.as_ref()?.id;
+        self.panels_here().iter().find(|panel| {
+            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
+            is_its
+                && panel.bot.id == row.author.id
+                && row.body.contains(&format!("**{}**", panel.title))
+        })
+    }
+
+    pub(super) fn names_its_tab(&self, row: &MessageView) -> bool {
+        self.tab_named_in(row).is_some()
     }
 
     /// The way from `row`, the message that says how a job stands, to the job's tab.
@@ -81,25 +85,57 @@ impl Shell {
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let order = row.reply_to.as_ref()?.id;
-        // An agent answers more than once. The one that says where to look names the tab.
-        let tab = self.panels_here().iter().find(|panel| {
-            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
-            is_its
-                && panel.bot.id == row.author.id
-                && row.body.contains(&format!("**{}**", panel.title))
-        })?;
+        let tab = self.tab_named_in(row)?;
         let (key, title) = (PanelKey::from(tab), tab.title.clone());
         let id = format!("open-job-tab-{}", row.local_id);
-        let open = secondary_button(id, "Open the tab", &self.theme)
+        let card = Card::Job(key.clone(), row.local_id);
+        let t = self.theme;
+        let is_open = self.beside.is_open(&card);
+        let has_keys = self.beside.has_keys(&card);
+        let from = row.local_id;
+        let (words, does) = match is_open {
+            true => ("Close it", format!("Close {title}")),
+            false => ("Open it", format!("Open {title} beside the chat")),
+        };
+        let open = match self.beside.left_of(&card) {
+            Left::All => secondary_button(id, words, &t),
+            Left::Outline(shows) => {
+                let open = button_over(id, words, gpui::transparent_black(), ROUND, &t);
+                open.text_color(t.colors.soft.opacity(shows))
+            }
+        };
+        let face = Face {
+            fill: t.colors.fill,
+            round: px(ROUND),
+            picture: None,
+            draws: Some(
+                Line {
+                    glyph: None,
+                    words: "Open it".into(),
+                    left: px(15.0),
+                    between: px(0.0),
+                    size: px(t.size.body),
+                }
+                .draws(&t),
+            ),
+        };
+        let lies = self.beside.cards.lies(ComposeTarget::Channel, card, face);
+        let open = open
+            .relative()
             .debug_selector(|| "open-job-tab".into())
-            .aria_label(format!("Open the tab {title}"))
+            .aria_label(does)
+            .aria_expanded(is_open)
+            .when(has_keys, |d| d.track_focus(&self.beside.card_keys))
+            .child(lies)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.go_to_panel(key.clone(), window, cx)
+                match is_open {
+                    true => this.close_page_beside(window, cx),
+                    false => this.open_panel_beside(key.clone(), from, window, cx),
+                }
             }));
-        let open = div().flex().pt(px(6.0)).pb(Theme::space(1)).child(open);
-        Some(open.into_any_element())
+        let line = div().flex().pt(px(6.0)).pb(Theme::space(1));
+        Some(line.child(open).into_any_element())
     }
 
     /// What `panel` is, if it's a job, and until when it stays.

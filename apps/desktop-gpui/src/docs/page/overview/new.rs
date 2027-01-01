@@ -18,7 +18,7 @@ use crate::remote::Remote;
 use crate::ui::button::primary_button;
 use crate::ui::list::Room;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum New {
@@ -186,7 +186,7 @@ impl DocsPage {
             .debug_selector(|| "docs-new".to_owned())
             .aria_label(says.clone())
             // The menu says it too, right where the hint would be.
-            .when(!is_open, |d| d.tooltip(Tooltip::builder(says, t)))
+            .when(!is_open, |d| d.tip(Tooltip::builder(says, t)))
             .h(px(t.layout.icon_button))
             .py_0()
             .items_center()

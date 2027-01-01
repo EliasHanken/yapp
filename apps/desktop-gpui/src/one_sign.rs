@@ -40,7 +40,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::watchers::Watchers;
 use crate::watching::what_it_is;
 
@@ -344,7 +344,7 @@ impl Said {
                 false => t.colors.muted,
             })
             .child(self.short)
-            .tooltip(Tooltip::builder(whole, *t))
+            .tip(Tooltip::builder(whole, *t))
             .into_any_element()
     }
 }
@@ -811,7 +811,7 @@ impl Shell {
                 .text_color(c.muted)
                 .child(icon(glyph, 14.0, c.muted))
                 .child(many.words())
-                .tooltip(Tooltip::builder(who, t))
+                .tip(Tooltip::builder(who, t))
         });
         // What may not be as you think: in few words, and whole under the pointer.
         let warning = |id: &'static str, short: String, whole: String| {
@@ -822,7 +822,7 @@ impl Shell {
                 .aria_label(SharedString::from(whole.clone()))
                 .text_color(c.warning)
                 .child(short)
-                .tooltip(Tooltip::builder(whole, t))
+                .tip(Tooltip::builder(whole, t))
         };
         let trouble = sign.trouble.map(|trouble| {
             let whole = trouble.short().to_owned();
@@ -910,7 +910,7 @@ impl Shell {
             }));
         let back = call.filter(|_| !self.call_in_view());
         let Some(call) = back else {
-            return named.tooltip(Tooltip::builder(sign.line.clone(), t));
+            return named.tip(Tooltip::builder(sign.line.clone(), t));
         };
         let back = format!("Back to the call in {call}");
         named
@@ -926,7 +926,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .tooltip(Tooltip::builder(format!("{}. {back}.", sign.line), t))
+            .tip(Tooltip::builder(format!("{}. {back}.", sign.line), t))
             .on_click(cx.listener(|this, _, window, cx| this.back_to_call(window, cx)))
     }
 
@@ -1246,7 +1246,7 @@ impl Shell {
                 .debug_selector(|| "small-sign".into())
                 .role(Role::Status)
                 .aria_label(line.clone())
-                .tooltip(crate::ui::tooltip::Tooltip::builder(line, self.theme))
+                .tip(crate::ui::tooltip::Tooltip::builder(line, self.theme))
                 .flex()
                 .items_center()
                 .gap(Theme::space(1))

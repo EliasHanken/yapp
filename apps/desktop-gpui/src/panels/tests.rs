@@ -3,7 +3,9 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod beside;
 mod chart;
+mod in_chat;
 mod jobs;
 mod lines;
 mod live_lines;

@@ -8,6 +8,7 @@ use gpui::{FollowMode, ListAlignment, ListState, px};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use yapp_client_core::cache::{MessageView, TimelineView};
+use yapp_domain::{MessageId, UserId};
 
 use crate::small_moves::RowMoves;
 
@@ -15,6 +16,8 @@ use crate::small_moves::RowMoves;
 pub const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
 const CHUNK: usize = 128;
 const MAX_CHUNKS: usize = 64;
+/// How far an answer is looked for from what it answers, in rows.
+const NEAR: usize = 150;
 /// After a refresh, this many trailing rows are re-measured (pending rows that became
 /// sent, or changed delivery state, live at the tail).
 const TAIL_REMEASURE: usize = 50;
@@ -156,6 +159,10 @@ impl MessageList {
     /// Row `ix`, fetched with its chunk on a miss. `None` if out of range or on a read
     /// error (logged); the list then draws an empty row rather than failing the frame.
     pub fn row(&mut self, ix: usize) -> Option<MessageView> {
+        self.read(ix).cloned()
+    }
+
+    fn read(&mut self, ix: usize) -> Option<&MessageView> {
         let chunk = ix / CHUNK;
         if !self.chunks.contains_key(&chunk) {
             if self.chunks.len() >= MAX_CHUNKS {
@@ -174,7 +181,7 @@ impl MessageList {
                 }
             }
         }
-        self.chunks.get(&chunk)?.get(ix % CHUNK).cloned()
+        self.chunks.get(&chunk)?.get(ix % CHUNK)
     }
 
     /// About how many messages there are before the first one here that aren't loaded. The
@@ -195,6 +202,25 @@ impl MessageList {
         let mut chunks: Vec<_> = self.chunks.iter().collect();
         chunks.sort_by_key(|(chunk, _)| **chunk);
         chunks.into_iter().flat_map(|(_, rows)| rows.iter())
+    }
+
+    /// Whether row `ix` is the first with which `who` answers `order`. Not if `order` is further up
+    /// than [`NEAR`] or isn't loaded, as then there may be one before.
+    pub(crate) fn is_first_answer(&mut self, ix: usize, order: MessageId, who: UserId) -> bool {
+        for at in (ix.saturating_sub(NEAR)..ix).rev() {
+            match self.read(at) {
+                Some(row) if row.id == Some(order) => return true,
+                Some(row) if !answers(row, order, who) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether `who` answers `order`, which is row `ix`, in one of the [`NEAR`] rows under it.
+    pub(crate) fn is_answered(&mut self, ix: usize, order: MessageId, who: UserId) -> bool {
+        let end = self.len().min(ix + 1 + NEAR);
+        (ix + 1..end).any(|at| self.read(at).is_some_and(|row| answers(row, order, who)))
     }
 
     /// The row with `local_id` among those already read (a row on screen is), without
@@ -236,6 +262,11 @@ impl MessageList {
             }
         }
     }
+}
+
+fn answers(row: &MessageView, order: MessageId, who: UserId) -> bool {
+    let to = row.reply_to.as_ref().map(|to| to.id);
+    row.author.id == who && to == Some(order) && !row.deleted
 }
 
 /// About how many rows are before number `first`, when `rows` are from there to `last`.

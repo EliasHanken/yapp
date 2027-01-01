@@ -23,6 +23,7 @@ pub(super) fn movement(state: State, form: &Form, i: usize, t: f64) -> Dot {
         State::YourYes => your_yes(form, i, t),
         State::Stuck => stuck(form, i, t),
         State::Done => done(form, i),
+        State::Finished => finished(form, i),
         _ => form.rests(i),
     }
 }
@@ -170,6 +171,41 @@ fn stuck(form: &Form, i: usize, t: f64) -> Dot {
         size: rests.size,
         // Dimmer than at rest, and still to be seen in amber on white.
         light: (rests.light * mix(0.8, 0.95, up)).max(STUCK_AT_LEAST),
+    }
+}
+
+/// One large check out of all that's seen of the ball, as in the first demo.
+fn finished(form: &Form, i: usize) -> Dot {
+    const START: [f32; 2] = [-0.70, 0.04];
+    const CORNER: [f32; 2] = [-0.22, 0.52];
+    const END: [f32; 2] = [0.74, -0.56];
+    // Few enough dots to see that it's made of them, where there's room.
+    let (lanes, skip) = match form.n {
+        ..100 => (1, 1),
+        100..250 => (2, 1),
+        _ => (3, 2),
+    };
+    let k = i / 2;
+    let each = form.n / 2 / lanes / skip;
+    let s = (k / skip / lanes) as f32 / (each - 1).max(1) as f32;
+    let off = ((k / skip % lanes) as f32 - (lanes - 1) as f32 / 2.0) * 0.12;
+    // Side by side across the stroke; at the corner halfway between its two directions.
+    let across = |from: [f32; 2], to: [f32; 2]| {
+        let (x, y) = (to[0] - from[0], to[1] - from[1]);
+        [-y / x.hypot(y), x / x.hypot(y)]
+    };
+    let (one, two) = (across(START, CORNER), across(CORNER, END));
+    let bend = [0, 1].map(|a| (one[a] + two[a]) * 0.62);
+    let (from, to, first, last, s) = match s < 0.36 {
+        true => (START, CORNER, one, bend, s / 0.36),
+        false => (CORNER, END, bend, two, ((s - 0.36) / 0.64).min(1.0)),
+    };
+    let [x, y] = [0, 1].map(|a| mix(from[a], to[a], s) + off * mix(first[a], last[a], s));
+    let seen = i.is_multiple_of(2) && k.is_multiple_of(skip);
+    Dot {
+        at: [x, y, 0.0],
+        size: 0.95,
+        light: if seen { 1.0 } else { 0.0 },
     }
 }
 

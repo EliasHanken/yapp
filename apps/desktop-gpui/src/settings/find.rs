@@ -224,6 +224,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ("Version", "yapp app this what's new changelog release"),
             ("Server", "address url host"),
             ("Server version", ""),
+            (
+                super::licences::NAME,
+                "license open source software libraries third party credits copyright ffmpeg",
+            ),
         ],
         SettingsTab::Blocked
         | SettingsTab::AiTools
