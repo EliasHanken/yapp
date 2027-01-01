@@ -20,13 +20,14 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW,
-    GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE, MONITORINFOF_PRIMARY, PostMessageW,
-    SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, USER_DEFAULT_SCREEN_DPI,
-    WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE, WS_EX_NOACTIVATE, WS_POPUP,
+    CreateWindowExW, DestroyWindow, EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GWL_STYLE,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE,
+    MONITORINFOF_PRIMARY, PostMessageW, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    USER_DEFAULT_SCREEN_DPI, WINDOW_EX_STYLE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WM_POINTERACTIVATE, WS_EX_NOACTIVATE, WS_POPUP,
 };
-use windows::core::{BOOL, PCWSTR, Result};
+use windows::core::{BOOL, PCWSTR, Result, w};
 
 use super::placing::display_of;
 use super::ports::{Display, Floating, Ports};
@@ -39,9 +40,19 @@ const TAKE_KEYBOARD: u32 = WM_APP + 851;
 /// Which of a window's additions this one is.
 const OURS: usize = 851;
 
-/// Windows' ports.
-pub(crate) fn ports() -> Ports {
-    Ports {
+/// Windows' ports. None where it can't leave a window out of recordings and pictures of the
+/// screen (before Windows 10 version 2004): who watches one made by another program would see
+/// the people in your call, so nothing pops out there.
+pub(crate) fn ports() -> Option<Ports> {
+    ports_if(keep_out_of_captures)
+}
+
+fn ports_if(keep_out: fn(HWND) -> Result<()>) -> Option<Ports> {
+    if let Err(e) = tried(keep_out) {
+        log::info!("nothing pops out: Windows can't leave a tile out of recordings: {e}");
+        return None;
+    }
+    Some(Ports {
         float,
         displays: || monitors().iter().map(Monitor::display).collect(),
         pointer,
@@ -56,22 +67,37 @@ pub(crate) fn ports() -> Ports {
             let asked = unsafe { PostMessageW(Some(window), TAKE_KEYBOARD, WPARAM(0), LPARAM(0)) };
             warn("a tile wasn't given the keyboard", asked);
         },
+    })
+}
+
+/// `keep_out` tried on a window that's never shown.
+fn tried(keep_out: fn(HWND) -> Result<()>) -> Result<()> {
+    // SAFETY: a plain window of a class Windows has, closed on this thread.
+    unsafe {
+        let (class, none) = (w!("STATIC"), WINDOW_EX_STYLE(0));
+        let window = CreateWindowExW(
+            none, class, None, WS_POPUP, 0, 0, 1, 1, None, None, None, None,
+        )?;
+        let done = keep_out(window);
+        DestroyWindow(window)?;
+        done
     }
 }
 
 /// See [`super::ports::Ports::float`].
 fn float(window: &Window) -> Option<Floating> {
-    let window = handle(window)?;
+    afloat(handle(window)?, keep_out_of_captures)
+}
+
+fn afloat(window: HWND, keep_out: fn(HWND) -> Result<()>) -> Option<Floating> {
     if let Err(e) = refuse_the_keyboard(window) {
         log::warn!("a popped-out tile would take the keyboard: not opened: {e}");
         return None;
     }
-    // Before Windows 10 version 2004 there is no such thing. YAPP's own share of a screen has
-    // no tile in it either way (`rules.rs`).
-    warn(
-        "a popped-out tile may be seen in recordings of the screen",
-        keep_out_of_captures(window),
-    );
+    if let Err(e) = keep_out(window) {
+        log::warn!("a popped-out tile would be in recordings of the screen: not opened: {e}");
+        return None;
+    }
     Some(Floating {
         place: Rc::new(move |at| {
             // None: no display for a moment. It's put again once there is one.

@@ -388,7 +388,9 @@ pub fn run() {
         pop_out::ports::install(pop_out::mac::ports(), cx);
         // For now only to try it (#851).
         #[cfg(all(windows, debug_assertions))]
-        pop_out::ports::install(pop_out::windows::ports(), cx);
+        if let Some(ports) = pop_out::windows::ports() {
+            pop_out::ports::install(ports, cx);
+        }
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {

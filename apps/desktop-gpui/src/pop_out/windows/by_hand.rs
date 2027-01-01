@@ -43,7 +43,7 @@ fn popped_out_tiles_on_the_real_screen() {
     let app = gpui_platform::application().with_assets(crate::icons::Assets);
     app.run(move |cx| {
         crate::keys::bind_keys(cx);
-        ports::install(super::ports(), cx);
+        ports::install(super::ports().expect("tiles left out of captures"), cx);
         cx.on_window_closed(|cx, _| {
             // The main one was closed, and its tiles went with it.
             if cx.windows().is_empty() {

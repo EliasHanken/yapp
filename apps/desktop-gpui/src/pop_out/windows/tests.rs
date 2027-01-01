@@ -8,10 +8,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowDisplayAffinity,
-    HTCLIENT, IsWindowVisible, MA_ACTIVATE, RegisterClassW, SendMessageW, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_STYLE, WM_LBUTTONDOWN, WM_MOVE, WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    DefWindowProcW, GetForegroundWindow, GetWindowDisplayAffinity, HTCLIENT, IsWindowVisible,
+    MA_ACTIVATE, RegisterClassW, SendMessageW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE,
+    WM_LBUTTONDOWN, WM_MOVE, WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::w;
 
@@ -301,4 +300,18 @@ fn the_button_is_held_while_a_window_of_ours_hears_all_of_the_mouse() {
     assert!(held());
     unsafe { ReleaseCapture() }.unwrap();
     assert!(!held());
+}
+
+/// Before Windows 10 version 2004: whoever watches a recording or a call in another program
+/// would see the people in yours.
+#[test]
+fn nothing_pops_out_where_windows_cant_leave_a_tile_out_of_captures() {
+    fn refuses(_: HWND) -> Result<()> {
+        Err(windows::Win32::Foundation::ERROR_INVALID_PARAMETER.into())
+    }
+    assert!(ports_if(keep_out_of_captures).is_some());
+    assert!(ports_if(refuses).is_none(), "nothing is offered");
+    let window = Unseen::new();
+    assert!(afloat(window.0, refuses).is_none(), "nor opened");
+    assert!(afloat(window.0, keep_out_of_captures).is_some());
 }
