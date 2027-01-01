@@ -946,6 +946,7 @@ the app. Pausing, killing, uninstalling and a new version hold the app and then 
 | Somebody makes a new token for the bot **(new)**: whoever held the old one may have asked | Stopped | Void |
 | The message is deleted: by a moderator, or by the bot while nobody has answered | Gone, with its text | Void |
 | A backup is restored: `scripts/restore.sh` does it before the server starts | Stopped | Void |
+| The channel turns private with the bot outside, the bot is put out or may no longer post, or the last who may answer leaves | Goes on. Nobody can answer while it's so, and then it runs out | Void, if the bot tries to take it while it's so |
 
 - **An uninstalled app's asks stay on their cards**, as its messages do. Installed again, it's a new bot and can't
   take a yes given to the old one.

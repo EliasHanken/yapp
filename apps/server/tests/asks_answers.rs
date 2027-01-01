@@ -250,7 +250,7 @@ async fn each_rule_for_answering_is_asked_again(pool: PgPool) {
     );
     let ch = s.channel.as_uuid();
     type Rule = (&'static str, Uuid, &'static str, Uuid, StatusCode);
-    let rules: [Rule; 6] = [
+    let rules: [Rule; 9] = [
         (
             "INSERT INTO member_timeouts (workspace_id, user_id, until, reason) SELECT workspace_id, user_id, now() + interval '1 hour', '' FROM memberships WHERE user_id = $1",
             ada,
@@ -292,6 +292,30 @@ async fn each_rule_for_answering_is_asked_again(pool: PgPool) {
             "DELETE FROM channel_bans WHERE channel_id = $1",
             ch,
             StatusCode::NOT_FOUND,
+        ),
+        // Whoever could answer is gone.
+        (
+            "DELETE FROM memberships WHERE user_id = $1",
+            ada,
+            "INSERT INTO memberships (workspace_id, user_id, role) SELECT workspace_id, $1, 'admin' FROM app_asks LIMIT 1",
+            ada,
+            StatusCode::NOT_FOUND,
+        ),
+        // The bot is put out of the channel.
+        (
+            "INSERT INTO channel_bans (channel_id, user_id) SELECT id, $1 FROM channels",
+            bot.as_uuid(),
+            "DELETE FROM channel_bans WHERE user_id = $1",
+            bot.as_uuid(),
+            StatusCode::CONFLICT,
+        ),
+        // The channel turns private, with ada in it and the bot outside.
+        (
+            "WITH ada AS (INSERT INTO channel_members (channel_id, user_id) SELECT $1, id FROM users WHERE username = 'ada') UPDATE channels SET kind = 'private' WHERE id = $1",
+            ch,
+            "UPDATE channels SET kind = 'public' WHERE id = $1",
+            ch,
+            StatusCode::CONFLICT,
         ),
     ];
     for (breaks, of, mends, for_whom, why) in rules {
