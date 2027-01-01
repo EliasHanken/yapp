@@ -27,6 +27,7 @@ pub(crate) mod testing {
     use yapp_client_core::Appearance;
 
     use crate::appearance;
+    use crate::motion::frames::a_second;
     use crate::shell_fixture::Opened;
     use crate::theme::contrast::over;
 
@@ -46,7 +47,8 @@ pub(crate) mod testing {
     pub(crate) fn fits(o: &mut Opened<'_>, area: &'static str, least: usize) {
         for look in [Appearance::Dark, Appearance::Light] {
             o.shell(|_, _, cx| appearance::choose(look, cx));
-            o.cx.run_until_parked();
+            // A menu that still grows isn't under its rows yet.
+            a_second(o.cx);
             let (cuts, wrong) = wrong_grounds(area, o.cx);
             assert!(wrong.is_empty(), "{look:?}: {wrong:#?}");
             assert!(cuts >= least, "{look:?}: {cuts} cuts in {area}");

@@ -7,6 +7,7 @@ use yapp_rendition::samples::png;
 
 use super::*;
 use crate::avatar::look_banner::KEPT;
+use crate::form::testing::run_jobs_until;
 use crate::shell_fixture::{Opened, open, workspace};
 
 /// `many` workspaces with a channel each, whose banner is what `of` says.
@@ -153,8 +154,10 @@ fn a_picture_that_cant_be_fetched_leaves_no_hole(cx: &mut TestAppContext) {
     let room = covers(&mut o, "workspace-banner");
     assert!(room.is_some(), "there's room for it while it may come");
     // No server here: it fails, and that room goes.
-    o.run_jobs();
-    assert_eq!(covers(&mut o, "workspace-banner"), None);
+    let gone = run_jobs_until(&o.rt, o.cx, |cx| {
+        cx.debug_bounds("workspace-banner").is_none()
+    });
+    assert!(gone);
 }
 
 /// Thirty workspaces with a banner each: the last few are in memory, and nothing is left on

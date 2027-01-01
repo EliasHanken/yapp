@@ -55,6 +55,7 @@ pub(crate) mod fitting;
 pub mod focus;
 pub(crate) mod gliding;
 pub mod grid;
+pub(crate) mod grows;
 pub mod icon_button;
 pub(crate) mod in_view;
 pub mod keycap;

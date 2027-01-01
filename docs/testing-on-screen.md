@@ -86,7 +86,8 @@ gh run download <run id> -n windows-look -D look                     # once it's
 In the browser it's **Actions → windows-look → Run workflow**, with the name of a file of steps
 in the branch. An older branch merges `main` first. The tour is
 [`scripts/windows-look/tour.txt`](../scripts/windows-look/tour.txt). Beside it, `walk.txt` goes through the
-everyday screens in the smallest window, where things get cut first, and `start-a-bot.txt` starts a bot
+everyday screens in the smallest window, where things get cut first, `pages.txt` does so with the dialogs,
+Settings and the pages for running a community, and `start-a-bot.txt` starts a bot
 from its page and looks what's left running after Stop, quitting, signing out and an end by force.
 
 It takes seven or eight minutes, and three with other steps for the same code: the programs of the

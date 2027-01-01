@@ -192,6 +192,13 @@ impl Moving {
     }
 }
 
+/// How far the `nth` of `many` is that come one after the other, where all of them together
+/// are `at`: the first begins at once, and the last ends with the whole.
+pub(crate) fn in_turn(at: f32, nth: usize, many: usize) -> f32 {
+    let waits = nth as f32 / many.saturating_sub(1).max(1) as f32;
+    (at * 2.0 - waits).clamp(0.0, 1.0)
+}
+
 /// From `a` to `b`, `at` of the way, or past it.
 pub(crate) fn between(a: f32, b: f32, at: f32) -> f32 {
     a + (b - a) * at
