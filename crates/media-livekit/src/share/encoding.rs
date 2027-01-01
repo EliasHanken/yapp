@@ -8,6 +8,8 @@
 //!   sent, but the largest below it that doesn't; Smooth always is, with what there is.
 //! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it all, and
 //!   can't.
+//! - **What is smaller keeps its pictures.** A screen or window that one of the smaller sizes
+//!   holds as it is has as many a second as that, also where 4K was asked for.
 //! - **No larger than somebody uses**, and smaller while pictures get lost: see [`super::steps`].
 //! - **Resolution is kept, frames go first.** Text and UI are unreadable once scaled
 //!   down, while a slide or a code editor loses little at fewer frames a second. So the
@@ -90,6 +92,15 @@ impl ShareSize {
         }
     }
 
+    /// The pictures a second of a source `long` by `short`, sent in this size at most: as many as
+    /// in the smallest that holds all of it, as nothing is gained from fewer.
+    fn fps_of(self, long: u32, short: u32) -> f64 {
+        let holds = |most: &Most| long <= most.long && short <= most.short;
+        let sizes = ShareSize::ALL.into_iter().rev();
+        let mut sizes = sizes.filter(|size| *size <= self).map(ShareSize::most);
+        sizes.find(holds).unwrap_or_else(|| self.most()).fps
+    }
+
     /// The next smaller one, if there is one.
     pub(super) fn below(self) -> Option<ShareSize> {
         ShareSize::ALL.into_iter().find(|size| *size < self)
@@ -155,9 +166,13 @@ impl Sends {
 
     /// How to send a source whose frames are `width` × `height` pixels.
     pub(crate) fn encoding(self, width: u32, height: u32) -> ScreenEncoding {
-        let most = match self.slot {
-            ShareSlot::First => self.allowed().most(),
-            ShareSlot::Second => SECOND,
+        let (long, short) = (width.max(height), width.min(height));
+        let (most, fps) = match self.slot {
+            ShareSlot::First => {
+                let size = self.allowed();
+                (size.most(), size.fps_of(long, short))
+            }
+            ShareSlot::Second => (SECOND, SECOND.fps),
         };
         let (within_width, within_height) = match width >= height {
             true => (most.long, most.short),
@@ -171,7 +186,7 @@ impl Sends {
         ScreenEncoding {
             width,
             height,
-            max_fps: most.fps,
+            max_fps: fps,
             max_bitrate: most.bitrate.min(self.most_bitrate.unwrap_or(u64::MAX)),
         }
     }
@@ -191,6 +206,29 @@ mod tests {
             size,
             most_bitrate: mbit.into().map(|mbit| mbit * 1_000_000),
         }
+    }
+
+    /// Nothing is scaled down that 1440p holds, so there's nothing to pay for with pictures.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn four_k_halves_the_pictures_only_of_what_is_larger_than_the_sizes_below() {
+        let four_k = sends(ShareSlot::First, ShareSize::FourK, 20);
+        for (source, fps) in [
+            ((1920, 1080), 60.0),
+            ((2560, 1440), 60.0),
+            ((1440, 2560), 60.0),
+            ((800, 600), 60.0),
+            ((2562, 1440), 30.0),
+            ((1440, 1600), 60.0),
+            ((1600, 1600), 30.0),
+            ((3840, 2160), 30.0),
+            ((5120, 2880), 30.0),
+        ] {
+            let sent = four_k.encoding(source.0, source.1);
+            assert_eq!(sent.max_fps, fps, "{source:?}");
+            assert_eq!(sent.max_bitrate, 20_000_000, "{source:?}");
+        }
+        assert_eq!(size(four_k.encoding(2560, 1440)), (2560, 1440));
     }
 
     /// Of a first share, as the app sends it.
