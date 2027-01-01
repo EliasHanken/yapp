@@ -135,6 +135,11 @@ thrown away on its way, and a new one asked for, every 2 to 3 s: packets came in
 time, none was lost, and no picture was shown. Now it asks only while a packet is missing,
 and once it has asked, only if another one goes missing after that.
 
+The ask itself, or what comes of it, can get lost too, on a line that's clean from then on.
+So after 15 s of packets with nothing decoded it asks all the same, then after 30 s more, 60
+and so on. It doubles so that a picture that takes longer than 15 s is cut off once and not
+every time. Repairs don't start with such an ask, as nothing is lost.
+
 Time from pressing Watch to the first picture of a 1080p screen of text, on a line that
 makes packets wait but loses none (`tc htb` with a long queue, on Linux):
 
