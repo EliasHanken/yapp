@@ -514,6 +514,43 @@ async fn each_site_has_a_switch_of_its_own_for_those_who_run_the_place(pool: PgP
     assert_eq!(log, said);
 }
 
+/// The switch's migration adds its two words to those the audit log takes by then, so it drops
+/// none that another branch's migration added before it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_switch_leaves_the_audit_log_what_others_added(pool: PgPool) {
+    sqlx::raw_sql(
+        "ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check, \
+         ADD CONSTRAINT audit_log_action_check CHECK (action IN ('link_cards_enabled', 'newer'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let migration = include_str!("../migrations/0126_youtube_cards_switch.sql");
+    let (_, adds) = migration
+        .split_once("\nDO $$")
+        .expect("it adds to the list");
+    let adds = format!("DO $${adds}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(adds))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let now: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+         WHERE conname = 'audit_log_action_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for word in [
+        "link_cards_enabled",
+        "newer",
+        "youtube_cards_enabled",
+        "youtube_cards_disabled",
+    ] {
+        assert!(now.contains(&format!("'{word}'")), "{word}: {now}");
+    }
+}
+
 // ---- its picture -----------------------------------------------------------------------
 
 #[sqlx::test(migrations = "./migrations")]
