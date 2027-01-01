@@ -41,6 +41,8 @@ impl Fx {
     async fn new(pool: PgPool, text: &str) -> Fx {
         let config = Config {
             doc_upkeep_every: Duration::from_millis(50),
+            // What's waited for is asked a hundred times a second.
+            doc_edits_per_user: (10_000, Duration::from_secs(10)),
             ..with_docs()
         };
         Fx::on(Ctx::with_config(pool, config).await, text).await
