@@ -16,6 +16,9 @@
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if lists() {
+        return;
+    }
     if std::env::var_os("YAPP_TEST_SCREEN_CAPTURE").is_none() {
         eprintln!(
             "capture_mac: skipped; set YAPP_TEST_SCREEN_CAPTURE=1 to open a window and capture it"
@@ -26,7 +29,18 @@ fn main() {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn main() {}
+fn main() {
+    lists();
+}
+
+/// Asked with `--list`, as Rust's own harness is, it names no test: it runs by hand only.
+fn lists() -> bool {
+    let asked = std::env::args().any(|arg| arg == "--list");
+    if asked {
+        println!("0 tests, 0 benchmarks");
+    }
+    asked
+}
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // AppKit set-up on the main thread; each block says why it is sound.

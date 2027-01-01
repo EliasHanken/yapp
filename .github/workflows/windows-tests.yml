@@ -1,0 +1,208 @@
+# A part of the tests on Windows (scripts/affected-tests.sh), built once and run on several
+# machines beside each other (scripts/test-shares.py), for ci.yml.
+#
+# "Every test ran once" then holds what ran against what the build has. A machine that failed
+# can be started again by itself: the programs stay for a day.
+name: windows-tests
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        type: string
+        required: true
+      machines:
+        description: On how many machines, at most. Three can be handed their programs
+        type: number
+        required: true
+      files:
+        description: The changed files, one a line. None means every test
+        type: string
+        required: true
+      cached:
+        description: Whether main's caches fit, for the time limits
+        type: boolean
+        required: true
+      save:
+        description: Whether this part saves the caches (.github/actions/cargo-setup)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in ci.yml, or the caches would be of no use.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  DATABASE_URL: postgres://yapp:yapp-dev-only@127.0.0.1:5432/yapp
+  LIBWEBRTC_TAG: webrtc-a6e4448
+  YAPP_WEBRTC_DOWNLOADS: ${{ github.workspace }}/.libwebrtc/downloads
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-2025
+    timeout-minutes: ${{ inputs.cached && 45 || 75 }}
+    outputs:
+      machines: ${{ steps.plan.outputs.machines }}
+      tests: ${{ steps.tests.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libwebrtc needs the static C runtime, so .cargo/config.toml builds everything
+      # here with +crt-static (GPUI's own home, Zed, does the same).
+      - name: libwebrtc download (cached by its tag)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libwebrtc/downloads
+          key: libwebrtc-${{ runner.os }}-${{ env.LIBWEBRTC_TAG }}-${{ hashFiles('scripts/libwebrtc.sh', 'scripts/libwebrtc.sha256') }}
+      - name: libwebrtc, checked against its SHA-256
+        run: scripts/libwebrtc.sh
+      - name: Rust toolchain, and what earlier runs compiled
+        uses: ./.github/actions/cargo-setup
+        with:
+          cache: windows
+          save: ${{ inputs.save }}
+      - name: Tests to run, for a pull request those its changes can break
+        id: tests
+        env:
+          FILES: ${{ inputs.files }}
+          PART: ${{ inputs.part }}
+        run: scripts/tests-to-run.sh "$PART"
+      - name: Build the tests
+        if: env.TESTS != ''
+        run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The app's tests are among them
+        if: inputs.part == 'media'
+        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
+      # They need cargo, so they run where the build is, before the others.
+      - name: Run the tests in the documentation
+        if: inputs.part == 'app'
+        run: cargo test --workspace --doc
+      - name: Which machine runs what
+        id: plan
+        if: env.TESTS != ''
+        env:
+          MACHINES: ${{ inputs.machines }}
+        run: |
+          python scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
+          for files in shares/files-*.txt; do
+            who="$(basename "$files" .txt)"
+            tar --use-compress-program "zstd -T0 -3" -cf "shares/${who#files-}.tar.zst" -T "$files"
+          done
+          ls -l shares
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
+        with:
+          name: programs-windows-${{ inputs.part }}-1
+          path: shares/1.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true # by this job, if it runs again
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
+        with:
+          name: programs-windows-${{ inputs.part }}-2
+          path: shares/2.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
+        with:
+          name: programs-windows-${{ inputs.part }}-3
+          path: shares/3.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TESTS != ''
+        with:
+          name: plan-windows-${{ inputs.part }}
+          path: shares/plan.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  tests:
+    name: Tests ${{ matrix.machine }}
+    needs: build
+    if: needs.build.outputs.tests != ''
+    runs-on: windows-2025
+    timeout-minutes: ${{ inputs.cached && 35 || 45 }}
+    strategy:
+      fail-fast: false # one machine's failure doesn't hide another's
+      matrix:
+        machine: ${{ fromJSON(needs.build.outputs.machines) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Postgres
+        uses: ./.github/actions/windows-postgres
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{plan-windows-${{ inputs.part }},programs-windows-${{ inputs.part }}-${{ matrix.machine }}}"
+          path: shares
+          merge-multiple: true
+      - name: The programs, where they were built
+        run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
+        env:
+          MACHINE: ${{ matrix.machine }}
+      # The app's tests make thousands of small databases there. TEMP is on C:, where they
+      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
+      # The server's part gains nothing from it.
+      - name: Temporary files on the fast disk
+        if: inputs.part == 'media'
+        shell: pwsh
+        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
+      # Half of a database test's time went to the migrations
+      # (apps/server/tests/new_databases.rs).
+      - name: New databases start out migrated
+        run: python scripts/test-shares.py program shares yapp-server/test/new_databases --ignored
+      # Every program, so one failure does not hide the others.
+      - name: Run the tests
+        # Below the job's own limit: a job stopped at that leaves no log.
+        timeout-minutes: ${{ inputs.cached && 22 || 32 }}
+        env:
+          MACHINE: ${{ matrix.machine }}
+          PART: ${{ inputs.part }}
+        run: python scripts/test-shares.py run shares "$MACHINE" "report/windows-$PART-$MACHINE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report-windows-${{ inputs.part }}-${{ matrix.machine }}
+          path: report
+          retention-days: 1
+          overwrite: true # by this machine, if it runs again
+
+  every-test:
+    name: Every test ran once
+    needs: [build, tests]
+    if: ${{ !cancelled() && needs.build.outputs.tests != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan-windows-${{ inputs.part }}
+          path: shares
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-windows-${{ inputs.part }}-*
+          path: reports
+      - run: scripts/test-shares.py check shares reports
