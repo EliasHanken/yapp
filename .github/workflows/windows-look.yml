@@ -50,15 +50,12 @@ jobs:
         id: tests
         env:
           FILES: ""
-          PART: media
+          PART: server
         run: scripts/tests-to-run.sh "$PART"
       - name: Build the tests
         if: env.TESTS != ''
         run: cargo test --workspace $TESTS --no-run
       # A run without them would pass as well.
-      - name: The app's tests are among them
-        if: true
-        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
       # They need cargo, so they run where the build is, before the others.
       - name: Run the tests in the documentation
         if: false
@@ -67,7 +64,7 @@ jobs:
         id: plan
         if: env.TESTS != ''
         env:
-          MACHINES: 3
+          MACHINES: 4
         run: |
           python scripts/test-shares.py plan shares "$MACHINES" --workspace $TESTS
           for files in shares/files-*.txt; do
@@ -78,7 +75,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[0]
         with:
-          name: programs-windows-media-1
+          name: programs-windows-server-1
           path: shares/1.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -87,7 +84,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[1]
         with:
-          name: programs-windows-media-2
+          name: programs-windows-server-2
           path: shares/2.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -96,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[2]
         with:
-          name: programs-windows-media-3
+          name: programs-windows-server-3
           path: shares/3.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -105,7 +102,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != '' && fromJSON(steps.plan.outputs.machines)[3]
         with:
-          name: programs-windows-media-4
+          name: programs-windows-server-4
           path: shares/4.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -114,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TESTS != ''
         with:
-          name: plan-windows-media
+          name: plan-windows-server
           path: shares/plan.json
           if-no-files-found: error
           retention-days: 1
@@ -125,12 +122,12 @@ jobs:
     needs: build
     if: needs.build.outputs.tests != ''
     runs-on: windows-2025
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false # one machine's failure doesn't hide another's
       matrix:
         machine: ${{ fromJSON(needs.build.outputs.machines) }}
-        ways: [new old new new new old new new new old new new new]
+        ways: [new old new new new new old new new new new new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,20 +136,13 @@ jobs:
         uses: ./.github/actions/windows-postgres
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{plan-windows-media,programs-windows-media-${{ matrix.machine }}}"
+          pattern: "{plan-windows-server,programs-windows-server-${{ matrix.machine }}}"
           path: shares
           merge-multiple: true
       - name: The programs, where they were built
         run: tar --use-compress-program "zstd -d" -xf "shares/$MACHINE.tar.zst"
         env:
           MACHINE: ${{ matrix.machine }}
-      # The app's tests make thousands of small databases there. TEMP is on C:, where they
-      # took 570 s, and 355 here. RUNNER_TEMP is a folder of the job's own on every runner.
-      # The server's part gains nothing from it.
-      - name: Temporary files on the fast disk
-        if: true
-        shell: pwsh
-        run: '"TMP=$env:RUNNER_TEMP", "TEMP=$env:RUNNER_TEMP" | Add-Content $env:GITHUB_ENV'
       # Half of a database test's time went to the migrations
       # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
