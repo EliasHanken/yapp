@@ -609,8 +609,20 @@ async fn it_measures_the_way_that_is_heard() {
     let call = Call::connected().await;
     let measured = async || call.bob.measure().unwrap().read().await;
     assert!(!measured().await.heard);
-    call.goes_direct().await;
-    let now = measured().await;
+    let way = || call.bob.lock().current.as_ref().unwrap().route.hears();
+    // On a busy machine the relay may take over again before the numbers are read, and rightly:
+    // only those read while she's heard directly say anything.
+    let directly = async {
+        loop {
+            call.goes_direct().await;
+            let before = way();
+            let now = measured().await;
+            if before == Way::Direct && way() == Way::Direct {
+                return now;
+            }
+        }
+    };
+    let now = tokio::time::timeout(T, directly).await.unwrap();
     assert!(now.heard);
     assert_eq!(now.identity, "ada");
     let of_ada = |s: &RtcStats| matches!(s, RtcStats::InboundRtp(i) if i.inbound.track_identifier == now.track);
