@@ -8,7 +8,8 @@
 
 `plan` asks the build that's done which test programs there are and each program which tests
 it has, and writes down which machine runs what (plan.json) and which files each machine needs
-(files-<machine>.txt), and those of the calls over a bad network (files-bad-network.txt). The rest of what tests use is the repository's, checked out in the same place.
+(files-<machine>.txt, and files-bad-network.txt for the calls over a bad network). The rest of
+what tests use is the repository's, checked out in the same place.
 
 `run` runs one machine's share and writes a report. A part of a program that says another
 number of tests than it was given is a failure, whatever else it says.
@@ -186,6 +187,9 @@ def plan(folder, machines, arguments):
         names &= programs.keys()
         files = {programs[name]["path"] for name in names}
         files |= {file for name in names for file in helpers[programs[name]["crate"]]}
+        # On Windows the functions' names in a backtrace are in a file beside the program.
+        beside = {pathlib.Path(f).with_suffix(".pdb").as_posix() for f in files if f.endswith(".exe")}
+        files |= {f for f in beside if (ROOT / f).is_file()}
         (folder / f"files-{who}.txt").write_bytes("".join(f + "\n" for f in sorted(files)).encode())
         size += sum((ROOT / f).stat().st_size for f in files) / 1e6
     if out := os.environ.get("GITHUB_OUTPUT"):
