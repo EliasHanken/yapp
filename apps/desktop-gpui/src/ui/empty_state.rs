@@ -139,7 +139,7 @@ pub fn moves_row(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Option<Div
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, InteractiveElement as _, IntoElement, Render, TestAppContext, Window};
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
 
     use super::*;
 
