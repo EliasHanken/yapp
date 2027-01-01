@@ -50,7 +50,7 @@ use yapp_protocol::share::ShareSlot;
 use super::open_shares::OpenShares;
 use super::repairs::Repairs;
 use super::slot_of;
-use super::stall::{self, Stall, Totals};
+use super::stall::{self, Ask, Stall, Totals};
 use crate::asides::is_aside;
 use crate::camera::LAYERS;
 use crate::capture::preview::next_due;
@@ -426,18 +426,19 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
                 _ = check.tick() => {
                     let Some(totals) = totals(&track).await else { continue };
                     let now = std::time::Instant::now();
-                    let stalled = stall.check(now, totals);
+                    let ask = stall.check(now, totals);
                     let mut change =
                         repairs.check(now, totals.packets_received, totals.packets_lost);
-                    if stalled {
+                    // They cost more of the line, and with nothing lost they repair nothing.
+                    if ask == Some(Ask::Missing) {
                         change = repairs.stalled().or(change);
                     }
                     if let Some(on) = change {
                         tracing::debug!(on, "repairs for a watched share");
                         repair(&publication, on, drawn.as_ref());
                     }
-                    if stalled {
-                        tracing::debug!("a watched share stalled: asking for a keyframe");
+                    if let Some(why) = ask {
+                        tracing::debug!(?why, "a watched share stalled: asking for a keyframe");
                         ask_keyframe(&publication, &still_watched, drawn.as_ref()).await;
                     }
                 }
