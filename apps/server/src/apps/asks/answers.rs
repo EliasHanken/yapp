@@ -14,7 +14,7 @@ use super::{Held, Place, checked, long_enough};
 use crate::app::AppState;
 use crate::apps::live::installation_live;
 use crate::apps::outbox;
-use crate::auth::AuthedSession;
+use crate::auth::{self, AuthedSession};
 use crate::chat;
 use crate::error::AppError;
 use crate::finish::to_the_end;
@@ -95,17 +95,18 @@ pub async fn answer(
     let person = session.user.id;
     state.limit(RateLimitKind::Votes, person)?;
     checked(req.says.as_ref())?;
-    to_the_end(async move { record_answer(&state, person, ask, req).await })
+    to_the_end(async move { record_answer(&state, &session, ask, req).await })
         .await
         .map(Json)
 }
 
 async fn record_answer(
     state: &AppState,
-    person: UserId,
+    session: &AuthedSession,
     ask: AskId,
     req: AnswerAsk,
 ) -> Result<AskDto, AppError> {
+    let person = session.user.id;
     let mut tx = state.pool.begin().await?;
     let place = Place::of(&mut tx, ask).await?;
     // Before anything is held, so that nobody from outside holds it up.
@@ -113,6 +114,8 @@ async fn record_answer(
         return Err(AppError::NotFound);
     }
     let held = Held::hold(&mut tx, ask, &place).await?;
+    // Whoever signed out everywhere while this waited didn't say it.
+    auth::ensure_live(&mut tx, session.session_id).await?;
     let said = match req.answer {
         YesOrNo::Yes => "yes",
         YesOrNo::No => "no",

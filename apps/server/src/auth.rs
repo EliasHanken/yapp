@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{NewPassword, PasskeyId, SessionId, UserId, Username};
@@ -233,6 +233,28 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<AuthedSession, A
         user: user_dto(uid, username, display_name, avatar, false),
         expires_at,
     })
+}
+
+/// `session` still goes on, for a request that waited since [`authenticate`]: ask it once the
+/// waiting is over. The session isn't held. Whoever ends one may hold what the caller then waits
+/// for, and nobody's signing out should wait for the caller either.
+pub(crate) async fn ensure_live(
+    conn: &mut PgConnection,
+    session: SessionId,
+) -> Result<(), AppError> {
+    // Not `now()`, which is when the caller's transaction began.
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL \
+         AND expires_at > clock_timestamp())",
+    )
+    .bind(session.as_uuid())
+    .fetch_one(conn)
+    .await?;
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Unauthorized)
+    }
 }
 
 /// Revoke a session. Idempotent.

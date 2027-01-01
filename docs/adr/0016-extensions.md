@@ -907,10 +907,11 @@ To someone who can't read the channel there is no such ask (`404`). Someone who 
 why.
 
 **Locks, then questions.** The answer holds the workspace (`FOR SHARE`, which a change of role, a removal, a ban and a
-time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then. Being
-kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just before,
-and the question at the take finds it. Time is `clock_timestamp()`. `now()` is when the transaction began, and one that
-waited for a lock would say yes after the end.
+time-out wait for), the channel, the app, the installation and the ask, always in that order, and asks only then.
+Being kept out of one channel doesn't wait for any of these today. An answer at that same moment counts as given just
+before, and the question at the take finds it. The session is looked at again too, and one that ended while the answer
+waited gives `401`. It isn't held: signing out never waits for an answer. Time is `clock_timestamp()`. `now()` is when
+the transaction began, and one that waited for a lock would say yes after the end.
 
 **Deleting an ask's message holds its app before the ask.** The bot may hear of the delete, and storing that event needs
 the app. Pausing, killing, uninstalling and a new version hold the app and then want its asks.

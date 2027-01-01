@@ -177,6 +177,33 @@ async fn a_yes_that_waited_past_the_end_doesnt_count(pool: PgPool) {
     );
 }
 
+/// Somebody presses Yes on the person's computer, and the person signs out everywhere before the
+/// answer gets through. Or the session runs out just then.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_whose_session_ended_while_it_waited_doesnt_count(pool: PgPool) {
+    let s = Shop::new(pool).await;
+    let ask = s.asks().await;
+    let hold = "SELECT 1 FROM channels WHERE id = ANY($1) FOR UPDATE";
+    for end in [
+        "UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL AND user_id = $1",
+        // Later than the answer's transaction began.
+        "UPDATE sessions SET expires_at = clock_timestamp() WHERE user_id = $1",
+    ] {
+        for answer in ["yes", "no"] {
+            let ada = s.c.login("ada").await;
+            let held = s.c.hold(hold, &[s.channel.as_uuid()]).await;
+            let ends = s.sql(end, s.ada_id.as_uuid());
+            let (late, ()) =
+                s.c.overtaken(held, s.answers(&ada, &ask, answer), ends)
+                    .await;
+            assert_eq!(late.status(), StatusCode::UNAUTHORIZED, "{answer}: {end}");
+            assert_eq!(s.state(&ask).await, AskState::Open);
+        }
+    }
+    let taken = s.takes(&ask, Uuid::new_v4()).await;
+    assert_eq!(taken.status(), StatusCode::CONFLICT);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_yes_is_taken_once_and_again_only_by_the_same_try(pool: PgPool) {
     let s = Shop::new(pool).await;
