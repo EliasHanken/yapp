@@ -7,8 +7,7 @@
 
 #[path = "../../../apps/server/tests/support/authenticator.rs"]
 mod authenticator;
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

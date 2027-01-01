@@ -8,7 +8,7 @@
 //! how to run one is at the top of tests/calls.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::Instant;
 
@@ -47,6 +47,7 @@ fn not_heard<'a>(people: &'a [&'a Person]) -> Vec<(&'static str, &'static str)> 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn five_people_hear_and_see_each_other_and_mute_and_leaving_reach_everyone(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let mut people = Vec::new();
     for (name, hz) in PEOPLE {

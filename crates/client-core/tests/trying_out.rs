@@ -1,8 +1,7 @@
 //! Trying out a role, against the real server: you see what someone with it would, nothing
 //! you do meanwhile gets there or waits to, and it's all back after.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

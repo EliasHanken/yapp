@@ -8,7 +8,7 @@
 //! header.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -84,6 +84,7 @@ fn shown(app: &ClientHandle) -> Vec<(UserId, Vec<UserId>)> {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_programs_sound_is_heard_by_those_who_listen_and_nobody_else(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let mut stack = Stack::start(pool, &lk).await;
     let (_, nothing) = ear();
     let (bob_hears, bobs_ear) = ear();

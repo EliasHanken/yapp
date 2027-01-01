@@ -8,7 +8,7 @@
 //! as `docker restart yapp-livekit-test`), and that LiveKit to itself.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ const GAP: Duration = Duration::from_millis(700);
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_restart_isnt_heard_in_the_call(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let mut stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;
@@ -66,6 +67,7 @@ async fn a_restart_isnt_heard_in_the_call(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_call_outlives_livekit_restarting_too(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let Ok(restart) = std::env::var("YAPP_TEST_LIVEKIT_RESTART") else {
         eprintln!("skipped: set YAPP_TEST_LIVEKIT_RESTART to the command that restarts LiveKit");
         return;

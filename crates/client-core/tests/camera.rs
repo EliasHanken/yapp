@@ -11,8 +11,7 @@
 //! tests/camera.rs carries a generated camera through a real LiveKit.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

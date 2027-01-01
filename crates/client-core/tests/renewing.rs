@@ -2,8 +2,7 @@
 //! notices, unless that fails. And whoever is in a workspace sees who comes and goes.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

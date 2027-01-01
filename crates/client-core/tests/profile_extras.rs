@@ -2,8 +2,7 @@
 //! see arrive live, local time kept up to date, and a colour.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

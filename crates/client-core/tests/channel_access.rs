@@ -3,8 +3,7 @@
 //! opens a private channel and takes it away again at once, and what only some may do is
 //! known before it's tried.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

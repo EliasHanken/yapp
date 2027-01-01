@@ -3,8 +3,7 @@
 //! the same on two devices, and finishing or putting back while offline.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

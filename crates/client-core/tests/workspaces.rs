@@ -1,8 +1,7 @@
 //! Creating workspaces and channels, and setting roles, from the client (M1 slice 4).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::{Env, eventually};

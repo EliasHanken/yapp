@@ -9,8 +9,7 @@
 
 #[path = "../../../apps/server/tests/support/media.rs"]
 mod media;
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

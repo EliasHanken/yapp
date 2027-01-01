@@ -1,8 +1,7 @@
 //! "How was the call?": the client knows whether its server takes answers, and sends one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::{Env, PATIENCE, eventually};

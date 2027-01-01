@@ -2,8 +2,7 @@
 //! real server: made by their owner, who alone lets them in; and what an answer that isn't
 //! theirs reads like.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};

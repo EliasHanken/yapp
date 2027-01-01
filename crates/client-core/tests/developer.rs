@@ -5,8 +5,7 @@
 //! and a server without the feature is asked nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::{Env, eventually};

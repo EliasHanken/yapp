@@ -25,8 +25,7 @@ mod late_join;
 mod person_volume;
 mod restart;
 mod sounds;
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 mod thrown;
 
 use std::cell::Cell;
