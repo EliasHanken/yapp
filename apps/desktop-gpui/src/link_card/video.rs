@@ -161,7 +161,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{Asset as _, ImageAssetLoader, Render, Resource, TestAppContext};
+    use gpui::{ImgResourceLoader, Render, Resource, TestAppContext};
     use time::macros::datetime;
     use yapp_picture_notes::Kind;
     use yapp_picture_notes::samples::{cut_off, plain, progressive, two_sizes};
@@ -253,7 +253,7 @@ mod tests {
     /// Our server keeps no picture that says a second size, but another could send one, and
     /// one cut off comes from ours too.
     #[gpui::test]
-    async fn a_picture_cut_off_or_of_two_sizes_is_small_or_none(cx: &mut TestAppContext) {
+    fn a_picture_cut_off_or_of_two_sizes_is_small_or_none(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let small = plain(Kind::Jpeg);
         for (name, bytes) in [
@@ -271,8 +271,8 @@ mod tests {
                 assert!(card.size.height < px(130.0), "{name}: {card:?}");
             }
             let source = Resource::Path(file.as_path().into());
-            let loaded = cx.update(|cx| ImageAssetLoader::load(source, cx)).await;
-            if let Ok(picture) = loaded {
+            let loaded = cx.update(|cx| cx.fetch_asset::<ImgResourceLoader>(&source));
+            if let Ok(picture) = loaded.expect("the card loaded it") {
                 let size = picture.size(0);
                 let (width, height) = (size.width.0, size.height.0);
                 assert!(width <= 24 && height <= 16, "{name}: {width} by {height}");
