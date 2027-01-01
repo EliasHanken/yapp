@@ -293,7 +293,7 @@ jobs:
     uses: ./.github/workflows/windows-tests.yml
     with:
       part: server
-      machines: 3
+      machines: 4
       files: ${{ needs.changes.outputs.files }}
       cached: ${{ needs.changes.outputs.cached == 'true' }}
 
