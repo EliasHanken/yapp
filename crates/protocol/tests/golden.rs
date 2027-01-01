@@ -567,6 +567,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
     assert_eq!(yapp_protocol::version::AGENTS_TAB, "agents.tab.v1");
     assert_eq!(yapp_protocol::version::AGENTS_DOING, "agents.doing.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_TAB_2, "agents.tab.v2");
 }
 
 #[test]

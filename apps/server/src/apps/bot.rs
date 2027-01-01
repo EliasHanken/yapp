@@ -10,9 +10,9 @@ use yapp_domain::{AppId, InstallationId, UserId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::version::{
-    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_WRITE, ANSWER_LATER,
-    BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS, MESSAGE_CARDS_2,
-    PANEL_CHARTS, PANELS, PANELS_2,
+    AGENTS_DOING, AGENTS_PAGES, AGENTS_READERS, AGENTS_TAB, AGENTS_TAB_2, AGENTS_WRITE,
+    ANSWER_LATER, BOT_FORWARDED, BOTS_VOICE, GAMES_PROGRAM, LINES, LINES_LIVE, MESSAGE_CARDS,
+    MESSAGE_CARDS_2, PANEL_CHARTS, PANELS, PANELS_2,
 };
 
 use crate::app::AppState;
@@ -105,6 +105,7 @@ impl BotPrincipal {
                     AGENTS_READERS,
                     AGENTS_TAB,
                     AGENTS_DOING,
+                    AGENTS_TAB_2,
                 ]
             }))
             .map(str::to_owned)

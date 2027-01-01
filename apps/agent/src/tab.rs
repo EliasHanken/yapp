@@ -275,6 +275,7 @@ fn page(how: JobHow) -> JobPage {
         not_checked: None,
         steps: Vec::new(),
         files: Some(JobFiles::default()),
+        made: Vec::new(),
     }
 }
 

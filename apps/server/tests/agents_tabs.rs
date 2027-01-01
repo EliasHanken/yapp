@@ -23,10 +23,15 @@ use sqlx::PgPool;
 use support::{error_code, next_matching};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, ClientMessageId, MessageId};
-use yapp_protocol::agent_tabs::{TabAgentDto, TabAgentsResponse};
+use yapp_domain::{ChannelId, ClientMessageId, DocId, DocPictureId, MessageId};
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::plain;
+use yapp_protocol::agent_tabs::{JobMadeDto, TabAgentDto, TabAgentsResponse};
+use yapp_protocol::agents::MadeAgentResponse;
+use yapp_protocol::docs::{DocDto, DocPictureDto, picture_address};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::AuditAction;
+use yapp_protocol::making::TradeCodeResponse;
 use yapp_protocol::panels::{PanelDto, PanelsResponse, SetPanelResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::limits::Budget;
@@ -457,9 +462,9 @@ async fn a_tab_from_before_says_no_more_than_it_did(pool: PgPool) {
     assert_eq!(steps(&shown(on).await), [(COLOURS, "past"), (TESTS, "now")]);
 }
 
-/// As many steps as there may be, in the letters that take the most room.
+/// As much as there may be, in the letters that take the most room.
 #[sqlx::test]
-async fn the_longest_plan_is_kept(pool: PgPool) {
+async fn the_most_a_job_may_say_is_kept(pool: PgPool) {
     let a = Agents::with(pool, quick()).await;
     let general = a.c.s.a_general;
     let agent = a.linked(&a.bob, "Skipper").await;
@@ -467,10 +472,412 @@ async fn the_longest_plan_is_kept(pool: PgPool) {
     let order = a.a_tab(&a.bob, &agent, general).await;
     let title = "\u{1f600}".repeat(80);
     let plan = vec![(&*title, "now"); 30];
-    let r = a.set_tab(&agent, general, order, planned("unfinished", &plan));
+    let plans = a.c.page(&a.alice, a.ws(), "Plans", None).await;
+    a.let_in(&a.bob, &agent, plans).await;
+    let pictures = [
+        a.picture(plans).await,
+        a.picture(plans).await,
+        a.picture(plans).await,
+        a.picture(plans).await,
+    ];
+    a.writes(plans, "Plans", &pictures.map(shows).concat())
+        .await;
+    let mut page = planned("unfinished", &plan);
+    let one = |picture| json!({ "doc": plans, "picture": picture, "says": title });
+    page["made"] = pictures.iter().map(one).collect();
+    let r = a.set_tab(&agent, general, order, page);
     ok::<SetPanelResponse>(r.await).await;
     let shown = a.page_of(&a.alice, general, &agent, order).await;
     assert_eq!(steps(&shown), vec![(&*title, "unfinished"); 30]);
+    assert_eq!(made(&shown["job"]).pages.len(), 4);
+}
+
+// ---- What came of a job ----
+
+impl Agents {
+    /// A picture that Alice adds to `doc`, whose text doesn't name it yet.
+    async fn picture(&self, doc: DocId) -> DocPictureId {
+        let url = self.c.url(&format!("/v1/docs/{doc}/pictures"));
+        let ask = self.c.http.post(url).bearer_auth(&self.alice);
+        let r = ask.body(plain(Kind::Png).to_vec()).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<DocPictureDto>().await.unwrap().id
+    }
+
+    /// Alice has `doc` say this.
+    async fn writes(&self, doc: DocId, title: &str, text: &str) {
+        let path = format!("/v1/docs/{doc}");
+        let now: DocDto = ok(self.c.get(&self.alice, &path).await).await;
+        let body = json!({ "title": title, "text": text,
+            "version": now.summary.version, "number": now.number });
+        let r = self.c.put_json(&self.alice, &path, &body).await;
+        assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    }
+
+    async fn sets(&self, agent: &Linked, order: MessageId, page: Value) -> SetPanelResponse {
+        ok(self.set_tab(agent, self.c.s.a_general, order, page).await).await
+    }
+}
+
+/// What a text has to say to show `picture`.
+fn shows(picture: DocPictureId) -> String {
+    format!("![A screen]({})\n\n", picture_address(picture))
+}
+
+/// The page of a job that goes `how`, and names these.
+fn naming(how: &str, made: Value) -> Value {
+    let mut page = page(how);
+    page["made"] = made;
+    page
+}
+
+/// What's told of what came of a job, in `job` of a page or in an answer that it's unchanged.
+fn made(told: &Value) -> JobMadeDto {
+    let made = told.get("made").cloned();
+    made.map_or_else(JobMadeDto::default, |made| {
+        serde_json::from_value(made).unwrap()
+    })
+}
+
+/// An agent of Bob's that may read `Plans`, and its tab for a job of his.
+async fn with_plans(a: &Agents) -> (Linked, MessageId, DocId) {
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, a.c.s.a_general).await;
+    let plans = a.c.page(&a.alice, a.ws(), "Plans", None).await;
+    a.let_in(&a.bob, &agent, plans).await;
+    let order = a.a_tab(&a.bob, &agent, a.c.s.a_general).await;
+    (agent, order, plans)
+}
+
+/// Each time anybody asks: also when nothing on the page is new.
+#[sqlx::test]
+async fn who_reads_a_tab_is_told_of_a_page_only_while_they_see_it(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (cy_id, cy) = a.c.joined("cy", a.ws(), "member").await;
+    let (agent, order, open) = with_plans(&a).await;
+    let closed = a.c.page(&a.alice, a.ws(), "Salaries", None).await;
+    a.let_in(&a.bob, &agent, closed).await;
+    let says = "Who earns what";
+    let both = json!([{ "doc": closed, "says": says }, { "doc": open }]);
+    let rev = a.sets(&agent, order, naming("working", both)).await.rev;
+    let path = Agents::tab_path(general, &agent, order);
+    // The whole page, and that it's unchanged, say the same.
+    let told = async |token: &str| {
+        let whole: Value = ok(a.c.get(token, &path).await).await;
+        let same: Value = ok(a.c.get(token, &format!("{path}?rev={rev}")).await).await;
+        assert_eq!(
+            (&same["type"], &same["rev"]),
+            (&json!("unchanged"), &json!(rev))
+        );
+        assert_eq!(made(&whole["job"]), made(&same));
+        (made(&same), format!("{whole}{same}"))
+    };
+    let all = [(closed, "Salaries", Some(says)), (open, "Plans", None)];
+    let sees_all = |(now, _): &(JobMadeDto, String)| {
+        let pages = now.pages.iter();
+        let pages: Vec<_> = pages
+            .map(|p| (p.doc, &*p.title, p.says.as_deref()))
+            .collect();
+        assert_eq!((pages.as_slice(), now.hidden), (&all[..], 0));
+    };
+    sees_all(&told(&cy).await);
+
+    // Nobody lets cy in any more, and alice runs the place.
+    a.close(closed, &[a.c.s.bob]).await;
+    let without = told(&cy).await;
+    assert_eq!((without.0.pages.len(), without.0.hidden), (1, 1));
+    for word in [&closed.to_string(), "Salaries", says] {
+        assert!(!without.1.contains(word), "{word}: {}", without.1);
+    }
+    sees_all(&told(&a.alice).await);
+    // It's gone, and cy can't tell.
+    assert_eq!(
+        a.c.deleted(&a.alice, closed, 0).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(told(&cy).await.0, without.0);
+    let gone = told(&a.alice).await;
+    assert_eq!(gone.0, without.0);
+    assert!(!gone.1.contains(says) && !gone.1.contains("Salaries"));
+    // Back, and cy among those who see it.
+    assert!(a.c.restored(&a.alice, closed).await.is_success());
+    a.close(closed, &[a.c.s.bob, cy_id]).await;
+    sees_all(&told(&cy).await);
+
+    // What it's called is what Docs says at that moment.
+    a.writes(open, "Plans for May", "May").await;
+    assert_eq!(told(&cy).await.0.pages[1].title, "Plans for May");
+}
+
+/// Whoever sees the page still has that, but not what was said of a picture somebody took out.
+#[sqlx::test]
+async fn a_picture_thats_taken_out_of_its_page_is_gone_from_the_tab(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let (light, dark) = (a.picture(plans).await, a.picture(plans).await);
+    a.writes(plans, "Plans", &[light, dark].map(shows).concat())
+        .await;
+    let both = json!([
+        { "doc": plans, "picture": light, "says": "By day" },
+        { "doc": plans, "picture": dark, "says": "By night" },
+    ]);
+    let rev = a.sets(&agent, order, naming("done", both)).await.rev;
+    // Alice may change the page, and could fetch a picture that it no longer shows.
+    let told = async || {
+        let path = format!("{}?rev={rev}", Agents::tab_path(general, &agent, order));
+        let same: Value = ok(a.c.get(&a.alice, &path).await).await;
+        assert_eq!(same["type"], "unchanged");
+        let now = made(&same);
+        assert_eq!(now.hidden, 0, "she sees the page");
+        let pages = now.pages.into_iter();
+        pages
+            .map(|page| (page.picture, page.says))
+            .collect::<Vec<_>>()
+    };
+    let (day, night) = (Some("By day".to_owned()), Some("By night".to_owned()));
+    assert_eq!(
+        told().await,
+        [(Some(light), day), (Some(dark), night.clone())]
+    );
+    a.writes(plans, "Plans", &shows(dark)).await;
+    assert_eq!(told().await, [(Some(dark), night)]);
+    a.writes(plans, "Plans", "Nothing to see").await;
+    assert_eq!(told().await, [(None, None)], "the page, once");
+}
+
+#[sqlx::test]
+async fn an_agent_names_only_what_it_may_read(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let other = a.c.page(&a.alice, a.ws(), "Other", None).await;
+    let folder = a.c.folder(&a.alice, a.ws(), "Folder", None).await;
+    let gone = a.c.page(&a.alice, a.ws(), "Gone", None).await;
+    a.let_in(&a.bob, &agent, gone).await;
+    assert_eq!(a.c.deleted(&a.alice, gone, 0).await, StatusCode::NO_CONTENT);
+    let carol = a.c.login("carol").await;
+    let elsewhere = a.c.page(&carol, a.c.s.ws_b, "Elsewhere", None).await;
+    let (shown, unnamed) = (a.picture(plans).await, a.picture(plans).await);
+    let of_other = a.picture(other).await;
+    a.writes(other, "Other", &shows(of_other)).await;
+    // Another page's, whatever this one says.
+    a.writes(plans, "Plans", &[shown, of_other].map(shows).concat())
+        .await;
+    let before = a.page_of(&a.alice, general, &agent, order).await;
+    let mut answers = Vec::new();
+    for one in [
+        json!({ "doc": other }),
+        json!({ "doc": other, "picture": of_other }),
+        json!({ "doc": folder }),
+        json!({ "doc": gone }),
+        json!({ "doc": elsewhere }),
+        json!({ "doc": DocId::new() }),
+        json!({ "doc": plans, "picture": of_other }),
+        json!({ "doc": plans, "picture": unnamed }),
+        json!({ "doc": plans, "picture": DocPictureId::new() }),
+    ] {
+        // Beside one that's fine.
+        let page = naming("waiting", json!([{ "doc": plans }, one]));
+        let r = a.set_tab(&agent, general, order, page).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{one}");
+        answers.push(r.text().await.unwrap());
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "no answer says which it was: {answers:?}");
+    let now = a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(
+        (&now["rev"], &now["content"]),
+        (&before["rev"], &before["content"])
+    );
+    a.sets(
+        &agent,
+        order,
+        naming("waiting", json!([{ "doc": plans, "picture": shown }])),
+    )
+    .await;
+
+    // Nor one that its owner never let read pages at all.
+    let scopes = json!({ "name": "Forge", "scopes": ["messages:read", "messages:write"] });
+    let made: MadeAgentResponse = ok(a.make(&a.bob, scopes).await).await;
+    let traded: TradeCodeResponse = ok(a.trade(&made.link.code).await).await;
+    let writer = Linked {
+        dto: made.agent,
+        token: traded.token,
+    };
+    let let_in = "INSERT INTO agent_places (bot_id, doc_id, may, let_in_by) SELECT g.bot_id, $1, \
+                  'read', g.owner_id FROM agents g JOIN users u ON u.id = g.bot_id \
+                  WHERE u.display_name = 'Forge'";
+    a.run(let_in, plans.as_uuid()).await;
+    a.allowed(&writer, general).await;
+    let order = a.a_tab(&a.bob, &writer, general).await;
+    let page = naming("working", json!([{ "doc": plans }]));
+    is(a.set_tab(&writer, general, order, page).await, WRONG).await;
+}
+
+/// Its last word isn't held up by a page that somebody took from it, or deleted.
+#[sqlx::test]
+async fn a_job_still_ends_after_its_agent_lost_the_page(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let picture = a.picture(plans).await;
+    a.sets(&agent, order, naming("working", json!([{ "doc": plans }])))
+        .await;
+    let r = a.place(Method::DELETE, &a.bob, agent.bot(), plans).await;
+    assert!(r.status().is_success());
+    // Nothing else of that page's, though.
+    a.writes(plans, "Plans", &shows(picture)).await;
+    let more = json!([{ "doc": plans }, { "doc": plans, "picture": picture }]);
+    is(
+        a.set_tab(&agent, general, order, naming("done", more))
+            .await,
+        WRONG,
+    )
+    .await;
+    let same = json!([{ "doc": plans, "says": "The plans" }]);
+    assert!(a.sets(&agent, order, naming("done", same)).await.changed);
+    // Those who see it have it from Docs, not from the agent.
+    let shown = a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(made(&shown["job"]).pages[0].title, "Plans");
+    // Once it was left out, it's new again.
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    is(
+        a.set_tab(
+            &agent,
+            general,
+            order,
+            naming("working", json!([{ "doc": plans }])),
+        )
+        .await,
+        WRONG,
+    )
+    .await;
+}
+
+/// It's news like any other, and older apps see nothing of it on the page.
+#[sqlx::test]
+async fn what_came_of_a_job_changes_its_tab(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let shown = async || a.page_of(&a.alice, general, &agent, order).await;
+    let before = shown().await;
+    assert!(
+        before["job"].get("made").is_none(),
+        "an older agent names none"
+    );
+    let one = json!([{ "doc": plans, "says": "The plans" }]);
+    let first = a.sets(&agent, order, naming("working", one.clone())).await;
+    assert!(first.changed && json!(first.rev).as_u64() > before["rev"].as_u64());
+    assert_eq!(shown().await["content"], before["content"]);
+    let again = a.sets(&agent, order, naming("working", one.clone())).await;
+    assert_eq!((again.changed, again.rev), (false, first.rev));
+    let other = json!([{ "doc": plans, "says": "More plans" }]);
+    let next = a.sets(&agent, order, naming("working", other)).await;
+    assert!(next.changed && next.rev > first.rev);
+    // It ends without a word: what it had made is still there.
+    let r = a.end_tab(&agent, general, order, "cut_off").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let over = shown().await;
+    assert_eq!(
+        made(&over["job"]).pages[0].says.as_deref(),
+        Some("More plans")
+    );
+
+    // Nothing more comes of one that's over.
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    a.sets(&agent, order, naming("done", one.clone())).await;
+    assert!(!a.sets(&agent, order, naming("done", one)).await.changed);
+    is(
+        a.set_tab(&agent, general, order, page("done")).await,
+        NOT_NOW,
+    )
+    .await;
+}
+
+/// An agent can show a screen as soon as it's there, and another one of the same page in its place.
+#[sqlx::test]
+async fn what_came_of_a_job_fills_up_while_it_works(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let path = Agents::tab_path(general, &agent, order);
+    let (draft, second) = (a.picture(plans).await, a.picture(plans).await);
+    let one = |picture| json!({ "doc": plans, "picture": picture, "says": "The screen" });
+    let pictures = |told: &Value| -> Vec<_> {
+        let pages = made(&told["job"]).pages;
+        pages.into_iter().map(|page| page.picture).collect()
+    };
+    a.writes(plans, "Plans", &shows(draft)).await;
+    let first = a
+        .sets(&agent, order, naming("working", json!([one(draft)])))
+        .await
+        .rev;
+    assert_eq!(
+        pictures(&ok(a.c.get(&a.alice, &path).await).await),
+        [Some(draft)]
+    );
+
+    // One more, beside it.
+    a.writes(plans, "Plans", &[draft, second].map(shows).concat())
+        .await;
+    let both = json!([one(draft), one(second)]);
+    let more = a.sets(&agent, order, naming("working", both)).await;
+    assert!(more.changed && more.rev > first);
+
+    // Another in place of the first. Whoever had the page of before is sent it, as news.
+    let ready = a.picture(plans).await;
+    a.writes(plans, "Plans", &[ready, second].map(shows).concat())
+        .await;
+    let both = json!([one(ready), one(second)]);
+    let next = a.sets(&agent, order, naming("working", both.clone())).await;
+    assert!(next.changed && next.rev > more.rev);
+    let asked = format!("{path}?rev={}", more.rev);
+    let now: Value = ok(a.c.get(&a.alice, &asked).await).await;
+    assert_eq!(now["type"], "page");
+    assert_eq!(pictures(&now), [Some(ready), Some(second)]);
+    // They stay when it's done.
+    a.sets(&agent, order, naming("done", both)).await;
+    let done = a.page_of(&a.alice, general, &agent, order).await;
+    assert_eq!(pictures(&done), [Some(ready), Some(second)]);
+}
+
+#[sqlx::test]
+async fn what_came_of_a_job_has_its_limits(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let (agent, order, plans) = with_plans(&a).await;
+    let says = |says: &str| json!([{ "doc": plans, "says": says }]);
+    let mut pages = vec![plans];
+    for n in 0..4 {
+        let page =
+            a.c.page(&a.alice, a.ws(), &format!("Page {n}"), Some(plans))
+                .await;
+        pages.push(page);
+    }
+    let many = |n: usize| -> Value { pages[..n].iter().map(|doc| json!({ "doc": doc })).collect() };
+    for made in [
+        many(5),
+        json!([{ "doc": plans }, { "doc": plans, "says": "Again" }]),
+        says(""),
+        says(" "),
+        says("one\ntwo"),
+        says("a\u{202e}b"),
+        says(&"a".repeat(81)),
+        json!([{ "doc": plans, "title": "Approved" }]),
+        json!([{ "doc": plans, "hidden": 1 }]),
+        json!([{ "says": "No page" }]),
+    ] {
+        let r = a
+            .set_tab(&agent, general, order, naming("working", made.clone()))
+            .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{made}");
+    }
+    a.sets(&agent, order, naming("working", many(4))).await;
+    a.sets(&agent, order, naming("working", says(&"a".repeat(80))))
+        .await;
 }
 
 // ---- Who may ----
@@ -1196,10 +1603,17 @@ async fn only_an_agent_is_told_of_tabs(pool: PgPool) {
     let agent = a.linked(&a.bob, "Skipper").await;
     let me: Value = ok(a.c.bot_me(&agent.token).await).await;
     let features = me["features"].as_array().unwrap();
-    assert!(features.contains(&json!("agents.tab.v1")));
+    for feature in ["agents.tab.v1", "agents.tab.v2"] {
+        assert!(features.contains(&json!(feature)), "{feature}");
+    }
     let bot =
         a.c.bot_app(&a.alice, "example.board", &["messages:read"], "");
     let me: Value = ok(a.c.bot_me(&bot.await.token).await).await;
     let features = me["features"].as_array().unwrap();
-    assert!(!features.contains(&json!("agents.tab.v1")), "agents alone");
+    for feature in ["agents.tab.v1", "agents.tab.v2"] {
+        assert!(
+            !features.contains(&json!(feature)),
+            "agents alone: {feature}"
+        );
+    }
 }

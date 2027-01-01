@@ -418,6 +418,14 @@ async fn says(
             false => Err(AppError::Conflict(IS_OVER)),
         };
     }
+    more::ensure_may_name(
+        state,
+        tx,
+        bot,
+        &job.made,
+        kept.job.as_ref().map(|job| &job.0),
+    )
+    .await?;
     let (rev, changed) = kept
         .takes(state, tx, bot, (channel, id), &page, Some(&more))
         .await?;

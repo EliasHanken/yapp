@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known, UserId};
 
-use crate::agent_tabs::{JobDto, PanelJobDto};
+use crate::agent_tabs::{JobDto, JobMadeDto, PanelJobDto};
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::widgets::WidgetNode;
@@ -384,6 +384,9 @@ pub enum PanelAnswer {
             skip_serializing_if = "Option::is_none"
         )]
         quiet_since: Option<OffsetDateTime>,
+        /// Instead of the [`JobDto::made`] that came with the page: it's what this reader sees now.
+        #[serde(default, skip_serializing_if = "JobMadeDto::is_empty")]
+        made: JobMadeDto,
     },
     /// The bot has sent nothing yet, or took its page back.
     Nothing { rev: u64 },

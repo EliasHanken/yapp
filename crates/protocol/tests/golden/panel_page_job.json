@@ -7,6 +7,17 @@
     }
   ],
   "job": {
+    "made": {
+      "hidden": 1,
+      "pages": [
+        {
+          "doc": "00000000-0000-0000-0000-000000000028",
+          "picture": "00000000-0000-0000-0000-000000000029",
+          "says": "The settings with a dark theme",
+          "title": "Settings"
+        }
+      ]
+    },
     "steps": [
       {
         "how": "past",

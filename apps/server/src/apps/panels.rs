@@ -509,11 +509,20 @@ pub async fn page(
         Some(job) if job.over => None,
         _ => placed.heard.quiet_since(sent_at, page.fresh_for_s),
     };
+    let job = match page.job {
+        Some(job) => {
+            let workspace = placed.to.workspace;
+            let job = job.0.shown(state, &mut conn, (person, workspace)).await?;
+            Some(job)
+        }
+        None => None,
+    };
     Ok(match page.content {
         None => PanelAnswer::Unchanged {
             rev,
             sent_at,
             quiet_since,
+            made: job.map(|job| job.made).unwrap_or_default(),
         },
         Some(content) => PanelAnswer::Page {
             rev,
@@ -522,7 +531,7 @@ pub async fn page(
             sent_at,
             quiet_since,
             now: Some(OffsetDateTime::now_utc()),
-            job: page.job.map(|job| job.0.shown()),
+            job,
         },
     })
 }

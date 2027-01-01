@@ -314,6 +314,7 @@ fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
         rev: 2,
         sent_at: OffsetDateTime::now_utc(),
         quiet_since: Some(OffsetDateTime::now_utc()),
+        made: Default::default(),
     };
     answers(&mut o, Ok(quiet));
     assert!(says(&mut o, "This is what was true then."));

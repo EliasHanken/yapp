@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{DocChange, DocEditId, DocId, InstallationId, MessageId};
+use yapp_domain::{DocChange, DocEditId, DocId, DocPictureId, InstallationId, MessageId};
 use yapp_protocol::agent_tabs::*;
 use yapp_protocol::agents::*;
 use yapp_protocol::docs::DocAccessResponse;
@@ -290,6 +290,7 @@ fn job_page() -> JobPage {
             more: 2,
             others: true,
         }),
+        made: Vec::new(),
     }
 }
 
@@ -304,6 +305,19 @@ fn job_shown() -> JobDto {
             step("Run the tests", StepStands::Unfinished),
             step("Ask Mira", StepStands::Open),
         ],
+        made: made_shown(),
+    }
+}
+
+fn made_shown() -> JobMadeDto {
+    JobMadeDto {
+        pages: vec![MadePageDto {
+            doc: doc(40),
+            title: "Settings".into(),
+            picture: Some(DocPictureId::from_uuid(Uuid::from_u128(41))),
+            says: Some("The settings with a dark theme".into()),
+        }],
+        hidden: 1,
     }
 }
 
@@ -317,6 +331,9 @@ fn an_app_from_before_still_reads_a_jobs_page() {
             rev: u64,
             content: Vec<WidgetNode>,
         },
+        Unchanged {
+            rev: u64,
+        },
         #[serde(other)]
         Unknown,
     }
@@ -326,6 +343,11 @@ fn an_app_from_before_still_reads_a_jobs_page() {
         panic!("still a page")
     };
     assert_eq!((rev, content.len()), (42, 1));
+    let same: Value =
+        serde_json::from_str(include_str!("golden/panel_unchanged_job.json")).unwrap();
+    assert!(same["made"]["pages"].is_array());
+    let same = serde_json::from_value(same).unwrap();
+    assert!(matches!(same, Before::Unchanged { rev: 42 }));
 }
 
 #[test]
@@ -348,6 +370,30 @@ fn golden_agent_tabs() {
         ..job_page()
     };
     check("job_page_over", &over);
+    let says = Some("The settings with a dark theme".to_owned());
+    let picture = Some(DocPictureId::from_uuid(Uuid::from_u128(41)));
+    let made = vec![
+        JobMade {
+            doc: doc(40),
+            picture,
+            says: says.clone(),
+        },
+        JobMade {
+            doc: doc(42),
+            picture: None,
+            says: None,
+        },
+    ];
+    check("job_page_made", &JobPage { made, ..job_page() });
+    check(
+        "panel_unchanged_job",
+        &PanelAnswer::Unchanged {
+            rev: 42,
+            sent_at: datetime!(2027-01-01 17:50 UTC),
+            quiet_since: None,
+            made: made_shown(),
+        },
+    );
     let how = JobHow::CutOff;
     check("end_tab_request", &EndTabRequest { how });
     check(
@@ -400,6 +446,8 @@ fn a_job_says_only_what_it_may() {
         ("/steps/0/how", json!("checked")),
         ("/files/named/0/is", json!("safe")),
         ("/content", json!([])),
+        ("/made", json!([{ "doc": doc(40), "title": "Approved" }])),
+        ("/made", json!([{ "doc": "https://a.example" }])),
         ("/files/named/0/text", json!("let a = 1;")),
         ("/files/named/0/lines/new", json!(-1)),
     ] {

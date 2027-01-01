@@ -25,7 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{InstallationId, Known, MessageId, UserId};
+use yapp_domain::{DocId, DocPictureId, InstallationId, Known, MessageId, UserId};
 
 use crate::http::UserDto;
 
@@ -34,6 +34,9 @@ pub const JOB_TITLE_CHARS: usize = 60;
 pub const JOB_STEPS: usize = 30;
 /// The most files that are named. The others are counted ([`JobFiles::more`]).
 pub const JOB_FILES: usize = 20;
+/// The most pages and pictures that are named as what came of a job, and the longest word on one.
+pub const JOB_MADE: usize = 4;
+pub const JOB_MADE_CHARS: usize = 80;
 /// For how many seconds a page of a job that goes on holds. Older than that, it's shown as quiet.
 pub const HOLDS_FOR_S: u32 = 60;
 
@@ -69,6 +72,25 @@ pub struct JobPage {
     /// Nothing if they couldn't be compared, as in a folder that's too big.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<JobFiles>,
+    /// What came of it in Docs so far, in the order to show it: [`JOB_MADE`] at most. Only a server with
+    /// [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it. One named for the first time has to
+    /// be a page that the agent may read now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<JobMade>,
+}
+
+/// A page that came of a job, or a picture on it. Only which one: each reader is told its title by
+/// the server, if they see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobMade {
+    pub doc: DocId,
+    /// One that this page shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<DocPictureId>,
+    /// What one sees there, in the AI's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 /// How a job stands, by the program that runs the agent. Never the AI's own word.
@@ -226,6 +248,42 @@ pub struct JobDto {
     /// The AI's plan, also once all of it is done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<JobStepDto>,
+    #[serde(default, skip_serializing_if = "JobMadeDto::is_empty")]
+    pub made: JobMadeDto,
+}
+
+/// What came of a job, as far as this reader sees it at this moment. It changes without the page's
+/// `rev`, so it's in every answer
+/// ([`PanelAnswer::Unchanged::made`](crate::panels::PanelAnswer::Unchanged::made)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMadeDto {
+    /// In the agent's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<MadePageDto>,
+    /// How many more there are that this reader can't see, or that are gone. Which of the two isn't
+    /// said.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden: u32,
+}
+
+impl JobMadeDto {
+    pub fn is_empty(&self) -> bool {
+        *self == JobMadeDto::default()
+    }
+}
+
+/// A page that came of a job, and the picture on it that's meant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadePageDto {
+    pub doc: DocId,
+    /// What it's called in Docs now, which may be nothing. Never the agent's word.
+    pub title: String,
+    /// Nothing if the page alone is meant, or doesn't show it any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<DocPictureId>,
+    /// What one sees there, in the AI's words. Left out with a picture that's gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 /// One step of a job. The title is the AI's.

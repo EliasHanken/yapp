@@ -8,8 +8,8 @@ use serde_json::json;
 use yapp_app_content::page::{self, Page};
 use yapp_domain::has_hidden_characters;
 use yapp_protocol::agent_tabs::{
-    FileIs, HOLDS_FOR_S, JOB_FILES, JOB_STEPS, JOB_TITLE_CHARS, JobFile, JobFiles, JobHow, JobPage,
-    JobStep, LinesChanged, StepHow, StepStands,
+    FileIs, HOLDS_FOR_S, JOB_FILES, JOB_MADE, JOB_MADE_CHARS, JOB_STEPS, JOB_TITLE_CHARS, JobFile,
+    JobFiles, JobHow, JobPage, JobStep, LinesChanged, StepHow, StepStands,
 };
 use yapp_protocol::panels::{PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
@@ -97,6 +97,20 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
         }
         if let Some(why) = &file.why {
             fits("files.why", why, WORDS_CHARS)?;
+        }
+    }
+    if job.made.len() > JOB_MADE {
+        return Err(AppError::InvalidRequest(format!(
+            "made: at most {JOB_MADE}"
+        )));
+    }
+    let mut made = HashSet::new();
+    for one in &job.made {
+        if !made.insert((one.doc, one.picture)) {
+            return Err(AppError::InvalidRequest("made: one is named twice".into()));
+        }
+        if let Some(says) = &one.says {
+            fits("made.says", says, JOB_MADE_CHARS)?;
         }
     }
     Ok(())
@@ -358,6 +372,7 @@ mod tests {
                 more: 1,
                 others: false,
             }),
+            made: Vec::new(),
         }
     }
 

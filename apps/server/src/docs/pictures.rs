@@ -153,14 +153,40 @@ pub async fn picture(
     .fetch_optional(&mut *conn)
     .await?;
     let (content_type, size) = row.ok_or(AppError::NotFound)?;
-    if view.may_change(Some(doc)).is_err() {
-        let now = live::text_now(&mut conn, doc).await?;
-        if !now.text.contains(&picture_address(picture)) {
-            return Err(AppError::NotFound);
-        }
+    if view.may_change(Some(doc)).is_err() && !names(&mut conn, doc, picture).await? {
+        return Err(AppError::NotFound);
     }
     drop(conn);
     pictures::send(state, &picture.to_string(), &content_type, size).await
+}
+
+/// Whether the text of `doc` names `picture` now.
+async fn names(db: &mut PgConnection, doc: DocId, picture: DocPictureId) -> Result<bool, AppError> {
+    let now = live::text_now(db, doc).await?;
+    Ok(now.text.contains(&picture_address(picture)))
+}
+
+/// Whether `doc` shows `picture` now, and it's one of its own. For somebody who sees that doc.
+pub(crate) async fn is_on(
+    db: &mut PgConnection,
+    doc: DocId,
+    picture: DocPictureId,
+) -> Result<bool, AppError> {
+    let is_its_own: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_doc_pictures WHERE id = $1 AND doc_id = $2)",
+    )
+    .bind(picture.as_uuid())
+    .bind(doc.as_uuid())
+    .fetch_one(&mut *db)
+    .await?;
+    match is_its_own {
+        false => Ok(false),
+        true => match names(db, doc, picture).await {
+            // Deleted this moment.
+            Err(AppError::NotFound) => Ok(false),
+            named => named,
+        },
+    }
 }
 
 /// Say that the files of the pictures in `docs`, which are being deleted, are to go too.

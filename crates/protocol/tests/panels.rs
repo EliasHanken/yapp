@@ -285,6 +285,7 @@ fn golden_what_people_see() {
             rev: 42,
             sent_at: datetime!(2026-12-24 20:42 UTC),
             quiet_since: None,
+            made: Default::default(),
         },
     );
     check("panel_nothing", &PanelAnswer::Nothing { rev: 43 });
