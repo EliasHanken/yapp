@@ -1,30 +1,35 @@
 //! A button with words. One look per job:
-//! - [`primary_button`]: the one main action of a dialog or page (Save, Create).
+//! - [`primary_button`]: the one main action of a dialog, page or card (Save, Create,
+//!   Message): white on a dark theme, black on a light one.
 //!   [`answering_button`] is the same for one that can say what's still missing.
-//! - [`secondary_button`]: an action beside it (Cancel, Close); framed by a hairline.
+//! - [`secondary_button`]: an action beside it (Cancel, Close), on a quiet fill.
 //! - [`ghost_button`]: a quiet action in a row or a panel, with no frame until hovered.
 //! - [`danger_button`]: what can't be undone (Delete, Ban, Sign out), after a confirm.
-//! - [`ink_button`]: the one main action on a card (Message on a profile card): filled
-//!   with the text colour, so it's dark on a light theme and light on a dark one.
 //!
 //! Each returns the button for the caller to add `.on_click`.
 
 use gpui::{
-    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::Theme;
-use crate::ui::focus::{reachable, says_disabled};
+use crate::ui::focus::{reachable, ring_around, says_disabled};
+use crate::ui::press::{Fill, ROUND, face, pointed_fill};
 
-/// Which of the four looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which of the looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Primary,
     Secondary,
+    /// A secondary one over something else.
+    Over {
+        fill: Hsla,
+        round: f32,
+    },
     Ghost,
     Danger,
-    Ink,
 }
 
 /// The place of a [`ghost_button`] that says `label`, before it's known whether it comes: as
@@ -35,8 +40,8 @@ pub fn ghost_place(label: impl Into<SharedString>, t: &Theme) -> Div {
 
 /// As large as a button is around its words.
 fn sized<D: Styled>(d: D, t: &Theme) -> D {
-    d.px(Theme::space(3))
-        .py(px(6.0))
+    d.px(px(14.0))
+        .py(px(5.0))
         .border_1()
         .text_size(px(t.size.body))
         .font_weight(FontWeight::MEDIUM)
@@ -50,7 +55,7 @@ pub fn primary_button(
     enabled: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    button(id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
+    button_that(enabled, id, label, Kind::Primary, t).when(!enabled, |d| dimmed(says_disabled(d)))
 }
 
 /// The main action where a press that comes too early still gets an answer, such as what's
@@ -78,7 +83,8 @@ fn dimmed(button: Stateful<Div>) -> Stateful<Div> {
 
 /// `button` can't be used for now, and `why` is read after its name: dimmed, in its place. The
 /// keys still get to it. Its press is the owner's to ignore, as with
-/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet).
+/// [`IconButton::not_yet`](super::icon_button::IconButton::not_yet). Made with
+/// [`secondary_button_if`] or its like, it doesn't give either.
 pub fn not_yet(button: Stateful<Div>, why: &'static str) -> Stateful<Div> {
     button
         .aria_description(why)
@@ -97,6 +103,16 @@ pub fn secondary_button(
     button(id, label, Kind::Secondary, t)
 }
 
+/// [`secondary_button`] that does nothing for now unless `enabled`: dimmed, and it doesn't give.
+pub fn secondary_button_if(
+    enabled: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(enabled, id, label, Kind::Secondary, t).when(!enabled, dimmed)
+}
+
 /// A quiet action with no frame until hovered.
 pub fn ghost_button(
     id: impl Into<ElementId>,
@@ -104,6 +120,16 @@ pub fn ghost_button(
     t: &Theme,
 ) -> Stateful<Div> {
     button(id, label, Kind::Ghost, t)
+}
+
+/// [`ghost_button`], as [`secondary_button_if`].
+pub fn ghost_button_if(
+    enabled: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    button_that(enabled, id, label, Kind::Ghost, t).when(!enabled, dimmed)
 }
 
 /// What can't be undone, in the danger colour.
@@ -115,13 +141,26 @@ pub fn danger_button(
     button(id, label, Kind::Danger, t)
 }
 
-/// The main action on a card, in ink: the text colour as its fill.
-pub fn ink_button(
+/// [`danger_button`], as [`secondary_button_if`].
+pub fn danger_button_if(
+    enabled: bool,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
-    button(id, label, Kind::Ink, t)
+    button_that(enabled, id, label, Kind::Danger, t).when(!enabled, dimmed)
+}
+
+/// An action that lies over what it's about (New lines), so it's filled with `fill`. `round` is
+/// its corner.
+pub(crate) fn button_over(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    fill: Hsla,
+    round: f32,
+    t: &Theme,
+) -> Stateful<Div> {
+    button(id, label, Kind::Over { fill, round }, t)
 }
 
 fn button(
@@ -130,15 +169,42 @@ fn button(
     kind: Kind,
     t: &Theme,
 ) -> Stateful<Div> {
+    button_that(true, id, label, kind, t)
+}
+
+/// A button that gives as it's pressed, or doesn't.
+fn button_that(
+    gives: bool,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+    t: &Theme,
+) -> Stateful<Div> {
     let c = t.colors;
     let label = label.into();
-    let (fill, words, frame) = match kind {
-        Kind::Primary => (Some(c.accent_strong), c.on_strong, c.accent_strong),
-        Kind::Danger => (Some(c.danger_strong), c.on_strong, c.danger_strong),
-        Kind::Ink => (Some(c.text), c.bg, c.text),
-        Kind::Secondary => (None, c.text, c.line),
-        Kind::Ghost => (None, c.soft, gpui::transparent_black()),
+    let (color, words, line) = match kind {
+        Kind::Primary => (Some(c.act), c.on_act, None),
+        Kind::Danger => (Some(c.danger_strong), c.on_danger, None),
+        Kind::Secondary => (Some(c.fill), c.text, None),
+        Kind::Over { fill, .. } => (Some(fill), c.text, Some(c.line)),
+        Kind::Ghost => (None, c.soft, None),
     };
+    let round = match kind {
+        Kind::Over { round, .. } => round,
+        _ => ROUND,
+    };
+    // A filled button pales a touch when it's pointed at; a frame or nothing fills in.
+    let strong = matches!(kind, Kind::Primary | Kind::Danger);
+    let pointed_at = match strong {
+        true => color,
+        false => Some(pointed_fill(color, t)),
+    };
+    let face = face(Fill { color, line }, round)
+        .pointed_at(Fill {
+            color: pointed_at,
+            line,
+        })
+        .gives(gives);
     div()
         .id(id)
         .role(Role::Button)
@@ -147,17 +213,20 @@ fn button(
         .flex()
         .justify_center()
         .map(|d| sized(d, t))
-        .rounded(px(t.radius.sm))
-        .border_color(frame)
-        .when_some(fill, |d, fill| d.bg(fill))
+        .rounded(px(round))
+        // Its place alone, for the keyboard's ring: the rest is the face's.
+        .border_color(gpui::transparent_black())
         .text_color(words)
         .cursor_pointer()
-        .map(|d| match fill {
-            // A filled button darkens a touch; a frame or nothing fills in.
-            Some(_) => d.hover(|s| s.opacity(0.9)),
-            None => d.hover(|s| s.bg(c.hover).text_color(c.text)),
+        .map(|d| match strong {
+            true => d
+                .hover(|s| s.opacity(0.88))
+                .focus_visible(|s| s.shadow(ring_around(&c))),
+            false => d
+                .hover(|s| s.text_color(c.text))
+                .focus_visible(|s| s.border_color(c.focus_ring)),
         })
-        .focus_visible(|s| s.border_color(c.focus_ring))
+        .map(|d| face.of(d))
         .child(label)
 }
 
@@ -178,7 +247,6 @@ mod tests {
                 .child(secondary_button("cancel", "Cancel", &t))
                 .child(ghost_button("more", "Show more", &t))
                 .child(danger_button("ban", "Ban", &t))
-                .child(ink_button("message", "Message", &t))
         }
     }
 
@@ -230,7 +298,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Save", "Cancel", "Show more", "Ban", "Message"].map(|n| Some(n.to_owned()))
+            ["Save", "Cancel", "Show more", "Ban"].map(|n| Some(n.to_owned()))
         );
     }
 }

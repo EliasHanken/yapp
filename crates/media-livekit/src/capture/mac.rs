@@ -845,16 +845,14 @@ define_class!(
                 return;
             }
             let OutputIvars { out, rests, .. } = self.ivars();
+            // Who starts to watch mustn't see what was put away.
+            if let Some(in_sight) = in_sight(status_of(sample)) {
+                out.may_rest(in_sight && *rests);
+            }
             // SAFETY: a sample buffer ScreenCaptureKit handed us, valid for this call.
             let Some(image) = (unsafe { sample.image_buffer() }) else {
-                // Nothing new, or nothing to see any more: then who starts to watch mustn't see
-                // what was put away.
-                if !says_idle(sample) {
-                    out.may_rest(false);
-                }
                 return;
             };
-            out.may_rest(*rests);
             // libwebrtc takes over one reference (it releases it when done), so it gets
             // ours.
             let raw = CFRetained::into_raw(image);
@@ -865,22 +863,31 @@ define_class!(
     }
 );
 
-/// Whether ScreenCaptureKit says of a `sample` without a picture only that nothing is new
-/// ("idle"). Of a window that is minimised, hidden or put away in another way it says, once,
-/// that it's "suspended". The window server calls such a window on screen for as long as it's
-/// captured, so asking that is of no use (both seen in tests/capture_mac.rs).
-fn says_idle(sample: &CMSampleBuffer) -> bool {
+/// Whether what is shared is in sight, going by what ScreenCaptureKit says of a sample. `None`:
+/// nothing is new, so it's as it was. Of a window that is minimised, hidden or put away in
+/// another way it says, once, that it's "suspended". A picture that comes along with that, or
+/// after it, doesn't bring the window back: only "complete" and "started" do. The window server
+/// calls such a window on screen for as long as it's captured, so asking that is of no use (both
+/// seen in tests/capture_mac.rs).
+fn in_sight(status: Option<SCFrameStatus>) -> Option<bool> {
+    match status {
+        Some(SCFrameStatus::Idle) => None,
+        Some(SCFrameStatus::Complete | SCFrameStatus::Started) => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// What ScreenCaptureKit says of a `sample`.
+fn status_of(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
     // SAFETY: a sample buffer ScreenCaptureKit handed us, valid for this call.
-    let Some(about) = (unsafe { sample.sample_attachments_array(false) }) else {
-        return false;
-    };
+    let about = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: as documented, an array of dictionaries whose keys are strings.
     let about = unsafe { about.cast_unchecked::<CFDictionary<CFString, CFType>>() };
     // SAFETY: a constant of ScreenCaptureKit. An `NSString` is a `CFString` too.
     let key = unsafe { &*std::ptr::from_ref(SCStreamFrameInfoStatus).cast::<CFString>() };
-    let status = about.get(0).and_then(|about| about.get(key));
-    let status = status.and_then(|status| status.downcast_ref::<CFNumber>()?.as_i64());
-    status == Some(SCFrameStatus::Idle.0 as i64)
+    let status = about.get(0)?.get(key)?;
+    let status = status.downcast_ref::<CFNumber>()?.as_i64()?;
+    Some(SCFrameStatus(isize::try_from(status).ok()?))
 }
 
 impl StreamOutput {
@@ -990,6 +997,21 @@ mod tests {
         assert_eq!(in_pixels(0.6, 0.6, 1.0), size(2, 2), "never under 2x2");
         assert_eq!(in_pixels(0.0, 0.0, 2.0), None, "nothing on screen");
         assert_eq!(in_pixels(640.0, 0.0, 2.0), None);
+    }
+
+    #[test]
+    fn only_a_picture_said_to_be_new_brings_a_window_back_in_sight() {
+        assert_eq!(in_sight(Some(SCFrameStatus::Complete)), Some(true));
+        assert_eq!(in_sight(Some(SCFrameStatus::Started)), Some(true));
+        assert_eq!(in_sight(Some(SCFrameStatus::Idle)), None, "as it was");
+        for put_away in [
+            SCFrameStatus::Suspended,
+            SCFrameStatus::Blank,
+            SCFrameStatus::Stopped,
+        ] {
+            assert_eq!(in_sight(Some(put_away)), Some(false), "{put_away:?}");
+        }
+        assert_eq!(in_sight(None), Some(false), "it says nothing");
     }
 
     #[test]

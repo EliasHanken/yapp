@@ -387,16 +387,32 @@ impl Since {
         lost.max().unwrap_or(0)
     }
 
-    /// The rounds in which she was heard both ways.
+    /// The most rounds in which she was heard both ways in one change. On a busy machine the
+    /// beats may stop just after a change, and then there's another one right behind it.
     fn double(&self) -> usize {
-        let both = |round: &&Vec<Played>| round.iter().filter(|p| p.loud).count() > 1;
-        self.0.iter().filter(both).count()
+        let (mut most, mut now) = (0, 0);
+        let mut was_on = [None; 2];
+        for round in &self.0 {
+            for p in round {
+                let was = was_on[usize::from(p.way == Way::Direct)].replace(p.on);
+                if p.on && was == Some(false) {
+                    now = 0;
+                }
+            }
+            now += usize::from(round.iter().filter(|p| p.loud).count() > 1);
+            most = most.max(now);
+        }
+        most
     }
 
     fn assert_lost_at_most(&self, rounds: usize) {
         let (lost, double) = (self.lost(), self.double());
         assert!(lost <= rounds, "{lost} rounds lost: {}", shown(&self.0));
-        assert!(double <= OVERLAP, "{double} of both: {}", shown(&self.0));
+        assert!(
+            double <= OVERLAP,
+            "{double} of both in one change: {}",
+            shown(&self.0)
+        );
     }
 }
 
@@ -437,6 +453,46 @@ fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
     ] {
         let since = Since(played.split(' ').map(round).collect());
         assert_eq!(since.lost(), lost, "{played}");
+    }
+}
+
+/// Two changes right behind each other are two, and a long one is long.
+#[test]
+fn both_ways_at_once_are_counted_for_each_change() {
+    // Heard by the way that's on, and in small by one that fades out.
+    let round = |word: &str| -> Vec<Played> {
+        let frame = |way, on| Played {
+            way,
+            came: true,
+            on,
+            loud: true,
+        };
+        let silent = |way| Played {
+            loud: false,
+            ..frame(way, false)
+        };
+        let frames = word.chars().map(|c| match c {
+            'R' => frame(Way::Relay, true),
+            'r' => frame(Way::Relay, false),
+            '-' => silent(Way::Relay),
+            'D' => frame(Way::Direct, true),
+            'd' => frame(Way::Direct, false),
+            _ => silent(Way::Direct),
+        });
+        frames.collect()
+    };
+    for (played, double) in [
+        ("R= R= R=", 0),
+        ("R= RD rD -D", 2),
+        ("=R Dr D-", 1),
+        // There, and at once back again.
+        ("R= RD rD Rd R=", 2),
+        ("R= RD rD rD -D", 3),
+        ("-D Rd Rd Rd R=", 3),
+        ("R= RD rD -D Rd Rd Rd R=", 3),
+    ] {
+        let since = Since(played.split(' ').map(round).collect());
+        assert_eq!(since.double(), double, "{played}");
     }
 }
 

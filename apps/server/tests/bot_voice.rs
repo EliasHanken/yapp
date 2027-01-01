@@ -245,6 +245,8 @@ fn room_is(channel_id: ChannelId, allowed: bool, anyone: bool, listened: bool) -
         allowed,
         anyone,
         listened,
+        // As these rooms are; nothing is said of one where it's over.
+        everyone: allowed,
     }
 }
 
@@ -347,7 +349,7 @@ async fn without_any_one_of_what_it_takes_there_is_no_pass(pool: PgPool) {
     // Somebody is there.
     l.allow(&l.bot, studio).await;
     let r = l.play_as(&l.bot, studio, json!({})).await;
-    refused(r, StatusCode::CONFLICT, "conflict").await;
+    refused(r, StatusCode::CONFLICT, "room_empty").await;
 
     assert_eq!(l.c.srv.state().hub.speakers(), []);
     assert_eq!(l.play().await.status(), StatusCode::CREATED);
@@ -389,7 +391,7 @@ async fn two_bots_play_in_a_room_and_one_in_four(pool: PgPool) {
     l.plays().await;
     l.plays_as(&second, l.room).await;
     let r = l.play_as(&third, l.room, json!({})).await;
-    refused(r, StatusCode::CONFLICT, "conflict").await;
+    refused(r, StatusCode::CONFLICT, "bots_full").await;
     // The words of one that's in still change.
     assert_eq!(l.play().await.status(), StatusCode::OK);
 
@@ -403,7 +405,7 @@ async fn two_bots_play_in_a_room_and_one_in_four(pool: PgPool) {
         l.c.sit(&token, room).await;
         let r = l.play_as(&l.bot, room, json!({})).await;
         match n {
-            3 => refused(r, StatusCode::CONFLICT, "conflict").await,
+            3 => refused(r, StatusCode::CONFLICT, "too_many_rooms").await,
             _ => assert_eq!(r.status(), StatusCode::CREATED, "room {}", n + 2),
         }
     }
@@ -1257,6 +1259,54 @@ async fn a_private_room_is_named_to_nobody_who_cant_see_it(pool: PgPool) {
     let log = c.audit(&admin, c.s.ws_a).await;
     assert!(!log.contains(&allowed), "{log:?}");
     assert!(log.contains(&(AuditAction::AppVoiceAllowed, "lounge".into())));
+}
+
+/// A bot with a page beside another chat tells there what plays only in a room that all may see. It
+/// hears of a change at once, playing or not, so that the page doesn't go on naming the room.
+#[sqlx::test]
+async fn a_bot_learns_whether_everybody_sees_a_room(pool: PgPool) {
+    let l = Lounge::new(pool).await;
+    let c = &l.c;
+    let (carl, _) = c.joined("carl", c.s.ws_a, "member").await;
+    let other = l.another_bot("com.example.second").await;
+    let listed = async || {
+        let r = c.get(&l.bot.token, "/v1/bot/voice").await;
+        let rooms: BotVoiceRooms = r.json().await.unwrap();
+        rooms.rooms[0].everyone
+    };
+    let mut ws = bot_gateway::gateway(c, &l.bot.token).await;
+    let is = |everyone| {
+        let mut frame = room_is(l.room, true, true, false);
+        if let BotServerFrame::VoiceRoom { everyone: says, .. } = &mut frame {
+            *says = everyone;
+        }
+        Some(frame)
+    };
+    assert_eq!(hears(&mut ws).await, is(true));
+    assert!(listed().await);
+
+    // Closed, with the bot in it.
+    let closed = json!({ "everyone": false, "add": [l.bot.id] });
+    l.open_to(closed).await;
+    assert_eq!(hears(&mut ws).await, is(false));
+    assert!(!listed().await);
+    l.open_to(open()).await;
+    assert_eq!(hears(&mut ws).await, is(true));
+    assert!(listed().await);
+
+    // One person is kept out, and it isn't said who.
+    l.keep_out(l.room, carl).await;
+    assert_eq!(hears(&mut ws).await, is(false));
+    assert!(!listed().await);
+    l.let_in(l.room, carl).await;
+    assert_eq!(hears(&mut ws).await, is(true));
+
+    // Another bot kept out is nobody, and a limit on who speaks hides nothing.
+    l.keep_out(l.room, other.id).await;
+    let role = c.role(&l.alice, "DJ", &[]).await;
+    l.open_to(only(ChannelUse::Camera, &[role])).await;
+    assert!(listed().await);
+    assert_eq!(bot_gateway::next(&mut ws, QUIET).await, None);
 }
 
 #[sqlx::test]

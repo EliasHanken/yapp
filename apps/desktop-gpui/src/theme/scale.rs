@@ -1,6 +1,6 @@
 //! The named scales every view sizes itself by: spacing, corner radii, type sizes and
-//! the shell's measurements. Small, dense and calm: 13 px body text, 6–8 px corners,
-//! 28 px icon buttons, a 44 px header.
+//! the shell's measurements. Calm, with room: 14 px body text, soft corners,
+//! round buttons, a 52 px header.
 
 /// The spacing scale, in px, by step: 4, 8, 12, 16, 24.
 pub(super) fn space(step: u8) -> f32 {
@@ -16,24 +16,27 @@ pub(super) fn space(step: u8) -> f32 {
 /// Corner radii, in px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radius {
-    /// Pills, tags, shortcut hints.
+    /// Tags, shortcut hints.
     pub xs: f32,
-    /// Rows, icon buttons, menu items.
+    /// Rows, menu items.
     pub sm: f32,
-    /// Buttons, fields, menus, toasts.
+    /// Fields, cards, pictures.
     pub md: f32,
-    /// Dialogs.
+    /// Menus: a row's corner and the room round it.
+    pub menu: f32,
+    /// The page on the window's ground, large cards.
     pub lg: f32,
-    /// The composer.
+    /// Dialogs, and you at the foot of the sidebar.
     pub xl: f32,
 }
 
 pub const RADIUS: Radius = Radius {
-    xs: 4.0,
-    sm: 6.0,
-    md: 8.0,
-    lg: 10.0,
-    xl: 12.0,
+    xs: 6.0,
+    sm: 10.0,
+    md: 12.0,
+    menu: 15.0,
+    lg: 18.0,
+    xl: 20.0,
 };
 
 /// Type sizes, in px.
@@ -50,10 +53,10 @@ pub struct FontSize {
 }
 
 pub const SIZE: FontSize = FontSize {
-    caption: 11.5,
-    small: 12.0,
-    body: 13.0,
-    title: 15.0,
+    caption: 12.0,
+    small: 13.0,
+    body: 14.0,
+    title: 17.0,
 };
 
 /// The shell's measurements, in px.
@@ -68,6 +71,7 @@ pub struct Layout {
     pub header_height: f32,
     /// A message author's picture.
     pub avatar_size: f32,
+    /// The room over the first of someone's messages in a row.
     pub message_group_gap: f32,
     /// A square icon-only button.
     pub icon_button: f32,
@@ -76,15 +80,15 @@ pub struct Layout {
 }
 
 pub const LAYOUT: Layout = Layout {
-    rail_width: 56.0,
-    rail_tile: 36.0,
-    sidebar_width: 236.0,
-    inspector_width: 264.0,
-    header_height: 44.0,
-    avatar_size: 28.0,
-    message_group_gap: 16.0,
-    icon_button: 28.0,
-    icon: 15.0,
+    rail_width: 64.0,
+    rail_tile: 40.0,
+    sidebar_width: 244.0,
+    inspector_width: 268.0,
+    header_height: 52.0,
+    avatar_size: 36.0,
+    message_group_gap: 12.0,
+    icon_button: 30.0,
+    icon: 16.0,
 };
 
 // Type and corners grow with their names, checked as the app compiles.
@@ -93,7 +97,8 @@ const _: () =
 const _: () = assert!(
     RADIUS.xs < RADIUS.sm
         && RADIUS.sm < RADIUS.md
-        && RADIUS.md < RADIUS.lg
+        && RADIUS.md < RADIUS.menu
+        && RADIUS.menu < RADIUS.lg
         && RADIUS.lg < RADIUS.xl
 );
 

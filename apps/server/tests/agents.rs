@@ -154,7 +154,12 @@ async fn who_may_not_have_an_agent_makes_none(pool: PgPool) {
 /// Off unless the operator switched on both docs and AI tools: no routes, and not listed.
 #[sqlx::test]
 async fn agents_need_docs_and_ai_tools_switched_on(pool: PgPool) {
-    let theirs = ["agents.v1", "agents.write.v1", "agents.tab.v1"];
+    let theirs = [
+        "agents.v1",
+        "agents.write.v1",
+        "agents.tab.v1",
+        "agents.doing.v1",
+    ];
     let features = [&["docs.v1", "mcp.v1"], &theirs[..]].concat();
     let mut c = Ctx::with_config(pool, config()).await;
     for (docs, mcp) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -897,7 +902,7 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
     let agent = a.linked(&a.bob, "Claude").await;
     let routes = bot_routes();
     // Exactly: one that isn't found here isn't asked for below either.
-    assert_eq!(routes.len(), 36, "{routes:#?}");
+    assert_eq!(routes.len(), 38, "{routes:#?}");
     let mut let_through = Vec::new();
     for (method, path) in routes {
         // Its own request, or it's turned away before anybody asks who it is.
@@ -929,6 +934,8 @@ async fn an_agent_reaches_no_other_bot_route(pool: PgPool) {
             "POST channels/{id}/tabs",
             "PUT channels/{id}/tabs/x",
             "POST channels/{id}/tabs/x/end",
+            "PUT channels/{id}/doing/x",
+            "DELETE channels/{id}/doing/x",
             "POST docs/{id}/edits",
             "POST docs/{id}/pictures",
         ]

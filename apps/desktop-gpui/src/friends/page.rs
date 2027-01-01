@@ -38,7 +38,7 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
 use crate::ui::grid::{self, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
@@ -838,6 +838,12 @@ impl FriendsPage {
 
     fn render_nobody(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let then = "Your friends show here once you are.";
+        if matches!(self.link, Link::Down)
+            && let Some(page) = not_connected(&self.client, then, &t)
+        {
+            return page.into_any_element();
+        }
         let how = "Add someone by their username. They'll see your request and can accept it.";
         empty_state(Icon::AddFriend, "No friends yet", Some(how.into()), &t)
             .children(moves_row([button::secondary_button(
@@ -1058,6 +1064,25 @@ mod tests {
         assert_eq!(tree.labelled("No friends yet").role, "Status");
         assert!(tree.with_role("ListItem").is_empty());
         assert_eq!(tree.labelled("Add friend").role, "Button");
+    }
+
+    #[gpui::test]
+    fn with_nobody_heard_of_and_no_connection_it_doesnt_say_you_have_no_friends(
+        cx: &mut TestAppContext,
+    ) {
+        let o = open(cx, lists(&[]));
+        let away = ConnectionState::Offline { retry_in_ms: 0 };
+        o.view.update(o.cx, |p, cx| {
+            p.client.pretend_connection(away);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        let says = |cx: &mut VisualTestContext, title| a11y_tree::tree(cx).has("Status", title);
+        assert!(says(o.cx, "No friends yet"), "not for a blink");
+        o.cx.executor().advance_clock(BLINK);
+        o.cx.run_until_parked();
+        assert!(says(o.cx, "Not connected"));
+        assert!(!says(o.cx, "No friends yet"));
     }
 
     #[gpui::test]

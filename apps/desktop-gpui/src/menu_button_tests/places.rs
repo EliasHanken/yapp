@@ -194,11 +194,12 @@ fn someone_in_a_voice_room(cx: &mut TestAppContext) {
     o.cx.simulate_mouse_down(at, right, Default::default());
     o.cx.simulate_mouse_up(at, right, Default::default());
     assert_ne!(open_now(o.cx), before);
-    click(o.cx, at);
+    // Beside the menu: its corner is at the pointer, and a press there is on the menu.
+    click(o.cx, at - gpui::point(gpui::px(40.0), gpui::px(0.0)));
     assert_eq!(open_now(o.cx), before);
 }
 
-/// ⌘J's "Send later" opens the menu of Send's options on another page than their button does.
+/// ⇧⌘J's "Send later" opens the menu of Send's options on another page than their button does.
 #[gpui::test]
 fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
     let (mut o, _) = general(cx);

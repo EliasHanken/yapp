@@ -1,96 +1,225 @@
-//! Reduced motion (M1.5 slice 4): animated images and emoji play unless the system asks
-//! for less motion. They rest while `reduce_motion` is set, while the window isn't active
-//! and while they're out of sight (`moving_picture.rs`). GPUI doesn't read the system
-//! setting itself, so this does: at start, and again when the window becomes active (at
-//! most once a minute).
+//! How things move: every movement in the app has a name here, and nobody makes up their own.
+//! The rules are in `docs/design/motion.md`.
+//!
+//! - An element that changes: `.with_spring("its-id", motion::SMALL.to(open), |el, at| …)`.
+//!   It goes on from where it is, as fast as it is, when `open` changes on its way.
+//! - Something that comes once: [`Movement::once`], from 0 to 1 as it's first drawn.
+//! - Something that paints itself: keep a [`Moving`], and ask for a frame while it
+//!   [`moves`](Moving::moves).
+//!
+//! What is drawn is on its way; what counts is there from the first frame: a click, a key and
+//! a test find the new state at once. With less motion asked for ([`less`]) GPUI's springs
+//! begin at their end, and whoever keeps a [`Moving`] asks
+//! [`reduce_motion`](gpui::App::reduce_motion) and lets it [`stand`](Moving::stand).
 
-use std::time::{Duration, Instant};
+use std::f32::consts::TAU;
+use std::time::Instant;
 
-use gpui::Context;
-
-/// How often activating the window may re-read the setting.
-const RECHECK: Duration = Duration::from_secs(60);
-
-/// Read the system setting (off the main thread) and apply it, unless it was read less
-/// than [`RECHECK`] ago.
-pub fn refresh<T: 'static>(last: &mut Option<Instant>, cx: &mut Context<T>) {
-    // A test says itself what it runs with (`set_reduce_motion`), whatever the machine asks.
-    if cfg!(test) || last.is_some_and(|at| at.elapsed() < RECHECK) {
-        return;
-    }
-    *last = Some(Instant::now());
-    let job = cx
-        .background_executor()
-        .spawn(async { system_prefers_reduced_motion() });
-    cx.spawn(async move |_, cx| {
-        let reduce = job.await;
-        cx.update(|cx| cx.set_reduce_motion(reduce));
-    })
-    .detach();
-}
-
-/// Does the system ask apps for less motion? `false` where it can't be told.
-fn system_prefers_reduced_motion() -> bool {
-    let output = |program: &str, args: &[&str]| {
-        yapp_quiet_start::command(program)
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    if cfg!(target_os = "macos") {
-        output(
-            "defaults",
-            &["read", "com.apple.universalaccess", "reduceMotion"],
-        )
-        .is_some_and(|s| macos_reduces(&s))
-    } else if cfg!(target_os = "windows") {
-        let key = r"HKCU\Control Panel\Desktop\WindowMetrics";
-        output("reg", &["query", key, "/v", "MinAnimate"]).is_some_and(|s| windows_reduces(&s))
-    } else {
-        let schema = "org.gnome.desktop.interface";
-        output("gsettings", &["get", schema, "enable-animations"])
-            .is_some_and(|s| gnome_reduces(&s))
-    }
-}
-
-/// `defaults read com.apple.universalaccess reduceMotion` prints `1` when it's on.
-fn macos_reduces(out: &str) -> bool {
-    out.trim() == "1"
-}
-
-/// `reg query … /v MinAnimate` shows `0` when window animations are off.
-fn windows_reduces(out: &str) -> bool {
-    out.lines()
-        .find(|l| l.trim_start().starts_with("MinAnimate"))
-        .and_then(|l| l.split_whitespace().last())
-        == Some("0")
-}
-
-/// `gsettings get org.gnome.desktop.interface enable-animations` prints `false` when
-/// animations are off.
-fn gnome_reduces(out: &str) -> bool {
-    out.trim() == "false"
-}
+use gpui::{Hsla, Rgba, SpringAnimation, SpringConfig, SpringState, SpringTarget};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod frames;
+pub(crate) mod less;
+#[cfg(test)]
+mod tests;
 
-    #[test]
-    fn each_systems_answer_is_read() {
-        assert!(macos_reduces("1\n"));
-        assert!(!macos_reduces("0\n"));
-        let off = "\r\nHKEY_CURRENT_USER\\Control Panel\\Desktop\\WindowMetrics\r\n    MinAnimate    REG_SZ    0\r\n";
-        assert!(windows_reduces(off));
-        assert!(!windows_reduces(&off.replace("REG_SZ    0", "REG_SZ    1")));
-        assert!(gnome_reduces("false\n"));
-        assert!(!gnome_reduces("true\n"));
-        for unclear in ["", "garbage"] {
-            assert!(
-                !macos_reduces(unclear) && !windows_reduces(unclear) && !gnome_reduces(unclear)
-            );
+/// One way to move: a spring, told by how long it takes and how far it goes past its goal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Movement {
+    /// After this it's there for the eye, 99 % of the way. The rest is soft: a long trip's last
+    /// points take half as long again, and nobody waits for them.
+    ms: f32,
+    /// 1 stops at its goal; less goes past it and comes back.
+    damping: f32,
+}
+
+/// Goes 3 % past its goal.
+const LIVELY: f32 = 0.74;
+/// Stops at it.
+const CALM: f32 = 1.0;
+
+/// A button going down, and coming up again.
+pub(crate) const PRESS: Movement = Movement::new(60.0, CALM);
+pub(crate) const LET_GO: Movement = Movement::new(220.0, CALM);
+/// A colour, together with the shape it's on.
+pub(crate) const COLOUR: Movement = Movement::new(160.0, CALM);
+/// Menus, toolbars, a row that settles: whatever is small.
+pub(crate) const SMALL: Movement = Movement::new(280.0, LIVELY);
+/// What glides from one choice to the next: the edge in front is there before the one behind.
+pub(crate) const FRONT: Movement = Movement::new(220.0, LIVELY);
+pub(crate) const BACK: Movement = Movement::new(340.0, LIVELY);
+/// A number that rolls to the next.
+pub(crate) const NUMBER: Movement = Movement::new(300.0, CALM);
+/// A field, a call or a page that changes its shape.
+pub(crate) const PAGE: Movement = Movement::new(440.0, LIVELY);
+/// The light that runs round the message field as it comes.
+pub(crate) const LIGHT: Movement = Movement::new(900.0, CALM);
+/// Whatever goes away: always quicker than it came.
+pub(crate) const LEAVING: Movement = Movement::new(150.0, CALM);
+
+/// A way of this many points: the further, the longer, up to 0.6 s.
+pub(crate) fn trip(far: f32) -> Movement {
+    Movement::new((240.0 + 0.5 * far.abs()).min(600.0), CALM)
+}
+
+/// How near is there, for what goes from 0 to 1.
+const NEAR: f32 = 0.004;
+/// The same in points.
+const NEAR_POINTS: f32 = 0.1;
+
+impl Movement {
+    const fn new(ms: f32, damping: f32) -> Self {
+        Movement { ms, damping }
+    }
+
+    /// As GPUI has it.
+    pub(crate) const fn spring(self) -> SpringConfig {
+        let speed = TAU / (self.ms / 1000.0);
+        SpringConfig::new(speed * speed, 2.0 * self.damping * speed, 1.0)
+    }
+
+    /// To `target`, whenever that changes: for `with_spring`. What's drawn for the first time
+    /// is there already.
+    pub(crate) fn to<T: SpringTarget>(self, target: T) -> SpringAnimation<T> {
+        SpringAnimation::new(self.spring())
+            .to(target)
+            .with_epsilon(NEAR)
+    }
+
+    /// Once, from 0 to 1, as it's first drawn.
+    pub(crate) fn once(self) -> SpringAnimation<bool> {
+        self.to(true).from(false)
+    }
+
+    /// When nothing of it is left to draw.
+    #[cfg(test)]
+    pub(crate) fn over(self) -> std::time::Duration {
+        let begins = SpringState::default();
+        self.spring().settle_time(begins, 1.0, NEAR)
+    }
+}
+
+/// A number on its way, for what paints itself. Given a new goal it goes on from where it is,
+/// as fast as it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Moving {
+    by: Movement,
+    /// Where it was, and how fast, `since` then.
+    from: SpringState,
+    since: Instant,
+    to: f32,
+    near: f32,
+}
+
+impl Moving {
+    /// Still, at `share` of something: 0 to 1.
+    pub(crate) fn share(share: f32, now: Instant) -> Self {
+        Moving {
+            by: SMALL,
+            from: SpringState {
+                position: share,
+                velocity: 0.0,
+            },
+            since: now,
+            to: share,
+            near: NEAR,
         }
     }
+
+    /// Still, at `points`.
+    pub(crate) fn points(points: f32, now: Instant) -> Self {
+        Moving {
+            near: NEAR_POINTS,
+            ..Self::share(points, now)
+        }
+    }
+
+    fn state(&self, now: Instant) -> SpringState {
+        let passed = now.saturating_duration_since(self.since).as_secs_f32();
+        let spring = self.by.spring();
+        let state = spring.step(self.from, self.to, passed);
+        match spring.is_settled(state, self.to, self.near) {
+            true => SpringState {
+                position: self.to,
+                velocity: 0.0,
+            },
+            false => state,
+        }
+    }
+
+    pub(crate) fn at(&self, now: Instant) -> f32 {
+        self.state(now).position
+    }
+
+    /// Where it's going, which is where it counts as being.
+    pub(crate) fn goal(&self) -> f32 {
+        self.to
+    }
+
+    pub(crate) fn moves(&self, now: Instant) -> bool {
+        let state = self.state(now);
+        state.position != self.to || state.velocity != 0.0
+    }
+
+    /// Goes to `to` from now on.
+    pub(crate) fn go(&mut self, to: f32, by: Movement, now: Instant) {
+        *self = Moving {
+            by,
+            from: self.state(now),
+            since: now,
+            to,
+            near: self.near,
+        };
+    }
+
+    /// Stands at `at`, at once.
+    pub(crate) fn stand(&mut self, at: f32, now: Instant) {
+        *self = Moving {
+            near: self.near,
+            ..Self::share(at, now)
+        };
+    }
+
+    /// All of it moved by `by`, its goal too: what it's measured from went there.
+    pub(crate) fn shift(&mut self, by: f32) {
+        self.from.position += by;
+        self.to += by;
+    }
+}
+
+/// How far the `nth` of `many` is that come one after the other, where all of them together
+/// are `at`: the first begins at once, and the last ends with the whole.
+pub(crate) fn in_turn(at: f32, nth: usize, many: usize) -> f32 {
+    let waits = nth as f32 / many.saturating_sub(1).max(1) as f32;
+    (at * 2.0 - waits).clamp(0.0, 1.0)
+}
+
+/// From `a` to `b`, `at` of the way, or past it.
+pub(crate) fn between(a: f32, b: f32, at: f32) -> f32 {
+    a + (b - a) * at
+}
+
+/// From colour `a` to `b`, never past either. Something see-through lends nothing of its hue.
+pub(crate) fn mix(a: Hsla, b: Hsla, at: f32) -> Hsla {
+    let at = at.clamp(0.0, 1.0);
+    // Hsla and back isn't quite the same colour.
+    if at == 0.0 {
+        return a;
+    }
+    if at == 1.0 {
+        return b;
+    }
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let alpha = between(a.a, b.a, at);
+    if alpha == 0.0 {
+        return gpui::transparent_black();
+    }
+    let part = |a_part: f32, b_part: f32| between(a_part * a.a, b_part * b.a, at) / alpha;
+    Rgba {
+        r: part(a.r, b.r),
+        g: part(a.g, b.g),
+        b: part(a.b, b.b),
+        a: alpha,
+    }
+    .into()
 }

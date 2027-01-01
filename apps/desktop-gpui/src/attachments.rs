@@ -25,10 +25,11 @@ use crate::icons::{Icon, icon};
 use crate::message_row::RowMenu;
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
+use crate::small_moves::glide::Gliding;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
+use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::note::note;
 
 /// The largest an inline image is drawn; smaller images keep their size.
@@ -566,9 +567,10 @@ impl Shell {
                     .child(item)
                     .child(
                         div().absolute().top(px(6.0)).left(px(6.0)).child(
-                            icon_button(("remove-file", i), Icon::Delete, "Remove file", &t)
-                                .bg(c.bg)
-                                .border_color(c.line)
+                            IconButton::new(("remove-file", i), Icon::Delete, "Remove file")
+                                .over(c.bg)
+                                .framed(c.line)
+                                .build(&t)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.toggle_removed(id, cx)),
                                 ),
@@ -821,8 +823,10 @@ impl Shell {
             .map(|c| c.model().attachments().to_vec())
             .unwrap_or_default();
         let limit = self.client.upload_limit();
+        let gliding = Gliding::default();
         div()
             .id("draft-files")
+            .relative()
             .role(Role::List)
             .aria_label("Files to send")
             .flex()
@@ -831,6 +835,7 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(3))
             .pb(px(10.0))
+            .child(gliding.top_mark())
             .children(files.iter().enumerate().map(|(i, file)| {
                 let over = too_large(&file.name, file.bytes, limit);
                 let picture = if let Some(path) = self.draft_pictures.of(file) {
@@ -851,7 +856,9 @@ impl Shell {
                         .child(icon(Icon::File, 16.0, c.soft))
                         .into_any_element()
                 };
-                div()
+                let path = file.path.display();
+                let place = SharedString::from(format!("draft-file-place-{path}"));
+                let card = div()
                     .id(("draft-file", i))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(over.clone().unwrap_or_else(|| {
@@ -905,7 +912,8 @@ impl Shell {
                                     this.remove_attachment(target, i, cx)
                                 })),
                         )
-                    })
+                    });
+                gliding.pushed(place.into(), i, card)
             }))
             .when(sending, |d| {
                 d.child(

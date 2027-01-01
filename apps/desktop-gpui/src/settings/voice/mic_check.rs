@@ -213,10 +213,9 @@ impl Render for MicCheck {
                     .items_center()
                     .gap(Theme::space(3))
                     .child(
-                        button::secondary_button("mic-check", shown.label, &t)
+                        button::secondary_button_if(shown.can_press, "mic-check", shown.label, &t)
                             .flex_none()
                             .py(px(5.0))
-                            .when(!shown.can_press, |b| b.opacity(0.6).cursor_default())
                             .when(shown.can_press, |b| {
                                 b.focusable()
                                     .on_click(cx.listener(|this, _, _, cx| this.press(cx)))

@@ -22,7 +22,7 @@ const SHOWN_FOR: Duration = Duration::from_secs(20);
 
 /// How far under the channel's header what floats near the top begins: clear of the bar that
 /// says how many messages are new (`catching_up.rs`), and of the buttons of something large.
-pub(crate) const UNDER_HEADER: f32 = 48.0;
+pub(crate) const UNDER_HEADER: f32 = 56.0;
 
 /// How much longer a notice stays.
 pub(crate) struct Stay {

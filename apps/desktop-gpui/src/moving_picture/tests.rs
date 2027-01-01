@@ -12,7 +12,7 @@ use super::testing::{frames, gif_file};
 use super::{Turn, moving_picture};
 use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
-use crate::shell_fixture::{message, open, person, workspace};
+use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -265,4 +265,62 @@ fn wherever_one_plays_the_app_rests_between_its_frames(cx: &mut TestAppContext) 
         let all = (o.cx).update(|window, _| window.has_image_atlas_entry(&picture));
         assert!(all, "{name} plays");
     }
+}
+
+/// Under what covers the window nobody sees one play: the chat isn't drawn for it. One in what
+/// covers it plays.
+#[gpui::test]
+fn one_rests_under_a_dialog_and_goes_on_after_it(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Member, &["general"]);
+    let channel = home.channels[0].id;
+    let [mut cat, mut owl] = ["cat.gif", "owl.gif"].map(image);
+    for file in [&mut cat, &mut owl] {
+        file.content_type = "image/gif".into();
+    }
+    let said = MessageDto {
+        attachments: vec![cat.clone()],
+        ..message(channel, 1, &person("Mira"), "")
+    };
+    let mut o = open(cx, vec![home], vec![said]);
+    o.cx.update(|_, cx| cx.set_reduce_motion(false));
+    o.bring_to_front();
+    let dir = tempfile::tempdir().expect("a folder");
+    let kept = |file: &AttachmentDto| {
+        let path = dir.path().join(&file.name);
+        std::fs::write(&path, gif_file(&[100, 100, 100])).expect("written");
+        path
+    };
+    let (small, large) = (kept(&cat), kept(&owl));
+    o.shell(|s, _, cx| {
+        s.local_files.insert(cat.id, LocalFile::Ready(small));
+        s.local_files
+            .insert(owl.id, LocalFile::Ready(large.clone()));
+        cx.notify();
+    });
+    let goes_by = |o: &mut Opened<'_>| {
+        for _ in 0..500 {
+            o.cx.executor().advance_clock(REFRESH);
+            o.cx.update(|window, cx| window.simulate_next_frame(cx));
+            o.cx.run_until_parked();
+        }
+        o.shell(|s, _, cx| s.sections.messages.read(cx).drawn)
+    };
+    // How often the chat is drawn in two seconds, once what else moves is at rest.
+    let chat_drawn = |o: &mut Opened<'_>| {
+        let before = goes_by(o);
+        goes_by(o) - before
+    };
+    assert!(chat_drawn(&mut o) > 10, "it plays");
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    assert!(chat_drawn(&mut o) < 3, "nobody sees it");
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+    assert!(chat_drawn(&mut o) > 10, "it goes on");
+    o.shell(|s, window, cx| s.open_image_viewer(owl, window, cx));
+    goes_by(&mut o);
+    let file = Resource::Path(large.into());
+    let picture =
+        o.cx.update(|window, cx| window.get_asset::<ImgResourceLoader>(&file, cx));
+    let picture = picture.expect("read").expect("a picture");
+    let all = (o.cx).update(|window, _| window.has_image_atlas_entry(&picture));
+    assert!(all, "the one over it plays");
 }

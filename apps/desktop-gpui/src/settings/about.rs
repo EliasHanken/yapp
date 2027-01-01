@@ -97,7 +97,8 @@ impl SettingsPanel {
                 .child(note(text, &t).text_color(c.text))
                 .when(heading == "Version", |d| {
                     d.child(
-                        div().pt(Theme::space(1)).child(
+                        // In a row, or it's as wide as the page.
+                        div().flex().pt(Theme::space(1)).child(
                             secondary_button("whats-new", "What's new", &t)
                                 .debug_selector(|| "whats-new".to_owned())
                                 .track_focus(&self.whats_new)
@@ -338,6 +339,15 @@ mod tests {
         let notes = tree.with_role("Note").into_iter();
         let mut notes = notes.filter_map(|n| n.label.as_deref());
         assert!(notes.any(|n| n.starts_with("Last checked ")));
+    }
+
+    #[gpui::test]
+    fn whats_new_is_as_wide_as_its_words_like_other_buttons(cx: &mut TestAppContext) {
+        let (_view, cx, _rt, _client) = panel(cx, SettingsTab::About);
+        let part = cx.debug_bounds("about-Version").expect("drawn");
+        let button = cx.debug_bounds("whats-new").expect("drawn");
+        assert_eq!(button.left(), part.left());
+        assert!(button.size.width < part.size.width / 2.0, "{button:?}");
     }
 
     #[test]

@@ -209,7 +209,7 @@ impl Shell {
         let levels = heard.voice.waveform.levels().iter().enumerate();
         let bars = levels.map(|(i, level)| {
             let height = f32::from(*level) / f32::from(Waveform::LOUDEST);
-            bar(height, if i < played { c.accent } else { c.soft })
+            bar(height, if i < played { c.text } else { c.soft })
         });
         let drawn_at: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let listener = &self.voice_messages.listener;

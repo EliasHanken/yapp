@@ -22,7 +22,7 @@ use crate::search::{ChannelEntry, Target};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::note::note;
@@ -104,6 +104,8 @@ pub struct PanelKind {
     pub empty: &'static str,
     /// ...with what goes there.
     pub hint: &'static str,
+    /// Said of an empty one while there's no connection, for a list that's as last heard.
+    pub once_connected: Option<&'static str>,
     /// It's filled from a message's own actions: when empty, it leads to the messages.
     pub from_a_message: bool,
     /// Rows have a button to take them off the list (unsave, unpin)...
@@ -123,6 +125,7 @@ pub const MENTIONS: PanelKind = PanelKind {
     title: "Your mentions",
     empty: "No mentions yet",
     hint: "Messages kept on this device that mention you show here.",
+    once_connected: None,
     from_a_message: false,
     removable: false,
     remove_label: "",
@@ -133,6 +136,7 @@ pub const SAVED: PanelKind = PanelKind {
     title: "Saved messages",
     empty: "Nothing saved yet",
     hint: "Save a message from its actions to find it here.",
+    once_connected: None,
     from_a_message: true,
     removable: true,
     remove_label: "Unsave",
@@ -143,6 +147,7 @@ pub const PINNED: PanelKind = PanelKind {
     title: "Pinned messages",
     empty: "Nothing pinned yet",
     hint: "What everyone here should find again goes here.",
+    once_connected: None,
     from_a_message: false,
     removable: false,
     remove_label: "Unpin",
@@ -222,6 +227,10 @@ impl MessagePanel {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let PanelKind { empty, hint, .. } = self.kind;
+        let then = self.kind.once_connected;
+        if let Some(page) = then.and_then(|then| not_connected(&self.client, then, &self.theme)) {
+            return page;
+        }
         let pick = (self.kind.from_a_message && self.pickable).then(|| {
             secondary_button("panel-pick", "Pick a message", &self.theme)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::PickMessage)))

@@ -1,7 +1,10 @@
 //! Small rounded labels: a count on a row ("4"), or a tag beside a name ("Bot",
-//! "Admin"). A count is filled so it's seen at a glance; a tag is framed and quiet.
+//! "Admin"). A count is filled so it's seen at a glance; a tag is quiet.
 
-use gpui::{Div, FontWeight, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{
+    Div, FontWeight, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
@@ -25,27 +28,25 @@ pub fn count(text: impl Into<SharedString>, kind: Count, t: &Theme) -> Div {
         .justify_center()
         .px(px(6.0))
         .rounded_full()
-        .bg(match kind {
-            Count::Unread => c.accent_strong,
-            Count::ForYou => c.danger_strong,
+        .map(|d| match kind {
+            Count::Unread => d.bg(c.accent_strong).text_color(c.on_strong),
+            Count::ForYou => d.bg(c.danger_strong).text_color(c.on_danger),
         })
-        .text_color(c.on_strong)
         .text_size(px(t.size.caption))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 
-/// A framed tag beside a name.
+/// A quiet tag beside a name.
 pub fn tag(text: impl Into<SharedString>, t: &Theme) -> Div {
     let c = t.colors;
     div()
         .flex_none()
-        .px(px(4.0))
+        .px(px(6.0))
         .rounded(px(t.radius.xs))
-        .border_1()
-        .border_color(c.line)
+        .bg(c.fill)
         .text_size(px(t.size.caption))
-        .text_color(c.muted)
+        .text_color(c.soft)
         .child(text.into())
 }
 
@@ -65,7 +66,6 @@ pub fn bot_tag(official: bool, t: &Theme) -> Div {
         .flex()
         .items_center()
         .gap(px(2.0))
-        .border_color(c.accent)
         .text_color(c.accent_text)
         .child(icon(Icon::Check, 10.0, c.accent_text))
 }

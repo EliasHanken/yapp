@@ -1,6 +1,7 @@
-//! What someone shares steps back while people talk, and comes back once they're done
+//! What someone shares steps back while people talk, and so does the room while someone talks
+//! aside to you; both come back once they're done
 //! (docs/plans/2026-12-26-listen-together.md, section 3). On your side only: nobody else
-//! hears a difference, and nothing is asked of whoever shares.
+//! hears a difference, and nothing is asked of whoever shares or talks.
 //!
 //! Two ends, both in libwebrtc's playout, so they're in step with what you hear:
 //! - [`Talk`], on each voice you hear, says that someone talks. It goes by the voice itself
@@ -8,9 +9,11 @@
 //!   [`ENOUGH`] of it, so a cough doesn't. Whoever is silent for you doesn't either.
 //! - [`StepBack`], on each share you hear, turns it down by [`BACK`], and up again
 //!   [`WAITS`] after the last word. It only ever turns down, on top of the volume you chose.
+//!   [`MakeRoom`], on each voice that speaks to the room, does the same by [`ROOM_BACK`], and
+//!   only for what's said aside to you. What's said aside is never turned down.
 //!
-//! Nobody says that they stopped talking: a share counts its own frames since it last heard
-//! that somebody did. So someone who leaves in the middle of a word keeps nothing down.
+//! Nobody says that they stopped talking: what steps back counts its own frames since it last
+//! heard that somebody did. So someone who leaves in the middle of a word keeps nothing down.
 //!
 //! Whoever plays their music through loudspeakers has it in their microphone too, and it
 //! would turn itself down for everyone. So the voice of who shares counts only if it isn't
@@ -24,15 +27,18 @@ use std::time::{Duration, Instant};
 /// How far a share steps back, in dB: to a quarter of your volume for it. Still there, and
 /// out of the way.
 const BACK: f32 = -12.0;
-/// How fast it goes down and comes back, in dB for each frame of 10 ms: all of it in 0.15 s
-/// and in 1.5 s.
+/// How far the room's voices step back for what's said aside to you, in dB: to half. You still
+/// follow the room, and the one who leans over to you is the louder.
+const ROOM_BACK: f32 = -6.0;
+/// How fast it goes down and comes back, in dB for each frame of 10 ms: all of a share's in
+/// 0.15 s and in 1.5 s, and the room's in half of that.
 const DOWN: f32 = 0.8;
 const UP: f32 = 0.08;
 /// How long after the last word it begins to come back, in frames: 1.5 s, longer than most
 /// people take between two sentences, so it doesn't pump. It's all back 3 s after.
 const WAITS: u32 = 150;
 
-/// Without a frame for this long, a share was closed, or paused: what was said meanwhile, or
+/// Without a frame for this long, a share or a voice was closed, or paused: what was said meanwhile, or
 /// before, is nothing to step back for once it's there again.
 const AWAY: Duration = Duration::from_millis(500);
 
@@ -60,6 +66,8 @@ pub(crate) struct Quieter {
     on: AtomicBool,
     /// Goes up with each frame in which someone you hear talks.
     talked: AtomicU32,
+    /// Goes up with each frame in which someone talks aside to you.
+    aside: AtomicU32,
     /// Goes up with each frame of a share you hear.
     shared: AtomicU32,
     /// By the sharer's identity.
@@ -81,9 +89,11 @@ impl Quieter {
         self.lock().clear();
     }
 
-    /// For one track of the voice of `identity`.
-    pub(crate) fn talk(self: &Arc<Self>, identity: &str) -> Talk {
+    /// For one track of the voice of `identity`, which says things `aside` to you or speaks to
+    /// the room.
+    pub(crate) fn talk(self: &Arc<Self>, identity: &str, aside: bool) -> Talk {
         Talk {
+            aside,
             quieter: self.clone(),
             theirs: Theirs::new(self.sent_by(identity)),
             shared: self.shared.load(Ordering::Relaxed),
@@ -97,11 +107,16 @@ impl Quieter {
     pub(crate) fn step_back(self: &Arc<Self>, identity: &str) -> StepBack {
         StepBack {
             sent: self.sent_by(identity),
-            talked: self.talked.load(Ordering::Relaxed),
+            down: Down::by(BACK, self.talked.load(Ordering::Relaxed)),
             quieter: self.clone(),
-            waits: 0,
-            at: 0.0,
-            played: None,
+        }
+    }
+
+    /// For one track of a voice that speaks to the room.
+    pub(crate) fn make_room(self: &Arc<Self>) -> MakeRoom {
+        MakeRoom {
+            down: Down::by(ROOM_BACK, self.aside.load(Ordering::Relaxed)),
+            quieter: self.clone(),
         }
     }
 
@@ -118,6 +133,8 @@ impl Quieter {
 #[derive(Debug)]
 pub(crate) struct Talk {
     quieter: Arc<Quieter>,
+    /// They say it aside to you.
+    aside: bool,
     theirs: Theirs,
     /// [`Quieter::shared`] as of the last frame, and how many there were since it went up.
     shared: u32,
@@ -129,9 +146,12 @@ pub(crate) struct Talk {
 }
 
 impl Talk {
-    /// Whether anyone needs to know of the next frame, as you hear a share: if not, nothing has
-    /// to listen for a voice. To be asked once for each frame.
+    /// Whether anyone needs to know of the next frame, as you hear a share, or it's said aside
+    /// to you: if not, nothing has to listen for a voice. To be asked once for each frame.
     pub(crate) fn is_wanted(&mut self) -> bool {
+        if self.aside {
+            return true;
+        }
         let shared = self.quieter.shared.load(Ordering::Relaxed);
         self.unheard = match std::mem::replace(&mut self.shared, shared) == shared {
             true => self.unheard.saturating_add(1),
@@ -151,6 +171,9 @@ impl Talk {
             self.without = 0;
             if self.voiced == ENOUGH {
                 self.quieter.talked.fetch_add(1, Ordering::Relaxed);
+                if self.aside {
+                    self.quieter.aside.fetch_add(1, Ordering::Relaxed);
+                }
             }
         } else {
             self.without += 1;
@@ -167,7 +190,45 @@ impl Talk {
 pub(crate) struct StepBack {
     quieter: Arc<Quieter>,
     sent: Arc<Sent>,
-    /// [`Quieter::talked`] as of the last frame.
+    down: Down,
+}
+
+impl StepBack {
+    /// How much of your volume the frame played `now`, that came as `samples`, ends at, from 0
+    /// to 1.
+    pub(crate) fn next(&mut self, now: Instant, samples: &[i16]) -> f32 {
+        let on = self.quieter.is_on();
+        // Off too: their microphone may hear it while they talk aside.
+        self.sent.frame(loudness(samples));
+        if on {
+            self.quieter.shared.fetch_add(1, Ordering::Relaxed);
+        }
+        let talked = self.quieter.talked.load(Ordering::Relaxed);
+        self.down.next(now, on, talked)
+    }
+}
+
+/// Turns one voice that speaks to the room down while someone talks aside to you.
+#[derive(Debug)]
+pub(crate) struct MakeRoom {
+    quieter: Arc<Quieter>,
+    down: Down,
+}
+
+impl MakeRoom {
+    /// How much of your volume for them the frame played `now` ends at, from 0 to 1.
+    pub(crate) fn next(&mut self, now: Instant) -> f32 {
+        let aside = self.quieter.aside.load(Ordering::Relaxed);
+        self.down.next(now, true, aside)
+    }
+}
+
+/// How far down something is, and when it comes back.
+#[derive(Debug)]
+struct Down {
+    /// How far it steps back, in dB.
+    by: f32,
+    /// How many frames of talk there had been as of its last one.
     talked: u32,
     /// Frames until it may come back.
     waits: u32,
@@ -177,16 +238,20 @@ pub(crate) struct StepBack {
     played: Option<Instant>,
 }
 
-impl StepBack {
-    /// How much of your volume the frame played `now`, that came as `samples`, ends at, from 0
-    /// to 1.
-    pub(crate) fn next(&mut self, now: Instant, samples: &[i16]) -> f32 {
-        let on = self.quieter.is_on();
-        if on {
-            self.sent.frame(loudness(samples));
-            self.quieter.shared.fetch_add(1, Ordering::Relaxed);
+impl Down {
+    fn by(by: f32, talked: u32) -> Self {
+        Down {
+            by,
+            talked,
+            waits: 0,
+            at: 0.0,
+            played: None,
         }
-        let talked = self.quieter.talked.load(Ordering::Relaxed);
+    }
+
+    /// The gain at the end of the frame played `now`, from 0 to 1: there have been `talked`
+    /// frames of talk, and it steps back for them if it's `on`.
+    fn next(&mut self, now: Instant, on: bool, talked: u32) -> f32 {
         let last = self.played.replace(now);
         if last.is_none_or(|last| now.saturating_duration_since(last) > AWAY) {
             (self.talked, self.waits, self.at) = (talked, 0, 0.0);
@@ -197,7 +262,7 @@ impl StepBack {
             (true, true) => WAITS,
             (true, false) => self.waits.saturating_sub(1),
         };
-        let to = if self.waits > 0 { BACK } else { 0.0 };
+        let to = if self.waits > 0 { self.by } else { 0.0 };
         self.at += (to - self.at).clamp(-DOWN, UP);
         10_f32.powf(self.at / 20.0)
     }

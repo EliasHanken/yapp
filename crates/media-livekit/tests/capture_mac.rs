@@ -250,38 +250,43 @@ mod mac {
             eprintln!("capture_mac: {count} frames in 2 s");
             assert!(count > 10, "frames keep coming while the window changes");
 
-            shared.still.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            for (ask, in_sight) in [
-                (Ask::Minimise, false),
-                (Ask::Restore, true),
-                (Ask::HideApp, false),
-                (Ask::ShowApp, true),
-                (Ask::PutAway, false),
-                (Ask::BringBack, true),
-            ] {
-                assert_eq!(rests.rests(), !in_sight, "before {ask:?}");
-                // What's left of before.
-                while let Ok(Some(_)) =
-                    tokio::time::timeout(Duration::from_millis(50), frames.next()).await
-                {}
-                *shared.ask.lock().unwrap() = Some(ask);
-                let asked = Instant::now();
-                let (mut came, mut said) = (Vec::new(), None);
-                while asked.elapsed() < Duration::from_secs(3) {
-                    let next = tokio::time::timeout(Duration::from_millis(20), frames.next());
-                    if let Ok(Some(_)) = next.await {
-                        came.push(asked.elapsed().as_millis());
+            // One that keeps changing may hand over a picture just as it goes.
+            for (still, how) in [(false, "changing"), (true, "still")] {
+                shared.still.store(still, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                for (ask, in_sight) in [
+                    (Ask::Minimise, false),
+                    (Ask::Restore, true),
+                    (Ask::HideApp, false),
+                    (Ask::ShowApp, true),
+                    (Ask::PutAway, false),
+                    (Ask::BringBack, true),
+                ] {
+                    assert_eq!(rests.rests(), !in_sight, "before {ask:?}, {how}");
+                    // What's left of before. A window that keeps changing always has more.
+                    let draining = Instant::now();
+                    while draining.elapsed() < Duration::from_millis(200)
+                        && let Ok(Some(_)) =
+                            tokio::time::timeout(Duration::from_millis(50), frames.next()).await
+                    {}
+                    *shared.ask.lock().unwrap() = Some(ask);
+                    let asked = Instant::now();
+                    let (mut came, mut said) = (Vec::new(), None);
+                    while asked.elapsed() < Duration::from_secs(3) {
+                        let next = tokio::time::timeout(Duration::from_millis(20), frames.next());
+                        if let Ok(Some(_)) = next.await {
+                            came.push(asked.elapsed().as_millis());
+                        }
+                        if said.is_none() && rests.rests() == in_sight {
+                            said = Some(asked.elapsed());
+                        }
                     }
-                    if said.is_none() && rests.rests() == in_sight {
-                        said = Some(asked.elapsed());
-                    }
+                    let (count, last) = (came.len(), came.last());
+                    eprintln!(
+                        "capture_mac: {how}, {ask:?}: known after {said:?}; {count} frames, the last after {last:?} ms"
+                    );
+                    assert_eq!(rests.rests(), in_sight, "after {ask:?}, {how}");
                 }
-                let (count, last) = (came.len(), came.last());
-                eprintln!(
-                    "capture_mac: {ask:?}: known after {said:?}; {count} frames, the last after {last:?} ms"
-                );
-                assert_eq!(rests.rests(), in_sight, "after {ask:?}");
             }
 
             shared.close_window.store(true, Ordering::SeqCst);

@@ -30,6 +30,7 @@ use crate::sticker_shelves::{StickerEvent, StickerShelves};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::keeps_focus;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::grid::Grid;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
@@ -376,7 +377,7 @@ impl EmojiPicker {
                     .rounded(px(t.radius.sm))
                     .text_size(px(t.size.body))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(c.accent_pill))
+                    .when(active, |d| d.child(here()))
                     .when(!active, |d| d.hover(|s| s.bg(c.hover)))
                     .child(face)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_shelf(shelf, cx)))
@@ -390,6 +391,7 @@ impl EmojiPicker {
                 let _ = picker.update(cx, |this, cx| this.show_shelf(shelves[i], cx));
             })
             .aria_label("Categories")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .gap(px(2.0))
             .px(Theme::space(2))
@@ -421,10 +423,10 @@ impl EmojiPicker {
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { c.accent_text } else { c.muted })
-                .when(active, |d| d.bg(c.accent_pill))
+                .when(active, |d| d.child(here()))
                 .cursor_pointer()
                 .when(!active, |d| d.hover(|s| s.bg(c.hover)))
-                .child(name)
+                .child(words(name, active, [c.muted, c.accent_text]))
                 // GIFs have their own search box: typing goes where the tab is.
                 .on_click(cx.listener(move |this, _, window, cx| this.show_kind(kind, window, cx)))
         });
@@ -439,6 +441,7 @@ impl EmojiPicker {
                 let _ = picker.update(cx, |this, cx| this.turn_to(kinds[i].0, cx));
             })
             .aria_label("Kind")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .gap(px(2.0))
             .px(Theme::space(2))
@@ -466,7 +469,7 @@ impl EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .border_1()
                 .border_color(if active {
-                    c.accent
+                    c.text
                 } else {
                     gpui::transparent_black()
                 })
@@ -719,7 +722,7 @@ impl Shell {
             EmojiTarget::Edit => EmojiTarget::Edit,
             _ => EmojiTarget::Composer(self.writing_in()),
         };
-        // Only over a message box you may write in, and not over ⌘J's list.
+        // Only over a message box you may write in, and not over ⇧⌘J's list.
         let writing = self.composer_is_shown(self.writing_in(), window);
         match writing && self.actions.is_none() {
             true => self.open_gif_picker_for(target, window, cx),

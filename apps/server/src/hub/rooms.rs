@@ -81,6 +81,9 @@ impl Hub {
         let mut guard = self.write();
         let inner = &mut *guard;
         (inner.access_lost).retain(|_, at| now.duration_since(*at) < REVOCATION_MEMORY);
+        // While they're still subscribed, so that they hear of it too.
+        let mut unreached = Vec::new();
+        inner.agent_doings_lost(users, channels, &mut unreached);
         for user in users {
             inner.access_lost.insert(*user, now);
             for id in inner.by_user.get(user).into_iter().flat_map(|c| c.keys()) {
@@ -96,6 +99,7 @@ impl Hub {
         }
         let dead = resync(inner, users, now, &frame);
         drop(guard);
+        self.forget(unreached);
         self.forget(dead);
     }
 
@@ -117,6 +121,8 @@ impl Hub {
         let mut guard = self.write();
         let inner = &mut *guard;
         inner.rooms.0.remove(&channel);
+        let mut unreached = Vec::new();
+        inner.agent_doings_gone_with(channel, &mut unreached);
         for id in inner.by_channel.remove(&channel).unwrap_or_default().keys() {
             if let Some(entry) = inner.conns.get_mut(id) {
                 entry.channels.retain(|c| *c != channel);
@@ -124,6 +130,7 @@ impl Hub {
         }
         let dead = resync(inner, readers, now, &frame);
         drop(guard);
+        self.forget(unreached);
         self.forget(dead);
     }
 

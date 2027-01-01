@@ -591,7 +591,7 @@ impl Shell {
                 let fill = match row.tone {
                     Some(RowTone::Warning) => c.warning,
                     Some(RowTone::Bad) => c.danger,
-                    _ => c.accent,
+                    _ => c.text,
                 };
                 bar(share, fill, &t)
                     .mt(px(5.0))

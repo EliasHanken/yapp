@@ -95,7 +95,7 @@ impl Render for MicMeter {
         let manual = !sensitivity.automatic;
         let threshold = sensitivity.threshold_db;
         let loud_enough = !manual || self.shown.heard >= f32::from(threshold);
-        let color = if loud_enough { c.accent } else { c.muted };
+        let color = if loud_enough { c.success } else { c.muted };
         let fill = |db: f32, color| {
             div()
                 .absolute()

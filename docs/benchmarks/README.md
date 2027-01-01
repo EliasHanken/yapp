@@ -195,6 +195,19 @@ scrolling by a line a frame, 1,200 frames each. On 2026-12-25, a release build o
 The last is made up: a font is looked for once for each character, and 60 new ones come in
 with a line. Page Down onto a whole box of them wasn't measured.
 
+`drawing ball <folder>` puts pictures of everything an agent's ball does in a folder. With a
+fixture after it, those of a job's page in the chat too, and it prints what a frame of that page
+costs, as each move of the ball draws the whole window. Then the agent works for an hour, drawn
+by the app's own timers, 30 times a second. On 2027-01-01, a release build on a busy Mac
+(load 12), the processor's work alone: 0.35 ms a frame in the middle, 0.66 ms at the 95th
+percentile, and over the hour 0.7 % of a core, no more in the last minute than in the first.
+
+`drawing ai <folder> <fixture>` does the same for the message field that asks an agent: pictures
+of it in dark and light, a frame with its light on, and an hour in which the agent works, with
+its ball in the field and under it and the light going round. On 2027-01-01, a release build on a
+busy Mac (load 13): 0.7 to 0.8 ms a frame in the middle, 1.1 ms at the 95th percentile, and over
+the hour 2.3 % of a core. With the light on and nobody at work nothing is drawn.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

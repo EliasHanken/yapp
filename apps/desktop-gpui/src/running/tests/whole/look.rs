@@ -6,8 +6,9 @@ use yapp_domain::ProfileColour;
 use yapp_protocol::look::{IconDto, LookDto};
 
 use super::*;
-use crate::form::testing::run_jobs;
+use crate::form::testing::run_jobs_until;
 use crate::reach_tests::press;
+use crate::running::look::is_saving;
 use crate::ui::in_view::place_of_focused;
 
 const CLOSE: &str = "Close (Esc)";
@@ -184,7 +185,9 @@ fn a_save_that_fails_after_closing_loses_nothing(cx: &mut TestAppContext) {
     choose(o.cx, "Rose");
     o.cx.simulate_keystrokes("cmd-s escape");
     o.cx.run_until_parked();
-    run_jobs(&o.rt, o.cx);
+    let saving = |cx: &mut VisualTestContext| cx.update(|_, cx| is_saving(cx));
+    assert!(saving(o.cx), "it's on its way");
+    assert!(run_jobs_until(&o.rt, o.cx, |cx| !saving(cx)), "it ends");
     open_look(&mut o, 0, LookDto::default());
     assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
 }
@@ -198,8 +201,8 @@ fn a_page_opened_during_a_save_waits_for_it(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     open_look(&mut o, 0, LookDto::default());
     assert_eq!(bar(o.cx).as_deref(), Some("Saving…"));
-    run_jobs(&o.rt, o.cx);
-    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED, "it failed: no server");
+    let failed = |cx: &mut VisualTestContext| bar(cx).as_deref() == COLOUR_CHANGED;
+    assert!(run_jobs_until(&o.rt, o.cx, failed), "no server");
 }
 
 /// What you'd undo with Save is still said when you come back.

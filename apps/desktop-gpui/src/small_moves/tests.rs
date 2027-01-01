@@ -8,9 +8,9 @@ use super::*;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 #[test]
-fn all_of_them_are_over_in_a_fifth_of_a_second() {
-    for takes in [SETTLE, ROLL, STEP_IN, SLIDE] {
-        assert!(takes < Duration::from_millis(200) && takes < JUST_NOW);
+fn none_is_cut_off_before_its_at_rest() {
+    for by in [SMALL, NUMBER, LEAVING] {
+        assert!(by.over() < JUST_NOW, "{by:?}");
     }
 }
 

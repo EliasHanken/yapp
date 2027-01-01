@@ -5,12 +5,15 @@
 //! - [`jukebox`]: what plays in each room, and what's next.
 //! - `asking`: who is in a room, without asking the server too often.
 //! - [`page`]: the card in the chat, and the page beside it.
+//! - `hearing`: has the page drawn again once others see a room than before.
 //! - here: the commands and buttons, and who may use them. What's said of a room stays in its own
-//!   chat, or is for the one who asked; only the page is elsewhere, if the owner says so.
+//!   chat, or is for the one who asked; only the page is elsewhere, if the owner says so and
+//!   everybody sees the room.
 //!
 //! It never listens: `yapp-bot-voice` can't. README.md says how to run it.
 
 mod asking;
+mod hearing;
 pub mod jukebox;
 pub mod library;
 pub mod page;
@@ -26,6 +29,7 @@ use yapp_bot::{Bot, Client, Interaction, Panel, Result};
 use yapp_bot_voice::Voice;
 
 use asking::{Asking, Whether};
+use hearing::Hearing;
 use jukebox::{Chosen, Jukebox, MOST_OF_ONE, Tune, WeakJukebox};
 use library::Library;
 use page::Choice;
@@ -40,10 +44,11 @@ const PANEL: &str = "music";
 const CHOICES: usize = 12;
 /// How many names `/songs` says at most.
 const NAMES: usize = 20;
-/// The page while its owner named no room for it.
+/// The page while it has no room to show. The same for every reason: that the owner named a
+/// private one is nobody's business here.
 const SETUP: &str = "To show a voice room here, the bot's owner names it as `room` in music.toml, \
-                     once Music is turned on for it. Everybody who can read this channel then sees \
-                     that room's name and what plays there, also if they can't see the room.";
+                     once Music is turned on for it. Only a room that everybody in this community \
+                     can see is shown.";
 const PLAY_WHAT: &str = "What shall I play? Write a name or some words after /play. /songs says \
                          what there is.";
 const NOTHING: &str = "Nothing plays here. Write /play to begin.";
@@ -121,7 +126,7 @@ fn made(client: Client, voice: &Voice, settings: Settings) -> anyhow::Result<(Bo
         move |i: Interaction| music.clone().asked(what, i)
     };
     let bot = Bot::new(client)
-        .voice(voice)
+        .voice(&Hearing::new(voice, &panel))
         .panel(&panel)
         .command("play", on(Do::Play))
         .command("pause", on(Do::Pause))
@@ -296,15 +301,16 @@ impl Music {
         ))
     }
 
-    /// The room that the page shows: only the one its owner named in the settings, and none if two
-    /// have that name. It's never chosen here, not even if there's only one: the page stands beside
-    /// another chat, whose readers may not see that room, and the bot can't know.
+    /// The room that the page shows: the one its owner named in the settings, and none if two have
+    /// that name. Only one that everybody sees counts, as the page stands beside another chat: a
+    /// private room that gets the name changes nothing. It's never chosen here, not even if there's
+    /// only one.
     async fn room_of_page(&self) -> Result<Option<(ChannelId, String)>> {
         let Some(name) = &self.shelf.room else {
             return Ok(None);
         };
         let mut rooms = self.client.voice_rooms().await?;
-        rooms.retain(|room| room.name == *name);
+        rooms.retain(|room| room.everyone && room.name == *name);
         let only = if rooms.len() == 1 { rooms.pop() } else { None };
         Ok(only.map(|room| (room.channel_id, room.name)))
     }

@@ -38,7 +38,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::{empty_state, not_connected};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{ContextMenu, MenuEvent};
@@ -406,16 +406,14 @@ impl EventsPage {
 /// How it's drawn.
 impl EventsPage {
     fn render_header(&self, inside: Option<&Listed>, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
+        let t = self.theme;
         let header = div()
             .flex_none()
             .h(px(t.layout.header_height))
             .px(Theme::space(4))
             .flex()
             .items_center()
-            .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(c.line);
+            .gap(Theme::space(1));
         let Some(listed) = inside else {
             return header
                 .justify_between()
@@ -582,13 +580,17 @@ impl EventsPage {
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (self.theme, self.theme.colors);
         let now = OffsetDateTime::now_utc();
-        let body = match &self.listed {
-            None => div()
+        let nothing = self.listed.as_ref().is_none_or(|all| all.is_empty());
+        let then = "What's coming up shows here once you are.";
+        let away = (nothing.then(|| not_connected(&self.client, then, &t))).flatten();
+        let body = match (away, &self.listed) {
+            (Some(page), _) => page.into_any_element(),
+            (_, None) => div()
                 .p(Theme::space(4))
                 .text_color(c.muted)
                 .child("Loading…")
                 .into_any_element(),
-            Some(all) if all.is_empty() => {
+            (_, Some(all)) if all.is_empty() => {
                 let how = match self.may_make {
                     true => "Plan one with New event above, or + beside a message.",
                     false => "When someone plans one in a channel you read, it’s here.",
@@ -599,7 +601,7 @@ impl EventsPage {
                     .aria_label("Nothing coming up")
                     .into_any_element()
             }
-            Some(all) => {
+            (_, Some(all)) => {
                 let rows = all.iter().enumerate();
                 let rows: Vec<AnyElement> = rows
                     .map(|(ix, listed)| self.render_row(ix, listed, now, window, cx))
@@ -946,6 +948,31 @@ mod tests {
             cx,
             _sub: sub,
             _kept: (rt, dir),
+        }
+    }
+
+    #[gpui::test]
+    fn without_a_connection_it_doesnt_say_nothings_coming_up(cx: &mut TestAppContext) {
+        use yapp_client_core::ConnectionState;
+
+        let f = open(cx, Vec::new());
+        f.page.update(f.cx, |p, cx| {
+            p.client.pretend_online();
+            cx.notify();
+        });
+        f.cx.run_until_parked();
+        assert!(a11y_tree::tree(f.cx).has("Status", "Nothing coming up"));
+        // Never heard of any, or of none.
+        for heard in [None, Some(Vec::new())] {
+            f.page.update(f.cx, |p, cx| {
+                let away = ConnectionState::Offline { retry_in_ms: 0 };
+                p.client.pretend_connection(away);
+                p.show(heard, HashSet::new(), true, cx);
+            });
+            f.cx.run_until_parked();
+            let tree = a11y_tree::tree(f.cx);
+            assert!(tree.has("Status", "Not connected"));
+            assert!(!tree.has("Status", "Nothing coming up"));
         }
     }
 

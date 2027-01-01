@@ -39,7 +39,7 @@ use super::{
     unsigned,
 };
 use crate::app::AppState;
-use crate::apps::agents::{self, Owned};
+use crate::apps::agents::{self, Owned, doing};
 use crate::apps::api::{count, may_post, require};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::limits::Use;
@@ -47,6 +47,7 @@ use crate::apps::live::app_live;
 use crate::authz::{self, readable_predicate};
 use crate::db;
 use crate::error::AppError;
+use crate::hub::AgentJob;
 use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
 use page::Of;
@@ -56,7 +57,7 @@ const MOST_OF_AGENTS: usize = 3;
 /// While others may have some there too, one agent has so many at most.
 const MOST_OF_ONE: usize = 2;
 /// How long one stays once its job is over, and how old an order may be that gets one.
-const STAYS: time::Duration = time::Duration::days(7);
+pub(in crate::apps) const STAYS: time::Duration = time::Duration::days(7);
 /// One that says nothing for so long doesn't hold up another job: its program is gone.
 const GIVEN_UP: time::Duration = time::Duration::hours(1);
 /// How long people have to read what another agent has finished, before a new job may take its place.
@@ -85,6 +86,31 @@ fn panel_id(order: MessageId) -> String {
 }
 
 // ---- The agent ----
+
+fn job_of(bot: &BotPrincipal, channel: ChannelId, order: MessageId) -> AgentJob {
+    AgentJob {
+        installation: bot.installation,
+        channel,
+        order,
+    }
+}
+
+/// Whether `job` has a tab that says it's over. It goes on saying what it says until `tx` ends.
+pub(in crate::apps) async fn is_over(
+    tx: &mut PgConnection,
+    job: &AgentJob,
+) -> Result<bool, AppError> {
+    let over: Option<bool> = sqlx::query_scalar(
+        "SELECT job_ended_at IS NOT NULL FROM app_panels \
+         WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 FOR SHARE",
+    )
+    .bind(job.channel.as_uuid())
+    .bind(job.installation.as_uuid())
+    .bind(panel_id(job.order))
+    .fetch_optional(tx)
+    .await?;
+    Ok(over == Some(true))
+}
 
 /// What lets `bot` say something about its jobs in `channel` holds until `tx` ends. Whose it is.
 async fn hold(
@@ -161,6 +187,9 @@ pub(crate) async fn make(
     let answer = says(state, &mut tx, bot, (channel, &id), &owner, &req.page).await?;
     let placed = Placed::one(&mut tx, channel, bot.installation, &id).await?;
     tx.commit().await?;
+    if req.page.how.is_over() {
+        doing::ended(state, job_of(bot, channel, req.order));
+    }
     tell_gone(state, gone, PanelGone::Removed);
     match placed.filter(|_| is_new) {
         Some(placed) => tell(state, &[placed]),
@@ -325,6 +354,9 @@ pub(crate) async fn set(
     let owner = hold(state, &mut tx, bot, channel).await?;
     let answer = says(state, &mut tx, bot, (channel, &id), &owner, req).await?;
     tx.commit().await?;
+    if req.how.is_over() {
+        doing::ended(state, job_of(bot, channel, order));
+    }
     tell_of(state, &Place::of(bot, channel, &id), &answer, req).await?;
     Ok(answer)
 }
@@ -445,6 +477,7 @@ pub(crate) async fn end_by_agent(
     let why = why.unwrap_or(&stopped);
     let is_new = ends(&mut tx, &tab, &owner.name, req.how, why).await?;
     tx.commit().await?;
+    doing::ended(state, job_of(bot, channel, order));
     if !is_new {
         return Ok(());
     }
