@@ -241,7 +241,8 @@ pub struct InviteDto {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
-    /// Who made it; missing for the operator's (CLI) invites or a deleted account.
+    /// Who made it; missing for the operator's (CLI) invites, a deleted account, and one of
+    /// the instance's in a workspace's list, unless you made it or administer the instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserDto>,
     /// The channel people who use it open first. Only to apps with `onboarding.v1`.

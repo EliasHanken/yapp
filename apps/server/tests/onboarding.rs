@@ -14,10 +14,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
-use yapp_domain::{ChannelId, WorkspaceId};
+use yapp_domain::{ChannelId, UserId, WorkspaceId};
 use yapp_protocol::http::{
-    CreateInviteResponse, CreateWorkspaceResponse, JoinWorkspaceResponse, ListInvitesResponse,
-    ListWorkspacesResponse, LoginResponse,
+    AuditAction, AuditLogResponse, CreateInviteResponse, CreateWorkspaceResponse,
+    JoinWorkspaceResponse, ListInvitesResponse, ListWorkspacesResponse, LoginResponse,
 };
 use yapp_protocol::version::{FEATURES_HEADER, ONBOARDING};
 use yapp_server::app::{AppState, Config, spawn};
@@ -784,4 +784,185 @@ async fn who_invites_people_learns_whether_the_owner_may_make_accounts(pool: PgP
         !owner_may(&c, c.srv.addr, &bob).await,
         "no longer allowed here"
     );
+}
+
+impl Ctx {
+    async fn runs_the_server(&self, user: UserId, does: bool) {
+        sqlx::query("UPDATE users SET instance_admin = $2 WHERE id = $1")
+            .bind(user.as_uuid())
+            .bind(does)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    /// A link into workspace A from `token`, who runs the server.
+    async fn server_link(&self, token: &str) -> CreateInviteResponse {
+        let body = json!({ "workspace_id": self.s.ws_a });
+        let r = self.post_json(token, "/v1/invites", &body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    }
+
+    /// What `path` of workspace A answers `token`, as it's sent.
+    async fn of_a(&self, token: &str, path: &str) -> String {
+        let path = format!("/v1/workspaces/{}/{path}", self.s.ws_a);
+        let r = self.get(token, &path).await;
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        r.text().await.unwrap()
+    }
+
+    async fn revoke_in_a(&self, token: &str, made: &CreateInviteResponse) -> StatusCode {
+        let path = format!("/v1/workspaces/{}/invites/{}", self.s.ws_a, made.invite.id);
+        let r = self.http.delete(self.url(&path)).bearer_auth(token).send();
+        r.await.unwrap().status()
+    }
+
+    /// Carol is in workspace A too.
+    async fn carol_joins_a(&self, alice: &str, carol: &str) {
+        let link = self.link(alice, self.s.ws_a, json!({})).await;
+        let link: CreateInviteResponse = link.json().await.unwrap();
+        let joined = self.join_as(carol, &link.code, true).await;
+        assert_eq!(joined.status(), StatusCode::OK);
+    }
+}
+
+/// Who runs the server is for nobody in a workspace to learn from the links made there (#864).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_of_the_servers_names_its_maker_only_to_them_and_who_runs_it(pool: PgPool) {
+    let c = ctx(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.carol_joins_a(&alice, &carol).await;
+    c.set_role(c.s.ws_a, c.s.bob, "admin").await;
+    c.set_role(c.s.ws_a, c.s.carol, "admin").await;
+    c.runs_the_server(c.s.bob, true).await;
+    let made = c.server_link(&bob).await;
+    let maker = async |token: &str| {
+        let list = c.of_a(token, "invites").await;
+        let list: ListInvitesResponse = serde_json::from_str(&list).unwrap();
+        let link = list.invites.into_iter().find(|i| i.id == made.invite.id);
+        link.expect("still listed").created_by.map(|u| u.id)
+    };
+    let bobs = c.s.bob.to_string();
+    for (who, token) in [("the owner", &alice), ("an admin", &carol)] {
+        assert_eq!(maker(token).await, None, "{who}");
+        assert!(!c.of_a(token, "invites").await.contains(&bobs), "{who}");
+    }
+    assert_eq!(maker(&bob).await, Some(c.s.bob), "their own");
+    c.runs_the_server(c.s.carol, true).await;
+    assert_eq!(maker(&carol).await, Some(c.s.bob), "runs the server too");
+    c.runs_the_server(c.s.bob, false).await;
+    assert_eq!(maker(&bob).await, Some(c.s.bob), "still their own");
+    assert_eq!(maker(&alice).await, None, "nor who ran it once");
+
+    // The workspace's own links say who made them, as before.
+    let own = c.link(&bob, c.s.ws_a, json!({})).await;
+    assert_eq!(own.status(), StatusCode::OK);
+    assert!(c.of_a(&alice, "invites").await.contains(&bobs));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_log_doesnt_say_who_made_a_link_of_the_servers(pool: PgPool) {
+    use AuditAction::{InviteCreated, InviteRevoked};
+    let c = ctx(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.carol_joins_a(&alice, &carol).await;
+    c.set_role(c.s.ws_a, c.s.bob, "admin").await;
+    c.set_role(c.s.ws_a, c.s.carol, "admin").await;
+    c.runs_the_server(c.s.bob, true).await;
+    let (made, kept) = (c.server_link(&bob).await, c.server_link(&bob).await);
+    assert_eq!(c.revoke_in_a(&alice, &made).await, StatusCode::NO_CONTENT);
+
+    // Each entry's action, who did it and to whom; newest first.
+    let log = async |token: &str, filter: &str| {
+        let kinds = "action=invite_created,invite_revoked";
+        let log = c.of_a(token, &format!("audit?{kinds}{filter}")).await;
+        let log: AuditLogResponse = serde_json::from_str(&log).unwrap();
+        let entries = log.entries.into_iter();
+        entries
+            .map(|e| (e.action, e.actor.map(|u| u.id), e.target.map(|u| u.id)))
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (Some(c.s.alice), Some(c.s.bob));
+    // Alice's own link, which carol joined with, is the oldest.
+    let untold = [
+        (InviteRevoked, a, None),
+        (InviteCreated, None, None),
+        (InviteCreated, None, None),
+        (InviteCreated, a, None),
+    ];
+    let told = [
+        (InviteRevoked, a, b),
+        (InviteCreated, b, None),
+        (InviteCreated, b, None),
+        (InviteCreated, a, None),
+    ];
+    let (by_bob, of_bob) = (
+        format!("&actor={}", c.s.bob),
+        format!("&target={}", c.s.bob),
+    );
+    for (who, token) in [("the owner", &alice), ("an admin", &carol)] {
+        assert_eq!(log(token, "").await, untold, "{who}");
+        // Asking for one person's entries doesn't tell either.
+        assert_eq!(log(token, &by_bob).await, [], "{who}");
+        assert_eq!(log(token, &of_bob).await, [], "{who}");
+    }
+    assert_eq!(log(&bob, "").await, told, "their own");
+    c.runs_the_server(c.s.carol, true).await;
+    assert_eq!(log(&carol, "").await, told, "runs the server too");
+    assert_eq!(log(&carol, &by_bob).await, told[1..3]);
+    assert_eq!(log(&carol, &of_bob).await, told[..1]);
+
+    // The maker of a workspace's own link is told, as before.
+    let own = c
+        .link(&bob, c.s.ws_a, json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(c.revoke_in_a(&alice, &own).await, StatusCode::NO_CONTENT);
+    assert_eq!(log(&alice, &by_bob).await, [(InviteCreated, b, None)]);
+    assert_eq!(log(&alice, &of_bob).await, [(InviteRevoked, a, b)]);
+    drop(kept);
+}
+
+/// Not being told who made it changes nothing about who may revoke it.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_may_revoke_a_link_of_the_servers_goes_by_its_maker(pool: PgPool) {
+    let c = ctx(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    c.carol_joins_a(&alice, &carol).await;
+    c.set_role(c.s.ws_a, c.s.carol, "admin").await;
+    c.runs_the_server(c.s.bob, true).await;
+    let mut links = Vec::new();
+    for _ in 0..3 {
+        links.push(c.server_link(&bob).await);
+    }
+    let gone = StatusCode::NO_CONTENT;
+    assert_eq!(
+        c.revoke_in_a(&carol, &links[0]).await,
+        gone,
+        "above a member"
+    );
+    c.set_role(c.s.ws_a, c.s.bob, "admin").await;
+    let refused = c.revoke_in_a(&carol, &links[1]).await;
+    assert_eq!(refused, StatusCode::FORBIDDEN, "level with an admin");
+    assert_eq!(c.revoke_in_a(&alice, &links[1]).await, gone, "the owner");
+    assert_eq!(c.revoke_in_a(&bob, &links[2]).await, gone, "their own");
+    c.runs_the_server(c.s.alice, true).await;
+    let owners = c.server_link(&alice).await;
+    let refused = c.revoke_in_a(&carol, &owners).await;
+    assert_eq!(refused, StatusCode::FORBIDDEN, "below the owner");
 }
