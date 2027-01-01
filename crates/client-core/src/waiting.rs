@@ -22,13 +22,16 @@ use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::{Shared, now_ms, send_backoff_ms};
 use crate::error::{ClientError, Result};
 
+/// The channel it changed something in, and where it hears of it.
+type Asker = (ChannelId, oneshot::Sender<Result<()>>);
+
 #[derive(Default)]
 pub(crate) struct Waits {
     /// Something waits, or may go now.
     pub(crate) wake: Notify,
     /// Who changed it and is still there to hear what the server says, by its turn, and in which
     /// channel. Held while one is kept, so that no answer comes before whoever asked is in here.
-    asked: tokio::sync::Mutex<HashMap<i64, (ChannelId, oneshot::Sender<Result<()>>)>>,
+    asked: tokio::sync::Mutex<HashMap<i64, Asker>>,
 }
 
 impl ClientHandle {
