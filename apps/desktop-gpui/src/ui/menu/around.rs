@@ -8,13 +8,13 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Length, Pixels, Point, Position, Size, Style,
-    Styled as _, Window, point, px,
+    Window, point, px,
 };
 
 use super::Floats;
 use super::aim::{MARGIN, heads_to};
 use super::beside::highest;
-use crate::ui::scrollbar::Scrolls as _;
+use crate::ui::grows::Begins;
 
 /// No menu's rows make it wider than this.
 const WIDEST: Pixels = px(360.0);
@@ -171,15 +171,12 @@ impl Element for Around {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let Floats { what, scroll } = self.menu.take()?;
-        let t = crate::appearance::theme(window, cx);
+        let menu = self.menu.take()?;
         let room = window.viewport_size();
-        let menu = what.max_h(self.to.highest(of, room).min(highest(window)));
-        let menu = match &scroll {
-            Some(scroll) => menu.scrolls_with(scroll, &t),
-            None => menu.scrolls(&t),
-        };
-        let mut menu = menu.into_any_element();
+        let most = self.to.highest(of, room).min(highest(window));
+        let mut menu = menu
+            .grows(Begins::There(of), most, window, cx)
+            .into_any_element();
         let its = menu.layout_as_root(AvailableSpace::min_size(), window, cx);
         let at = self.to.place(of, its, room);
         self.drawn.set(Drawn {
