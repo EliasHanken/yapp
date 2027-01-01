@@ -49,10 +49,8 @@ impl Reporter {
     }
 
     fn is_caught(&self) -> bool {
-        let thread = std::thread::current();
-        thread
-            .name()
-            .is_some_and(|name| self.caught.contains(&name))
+        crate::thread::current()
+            .is_some_and(|thread| thread.name().is_some_and(|n| self.caught.contains(&n)))
     }
 
     /// Write `crash` unless the same bug was written this run. Never panics: it runs
@@ -87,9 +85,11 @@ fn seconds_now() -> u64 {
         .as_secs()
 }
 
-/// Install the hook for this process, in front of the one already installed.
+/// Install the hook for this process, in front of the one already installed. On the main thread:
+/// it's the one that may still panic when its own things are gone.
 pub fn install(reporter: Reporter) {
     let reporter = Arc::new(reporter);
+    let _ = crate::thread::current();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !reporter.is_caught() {
@@ -116,7 +116,7 @@ fn crash_of(info: &PanicHookInfo<'_>) -> Crash {
         location: info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())),
-        thread: std::thread::current().name().map(str::to_owned),
+        thread: crate::thread::current().and_then(|thread| thread.name().map(str::to_owned)),
         frames: frames(),
     }
 }

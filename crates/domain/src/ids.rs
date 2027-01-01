@@ -217,6 +217,10 @@ id_type!(
     InteractionId
 );
 id_type!(
+    /// A bot's ask for a person's yes (`asks.v1`, ADR-0016). Not its message's id.
+    AskId
+);
+id_type!(
     /// One option of a poll (#161). Options get new ids whenever the author edits them,
     /// which is only allowed before anyone votes, so a vote never lands on an option
     /// whose text changed under it.

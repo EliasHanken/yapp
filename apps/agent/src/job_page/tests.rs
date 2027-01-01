@@ -663,6 +663,44 @@ fn the_longest_change_fits() {
 }
 
 #[test]
+fn a_no_after_the_result_changes_what_the_page_begins_with() {
+    let now = Instant::now();
+    let no = "It left its walls.";
+    for (more, begins) in [
+        (
+            json!({}),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "not_done": "The rest" }),
+            "**Not all of it is done.** It left its walls.\n\n",
+        ),
+        (
+            json!({ "needs_you": "A name", "not_done": "The rest" }),
+            "**Needs you:** A name\n\n**Not done:** It left its walls.\n\n",
+        ),
+    ] {
+        let mut job = super::tests::begins(DocId::new());
+        let mut docs = Docs::of(&mut job, now);
+        let mut end =
+            json!({ "result": "**Done.**\n\nAll\tof it\nholds.", "not_checked": "Nothing" });
+        for (name, text) in more.as_object().unwrap() {
+            end[name] = text.clone();
+        }
+        job.shows(show(end)).unwrap();
+        docs.takes(&mut job, now);
+        let below = docs.text.split_once("\n\n").unwrap().1.to_owned();
+        job.hears_a_no(no);
+        docs.takes(&mut job, now);
+        assert_eq!(docs.text, format!("{begins}{below}"));
+        assert_ne!(job.ended(), Some(Ended::Done));
+        // It's said once.
+        job.hears_a_no(no);
+        assert!(job.is_over());
+    }
+}
+
+#[test]
 fn a_call_that_doesnt_fit_shows_nothing() {
     let one = steps(&[("Look", false)]);
     let nine: Vec<_> = (0..9).map(|n| json!({ "text": n.to_string() })).collect();

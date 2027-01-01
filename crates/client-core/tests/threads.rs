@@ -1795,7 +1795,11 @@ async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: P
     assert!(eventually(T, || async { phone.thread_unread(root).unwrap() == 0 }).await);
 
     // Unfollowed, Bob's next reply counts for nobody and her list drops it.
-    alice.set_thread_following(ch, root, false).await.unwrap();
+    let unfollows = alice.set_thread_following(ch, root, false);
+    assert!(!alice.follows_thread(root), "on the click");
+    assert!(alice.followed_threads().unwrap()[0].leaving);
+    unfollows.await.unwrap();
+    assert!(!alice.follows_thread(root));
     assert!(eventually(T, || async { alice.followed_threads().unwrap().is_empty() }).await);
     sent(
         &bob,
@@ -1806,6 +1810,20 @@ async fn a_followed_thread_counts_new_replies_until_read_on_every_device(pool: P
     assert_eq!(alice.thread_unread(root).unwrap(), 0);
     assert!(!alice.thread_follow(root).unwrap().unwrap().following);
     phone.shutdown().await;
+}
+
+/// It shows on the click, and goes back if the server says no (#840).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_thread_the_server_doesnt_let_you_follow_goes_back(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let gone = MessageId::new();
+    let follows = alice.set_thread_following(env.s.a_general, gone, true);
+    let listed = || alice.followed_threads().unwrap();
+    assert!(alice.follows_thread(gone) && listed()[0].root_id == gone);
+    follows.await.unwrap_err();
+    assert!(!alice.follows_thread(gone) && listed().is_empty());
 }
 
 /// Threads by keyboard: "Open the latest thread" opens the one replied to last here,

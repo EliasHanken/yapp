@@ -1137,6 +1137,7 @@ impl ClientHandle {
             friends,
             inbox,
             follow_fetch: Default::default(),
+            following: Default::default(),
             public_origin: Default::default(),
             server_version: Default::default(),
             landing: Default::default(),
@@ -1792,7 +1793,7 @@ impl ClientHandle {
 
     /// Whether what you change shows before the server answers: only while connected, or it
     /// would look saved, and not while trying out a role, when nothing you press counts.
-    fn shows_at_once(&self) -> bool {
+    pub(crate) fn shows_at_once(&self) -> bool {
         self.connection() == ConnectionState::Online && !self.shared.api.trying_out().is_on()
     }
 

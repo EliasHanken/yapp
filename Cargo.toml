@@ -35,6 +35,7 @@ members = [
     "crates/picture-size",
     "crates/play-pack",
     "crates/protocol",
+    "crates/quiet-start",
     "crates/rendition",
     "crates/server-address",
     "crates/single-instance",

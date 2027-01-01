@@ -4,6 +4,9 @@
 //!
 //! However it quits, it first waits a moment until what was just written is kept or sent.
 
+#[cfg(windows)]
+mod windows;
+
 use std::pin::Pin;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -15,6 +18,9 @@ use crate::confirm::Confirmation;
 use crate::confirm::asks::{self, Unsent};
 use crate::job::Jobs;
 use crate::shell::Shell;
+
+#[cfg(windows)]
+pub(crate) use self::windows::close_what_is_left;
 
 /// The chat, which knows what isn't sent, and its window.
 struct AskedBy {

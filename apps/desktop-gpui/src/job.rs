@@ -36,6 +36,17 @@ impl Jobs {
             of: PhantomData,
         }
     }
+
+    /// Does `work` on a thread that may wait for the disk. A job waits for that thread and wakes
+    /// whoever waits for this. Tokio's own `spawn_blocking` would wake them from that thread, and
+    /// GPUI lets a test's tasks be woken on the test's own thread only, where its jobs run.
+    pub(crate) fn spawn_blocking<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(
+        &self,
+        work: F,
+    ) -> impl Future<Output = Result<T, JoinError>> + use<T, F> {
+        let job = self.spawn(async move { tokio::task::spawn_blocking(work).await });
+        async move { job.await? }
+    }
 }
 
 /// All else is as tokio has it.
@@ -80,7 +91,10 @@ impl Drop for Job {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::form::testing::run_jobs_until;
 
     #[test]
     fn a_job_gives_its_own_answer_and_says_when_it_was_stopped_or_broke() {
@@ -95,6 +109,23 @@ mod tests {
         assert!(rt.block_on(stopped).unwrap_err().is_cancelled());
         let broke = jobs.spawn(async { panic!("on purpose") as u8 });
         assert!(rt.block_on(broke).unwrap_err().is_panic());
+    }
+
+    /// However long it takes, and whatever thread it's done on.
+    #[gpui::test]
+    fn slow_work_wakes_its_task_on_the_tests_thread(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cx = cx.add_empty_window();
+        let (go, wait) = std::sync::mpsc::channel();
+        let work = Jobs::on(rt.handle()).spawn_blocking(move || wait.recv().unwrap());
+        let task = cx.spawn(async move |_| work.await.unwrap());
+        cx.run_until_parked();
+        assert!(!task.is_ready(), "the task is waiting for the work");
+        go.send(7).unwrap();
+        assert!(run_jobs_until(&rt, cx, |_| task.is_ready()));
     }
 
     /// What's asked for once and never looked at again still gets done.
