@@ -398,6 +398,18 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
 This is for an agent that `yapp-agent` starts itself (`connect` and `run`), which is **in no release yet**. One with a
 console, as above, has no level.
 
+**First, once, in your terminal:**
+
+```sh
+git config --global safe.bareRepository explicit
+```
+
+Git takes a folder for one of its own by what lies in it, whatever it's called, and starts the programs that its settings
+name. An agent writes in its project, and your own `git status`, or a prompt that shows the branch, reads there. With this
+line git no longer guesses. It still goes by any folder that's called `.git`, so `yapp-agent look` stays worth running.
+`yapp-agent` tells you as long as it isn't set, and never sets it for you. It looks for such
+folders too, but by then they're there.
+
 When you connect a new agent on a Mac, you're asked how much it may do there:
 
 - **Build things.** It works in its folder without asking: commands, packages, the web, a dev server, commits. It asks you at
@@ -409,19 +421,38 @@ To change it later, end the agent and type `yapp-agent level forge-bot --builder
 
 **What a Builder can cost you:**
 
+- **Orders aren't signed yet.** So whoever runs your YAPP server, or has your session, can order it as you. And what's in the
+  project can get out without a question here.
+- **What it reads can steer it:** messages in the channel, pages in Docs, files of the repository, packages and pages on the web.
 - **What's in the project can get out**, its `.env` too. Packages and the web go both ways, and a bad package needs no question.
   Use test keys with a limit there.
 - **It can talk to programs on your computer that listen on a port**, such as a database without a password. What it starts can
   be reached from your network too, if it listens to more than this computer.
-- **A yes to a command outside the sandbox is a big one.** It can do what you can. The question shows all of the command and
-  the files of the project that we know it goes by. But a script, a build file or a git hook can have it do more, and can change
+- **A yes to a command outside the sandbox is a big one.** It can do what you can. So that yes has a number, which you type with
+  it. The question shows all of the command and the files that we know it goes by: those of the project, and those that lie
+  elsewhere where the agent can write, such as Cargo's settings in its cache. If one of them changes, comes or leads elsewhere
+  before your yes, the yes doesn't count. But a script, a build file or a git hook can have it do more, and can change
   right after your yes. If you don't know what it starts, say no and ask the agent.
 - **A yes to a site counts until the job is over**, for all its commands.
 
 **What stays shut:** your other files, other sessions of Claude Code, your own skills, hooks and connectors, and keys for signing.
 `git rebase` and changes to git's settings or hooks
 need your yes. An agent never makes a git folder: if the project has none, run `git init` there yourself and start the
-agent again. If that folder is replaced while the agent runs, it stops and says so.
+agent again. If that folder is replaced while the agent runs, or git would pass over it, the agent stops and says so. It also
+stops once a git folder, or one that git takes for its own, turns up further down. **The likeliest false alarm:** a tool that
+fetches its packages with git into the project, as Swift does in `.build`. Have it put them elsewhere, or take them away.
+Files that your git goes by are shut for the agent too, if the project's git settings name them, such as hooks in `.githooks`.
+So are files that `CLAUDE.md` takes in with `@`, as they were at the start: a change asks you.
+
+**What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new one of those further
+down stops nothing. At the end of the job the agent's computer names them. Look before you open the folder.
+
+**It reads programs in your home folder**, and only the parts where the usual installers put them, without the sign-ins that lie
+beside. An installed version with an `etc/npmrc` or a `pip.conf` in it stays shut. What you put into a program's own folder
+yourself it can read, such as a password in Maven's `conf/settings.xml`.
+
+**Your keychain:** the check puts a made-up item in, sees whether a command in the sandbox gets it, and takes it away again. If it
+can't put one in, its last line says that this wasn't tried.
 
 **Stop ends its dev server too**, and so does the end of the job. It looks twice a second at what runs. One that hides
 faster than that, or that Docker runs for it, you have to end yourself.
@@ -442,8 +473,9 @@ So it does with a few that the agent may write, and that say what runs later: `.
 `.circleci`, `.envrc`, `.devcontainer`, `.pre-commit-config.yaml` and `*.code-workspace`. What starts
 programs comes first. After 200 lines it says how many more there are. **There are more such names
 than we know**, so an empty list is no proof.
-It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the
-project's own `.git` it doesn't look into.
+Of the project's own `.git` it says if it isn't whole, and which files of the project its settings have git go by.
+It changes nothing and starts nothing of what it finds. **It doesn't judge the code**, and the hooks
+in the project's own `.git` it doesn't list.
 
 - **What it made is a stranger's program.** `cargo run`, `npm install` or a test in your terminal
   runs it with all your rights. Ask the agent to run it, or read it first.
@@ -451,7 +483,8 @@ project's own `.git` it doesn't look into.
   `build.rs`, or load its `eslint.config.js`. Before you open the folder there, run
   `git status --ignored -uall` in its top folder and read what's new: plain `git diff` doesn't show
   new files. `git diff` shows the rest. Or say no when the editor asks whether you trust the folder.
-- **Git can start programs too.** The agent can't write in `.git`. But it can make a folder that
+- **Git can start programs too.** A careful agent and a console can't write in `.git`. A Builder's commands can, or it couldn't
+  commit: all but the hooks, the settings and a few more that have git start something. And each can make a folder that
   only looks like a git folder, with files such as `HEAD` and `config` and folders `objects` and
   `refs`, and a plain `git status` *inside that folder* runs what its `config` says. A prompt that
   shows the branch asks git by itself, as soon as you `cd` there. So look at the list of changed
