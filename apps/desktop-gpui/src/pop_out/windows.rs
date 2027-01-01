@@ -44,8 +44,6 @@ use crate::staying::handle;
 /// Asks a tile's window to take the keyboard. Posted, as Windows tells GPUI at once and GPUI
 /// may be in the middle of something. (GPUI's own messages begin at `WM_USER`.)
 const TAKE_KEYBOARD: u32 = WM_APP + 851;
-/// Tells GPUI the scale of a tile's window, as `WM_DPICHANGED` does.
-const RESCALE: u32 = WM_APP + 852;
 /// Which of a window's additions this one is.
 const OURS: usize = 851;
 
@@ -62,6 +60,8 @@ thread_local! {
     static CARRIED: Cell<Option<Carried>> = const { Cell::new(None) };
     /// The main button went down on a tile and isn't up yet.
     static HELD: Cell<bool> = const { Cell::new(false) };
+    /// The next word of a scale is [`rescale`]'s, not Windows' own.
+    static RESCALES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Windows' ports. None where it can't leave a window out of recordings and pictures of the
@@ -201,10 +201,8 @@ unsafe extern "system" fn procedure(
 ) -> LRESULT {
     let is_carried = || CARRIED.get().is_some_and(|tile| tile.window == window);
     match message {
-        // Where most of it is. It's told the scale there once it's put somewhere.
-        WM_DPICHANGED if is_carried() => return LRESULT(0),
-        // SAFETY: as it comes from Windows, with a place that outlives the call.
-        RESCALE => return unsafe { DefSubclassProc(window, WM_DPICHANGED, w, l) },
+        // Windows' own, by where most of it is. It's told that once it's put somewhere.
+        WM_DPICHANGED if !RESCALES.take() && is_carried() => return LRESULT(0),
         WM_LBUTTONDOWN => {
             // SAFETY: handed on as it came. GPUI takes the mouse with that.
             let heard = unsafe { DefSubclassProc(window, message, w, l) };
@@ -284,11 +282,17 @@ fn put(window: HWND, area: RECT, more: SET_WINDOW_POS_FLAGS) -> Result<()> {
     Ok(())
 }
 
-/// Tell GPUI that `window` has this many dots per inch now, and to cover `area`.
+/// Tell GPUI that `window` has this many dots per inch now, and to cover `area`, as Windows
+/// does. No message of our own, as that would carry an address, which others could make up.
 fn rescale(window: HWND, dpi: u32, area: RECT) {
     let (dpi, area) = (dpi as usize, LPARAM(&raw const area as isize));
     // SAFETY: to a tile's window, on its own thread; the place outlives the call.
-    unsafe { SendMessageW(window, RESCALE, Some(WPARAM((dpi << 16) | dpi)), Some(area)) };
+    unsafe {
+        RESCALES.set(true);
+        let dpi = WPARAM((dpi << 16) | dpi);
+        SendMessageW(window, WM_DPICHANGED, Some(dpi), Some(area));
+        RESCALES.set(false);
+    }
 }
 
 /// Have the point `by` of `window` come under the `pointer`, in pixels all the way: near the

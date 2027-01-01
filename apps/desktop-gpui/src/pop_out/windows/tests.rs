@@ -132,7 +132,7 @@ fn the_main_display_comes_first_and_each_has_a_name_of_its_own() {
 
 thread_local! {
     /// The window comes to a display of another scale the next time it moves.
-    static RESCALES: Cell<bool> = const { Cell::new(false) };
+    static COMES_TO_ANOTHER: Cell<bool> = const { Cell::new(false) };
     /// Made-up displays, where a test has any, and the scale that Windows gives the window
     /// there: that of the display with most of it.
     pub(super) static DISPLAYS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
@@ -188,7 +188,7 @@ unsafe extern "system" fn as_gpui(window: HWND, message: u32, w: WPARAM, l: LPAR
     if message == WM_MOUSEACTIVATE {
         return LRESULT(MA_ACTIVATE as isize);
     }
-    if message == WM_MOVE && RESCALES.take() {
+    if message == WM_MOVE && COMES_TO_ANOTHER.take() {
         let now = area_of(window).unwrap();
         // SAFETY: this test's own window.
         unsafe {
@@ -335,10 +335,10 @@ fn a_tile_covers_just_its_place_above_the_others_and_moves_no_keyboard() {
 fn a_tile_put_on_a_display_of_another_scale_isnt_scaled_twice() {
     let window = Unseen::new();
     refuse_the_keyboard(window.0).unwrap();
-    RESCALES.set(true);
+    COMES_TO_ANOTHER.set(true);
     let place = area(120, 90, 480, 270);
     put(window.0, place, SET_WINDOW_POS_FLAGS(0)).unwrap();
-    assert!(!RESCALES.get(), "it was");
+    assert!(!COMES_TO_ANOTHER.get(), "it was");
     assert_eq!(area_of(window.0).unwrap(), place);
 }
 
