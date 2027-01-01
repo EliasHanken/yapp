@@ -211,8 +211,8 @@ impl Call {
         let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
         let answer = self.wire.plug(1, &answer);
         self.ada.accept(TRY, answer).await.unwrap();
-        assert_eq!(news(&mut self.bob_news).await, DirectNews::Works);
-        assert_eq!(news(&mut self.ada_news).await, DirectNews::Works);
+        works(&mut self.bob_news).await;
+        works(&mut self.ada_news).await;
     }
 
     async fn connected() -> Call {
@@ -228,13 +228,19 @@ impl Call {
             // The one it's played by brings something, and the other nothing.
             round.iter().any(|p| p.loud) && round.iter().all(|p| p.loud == (p.way == way))
         });
-        // On a busy machine the beats may stop for a moment. The app asks again then, too.
+        match way {
+            Way::Relay => heard.await,
+            Way::Direct => self.asking(heard).await,
+        }
+    }
+
+    /// Waits for `heard`, which needs the direct way. On a busy machine the beats may stop for
+    /// a moment: the app asks again then, too.
+    async fn asking(&self, heard: impl Future<Output = ()>) {
         let asks = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if way == Way::Direct {
-                    self.bob.listen(TRY, true);
-                }
+                self.bob.listen(TRY, true);
             }
         };
         tokio::select! {
@@ -243,12 +249,17 @@ impl Call {
         }
     }
 
-    /// Bob asks to hear her directly, and does. She pauses now and then, as people do: with no
-    /// pause at all the change needs 3 s in which the beats never stop, which a busy machine
-    /// may not have in a while. Not before measuring a silence: the pause may still be on its
-    /// way through the media server.
+    /// Bob asks to hear her directly, and does.
     async fn goes_direct(&self) {
         self.bob.listen(TRY, true);
+        self.pausing(self.plays(Way::Direct)).await;
+    }
+
+    /// Waits for `heard` while she pauses now and then, as people do: with no pause at all a
+    /// change to the direct way needs 3 s in which the beats never stop, which a busy machine
+    /// may not have in a while. Not before measuring a silence: the pause may still be on its
+    /// way through the media server.
+    async fn pausing(&self, heard: impl Future<Output = ()>) {
         let pauses = async {
             loop {
                 self.pauses.store(true, Ordering::SeqCst);
@@ -258,7 +269,7 @@ impl Call {
             }
         };
         tokio::select! {
-            () = self.plays(Way::Direct) => {}
+            () = heard => {}
             () = pauses => {}
         }
         self.pauses.store(false, Ordering::SeqCst);
@@ -270,6 +281,8 @@ impl Call {
         state.current.as_ref().unwrap().path.ours().is_enabled()
     }
 
+    /// Only where nothing can be heard from then on. A silence that the relay soon ends, as it
+    /// does when the direct way falls silent, may be over before this has seen it.
     async fn is_silent(&self) {
         self.heard(|round| round.iter().all(|p| !p.loud)).await;
     }
@@ -434,9 +447,53 @@ async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
     }
 }
 
+/// Waits until a connection works. A busy machine may take longer than it should, which is
+/// said first; but it isn't given up.
+async fn works(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
+    loop {
+        match news(of).await {
+            DirectNews::Works => return,
+            DirectNews::Quiet => {}
+            DirectNews::Over => panic!("it was given up"),
+        }
+    }
+}
+
 /// Waits for the end of a connection, whatever came before it.
 async fn over(of: &mut mpsc::UnboundedReceiver<CallEvent>) {
     while news(of).await != DirectNews::Over {}
+}
+
+/// On a computer or a network that stalls again and again, the two reach each other long
+/// before the beats come steadily. Ada's end is in the test's hands here, with her beats.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_stalls_from_the_start_isnt_given_up() {
+    let microphone = || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+    let (bob, mut bob_news) = side(&microphone());
+    bob.joined("ada");
+    let voice = bob.0.call.voices.voice("bob", Arc::new(AtomicU8::new(100)));
+    let gate = Gate::new(Arc::default(), Way::Direct, Box::new(voice));
+    let ada = Path::new(RtcAudioSource::Native(microphone()), false, gate, None).unwrap();
+    let offer = ada.offer(|| ()).await.unwrap();
+    let answer = bob.answer(TRY, "ada", offer).await.unwrap();
+    ada.accept(&answer, &Mutex::default()).await.unwrap();
+
+    let beats = async |every: Duration| -> () {
+        loop {
+            ada.beat();
+            tokio::time::sleep(every).await;
+        }
+    };
+    // Each comes long after the one before has stopped counting.
+    tokio::select! {
+        first = news(&mut bob_news) => assert_eq!(first, DirectNews::Quiet),
+        () = beats(Duration::from_millis(200)) => {}
+    }
+    tokio::select! {
+        () = works(&mut bob_news) => {}
+        () = beats(Duration::from_millis(20)) => {}
+    }
+    bob.stop();
 }
 
 /// The plan's checks before building on it: a second track of the same microphone sends
@@ -451,7 +508,10 @@ async fn a_track_of_its_own_goes_on_while_the_rooms_is_muted_and_the_other_way_r
 
     call.ada_track.unmute();
     call.ada.send(false);
-    call.is_silent().await;
+    // The relay takes over from a direct way that fell silent, so that's what stays.
+    let by_the_relay_only = |p: &Played| p.came == (p.way == Way::Relay);
+    call.heard(|round| round.iter().all(by_the_relay_only))
+        .await;
     call.bob.listen(TRY, false);
     call.plays(Way::Relay).await;
     call.end();
@@ -548,7 +608,11 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     let mut call = Call::connected().await;
     call.goes_direct().await;
     call.bob.deafen(true);
-    call.is_silent().await;
+    // Both ways bring her, and the direct one is on: it's the one that isn't let through. What
+    // the relay brings is the room's to silence, and it's heard here if the beats stop.
+    let nothing_of_both =
+        |round: &[Played]| round.len() == 2 && round.iter().all(|p| p.came && !p.loud);
+    call.pausing(call.asking(call.heard(nothing_of_both))).await;
     call.bob.deafen(false);
     call.goes_direct().await;
 
