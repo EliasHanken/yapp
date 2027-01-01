@@ -234,7 +234,7 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 | Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |
 | Windows tests (media), (server), (app) | The same parts, without a LiveKit |
 
-The long parts are built once and run on two or three machines (`linux-tests.yml`,
+The long parts are built once and run on two to four machines (`linux-tests.yml`,
 `windows-tests.yml`). `scripts/test-shares.py` shares the tests out by the time they take, and
 its last job, "Every test ran once", holds what ran against what the build has. A machine
 that failed can be started again by itself for a day.
