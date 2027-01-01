@@ -306,6 +306,25 @@ async fn a_word_in_the_middle_goes_in_where_the_tool_can() {
     ai.end().await;
 }
 
+/// Else whoever gave the word would take it for one that never got in.
+#[tokio::test]
+async fn a_turn_ends_after_the_answer_about_a_word_in_it() {
+    let env = Env::new();
+    env.ai.can(&json!({}), true);
+    env.ai
+        .plays(&[json!([{ "word": "late" }]), json!([{ "word": "never" }])]);
+    let (mut ai, ..) = env.open(None).await;
+    ai.prompt("x").unwrap();
+    ai.steer("and y").unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Steered(true));
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    // It isn't waited for without end.
+    ai.prompt("x").unwrap();
+    ai.steer("and y").unwrap();
+    assert_eq!(next(&mut ai).await.unwrap(), Tells::Ended(End::Done));
+    ai.end().await;
+}
+
 #[tokio::test]
 async fn one_that_dies_or_speaks_nonsense_is_an_error() {
     let env = Env::new();

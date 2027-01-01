@@ -693,6 +693,8 @@ pub const NOTHING_RUNS: &str = "Nothing runs, so there's nothing to stop.";
 pub const STOPPED_EARLY: &str = "Stopped.";
 pub const PASSED_ON: &str = "That's passed on from elsewhere, so I don't take it as your word.";
 pub const CHANGED: &str = "That message was changed, so I leave it. Write it again as a new one.";
+pub const MAYBE_DONE: &str = "My work ended right when this came, and I can't tell whether it still \
+    got in. Look at what I made, and write it again if it's missing.";
 pub const OLD: &str = "That's a while ago, so I leave it. Write it again if you want it.";
 pub const UNSIGNED: &str = "I take signed orders only, and this one has no signature.";
 pub const UNKEPT: &str = "I couldn't write that order down on my computer, so I leave it. Its disk \
