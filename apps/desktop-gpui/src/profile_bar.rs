@@ -15,7 +15,7 @@ use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::call_box::{INSET, bar_frame};
+use crate::call_box::{INSET, bar_frame, bar_ground};
 use crate::icons::Icon;
 use crate::lit_faces::Face;
 use crate::profile_card::Opener;
@@ -96,7 +96,7 @@ fn says(
 fn status_menu(chosen: Presence, writes: bool, t: &Theme) -> Menu<StatusChoice> {
     let menu = Menu::new("status-menu", "Your status").width(208.0);
     let menu = Presence::ALL.into_iter().fold(menu, |menu, presence| {
-        let shape = status::badge(status::shape(presence), SHAPE, t.colors.panel, t);
+        let shape = status::badge(status::shape(presence), SHAPE, bar_ground(t), t);
         menu.item(
             MenuItem::new(StatusChoice::Show(presence), status::choice_label(presence))
                 .lead(shape)
@@ -199,7 +199,7 @@ impl Shell {
 
     fn with_your_status(&self, picture: AnyElement) -> AnyElement {
         let t = &self.theme;
-        with_status(picture, PICTURE, self.shown_status(), t.colors.panel, t)
+        with_status(picture, PICTURE, self.shown_status(), bar_ground(t), t)
     }
 
     /// Your picture, your name and what's said of you under it: one button, for your card.

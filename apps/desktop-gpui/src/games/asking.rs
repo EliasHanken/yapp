@@ -264,7 +264,7 @@ impl AskToPlay {
             .py(Theme::space(2))
             .rounded(px(t.radius.sm))
             .border_1()
-            .border_color(if chosen { c.accent } else { c.bg })
+            .border_color(if chosen { c.text } else { c.bg })
             .when(chosen, |d| d.bg(c.selected))
             .hover(|s| s.bg(c.hover))
             .cursor_pointer()

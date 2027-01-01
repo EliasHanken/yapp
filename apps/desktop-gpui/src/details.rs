@@ -224,9 +224,7 @@ impl Shell {
             .flex_none()
             .w(px(t.layout.inspector_width))
             .h_full()
-            .bg(c.bg)
-            .border_l_1()
-            .border_color(c.line)
+            .bg(c.sidebar)
             .flex()
             .flex_col()
             .child(
@@ -237,8 +235,6 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(2))
                     .px(Theme::space(4))
-                    .border_b_1()
-                    .border_color(c.line)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
                     .children(self.render_newer(cx)),

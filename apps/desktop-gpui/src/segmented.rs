@@ -1,6 +1,6 @@
 //! A segmented control: a few choices side by side in one rounded strip, the chosen one
-//! raised, which glides from one to the next. For assistive technology, a radio group of radio
-//! buttons. The owner adds each [`segment`] with its own click handler.
+//! filled as the main action is, which glides from one to the next. For assistive technology, a
+//! radio group of radio buttons. The owner adds each [`segment`] with its own click handler.
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
@@ -10,7 +10,9 @@ use gpui::{
 
 use crate::paged::find::Findable as _;
 use crate::theme::Theme;
+use crate::ui::focus::ring_around;
 use crate::ui::gliding::{Look, here, pill, words};
+use crate::ui::press::ROUND;
 use crate::ui::tooltip::Tooltip;
 
 /// The strip, named `name` for assistive technology. Add the segments as children.
@@ -26,13 +28,9 @@ pub fn segmented(
         .flex()
         .p(px(2.0))
         .gap(px(2.0))
-        .rounded(px(t.radius.md))
-        .bg(t.colors.sidebar)
-        .border_1()
-        .border_color(t.colors.line)
-        .child(pill(
-            Look::new(t.colors.bg, t.radius.sm).raised(t.colors.line),
-        ))
+        .rounded_full()
+        .bg(t.colors.fill)
+        .child(pill(Look::new(t.colors.act, ROUND)))
 }
 
 /// One choice in the strip, as wide as its share of it.
@@ -80,7 +78,7 @@ pub fn shape_segment(
 
 /// A choice's words: at rest, and chosen.
 fn ink(t: &Theme) -> [Hsla; 2] {
-    [t.colors.muted, t.colors.text]
+    [t.colors.soft, t.colors.on_act]
 }
 
 /// A choice in the strip, for the caller to fill, that the keyboard reaches.
@@ -98,7 +96,7 @@ fn choice(
         .aria_toggled(chosen.into())
         .focusable()
         .tab_stop(true)
-        .rounded(px(t.radius.sm))
+        .rounded_full()
         .text_size(px(t.size.small))
         .cursor_pointer()
         // For the keyboard's ring; what marks the chosen one is the strip's.
@@ -106,14 +104,17 @@ fn choice(
         .border_color(gpui::transparent_black())
         .map(|d| match chosen {
             true => d
-                .text_color(c.text)
+                .text_color(c.on_act)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(here().inset(px(-1.0))),
             false => d
-                .text_color(c.muted)
+                .text_color(c.soft)
                 .hover(|s| s.bg(c.hover).text_color(c.text)),
         })
-        .focus_visible(|s| s.border_color(c.focus_ring))
+        .focus_visible(|s| match chosen {
+            true => s.shadow(ring_around(&c)),
+            false => s.border_color(c.focus_ring),
+        })
         .when(chosen, |d| d.takes_found_keys())
 }
 

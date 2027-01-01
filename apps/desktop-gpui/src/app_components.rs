@@ -434,7 +434,12 @@ impl Shell {
                             .child(icon(Icon::ShowYourShare, 12.0, c.muted))
                             .child(div().truncate().child(line)),
                     )
-                    .child(div().text_size(px(t.size.body)).line_clamp(6).child(m.body)),
+                    .child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .line_clamp(6)
+                            .child(m.body),
+                    ),
             )
             .child(
                 icon_button(
@@ -578,7 +583,7 @@ pub(crate) fn spoken(label: &str, state: Option<InteractionState>, bot: &str) ->
     }
 }
 
-/// A bot's button, in our style: `style` sets its colours (primary in the accent);
+/// A bot's button, in our style: `style` sets its colours (primary as the main action);
 /// waiting, it says so and takes no clicks; failed, it says `bot` didn't answer.
 pub(crate) fn chip(
     id: SharedString,
@@ -590,9 +595,11 @@ pub(crate) fn chip(
 ) -> gpui::Stateful<gpui::Div> {
     let c: ThemeColors = t.colors;
     let (fill, ink, edge) = match style {
-        ButtonStyle::Primary => (c.accent_strong, c.on_strong, c.accent_strong),
-        ButtonStyle::Danger => (c.bg, c.danger, c.danger),
-        ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
+        ButtonStyle::Primary => (c.act, c.on_act, c.act),
+        ButtonStyle::Danger => (c.fill, c.danger, gpui::transparent_black()),
+        ButtonStyle::Secondary | ButtonStyle::Unknown => {
+            (c.fill, c.text, gpui::transparent_black())
+        }
     };
     let (edge, glyph) = match state {
         None => (edge, None),
@@ -610,11 +617,10 @@ pub(crate) fn chip(
         .gap(px(4.0))
         .h(px(28.0))
         .px(px(10.0))
-        .rounded(px(t.radius.sm))
+        .rounded_full()
         .border_1()
         .border_color(edge)
         .bg(fill)
-        .shadow_sm()
         .text_size(px(t.size.small))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
@@ -623,8 +629,8 @@ pub(crate) fn chip(
             d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
         })
         .when(!primary, |d| {
-            d.hover(|s| s.bg(c.hover))
-                .active(|s| s.bg(c.hover).border_color(c.muted))
+            d.hover(|s| s.bg(c.selected))
+                .active(|s| s.bg(c.selected).border_color(c.muted))
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
         .children(glyph.map(|(g, color)| icon(g, 12.0, color)))

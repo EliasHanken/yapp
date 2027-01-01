@@ -29,8 +29,8 @@ pub(crate) enum Room {
 impl Room {
     pub fn of(width: f32) -> Self {
         match width {
-            w if w >= 528.0 => Room::Words,
-            w if w >= 328.0 => Room::Icons,
+            w if w >= 548.0 => Room::Words,
+            w if w >= 346.0 => Room::Icons,
             _ => Room::Narrow,
         }
     }

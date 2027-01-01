@@ -423,7 +423,7 @@ pub fn run() {
         }
         // Started by Windows, it goes straight to its icon, if it can come back from there.
         let shows = !(startup::by_itself(std::env::args()) && staying::begin_away(cx));
-        let inside = size(px(1200.0), px(800.0));
+        let inside = size(px(1240.0), px(840.0));
         let (display_id, bounds) = lifecycle::placement(inside, cx);
         let opening = cx.open_window(
             WindowOptions {

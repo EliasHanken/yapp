@@ -40,8 +40,12 @@ const ROLES: Column = Column::new("Roles", 260.0)
 const ROLES_SHOWN: usize = 2;
 /// How much of what's beside a face an @name may take that isn't cut for the name.
 const USERNAME: f32 = 0.6;
-/// Whose picture is that much lighter isn't here.
-const AWAY: f32 = 0.6;
+/// How much of the picture of someone who isn't here is left: on light more of it, where
+/// white initials would fade into what's under them.
+fn faded(t: &Theme) -> f32 {
+    let dark = t.colors.bg.l < 0.5;
+    if dark { 0.7 } else { 0.8 }
+}
 
 /// What a key asked of a list.
 #[derive(Clone, Copy, Debug)]
@@ -433,7 +437,7 @@ impl<'a> Person<'a> {
         let picture = self.picture.map(|picture| match self.status {
             Some(status) => {
                 // Not its mark, which has to be seen on what's under it.
-                let picture = div().when(away, |d| d.opacity(AWAY)).child(picture);
+                let picture = div().when(away, |d| d.opacity(faded(t))).child(picture);
                 with_status(picture.into_any_element(), FACE, status, c.bg, t)
             }
             None => picture,

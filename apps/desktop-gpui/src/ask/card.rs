@@ -166,7 +166,7 @@ impl Shell {
             .rounded(px(t.radius.lg))
             .bg(c.panel)
             .border_1()
-            .border_color(c.accent)
+            .border_color(c.edge_focus)
             .shadow_lg()
             .child(
                 div()

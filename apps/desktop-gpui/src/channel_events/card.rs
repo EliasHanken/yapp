@@ -193,7 +193,7 @@ pub(super) fn body(
                 icon(
                     Icon::Calendar,
                     16.0,
-                    if event.cancelled { c.muted } else { c.accent },
+                    if event.cancelled { c.muted } else { c.soft },
                 )
                 .mt(px(2.0))
                 .flex_none(),
@@ -356,16 +356,16 @@ fn answer(
         .py(px(5.0))
         .rounded(px(t.radius.sm))
         .border_1()
-        .border_color(if on { c.accent } else { c.line })
+        .border_color(if on { c.text } else { c.line })
         .when(on, |d| d.bg(c.accent_pill))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c.text)
         .focus_visible(|s| s.border_color(c.focus_ring))
         .when(!busy, |d| {
-            d.cursor_pointer().hover(|s| s.border_color(c.accent))
+            d.cursor_pointer().hover(|s| s.border_color(c.text))
         })
         .when(busy, |d| d.opacity(0.7))
-        .when(on, |d| d.child(icon(Icon::Check, 14.0, c.accent)))
+        .when(on, |d| d.child(icon(Icon::Check, 14.0, c.text)))
         .child(label)
 }
 

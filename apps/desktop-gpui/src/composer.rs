@@ -743,9 +743,9 @@ impl Shell {
             let scheduled = in_channel.then(|| self.render_scheduled_pill(true, cx));
             let scheduled = scheduled.flatten();
             frame
-                .h(px(46.0))
-                .pl(px(7.0))
-                .pr(px(10.0))
+                .h(px(AT_REST))
+                .pl(px(9.0))
+                .pr(px(16.0))
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
@@ -873,15 +873,21 @@ impl Open {
     }
 }
 
-/// The composer's frame: a raised surface with 12 px corners and a hairline; while
-/// you write in it the hairline brightens and a soft shadow lifts it. No coloured ring:
-/// colour lives in the caret and Send.
+/// How round the composer's corners are: nearly half of its height at rest, and the same
+/// while it's open, so it grows without changing its shape.
+pub(crate) const COMPOSER_CORNER: f32 = 22.0;
+/// How high it is at rest.
+const AT_REST: f32 = 48.0;
+
+/// The composer's frame: a soft raised surface without a line around it. While you write in
+/// it a hairline shows its edge and a soft shadow lifts it. No coloured ring: colour lives in
+/// the caret.
 pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
     let c = t.colors;
     div()
         .flex()
         .flex_col()
-        .rounded(px(t.radius.xl))
+        .rounded(px(COMPOSER_CORNER))
         .border_1()
         .bg(c.raised)
         .text_size(px(COMPOSER_TEXT))
@@ -893,7 +899,7 @@ pub(crate) fn frame(t: &Theme, focused: bool) -> gpui::Div {
                 spread_radius: px(0.0),
                 inset: false,
             }]),
-            false => d.border_color(c.edge),
+            false => d.border_color(gpui::transparent_black()),
         })
 }
 
@@ -927,13 +933,13 @@ pub(crate) fn actions_button(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(px(7.0))
-        .bg(c.hover)
+        .rounded_full()
+        .bg(c.fill)
         .text_color(c.soft)
         .text_size(px(t.size.caption))
         .cursor_pointer()
         .hover(|s| s.bg(c.selected))
-        .child(icon(Icon::Actions, 14.0, c.accent))
+        .child(icon(Icon::Actions, 14.0, c.soft))
         .when(with_key, |d| {
             d.child(shortcut::label(crate::keys::ACTIONS.shown()))
         })
@@ -964,9 +970,9 @@ pub(crate) fn send_button(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(px(7.0))
-        .bg(c.accent_strong)
-        .text_color(c.on_strong)
+        .rounded_full()
+        .bg(c.act)
+        .text_color(c.on_act)
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
@@ -984,7 +990,7 @@ pub(crate) fn send_button(
                     Some(crate::keys::SEND.shown()),
                     *t,
                 ))
-                .child(icon(Icon::Enter, 14.0, c.on_strong)),
+                .child(icon(Icon::Enter, 14.0, c.on_act)),
         })
 }
 

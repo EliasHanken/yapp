@@ -439,9 +439,9 @@ impl WelcomeSheet {
             .justify_center();
         let tick = match thing.done {
             true => tick
-                .bg(c.accent_strong)
-                .border_color(c.accent_strong)
-                .child(icon(Icon::Check, 11.0, c.on_strong)),
+                .bg(c.act)
+                .border_color(c.act)
+                .child(icon(Icon::Check, 11.0, c.on_act)),
             false => tick.border_color(c.muted),
         };
         let (words, goes) = (thing.goes.words(), thing.goes.clone());

@@ -259,7 +259,10 @@ fn the_line_stays_one_line_with_the_button(cx: &mut TestAppContext) {
         o.cx.simulate_resize(size(px(wide), px(500.0)));
         o.cx.run_until_parked();
         let bar = o.cx.debug_bounds("sharing-bar").expect("the line");
-        assert!(bar.size.height <= px(44.0), "{wide} wide: {bar:?}");
+        assert!(
+            bar.size.height <= px(crate::theme::LAYOUT.header_height),
+            "{wide} wide: {bar:?}"
+        );
         for button in ["sharing-switch", "sharing-more", "sharing-stop"] {
             let button = o.cx.debug_bounds(button).expect(button);
             assert!(button.left() >= bar.left() && button.right() <= bar.right());
