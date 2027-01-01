@@ -1,6 +1,5 @@
 //! A bot asks for a yes (`asks.v1`, ADR-0016's amendment of 2026-12-28; threats T181 to T188): what
-//! it may ask and where, that nothing of it changes, and what ends it. Answering is in
-//! `asks_answers.rs`.
+//! it may ask and where, that nothing of it changes, and what ends it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/apps.rs"]
@@ -21,6 +20,7 @@ use support::error_code;
 use uuid::Uuid;
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::asks::{ASK_BODY, AskState};
+use yapp_protocol::http::CreateChannelResponse;
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_asks_and_whoever_reads_the_channel_sees_it(pool: PgPool) {
@@ -185,6 +185,35 @@ async fn asks_at_once_never_pass_the_limit(pool: PgPool) {
     assert_eq!(made, 3);
 }
 
+/// Ten are open at most in a community, and two in other channels can't both be the tenth.
+#[sqlx::test(migrations = "./migrations")]
+async fn asks_in_two_channels_at_once_never_pass_the_communitys_limit(pool: PgPool) {
+    let s = Shop::new(pool).await;
+    let mut channels = Vec::new();
+    for name in ["one", "two", "three", "four", "five"] {
+        let path = format!("/v1/workspaces/{}/channels", s.c.s.ws_a);
+        let new = json!({ "name": name, "kind": "public" });
+        let made = s.c.post_json(&s.alice, &path, &new).await;
+        let made: CreateChannelResponse = made.json().await.unwrap();
+        channels.push(made.channel.id);
+    }
+    for channel in &channels[..3] {
+        for _ in 0..3 {
+            let r = s.ask_in(*channel, &Shop::words()).await;
+            assert_eq!(r.status(), StatusCode::CREATED);
+        }
+    }
+    let hold = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
+    let held = s.c.hold(hold, &[s.app.installation.id.as_uuid()]).await;
+    let (a, b) = (Shop::words(), Shop::words());
+    let first = s.ask_in(channels[3], &a);
+    let second = s.ask_in(channels[4], &b);
+    let (first, second) = s.c.one_behind_the_other(held, first, second).await;
+    let mut both = [first.status(), second.status()];
+    both.sort();
+    assert_eq!(both, [StatusCode::CREATED, StatusCode::CONFLICT]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_ask_still_counts_for_the_day(pool: PgPool) {
     let s = Shop::new(pool).await;
@@ -244,12 +273,29 @@ async fn a_use_of_the_bot_is_named_once_and_only_where_it_was(pool: PgPool) {
         StatusCode::CONFLICT,
         "long ago"
     );
-    s.sql("UPDATE app_interactions SET used_at = now(), channel_id = (SELECT id FROM channels WHERE workspace_id <> (SELECT c.workspace_id FROM channels c JOIN app_interactions x ON x.channel_id = c.id WHERE x.id = $1) AND workspace_id IS NOT NULL LIMIT 1) WHERE id = $1", old_id).await;
-    assert_eq!(
-        s.ask_in(s.channel, &after(&old)).await.status(),
-        StatusCode::CONFLICT,
-        "elsewhere"
-    );
+    // In this channel, and by this bot: not in another that the same people read.
+    let fresh = used(&s).await;
+    let path = format!("/v1/workspaces/{}/channels", s.c.s.ws_a);
+    let new = json!({ "name": "elsewhere", "kind": "public" });
+    let made = s.c.post_json(&s.alice, &path, &new).await;
+    let made: CreateChannelResponse = made.json().await.unwrap();
+    let elsewhere = s.ask_in(made.channel.id, &after(&fresh)).await;
+    assert_eq!(elsewhere.status(), StatusCode::CONFLICT, "elsewhere");
+    let other = s.c.bot_app(&s.alice, "com.example.other", &SCOPES, MORE);
+    let path = format!("/v1/bot/channels/{}/asks", s.channel);
+    let (token, words) = (other.await.token, after(&fresh));
+    let theirs = s.c.post_json(&token, &path, &words).await;
+    assert_eq!(theirs.status(), StatusCode::CONFLICT, "another bot's");
+    // Nobody else is to know of a use while somebody only tries the bot.
+    let id: Uuid = serde_json::from_value(fresh.clone()).unwrap();
+    let tried = "UPDATE app_interactions SET from_trial = true WHERE id = $1";
+    s.sql(tried, id).await;
+    let tried = s.ask_in(s.channel, &after(&fresh)).await;
+    assert_eq!(tried.status(), StatusCode::CONFLICT, "a try");
+    let used = "UPDATE app_interactions SET from_trial = false WHERE id = $1";
+    s.sql(used, id).await;
+    let here = s.ask_in(s.channel, &after(&fresh)).await;
+    assert_eq!(here.status(), StatusCode::CREATED);
 }
 
 #[sqlx::test(migrations = "./migrations")]

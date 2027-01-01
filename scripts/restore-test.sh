@@ -47,13 +47,18 @@ sql postgres "CREATE DATABASE $src" >/dev/null
 sql postgres "CREATE DATABASE $dst" >/dev/null
 DATABASE_URL="$host_base/$src" "$server" seed --profile demo >/dev/null
 # A bot's ask that is open, and one with a yes that the bot didn't fetch.
-sql "$src" "INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, installation_id,
-    client_ask_id, action, action_title, card, fingerprint, until, state, answer, answered_by, answered_at)
-  SELECT m.id, m.id, m.channel_id, c.workspace_id, m.id, m.id, m.id, 'a', 'A', '{}', '', now() + interval '1 day',
-    CASE WHEN m.n = 1 THEN 'open' ELSE 'yes' END, CASE WHEN m.n = 2 THEN 'yes' END,
-    CASE WHEN m.n = 2 THEN m.author_id END, CASE WHEN m.n = 2 THEN now() END
-  FROM (SELECT *, row_number() OVER (ORDER BY id) AS n FROM messages) m
-  JOIN channels c ON c.id = m.channel_id WHERE m.n <= 2 AND c.workspace_id IS NOT NULL" >/dev/null
+sql "$src" "WITH said AS (INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body)
+    SELECT gen_random_uuid(), p.channel, n, p.author, gen_random_uuid(), 'Asks for a yes'
+    FROM (SELECT c.id AS channel, r.user_id AS author FROM channels c
+      JOIN memberships r ON r.workspace_id = c.workspace_id LIMIT 1) p, generate_series(1, 2) n
+    RETURNING id, channel_id, seq, author_id)
+  INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, installation_id, client_ask_id,
+    action, action_title, card, fingerprint, until, state, answer, answered_by, answered_at)
+  SELECT m.id, m.id, m.channel_id, c.workspace_id, m.id, m.id, m.id,
+    'a', 'A', '{}', '', now() + interval '1 day',
+    CASE WHEN m.seq = 1 THEN 'open' ELSE 'yes' END, CASE WHEN m.seq = 2 THEN 'yes' END,
+    CASE WHEN m.seq = 2 THEN m.author_id END, CASE WHEN m.seq = 2 THEN now() END
+  FROM said m JOIN channels c ON c.id = m.channel_id" >/dev/null
 [ "$(sql "$src" "SELECT count(*) FROM app_asks")" = 2 ] || { echo "no asks to back up" >&2; exit 1; }
 mkdir -p "$work/src-data"
 head -c 200000 /dev/urandom > "$work/src-data/0193f0aa-upload"
