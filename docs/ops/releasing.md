@@ -18,6 +18,8 @@ Each vendor fact is either cited or marked *to verify*.
 - **Build profile:** everything is built with `cargo build --profile dist` (`Cargo.toml`):
   fat LTO, no symbols in the shipped binary. The macOS symbols (`.dSYM`) are kept beside
   the DMG for crash reports (beta slice 8) and never shipped.
+- **libwebrtc is always the checked one:** `YAPP_OWN_WEBRTC=1`, with which people build YAPP with
+  a libwebrtc of their own, stops every build with a `dist` profile.
 - **Size budget:** `packaging/size-budget.env` is the one place it's set: **110 MB now,
   target 60 or less**. MB means 1,000,000 bytes, as Finder and Explorer count. Every build
   prints its installed size and fails over the budget.
