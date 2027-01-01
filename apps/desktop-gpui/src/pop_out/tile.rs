@@ -355,6 +355,20 @@ impl Tile {
         was_on_it
     }
 
+    /// Where no event says that the pointer left, each draw looks. Nor does a move always say
+    /// that it came: GPUI on Windows keeps one to itself that ends where the last one did, and
+    /// one over the open menu is the menu's.
+    fn look_for_pointer(&mut self, window: &Window) {
+        match self.ports.pointed_at.map(|on_it| on_it(window)) {
+            Some(true) => self.pointed_at = true,
+            // Not during a drag: a quick hand is ahead of the window.
+            Some(false) if self.drag.is_none() => {
+                self.pointer_left();
+            }
+            _ => {}
+        }
+    }
+
     /// The sizing corner was pressed.
     fn take_hold(&mut self, cx: &mut Context<Self>) {
         if let Some(from) = (self.ports.pointer)() {
@@ -623,12 +637,7 @@ fn stand_in(client: &ClientHandle, target: Target) -> UserDto {
 
 impl Render for Tile {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Where no event says that the pointer left, each draw looks. Not during a drag: a
-        // quick hand is ahead of the window.
-        let off_it = (self.ports.pointed_at).is_some_and(|on_it| !on_it(window));
-        if off_it && self.drag.is_none() {
-            self.pointer_left();
-        }
+        self.look_for_pointer(window);
         self.menu.settle(window, cx);
         #[cfg(test)]
         {
@@ -711,6 +720,8 @@ impl Render for Tile {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|tile, press, window, cx| {
+                    // The pointer may be off it again before the next draw.
+                    tile.look_for_pointer(window);
                     tile.menu.right_clicked((), press, window, cx);
                     cx.notify()
                 }),
