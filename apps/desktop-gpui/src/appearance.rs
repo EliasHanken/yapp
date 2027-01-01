@@ -1,6 +1,6 @@
 //! Light, dark or the system's (#149): this device's choice, held for the whole app, and
 //! the theme it gives a window. A view that keeps a [`Theme`] takes [`theme`] again when
-//! [`Chosen`] or the window's appearance changes.
+//! [`Chosen`] or the window's appearance changes, or each time it's drawn, as dialogs do.
 
 use gpui::{App, Global, Window, WindowAppearance};
 use yapp_client_core::Appearance;

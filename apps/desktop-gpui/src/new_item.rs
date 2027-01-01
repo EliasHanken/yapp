@@ -294,6 +294,7 @@ impl Focusable for NewItemDialog {
 
 impl Render for NewItemDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = match &self.item {
