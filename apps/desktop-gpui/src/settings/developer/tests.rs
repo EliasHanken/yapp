@@ -250,12 +250,12 @@ fn no_apps_yet_points_to_the_cli_or_says_only_admins_may(cx: &mut TestAppContext
 #[gpui::test]
 fn a_list_that_failed_says_why_and_offers_try_again(cx: &mut TestAppContext) {
     let p = page(cx, |pg, _| {
-        pg.apps = Remote::Failed("Can't reach the server. Is the server running?".into())
+        pg.apps = Remote::Failed("Can't reach the server.".into())
     });
     let tree = a11y_tree::tree(p.cx);
     assert_eq!(
         tree.one("Alert").label.as_deref(),
-        Some("Can't reach the server. Is the server running?")
+        Some("Can't reach the server.")
     );
     assert_eq!(tree.labelled("Try again").role, "Button");
 }
