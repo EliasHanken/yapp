@@ -40,7 +40,8 @@ webrtc-sys (C++ glue and its cxx bridges):
   echo canceller's reference, taken from the mix, has it too). `PlayoutMixer` wraps
   libwebrtc's own mixer (`AudioMixerImpl`, through the factory's `audio_mixer`) and
   hands each source's frame to its track's processor; the comment there says how a
-  source is matched to its track. A panic is caught, as in the capture hook. For making
+  source is matched to its track. Where two channels are played, a processor may then make
+  two of a voice's one (`spread`); unless it says so, the frame stays as it was. A panic is caught, as in the capture hook. For making
   everyone equally loud (`crates/media-livekit/src/even/`). While `OnlyProcessed` is held,
   a source whose track has no processor is silent. A track plays from its first packet,
   before the app hears of it, and one that takes an ended one's place in the connection
@@ -61,7 +62,7 @@ webrtc-sys (C++ glue and its cxx bridges):
   source, and the mix is what it was. libwebrtc plays only while a track is received:
   without one, setting is refused, and we don't start its playout ourselves; the last
   track to end takes the sound with it. A panic gives silence. `PlayoutMix` is the mixer by
-  itself, for tests. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
+  itself, for tests, with voices and their processors in it if wanted. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
 - `synthetic_audio_device.{h,cpp}`, `adm_proxy.{h,cpp}`,
   `audio_device_controller.{h,cpp,rs}`: `set_adm_recording_silent`. While it's on, what
   would record gets 10 ms of silence at a time from the made-up device, on the task it
