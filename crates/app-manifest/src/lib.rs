@@ -35,7 +35,7 @@ pub mod bounds {
     /// An app's id.
     pub const ID_CHARS: usize = 64;
     /// A command name, widget id or config key.
-    pub const KEY_CHARS: usize = 32;
+    pub const KEY_CHARS: usize = yapp_domain::COMMAND_NAME_CHARS;
     /// The app's name.
     pub const NAME_CHARS: usize = 32;
     /// The app's description.
@@ -55,7 +55,7 @@ pub mod bounds {
     /// What an app may ask a yes for.
     pub const ACTIONS: usize = 25;
     /// What an action is called.
-    pub const ACTION_TITLE_CHARS: usize = 60;
+    pub const ACTION_TITLE_CHARS: usize = yapp_domain::MAX_ACTION_TITLE_CHARS;
     /// Widgets.
     pub const WIDGETS: usize = 5;
     /// Config fields.

@@ -3,6 +3,13 @@
 /// The longest a command's name may be, as an app's manifest has it.
 pub const COMMAND_NAME_CHARS: usize = 32;
 
+/// Whether `name` could be a command's name, or the id of a widget or of something an app asks a yes
+/// for: 1 to 32 lowercase letters, digits, `-` and `_`.
+pub fn is_command_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
+    (1..=COMMAND_NAME_CHARS).contains(&name.len()) && name.chars().all(allowed)
+}
+
 /// `name` in small letters, digits and single dashes: `Who's in?` is `who-s-in`. Letters with
 /// marks lose them; other alphabets have none here, so it may be empty.
 pub fn plain_letters(name: &str) -> String {

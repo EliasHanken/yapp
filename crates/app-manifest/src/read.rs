@@ -8,6 +8,7 @@ use toml::{Table, Value};
 use crate::developer::skeleton;
 use crate::names::{check_key, check_name, one_line};
 use yapp_domain::command_option::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_HINT_CHARS, MAX_OPTIONS};
+use yapp_domain::{NotAsItIs, line_as_it_is};
 
 use crate::{
     Action, Command, CommandOption, ConfigField, ConfigType, EventType, FORMAT, FieldError,
@@ -626,11 +627,14 @@ impl Reader {
             self.unique(&mut ids, &path, "id", &id);
             let title = self.text(t, &path, "title", bounds::ACTION_TITLE_CHARS, true);
             // It goes on the card of each ask, which refuses these: no ask could ever be made.
-            let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
-            if (title.as_ref())
-                .is_some_and(|t| t.chars().all(blank) || yapp_domain::only_whats_drawn(t) != *t)
-            {
-                self.fail(&at(&path, "title"), Problem::ControlCharacters);
+            let max = bounds::ACTION_TITLE_CHARS;
+            if let Some(Err(why)) = title.as_ref().map(|t| line_as_it_is(t, max)) {
+                let problem = match why {
+                    NotAsItIs::Empty => Problem::Empty,
+                    NotAsItIs::TooLong => Problem::TooLong { max },
+                    NotAsItIs::Hidden => Problem::ControlCharacters,
+                };
+                self.fail(&at(&path, "title"), problem);
             }
             // Two that read the same couldn't be told apart in the list an admin approves.
             let read_as = title.as_ref().map(|title| title.to_lowercase());
