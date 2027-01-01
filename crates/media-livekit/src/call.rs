@@ -1086,7 +1086,7 @@ async fn follow(
                         continue;
                     } else {
                         // Theirs too, beside the other: it never comes directly.
-                        let voice = Box::new(hearing.voices.voice(&identity, own));
+                        let voice = Box::new(hearing.voices.aside(&identity, own));
                         #[cfg(test)]
                         let voice = hearing.voices.seen(voice);
                         track.rtc_track().set_playout_processor(voice);
