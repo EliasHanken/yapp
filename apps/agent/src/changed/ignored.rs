@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::settings::NO_READS;
+use crate::settings::{ENVIRONMENT, KEYS};
 
 /// More than that in one file, and what's beside it isn't shown.
 pub const RULES_BYTES: u64 = 128 * 1024;
@@ -23,7 +23,7 @@ const PARTS: usize = 24;
 /// After so many rules it's asked whether there's time left.
 const AT_ONCE: u32 = 16;
 
-/// Files and folders that aren't read for the agent either ([`NO_READS`]), and some more: here
+/// Files and folders that aren't read for the agent either ([`ENVIRONMENT`], [`KEYS`]), and some more: here
 /// nobody has to be able to work with them.
 const SECRETS: [&str; 19] = [
     ".env*",
@@ -435,7 +435,7 @@ fn mean_the_folder(above: &[(Rules, String)]) -> bool {
 }
 
 pub fn is_secret(name: &str) -> bool {
-    let mut names = NO_READS.iter().chain(&SECRETS);
+    let mut names = ENVIRONMENT.iter().chain(&KEYS).chain(&SECRETS);
     names.any(|secret| is_like(secret.as_bytes(), name.as_bytes(), true))
 }
 
