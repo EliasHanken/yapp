@@ -48,6 +48,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::interactions::ComponentDto;
 
+use crate::app_settings::AppSettings;
 use crate::at_once::OverTheCache;
 use crate::error::{ClientError, Result};
 pub(crate) use channel_events::with_mine as event_with_mine;
@@ -133,6 +134,8 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Cache {
     inner: Arc<Inner>,
+    /// Where the settings of the whole app are ([`Cache::with_app_settings`]).
+    app_settings: Option<AppSettings>,
 }
 
 /// What an apply changed.
@@ -1162,6 +1165,7 @@ impl Cache {
                 order: order::Order::default(),
                 over: OverTheCache::default(),
             }),
+            app_settings: None,
         })
     }
 
@@ -1807,6 +1811,10 @@ impl Cache {
     pub async fn close(&self) {
         self.inner.reads.close();
         self.inner.writer.close().await;
+        // What couldn't be saved before gets another try.
+        if let Some(app_settings) = &self.app_settings {
+            app_settings.save();
+        }
     }
 
     /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
