@@ -1425,7 +1425,7 @@ impl Ctx {
 
     /// The server again, on the same database, started as `config` says.
     async fn restarted(self, config: Config) -> Ctx {
-        self.srv.shutdown().await.unwrap();
+        self.0.srv.shutdown().await.unwrap();
         let state = AppState::with_config(self.pool.clone(), config);
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         Ctx(crate::shared::support::Ctx { srv, ..self.0 })
