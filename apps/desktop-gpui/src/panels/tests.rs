@@ -330,7 +330,9 @@ fn an_old_page_stays_and_says_what_it_is(cx: &mut TestAppContext) {
     });
     assert!(says(&mut o, "You're offline"));
     assert!(says(&mut o, "Ada leads"));
-    assert!(says(&mut o, "Press again, not while you're offline"));
+    let tree = a11y_tree::tree(o.cx);
+    let button = tree.labelled("Press again, not while you're offline");
+    assert!(button.disabled);
 }
 
 /// The frames of `panels.v1`, made up.
