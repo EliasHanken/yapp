@@ -11,6 +11,7 @@ use crate::message_list::{now_ms, shows_pending};
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
+mod ask;
 mod ends;
 mod threads;
 

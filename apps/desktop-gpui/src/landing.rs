@@ -43,7 +43,9 @@ const SHORT: usize = 200;
 /// The most that are kept, on their way or landed.
 const MOST: usize = 8;
 /// From this many points on it goes calmly: a lively spring would go too far past its place.
-const LONG_WAY: f32 = 120.0;
+const LONG_WAY: f32 = 300.0;
+/// It never goes further past its place than this, however far it came.
+const MOST_PAST: f32 = 5.0;
 /// The name, the picture and what else is round the words come after them: then, and this softly.
 const ROUND_AFTER: Duration = Duration::from_millis(190);
 
@@ -231,7 +233,10 @@ impl Landing {
             let line = (window.text_system()).shape_line(line, size, &[run], None);
             line.width()
         };
-        shared.lead_wide = self.lead.clone().map_or(px(0.0), wide);
+        // Of more than one line the others have nothing before them: those set out as they are.
+        let one_line = to.size.height < size * 2.0;
+        let lead = self.lead.clone().filter(|_| one_line);
+        shared.lead_wide = lead.map_or(px(0.0), wide);
         // Of a text that fills its column anyway there's nothing to measure.
         shared.words_wide = (self.words.len() <= SHORT).then(|| {
             let lines = self.words.lines().map(|line| wide(line.to_owned().into()));
@@ -262,16 +267,16 @@ impl Landing {
     /// Where what will be at `to` is now.
     fn at(&self, to: Bounds<Pixels>, now: Instant) -> Point<Pixels> {
         let from = self.start(to.size);
-        let height = self.shared.get().height;
-        let mut lies = to.origin;
-        if self.rises {
-            lies.y -= height * (1.0 - self.way.grows.at(now));
-        }
+        let lies = to.origin;
         let share = self.flown(now);
-        point(
-            px(between(from.x.into(), lies.x.into(), share)),
-            px(between(from.y.into(), lies.y.into(), share)),
-        )
+        let past = between(from.y.into(), lies.y.into(), share) - f32::from(lies.y);
+        let past = match share > 1.0 {
+            // The name stands there.
+            true => past.signum() * MOST_PAST * (1.0 - (-past.abs() / MOST_PAST).exp()),
+            false => past,
+        };
+        let across = between(from.x.into(), lies.x.into(), share);
+        point(px(across), lies.y + px(past))
     }
 }
 
@@ -281,29 +286,42 @@ pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> Any
     let grown = landing.way.grows.at(now).clamp(0.0, 1.0);
     let round = landing.way.round.at(now).clamp(0.0, 1.0);
     let shared = landing.shared.clone();
+    // The words go to where they'll lie once there's room: what's round them is there already, or
+    // the name would come up through them.
+    let high = landing.shared.get().height;
+    let low = match landing.rises {
+        true => high * (1.0 - grown),
+        false => px(0.0),
+    };
     div()
         .relative()
         .w_full()
-        .h(landing.shared.get().height * grown)
+        .h(high * grown)
         .opacity(round)
         .child(
-            div().absolute().top_0().left_0().w_full().child(row).child(
-                canvas(
-                    move |bounds, window, _| {
-                        let height = bounds.size.height;
-                        shared.set(Shared {
-                            height,
-                            ..shared.get()
-                        });
-                        window.request_animation_frame();
-                    },
-                    |_, _, _, _| {},
-                )
+            div()
                 .absolute()
-                .top_0()
+                .top(-low)
                 .left_0()
-                .size_full(),
-            ),
+                .w_full()
+                .child(row)
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let height = bounds.size.height;
+                            shared.set(Shared {
+                                height,
+                                ..shared.get()
+                            });
+                            window.request_animation_frame();
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                ),
         )
         .into_any_element()
 }
