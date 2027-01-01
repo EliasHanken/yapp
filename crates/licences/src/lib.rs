@@ -29,6 +29,28 @@ impl Program {
     }
 }
 
+/// One step of how to build YAPP with a changed one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub words: String,
+    /// The address it's about, or empty.
+    pub address: String,
+}
+
+impl Step {
+    /// A step may end in an address.
+    fn new(step: &str) -> Step {
+        let (words, address) = match step.rsplit_once(' ') {
+            Some((words, last)) if last.starts_with("https://") => (words, last),
+            _ => (step, ""),
+        };
+        Step {
+            words: words.into(),
+            address: address.into(),
+        }
+    }
+}
+
 /// Something of somebody else's that a program is built with, or YAPP itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thing {
@@ -43,6 +65,8 @@ pub struct Thing {
     pub source: String,
     /// What to know besides, or empty.
     pub note: String,
+    /// How to build YAPP with a changed one, where its licence asks that one can.
+    pub steps: Vec<Step>,
     /// The licences' whole texts: one at least. Things with the same text share it.
     pub texts: Vec<Arc<str>>,
 }
@@ -67,7 +91,18 @@ pub fn built_into(program: Program) -> Vec<Thing> {
 
 fn thing(line: &str, program: Program, all: &[Arc<str>]) -> Option<Thing> {
     let fields: Vec<&str> = line.split('|').collect();
-    let [name, version, by, licence, places, source, note, texts] = fields[..] else {
+    let [
+        name,
+        version,
+        by,
+        licence,
+        places,
+        source,
+        note,
+        steps,
+        texts,
+    ] = fields[..]
+    else {
         return None;
     };
     places
@@ -80,6 +115,11 @@ fn thing(line: &str, program: Program, all: &[Arc<str>]) -> Option<Thing> {
             licence: licence.into(),
             source: source.into(),
             note: note.into(),
+            steps: steps
+                .split(" ¶ ")
+                .filter(|step| !step.is_empty())
+                .map(Step::new)
+                .collect(),
             texts: texts
                 .split(' ')
                 .filter_map(|n| all.get(n.parse::<usize>().ok()?).cloned())
@@ -130,6 +170,24 @@ mod tests {
                 thing.texts.iter().any(|text| text.contains(words)),
                 "{name}: not its text"
             );
+        }
+    }
+
+    #[test]
+    fn a_library_people_may_change_says_how() {
+        let things = built_into(Program::App);
+        let lesser = things.iter().filter(|t| t.licence.contains("LGPL"));
+        let lesser: Vec<&Thing> = lesser.collect();
+        let names: Vec<&str> = lesser.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"FFmpeg"), "{names:?}");
+        assert_eq!(names.contains(&"libfuse"), cfg!(target_os = "linux"));
+        for thing in lesser {
+            assert!(!thing.version.is_empty(), "{}: which one?", thing.name);
+            assert!(thing.source.starts_with("https://"), "{}", thing.name);
+            assert!(thing.steps.len() > 1, "{}: no steps", thing.name);
+            for step in &thing.steps {
+                assert!(!step.words.contains("https://"), "{}", step.words);
+            }
         }
     }
 

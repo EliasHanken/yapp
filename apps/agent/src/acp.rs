@@ -77,6 +77,8 @@ pub enum Tells {
     Step(Step),
     /// A part of what the AI says.
     Said(String),
+    /// The AI thinks. What, nobody is told.
+    Thinks,
     /// A helper of the AI's, and whether it works.
     Helper(String, bool),
     /// It's in another mode now.
@@ -177,6 +179,8 @@ impl Ai {
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
                 "subagents": {},
+                // Without it compacting comes as a step, if at all.
+                "session": { "compaction": {} },
             },
             "clientInfo": { "name": "yapp-agent", "title": "YAPP",
                 "version": env!("CARGO_PKG_VERSION") },
@@ -442,7 +446,11 @@ impl Ai {
                 ))
             }
             "tool_call" | "tool_call_update" => {
-                let step = Step::read(update)?;
+                let mut step = Step::read(update)?;
+                if from_a_helper {
+                    // People hear how many helpers there are, and not what each does.
+                    step.does = None;
+                }
                 if let Some(command) = read::command(update) {
                     self.commands.retain(|(id, _)| *id != step.id);
                     self.commands.push_back((step.id.clone(), command));
@@ -459,6 +467,8 @@ impl Ai {
                 let text = update["content"]["text"].as_str()?;
                 Some(Tells::Said(text.to_owned()))
             }
+            "agent_thought_chunk" => Some(Tells::Thinks),
+            "compaction_update" => Step::compacts(update).map(Tells::Step),
             "current_mode_update" => {
                 let mode = update["currentModeId"].as_str().unwrap_or_default();
                 Some(Tells::Mode(mode.to_owned()))

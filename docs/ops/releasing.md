@@ -297,7 +297,8 @@ To upgrade either tool, change its URL and SHA-256 in `desktop-release.yml` toge
 ## Licences of what we use
 
 Most licences ask that their text goes along with the program. `crates/licences` has them all,
-packed to about 110 kB for each system.
+packed to about 110 kB for each system. People read them in **Settings › About and updates ›
+Licences**.
 
 - `built-in.txt` is the list: each crate cargo builds into a program we release, for each system,
   and everything that isn't a crate. `texts/` has the crates' texts, each once. A script writes both:
@@ -312,6 +313,9 @@ packed to about 110 kB for each system.
   Put the text in `by-hand/`, and say in `by-hand.toml` where it's from. If there is none there
   either, take `standard-MIT.txt` or its like, and say so in `note`. Never write a copyright line
   nobody wrote.
+- **What's under the LGPL** (FFmpeg, libfuse, KDE's blur protocol) has `steps` in `by-hand.toml`: how
+  somebody builds YAPP with a changed one. They name commits and tags, so when one of these changes,
+  go through its steps again. The check is red for one without steps.
 - **When WebRTC, Rust, SQLite, the AppImage runtime or the WebView2 loader changes**, the check
   says so: look at the new one's licence first.
 

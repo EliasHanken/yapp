@@ -135,7 +135,7 @@ impl Shell {
         let (working_ball, work) = work.map(|here| (here.ball, here.work)).unzip();
         let attachments = match (row.attachments.is_empty() || collapsed, being_edited) {
             (true, _) => None,
-            (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
+            (false, true) => Some(self.render_attachments_editing(&row.attachments, pane, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
         let edit_around = (self.editing.as_ref())
@@ -147,10 +147,7 @@ impl Shell {
             (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),
             _ => None,
         };
-        let reactions = (!collapsed)
-            .then(|| self.render_reactions(pane, &row, cx))
-            .flatten();
-        let quick_reactions = self.render_quick_reactions(pane, &row, window, cx);
+        let reactions = self.render_reactions(pane, &row, collapsed, window, cx);
         let components = (!collapsed && !being_edited)
             .then(|| self.render_components(pane, &row, window, cx))
             .flatten();
@@ -406,7 +403,6 @@ impl Shell {
                             .children(play)
                             .children(link_cards)
                             .children(reactions)
-                            .children(quick_reactions)
                             .children(thread_summary)
                             .children(delivery),
                     )

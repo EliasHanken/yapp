@@ -335,6 +335,10 @@ An agent that can neither fetch a package nor commit can't build software, and p
 - **Whoever may read that message sees it, and nobody else,** looked at each time it's sent. Who comes to the channel later sees how it is then. Who loses the channel is told that it's over.
 - **It's never stored or logged.** The server holds it in memory. It ends with the agent's token, a right of it or its owner, the message or the channel, and after a minute in which the agent didn't say it again. So it needs no second connection only for this, and an agent whose program just stopped can show as working for up to a minute.
 - **People hear of changes, about one a second for each job.** In between the newest counts, so what stands is never an older word. That it's over is told at once.
+- **The agent's program says it, never the AI** (`apps/agent/src/doing.rs`), and only for an agent that `yapp-agent run` starts, a careful one and a Builder alike. It goes by the protocol's own words (ACP), so it's the same for each maker's tool: the kind of the step, that the AI thinks, or that it's compacting. A kind that we don't know is "working". A console isn't asked: it has no such words.
+- **If several are true, this one is said:** waiting for a yes, compacting, helpers, the newest step that's still open, thinking, working.
+- **It's said when it changes,** half a second later, so that quick steps don't flicker, and once a second at most, and again every 20 seconds. So after a lost network or a restarted server the next word puts it right. A server that doesn't name `agents.doing.v1` is asked nothing.
+- **It's never in the way of the job.** Each job's word has a task of its own. If the server refuses it, the job goes on and the program is quiet: for the rest of that job, or for a minute if that can change.
 
 ## Alternatives considered
 

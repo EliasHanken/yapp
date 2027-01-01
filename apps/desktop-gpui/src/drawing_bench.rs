@@ -8,6 +8,7 @@
 pub mod ai;
 pub mod ball;
 pub mod beside;
+pub mod card;
 pub mod fields;
 pub mod lines;
 pub mod page;

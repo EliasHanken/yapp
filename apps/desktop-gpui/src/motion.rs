@@ -55,6 +55,12 @@ pub(crate) const FIELD: Movement = Movement::new(380.0, LIVELY);
 pub(crate) const FIELD_BACK: Movement = Movement::new(380.0, CALM);
 /// What the field has to choose from as it opens, one after the other.
 pub(crate) const CHOICE: Movement = Movement::new(400.0, LIVELY);
+/// A card that grows into its page.
+pub(crate) const OPENS: Movement = Movement::new(480.0, LIVELY);
+/// What makes room for a page: it never goes past its goal.
+pub(crate) const MAKES_ROOM: Movement = Movement::new(440.0, CALM);
+/// A page on its way back into the card it came from.
+pub(crate) const GOES_BACK: Movement = Movement::new(400.0, CALM);
 /// Words that come in place of others.
 pub(crate) const WORDS: Movement = Movement::new(260.0, CALM);
 /// What you wrote, on its way from the field to its row, and the row that makes room for it.

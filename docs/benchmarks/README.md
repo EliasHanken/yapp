@@ -202,6 +202,10 @@ by the app's own timers, 30 times a second. On 2027-01-01, a release build on a 
 (load 12), the processor's work alone: 0.35 ms a frame in the middle, 0.66 ms at the 95th
 percentile, and over the hour 0.7 % of a core, no more in the last minute than in the first.
 
+`drawing card <folder>` needs no fixture. What an agent made, a thread and a picture open from the
+chat and go back: pictures of both ways, dark and light, wide and narrow, and what the frames on
+the way cost.
+
 `drawing ai <folder> <fixture>` does the same for the message field that asks an agent: pictures
 of it in dark and light, a frame with its light on, and an hour in which the agent works, with
 its ball in the field and under it and the light going round. On 2027-01-01, a release build on a

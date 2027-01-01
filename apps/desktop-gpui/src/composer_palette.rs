@@ -171,7 +171,7 @@ impl Shell {
     /// Whether `target` has its composer, if only behind your call: no page, panel or error
     /// is in its place, nor a note that says why you can't write.
     fn has_composer(&self, target: ComposeTarget) -> bool {
-        let panel = target == ComposeTarget::Channel && self.open_panel().is_some();
+        let panel = target == ComposeTarget::Channel && self.panel_over_the_chat();
         let replaced = panel || self.page_open() || self.gone.is_some();
         self.timeline_of(target).is_some()
             && !replaced
