@@ -16,6 +16,8 @@ Inspect the repository and toolchain first. If empty, initialize a Cargo workspa
 
 Maintain `docs/vision.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/adr/`, `docs/security/threat-model.md`, `docs/benchmarks/`, and `docs/design/`. Each milestone ends with a runnable demo, test results, measurements, known limitations, and a go/no-go recommendation. Freeze reproducible benchmark inputs and machine/compiler/build details. Use small reviewable commits; do not push, publish or provision paid resources without approval. Start with M0 only, then report and seek direction before M1. Prefer working vertical slices over empty crate scaffolding.
 
+Tests while you work: `scripts/one-test.sh server <file>` (or `client`) for one file, in seconds, instead of the program with all of them. Before handing back: the whole program of each crate you touched, and `scripts/try-changed-tests.py`, which runs new and changed tests 30 times. Never copy another folder's `target`: it can run programs built from other files. How each works: docs/development.md, Every day.
+
 ## 3. Architecture
 
 ```mermaid
