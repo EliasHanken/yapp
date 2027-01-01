@@ -253,7 +253,7 @@ mod tests {
             for surface in SURFACES {
                 for laid in LAID_OVER {
                     let under = over(c.get(laid), c.get(surface));
-                    for words in [Token::Text, Token::Soft, Token::Muted] {
+                    for words in [Token::Text, Token::Soft, Token::Muted, Token::Danger] {
                         let got = ratio(c.get(words).into(), under);
                         if got < Need::Words.ratio() {
                             failures.push(format!(

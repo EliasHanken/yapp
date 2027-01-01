@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement as _, KeyboardButton, KeyboardClickEvent,
     ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
@@ -25,6 +25,7 @@ use crate::blocking::shown_name;
 use crate::role_look::{self, RoleLook};
 use crate::status;
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use crate::ui::avatar::{AvatarSize, with_status};
 use crate::ui::grid::{self, Grid, GridKey, Step};
 use crate::ui::menu::ShowMenu;
@@ -42,9 +43,9 @@ const ROLES_SHOWN: usize = 2;
 const USERNAME: f32 = 0.6;
 /// How much of the picture of someone who isn't here is left: on light more of it, where
 /// white initials would fade into what's under them.
-fn faded(t: &Theme) -> f32 {
+pub(crate) fn faded(t: &Theme) -> f32 {
     let dark = t.colors.bg.l < 0.5;
-    if dark { 0.7 } else { 0.8 }
+    if dark { 0.8 } else { 0.93 }
 }
 
 /// What a key asked of a list.
@@ -330,10 +331,15 @@ impl People {
             (false, false) => Held::No,
         };
         let told = self.usernames || self.alike.borrow().contains(&person.user.id);
-        let row = person.line((room, told), window, t, |button| match has_keys {
-            true => button.track_focus(&self.button.borrow()),
-            false => button.tab_stop(false),
-        });
+        let row = person.line(
+            (room, told, held != Held::No),
+            window,
+            t,
+            |button| match has_keys {
+                true => button.track_focus(&self.button.borrow()),
+                false => button.tab_stop(false),
+            },
+        );
         let row = row.held(held).build(id, t);
         let lit_at = self.lit_at.clone();
         let tells = canvas(move |at, _, _| lit_at.set(at), |_, _, _, _| {});
@@ -348,6 +354,8 @@ pub(crate) struct Person<'a> {
     picture: Option<AnyElement>,
     /// `None` for a bot, or where it isn't known.
     status: Option<Status>,
+    /// What the list lies on, as its mark is cut out of it.
+    ground: Option<Hsla>,
     /// Whether it's one of YAPP's own, if it's a bot.
     official: bool,
     /// `None` in a list that doesn't tell them.
@@ -363,6 +371,7 @@ impl<'a> Person<'a> {
             user,
             picture: None,
             status: None,
+            ground: None,
             official: false,
             roles: None,
             button: None,
@@ -376,7 +385,9 @@ impl<'a> Person<'a> {
         self
     }
 
-    pub(crate) fn status(mut self, status: Status) -> Self {
+    /// How they are, in a list that lies on `ground`.
+    pub(crate) fn status(mut self, status: Status, ground: Hsla) -> Self {
+        self.ground = Some(ground);
         self.status = (!self.user.bot).then_some(status);
         self
     }
@@ -424,21 +435,26 @@ impl<'a> Person<'a> {
     }
 
     /// The line in a list with `room`, with its button as `held` by the keys. With `told` the
-    /// @name shows in any of them, and all of it.
+    /// @name shows in any of them, and all of it. The `chosen` one is filled.
     fn line(
         self,
-        (room, told): (Room, bool),
+        (room, told, chosen): (Room, bool, bool),
         window: &Window,
         t: &Theme,
         held: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     ) -> ListRow {
         let (c, says) = (t.colors, self.says());
+        let ground = self.ground.unwrap_or(c.bg);
+        let ground = match chosen {
+            true => over(c.selected, ground).into(),
+            false => ground,
+        };
         let away = self.status == Some(Status::Offline);
         let picture = self.picture.map(|picture| match self.status {
             Some(status) => {
                 // Not its mark, which has to be seen on what's under it.
                 let picture = div().when(away, |d| d.opacity(faded(t))).child(picture);
-                with_status(picture.into_any_element(), FACE, status, c.bg, t)
+                with_status(picture.into_any_element(), FACE, status, ground, t)
             }
             None => picture,
         });
@@ -505,11 +521,17 @@ mod tests {
         let ann = person("Ann");
         let says = |person: Person<'_>| person.says().to_string();
         assert_eq!(says(Person::new(&ann)), "Ann (@ann)");
-        let away = Person::new(&ann).status(Status::Offline).roles(&[]);
+        let away = Person::new(&ann)
+            .status(Status::Offline, gpui::white())
+            .roles(&[]);
         assert_eq!(says(away), "Ann (@ann), Offline");
         let bot = UserDto { bot: true, ..ann };
         // A bot isn't online or away.
-        let said = says(Person::new(&bot).status(Status::Offline).official(true));
+        let said = says(
+            Person::new(&bot)
+                .status(Status::Offline, gpui::white())
+                .official(true),
+        );
         assert_eq!(said, format!("Ann {} (@ann)", spoken(true)));
     }
 }

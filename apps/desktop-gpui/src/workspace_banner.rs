@@ -19,9 +19,9 @@ use crate::workspace_icon::{WorkspaceIcon, drawing};
 
 /// How many times wider than high it is.
 const WIDER: f32 = 3.0;
-/// The part of its height over which it fades.
 /// The room at each side of the rows in the list.
 const ROWS_INSET: f32 = 8.0;
+/// The part of its height over which it fades.
 const FADES: f32 = 1.0 / 3.0;
 
 /// How much of the workspace's colour the open channel has at least, in hundredths, on a light

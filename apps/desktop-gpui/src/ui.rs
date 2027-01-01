@@ -24,6 +24,7 @@
 //! - `press`: a button's box, which gives as it's pressed.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
+//! - `cut`: shapes in the colour of what they lie on, and the test that they are.
 //! - `sheet`: the page, round at its corners on the window's ground.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.
@@ -47,6 +48,7 @@ pub(crate) mod card_parts;
 pub mod check_box;
 pub(crate) mod choice;
 pub(crate) mod closed_up;
+pub(crate) mod cut;
 pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;

@@ -96,7 +96,7 @@ fn says(
 fn status_menu(chosen: Presence, writes: bool, t: &Theme) -> Menu<StatusChoice> {
     let menu = Menu::new("status-menu", "Your status").width(208.0);
     let menu = Presence::ALL.into_iter().fold(menu, |menu, presence| {
-        let shape = status::badge(status::shape(presence), SHAPE, bar_ground(t), t);
+        let shape = status::badge(status::shape(presence), SHAPE, t.colors.panel, t);
         menu.item(
             MenuItem::new(StatusChoice::Show(presence), status::choice_label(presence))
                 .lead(shape)

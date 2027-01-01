@@ -72,8 +72,8 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `mention_me` | accent 6 % | accent 8 % | Behind a message that mentions you |
 | `selection` | accent 22 % | accent 32 % | Selected text |
 | `focus_ring` | `#0a0a0b` | `#f5f5f7` | Keyboard focus: the text colour, so it's never taken for news |
-| `danger` | `#bd2c25` | `#ff6b62` | Errors, what can't be undone |
-| `danger_strong` | `#bd2c25` | `#d63a31` | Under words: Delete, Leave, and the count of what's for you |
+| `danger` | `#b52922` | `#ff6b62` | Errors, what can't be undone |
+| `danger_strong` | `#b52922` | `#d63a31` | Under words: Delete, Leave, and the count of what's for you |
 | `on_danger` | `#ffffff` | `#ffffff` | Words on that |
 | `danger_pill` | danger 11 % | danger 17 % | Behind the icon of what you've cut off: muted, deafened |
 | `added_pill` | `#e3f1e9` | `#11291e` | Behind words that came, where two versions of a page are compared. They're underlined in `success` too |

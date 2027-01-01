@@ -30,6 +30,7 @@ use crate::sections::Part;
 use crate::shell::Shell;
 use crate::text_input::{MESSAGE_ROW, TextInput};
 use crate::theme::Theme;
+use crate::ui::press::pointed_fill;
 use crate::ui::shortcut;
 
 /// Where you write and read: the open channel, or the thread open beside it. Names a
@@ -938,7 +939,7 @@ pub(crate) fn actions_button(
         .text_color(c.soft)
         .text_size(px(t.size.caption))
         .cursor_pointer()
-        .hover(|s| s.bg(c.selected))
+        .hover(|s| s.bg(pointed_fill(Some(c.fill), t)))
         .child(icon(Icon::Actions, 14.0, c.soft))
         .when(with_key, |d| {
             d.child(shortcut::label(crate::keys::ACTIONS.shown()))

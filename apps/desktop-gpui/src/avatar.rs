@@ -654,6 +654,20 @@ mod tests {
         );
     }
 
+    /// How well initials read on `paint` in a list, where the picture of someone who's away is
+    /// fainter.
+    fn when_away(paint: Paint) -> f32 {
+        use crate::theme::contrast::{over, ratio};
+        let mut least = f32::MAX;
+        for t in [false, true].map(Theme::load) {
+            for ground in [t.colors.bg, t.colors.sidebar] {
+                let left = |color: Hsla| over(color.opacity(crate::ui::list::faded(&t)), ground);
+                least = least.min(ratio(left(white()), left(paint.fill())));
+            }
+        }
+        least
+    }
+
     #[test]
     fn initials_stay_readable_on_every_colour() {
         use crate::theme::contrast::ratio;
@@ -662,6 +676,8 @@ mod tests {
             let fill = Paint::of(id, Some(colour)).fill();
             let contrast = ratio(fill.into(), white().into());
             assert!(contrast >= 3.0, "{colour:?}: {contrast}");
+            let away = when_away(Paint::of(id, Some(colour)));
+            assert!(away >= 3.0, "{colour:?}, away: {away}");
         }
     }
 
@@ -750,6 +766,8 @@ mod tests {
 
     #[test]
     fn people_without_a_colour_keep_theirs_and_share_it_with_few() {
+        use crate::theme::contrast::ratio;
+
         let id = UserId::new();
         assert_eq!(own_paint(id), own_paint(id));
         let mut seen: Vec<Paint> = Vec::new();
@@ -760,7 +778,9 @@ mod tests {
         }
         assert_eq!(seen.len(), OWN_HUES.len() * OWN_DEPTHS.len());
         for paint in seen {
-            let contrast = crate::theme::contrast::ratio(paint.fill().into(), white().into());
+            let away = when_away(paint);
+            assert!(away >= 3.0, "{paint:?}, away: {away}");
+            let contrast = ratio(paint.fill().into(), white().into());
             assert!(contrast >= 4.5, "{paint:?}: {contrast}");
         }
     }

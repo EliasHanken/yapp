@@ -22,8 +22,9 @@ use crate::icons::{Icon, icon};
 use crate::message_card::CardAt;
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::icon_button;
+use crate::ui::press::pointed_fill;
 
 /// What you did with a component, and what it said (for the answer's card).
 enum Pick {
@@ -626,13 +627,20 @@ pub(crate) fn chip(
         .text_color(ink)
         .cursor_pointer()
         .when(primary, |d| {
-            d.hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75))
+            d.hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(0.75))
+                .focus_visible(|s| s.shadow(ring_around(&c)))
         })
         .when(!primary, |d| {
-            d.hover(|s| s.bg(c.selected))
-                .active(|s| s.bg(c.selected).border_color(c.muted))
+            // Red words read on no more than that.
+            let pointed = match style {
+                ButtonStyle::Danger => c.selected,
+                _ => pointed_fill(Some(c.fill), t),
+            };
+            d.hover(|s| s.bg(pointed))
+                .active(|s| s.bg(pointed).border_color(c.muted))
+                .focus_visible(|s| s.border_color(c.focus_ring))
         })
-        .focus_visible(|s| s.border_color(c.focus_ring))
         .children(glyph.map(|(g, color)| icon(g, 12.0, color)))
         .child(label.to_owned())
 }

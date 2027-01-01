@@ -21,7 +21,7 @@ use crate::icons::{Icon, icon};
 use crate::room_row::ONLY_SOME_JOIN;
 use crate::theme::Theme;
 use crate::ui::button;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::ui::note::note;
 use crate::ui::pill;
@@ -339,6 +339,7 @@ fn answer(
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
+    let ink = if on { c.on_act } else { c.text };
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
@@ -356,16 +357,22 @@ fn answer(
         .py(px(5.0))
         .rounded(px(t.radius.sm))
         .border_1()
-        .border_color(if on { c.text } else { c.line })
-        .when(on, |d| d.bg(c.accent_pill))
+        .border_color(if on { c.act } else { c.line })
+        .when(on, |d| d.bg(c.act))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(c.text)
-        .focus_visible(|s| s.border_color(c.focus_ring))
+        .text_color(ink)
+        .focus_visible(|s| match on {
+            true => s.shadow(ring_around(&c)),
+            false => s.border_color(c.focus_ring),
+        })
         .when(!busy, |d| {
-            d.cursor_pointer().hover(|s| s.border_color(c.text))
+            d.cursor_pointer().hover(|s| match on {
+                true => s.opacity(0.9),
+                false => s.border_color(c.text),
+            })
         })
         .when(busy, |d| d.opacity(0.7))
-        .when(on, |d| d.child(icon(Icon::Check, 14.0, c.text)))
+        .when(on, |d| d.child(icon(Icon::Check, 14.0, ink)))
         .child(label)
 }
 

@@ -22,6 +22,7 @@ use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::press::pointed_fill;
 
 pub(crate) use quick::{QUICK, QuickReactions};
 
@@ -86,7 +87,7 @@ impl Shell {
                 })
                 .text_size(px(t.size.small))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.selected))
+                .hover(|s| s.bg(pointed_fill(Some(c.fill), &t)))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.react(channel, message, emoji.clone(), !me, cx)

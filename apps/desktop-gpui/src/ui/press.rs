@@ -34,12 +34,12 @@ pub(crate) struct Fill {
     pub line: Option<Hsla>,
 }
 
-/// What a box filled with `rest` is filled with while it's pointed at. What lies over something
-/// stays as solid as it is.
+/// What a box filled with `rest` is filled with while it's pointed at: a quiet fill as much
+/// more as an empty one gets. What lies over something stays as solid as it is.
 pub(crate) fn pointed_fill(rest: Option<Hsla>, t: &Theme) -> Hsla {
     match rest {
         None => t.colors.hover,
-        Some(quiet) if quiet.a < 1.0 => t.colors.selected,
+        Some(quiet) if quiet.a < 1.0 => quiet.alpha(quiet.a + t.colors.hover.a),
         Some(solid) => over(t.colors.hover, solid).into(),
     }
 }

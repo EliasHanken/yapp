@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::paged::find::Findable as _;
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use crate::ui::focus::ring_around;
 use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::press::ROUND;
@@ -21,6 +22,30 @@ pub fn segmented(
     name: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
+    strip(id, name, t).child(pill(Look::new(t.colors.act, ROUND)))
+}
+
+/// The same for [`shape_segment`]s, whose colours mean something and have to stay true: the
+/// chosen one is quietly filled.
+pub fn segmented_shapes(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    t: &Theme,
+) -> Stateful<Div> {
+    let fill = pill(Look::new(t.colors.selected, ROUND));
+    strip(id, name, t).child(fill)
+}
+
+/// What a [`shape_segment`] lies on, in a strip on `under`: its shape is cut out of that.
+pub fn shape_ground(chosen: bool, under: Hsla, t: &Theme) -> Hsla {
+    let strip = over(t.colors.fill, under).into();
+    match chosen {
+        true => over(t.colors.selected, strip).into(),
+        false => strip,
+    }
+}
+
+fn strip(id: impl Into<ElementId>, name: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::RadioGroup)
@@ -30,7 +55,6 @@ pub fn segmented(
         .gap(px(2.0))
         .rounded_full()
         .bg(t.colors.fill)
-        .child(pill(Look::new(t.colors.act, ROUND)))
 }
 
 /// One choice in the strip, as wide as its share of it.
@@ -41,7 +65,7 @@ pub fn segment(
     t: &Theme,
 ) -> Stateful<Div> {
     let label = label.into();
-    choice(id, label.clone(), chosen, t)
+    choice(id, label.clone(), (chosen, ink(t)[1]), t)
         .flex_1()
         .min_w_0()
         .flex()
@@ -51,8 +75,8 @@ pub fn segment(
         .child(words(label, chosen, ink(t)))
 }
 
-/// One choice shown by its `shape`, only as wide as that is, and what choosing it does
-/// (`hint`) on hover; the chosen one says its word too.
+/// One choice of [`segmented_shapes`], shown by its `shape`, only as wide as that is, and what
+/// choosing it does (`hint`) on hover; the chosen one says its word too.
 pub fn shape_segment(
     id: impl Into<ElementId>,
     shape: AnyElement,
@@ -61,7 +85,8 @@ pub fn shape_segment(
     chosen: bool,
     t: &Theme,
 ) -> Stateful<Div> {
-    choice(id, label, chosen, t)
+    let ink = [t.colors.soft, t.colors.text];
+    choice(id, label, (chosen, ink[1]), t)
         .aria_description(hint)
         .tooltip(Tooltip::builder(format!("{label}: {hint}"), *t))
         .flex()
@@ -71,21 +96,22 @@ pub fn shape_segment(
         .px(px(8.0))
         .child(shape)
         .map(|d| match chosen {
-            true => d.min_w_0().child(words(label, chosen, ink(t))),
+            true => d.min_w_0().child(words(label, chosen, ink)),
             false => d.flex_none(),
         })
 }
 
-/// A choice's words: at rest, and chosen.
+/// A [`segment`]'s words: at rest, and chosen.
 fn ink(t: &Theme) -> [Hsla; 2] {
     [t.colors.soft, t.colors.on_act]
 }
 
-/// A choice in the strip, for the caller to fill, that the keyboard reaches.
+/// A choice in the strip, for the caller to fill, that the keyboard reaches. Chosen, its words
+/// are in `lit`.
 fn choice(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    chosen: bool,
+    (chosen, lit): (bool, Hsla),
     t: &Theme,
 ) -> Stateful<Div> {
     let c = t.colors;
@@ -104,7 +130,7 @@ fn choice(
         .border_color(gpui::transparent_black())
         .map(|d| match chosen {
             true => d
-                .text_color(c.on_act)
+                .text_color(lit)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(here().inset(px(-1.0))),
             false => d
@@ -122,8 +148,12 @@ fn choice(
 mod tests {
     use gpui::{IntoElement, Render, TestAppContext, Window};
 
+    use yapp_domain::Status;
+
     use super::*;
     use crate::a11y_tree;
+    use crate::status;
+    use crate::theme::contrast::ratio;
 
     struct Levels;
 
@@ -156,5 +186,23 @@ mod tests {
                 ("RadioButton", Some("Strong")),
             ]
         );
+    }
+
+    #[test]
+    fn a_status_keeps_its_colour_chosen_or_not() {
+        for t in [false, true].map(Theme::load) {
+            for chosen in [false, true] {
+                let ground = shape_ground(chosen, t.colors.panel, &t).into();
+                for shown in [
+                    Status::Online,
+                    Status::Idle,
+                    Status::DoNotDisturb,
+                    Status::Offline,
+                ] {
+                    let seen = ratio(status::color(shown, &t).into(), ground);
+                    assert!(seen >= 3.0, "{shown:?}, chosen {chosen}: {seen}");
+                }
+            }
+        }
     }
 }

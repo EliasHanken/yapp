@@ -26,6 +26,7 @@ use crate::remote::Known;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::avatar::AvatarSize;
+use crate::ui::cut;
 use crate::ui::icon_button::IconButton;
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::menu::UnderButton;
@@ -366,13 +367,14 @@ impl Shell {
         let size = AvatarSize::Row.px();
         let faces: Vec<AnyElement> = (people.iter().enumerate())
             .map(|(i, u)| {
-                div()
+                let face = div()
+                    .relative()
                     .rounded_full()
                     .border_2()
                     .border_color(ring)
                     .when(i > 0, |d| d.ml(px(-6.0)))
-                    .child(self.render_avatar(u, size, cx))
-                    .into_any_element()
+                    .child(self.render_avatar(u, size, cx));
+                cut::from(face, ring, 2.0).into_any_element()
             })
             .collect();
         div().flex_none().flex().children(faces).into_any_element()
@@ -423,7 +425,8 @@ impl Shell {
         let people = self.details_people.clone();
         let rows: Vec<AnyElement> = (list.iter().enumerate())
             .map(|(at, user)| {
-                let person = Person::new(user).status(self.client.status_of(user.id));
+                let person =
+                    Person::new(user).status(self.client.status_of(user.id), t.colors.sidebar);
                 let id = SharedString::from(format!("details-person-{}", user.id));
                 let row = people.row(at, id, person, window, &t, |person| {
                     self.dress_person(person, user, my_call_here, cx)
