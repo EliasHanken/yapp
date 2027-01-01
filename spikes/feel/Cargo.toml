@@ -1,0 +1,21 @@
+# A try, not part of YAPP: what GPUI 0.3 can do for living movement. Its own workspace, with
+# the app's Cargo.lock copied beside it so every version is the one YAPP uses.
+[package]
+name = "feel"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
+gpui_platform = { version = "0.3", features = ["font-kit", "test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+anyhow = "1"
+libc = "0.2"
+
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
