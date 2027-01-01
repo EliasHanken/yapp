@@ -13466,6 +13466,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-licences"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
 name = "yapp-load"
 version = "0.0.1"
 dependencies = [
