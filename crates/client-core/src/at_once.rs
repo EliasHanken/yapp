@@ -93,7 +93,7 @@ impl<K: PartialEq, V> AtOnce<K, V> {
     }
 
     /// Everything that shows as you changed it now, the first changed first.
-    fn now(&self) -> Vec<(K, V)>
+    pub(crate) fn now(&self) -> Vec<(K, V)>
     where
         K: Clone,
         V: Clone,
@@ -150,7 +150,7 @@ impl<K: PartialEq, V, F: Fn()> Change<K, V, F> {
 
     /// The same for one that adds to those before it instead of replacing them, such as a
     /// second pick in a poll: each is asked for, and told of if it's refused.
-    pub(crate) async fn settle_each(self, ask: impl Future<Output = Result<()>>) -> Result<()> {
+    pub(crate) async fn settle_each<T>(self, ask: impl Future<Output = Result<T>>) -> Result<T> {
         let _turn = self.turn.lock().await;
         ask.await
     }
