@@ -88,7 +88,9 @@ jobs:
           # Where a moved file came from counts too.
           files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty)')
-          if printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then code=true; else code=false; fi
+          # A text in another folder isn't docs: What's new and the guides for bots are compiled
+          # into the programs and have tests (scripts/affected-tests.sh goes by this too).
+          if printf '%s\n' "$files" | grep -qvE '^docs/|^(\.github/)?[^/]*\.md$'; then code=true; else code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           # Whether main's caches fit: then the jobs have a short time limit. What the
           # caches are made from is the list at the top, for a push to main.
