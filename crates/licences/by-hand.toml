@@ -440,7 +440,7 @@ licence = "LGPL-2.1-or-later"
 where = ["app-macos", "app-windows", "app-linux"]
 source = "https://ffmpeg.org"
 texts = ["crates/licences/by-hand/webrtc/ffmpeg.txt"]
-note = "In WebRTC. Reads H.264 video. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
+note = "In WebRTC. For H.264 video. Its notice brings the texts of the GPL too, for parts of FFmpeg that aren't in this build: FFmpeg itself says in it that it's under LGPL version 2.1 or later."
 
 [[thing]]
 name = "fft"
