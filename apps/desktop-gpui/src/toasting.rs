@@ -24,6 +24,8 @@ const FROM_EDGES: Pixels = px(16.0);
 const GAP: Pixels = px(8.0);
 /// As wide as it gets before its words wrap.
 const WIDEST: Pixels = px(440.0);
+/// With less room than this its words need what the name of Undo's keys would take.
+const KEYS_FROM: Pixels = px(320.0);
 
 /// What the last draw put where a toast goes. A section that wasn't drawn again keeps what it
 /// said (`sections.rs`).
@@ -201,8 +203,7 @@ impl Shell {
         let id = self.toasts.id()?;
         let on_undo = undoable
             .then(|| cx.listener(|this: &mut Self, _, window, cx| this.undo_toast(window, cx)));
-        let toast = toast::toast(id, text, cx.has_active_drag(), on_undo, &self.theme);
-        let toast = toast.into_any_element();
+        let (carried, theme) = (cx.has_active_drag(), self.theme);
         let room = self.toast_room.clone();
         let chat = self.chat_in_page();
         // Not over the foot of a sidebar that lies over the page.
@@ -219,6 +220,7 @@ impl Shell {
                 page.origin.x += under_sidebar;
                 page.size.width -= under_sidebar;
                 let widest = (page.size.width - FROM_EDGES * 2.0).min(WIDEST);
+                let toast = toast::toast(id, text, carried, on_undo, widest >= KEYS_FROM, &theme);
                 let mut toast = div().flex().max_w(widest).child(toast).into_any_element();
                 let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
                 let its = toast.layout_as_root(room, window, cx);

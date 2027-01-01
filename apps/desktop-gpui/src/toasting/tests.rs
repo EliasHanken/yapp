@@ -7,6 +7,7 @@ use yapp_domain::Role;
 
 use crate::a11y_tree;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::shortcut::testing::with_both_names;
 
 /// More than a row in any window here, and its rows reach far to the right.
 const LONG: &str = "The build was slow because every helper asked for the same cache at once, \
@@ -79,25 +80,28 @@ fn a_message_too_long_to_stand_above_leaves_it_at_the_composer(cx: &mut TestAppC
     assert!(gap >= px(8.0) && gap < px(16.0), "{toast:?} {composer:?}");
 }
 
+/// With "Ctrl+Z" too, which takes more room than "⌘Z".
 #[gpui::test]
 fn in_a_narrow_window_its_words_wrap_and_undo_stays(cx: &mut TestAppContext) {
-    let mut o = general(cx, &["hello"], (560.0, 400.0), WORDY);
-    for over in [false, true] {
-        if over {
-            o.lay_sidebar_over();
+    with_both_names(cx, |cx| {
+        let mut o = general(cx, &["hello"], (560.0, 400.0), WORDY);
+        for over in [false, true] {
+            if over {
+                o.lay_sidebar_over();
+            }
+            let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "composer-box"));
+            let left = match over {
+                true => at(&mut o, "section-Sidebar").right(),
+                false => at(&mut o, "section-Rail").right(),
+            };
+            assert!(toast.left() >= left + px(16.0), "{toast:?}");
+            assert_eq!(toast.right(), px(560.0 - 16.0));
+            assert!(toast.size.height > px(40.0), "more than a row: {toast:?}");
+            assert!(toast.top() > px(0.0) && toast.bottom() < composer.top());
+            let undo = at(&mut o, "toast-undo");
+            assert!(toast.intersect(&undo) == undo, "{toast:?} {undo:?}");
         }
-        let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "composer-box"));
-        let left = match over {
-            true => at(&mut o, "section-Sidebar").right(),
-            false => at(&mut o, "section-Rail").right(),
-        };
-        assert!(toast.left() >= left + px(16.0), "{toast:?}");
-        assert_eq!(toast.right(), px(560.0 - 16.0));
-        assert!(toast.size.height > px(40.0), "more than a row: {toast:?}");
-        assert!(toast.top() > px(0.0) && toast.bottom() < composer.top());
-        let undo = at(&mut o, "toast-undo");
-        assert!(toast.intersect(&undo) == undo, "{toast:?} {undo:?}");
-    }
+    });
 }
 
 /// No room for both: the thread is where the chat was, with a composer of its own.
