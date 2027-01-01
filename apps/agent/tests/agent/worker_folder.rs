@@ -3,11 +3,12 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::worker::{Work, begin};
+use crate::worker::{Work, begin, finish};
 
 // Only a Mac has Builders so far.
 #[cfg(target_os = "macos")]
@@ -51,6 +52,77 @@ async fn a_careful_one_isnt_stopped_by_a_name_either(pool: PgPool) {
     let told = is_over(&work, &pool, &order).await;
     assert!(told.contains(CAME) && !told.contains(STOPS), "{told}");
     work.says_here("lib/CLAUDE.md").await;
+}
+
+/// What a command left that stops it, and what its computer says of that.
+const LEFT: [(&str, &str); 3] = [
+    ("mkdir -p lib/.git", "lib/.git is new since"),
+    (
+        "mkdir -p lib/.claude; echo '{}' > lib/.claude/settings.json",
+        "lib/.claude/settings.json",
+    ),
+    (
+        "mkdir -p .claude; echo '{}' > .claude/settings.json",
+        ".claude/settings.json",
+    ),
+];
+
+fn takes_away(work: &Work) {
+    sh(work, "rm -rf lib .claude");
+}
+
+/// The channel hears of it while the job still goes on, before another step, and once.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_a_command_left_is_told_right_after_it(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    for (left, here) in LEFT {
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            work.ai
+                .plays(&[json!([begin(), { "runs": "make it" }, { "sh": left },
+                { "ran": event }, { "work": "" }])]);
+            let order = work.write("@forge make it").await;
+            work.until(&pool, &order, says(STOPS)).await;
+            work.says_here(here).await;
+            work.write("@forge stop").await;
+            let stopped = |answers: &[String]| answers[0].starts_with("Stopped after");
+            let told = work.until(&pool, &order, stopped).await;
+            let times = told.iter().filter(|one| one.contains(STOPS)).count();
+            assert_eq!(times, 1, "{left}, {event}: {told:?}");
+            takes_away(&work);
+        }
+    }
+}
+
+/// Nothing says that the command is over, and no step comes after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_the_last_command_left_is_told_at_the_end(pool: PgPool) {
+    let work = Work::new(&pool).await;
+    for (left, _) in LEFT {
+        work.ai
+            .plays(&[json!([begin(), { "sh": left }, finish("It's made.")])]);
+        let order = work.write("@forge make it").await;
+        work.until(&pool, &order, says(STOPS)).await;
+        let told = work.until(&pool, &order, says("It's made.")).await;
+        let result = told.iter().find(|one| one.contains("It's made.")).unwrap();
+        // Nothing was refused yet.
+        let now = "Something isn't right on my computer, so my program refuses my steps now.";
+        assert!(result.contains(now), "{left}: {result}");
+        takes_away(&work);
+
+        // Nor after a Stop.
+        work.ai
+            .plays(&[json!([begin(), { "sh": left }, { "work": "" }])]);
+        let order = work.write("@forge make it").await;
+        let there = || shop(&work).join("lib").exists() || shop(&work).join(".claude").exists();
+        let begun = Instant::now();
+        while !there() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        work.write("@forge stop").await;
+        work.until(&pool, &order, says(STOPS)).await;
+        takes_away(&work);
+    }
 }
 
 /// While it rests. What the agent itself left stays in its way, whatever came beside it.
