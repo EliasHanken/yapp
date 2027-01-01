@@ -10,6 +10,7 @@ pub mod ball;
 pub mod beside;
 pub mod lines;
 pub mod page;
+pub mod sends;
 mod wheel;
 
 use std::path::Path;
