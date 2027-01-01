@@ -287,6 +287,7 @@ function Do-Step([string]$step) {
         "setup" { Open-Setup }
         "fresh" { Open-Fresh $rest }
         "kill" { End-App }
+        "quit" { Quit-App $rest | Out-Null }
         "like-a-release" { Drop-Console }
         "bot" { New-Bot (Full-Path $rest) }
         "folder" { Choose-Folder (Full-Path $rest) }
