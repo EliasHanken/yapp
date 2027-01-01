@@ -30,6 +30,8 @@ struct Page {
     doc: DocId,
     /// Else it only got a picture.
     was_made: bool,
+    /// It's the page of the job itself.
+    its_own: bool,
     /// The newest last, each with what it shows.
     pictures: Vec<(DocPictureId, Option<Theirs>)>,
     /// How often something went in since.
@@ -61,6 +63,19 @@ impl Results {
         self.page(doc).was_made = true;
     }
 
+    /// The job has a page of its own.
+    pub fn has_its_own(&mut self, doc: DocId) {
+        let page = self.page(doc);
+        (page.was_made, page.its_own) = (true, true);
+    }
+
+    /// Whether there's something to look at: another page than the job's own, which has the steps from the
+    /// start, or a picture.
+    pub fn has_any(&self) -> bool {
+        let mut pages = self.pages.iter();
+        pages.any(|page| !page.its_own || !page.pictures.is_empty())
+    }
+
     /// A picture for this page is on the server. The page needn't show it yet.
     pub fn has_picture(
         &mut self,
@@ -86,6 +101,7 @@ impl Results {
             self.pages.push(Page {
                 doc,
                 was_made: false,
+                its_own: false,
                 pictures: Vec::new(),
                 written: 0,
             });
@@ -132,9 +148,8 @@ impl Results {
         (!is_all).then_some(NOT_ALL)
     }
 
-    /// What may be named, the most important first, and whether the AI chose that. Without its choice
-    /// it's the newest.
-    pub fn came(&self) -> (Vec<Came>, bool) {
+    /// What may be named, the most important first. Without the AI's choice that's the newest.
+    pub fn came(&self) -> Vec<Came> {
         if self.chosen.is_empty() {
             let pages = self.pages.iter().rev().map(|page| Came {
                 doc: page.doc,
@@ -142,7 +157,7 @@ impl Results {
                 alone: page.was_made.then_some(None),
                 written: page.written,
             });
-            return (pages.collect(), false);
+            return pages.collect();
         }
         let came = self.chosen.iter().filter_map(|one| {
             let page = self.pages.iter().find(|page| page.doc == one.doc)?;
@@ -159,7 +174,7 @@ impl Results {
                 written: page.written,
             })
         });
-        (came.collect(), true)
+        came.collect()
     }
 }
 
@@ -170,7 +185,7 @@ mod tests {
     use super::*;
 
     fn docs(results: &Results) -> Vec<DocId> {
-        results.came().0.iter().map(|came| came.doc).collect()
+        results.came().iter().map(|came| came.doc).collect()
     }
 
     #[test]
@@ -182,7 +197,7 @@ mod tests {
         results.is_written(read);
         results.has_picture(pictured, DocPictureId::new(), "The shelf", &[]);
         assert_eq!(docs(&results), [pictured, made]);
-        let (came, _) = results.came();
+        let came = results.came();
         // Without its picture nothing of that page is from this job.
         assert_eq!((&came[0].alone, &came[1].alone), (&None, &Some(None)));
 
@@ -193,6 +208,20 @@ mod tests {
         // With nothing left it's as if it hadn't chosen.
         results.chooses(&json!([{ "page": read.to_string() }]), None, &[]);
         assert_eq!(docs(&results), [pictured, made]);
+    }
+
+    #[test]
+    fn a_job_with_its_own_page_alone_has_nothing_to_look_at() {
+        let (its, other) = (DocId::new(), DocId::new());
+        let mut results = Results::default();
+        assert!(!results.has_any());
+        results.has_its_own(its);
+        assert_eq!((results.has_any(), docs(&results)), (false, vec![its]));
+        let mut made = results.clone();
+        made.is_made(other);
+        assert!(made.has_any());
+        results.has_picture(its, DocPictureId::new(), "The shelf", &[]);
+        assert!(results.has_any());
     }
 
     #[test]
@@ -210,8 +239,7 @@ mod tests {
             { "page": pages[0].to_string() },
         ]);
         assert_eq!(results.chooses(&chosen, Some(pages[3]), &secrets), None);
-        let (came, is_chosen) = results.came();
-        assert!(is_chosen);
+        let came = results.came();
         let docs: Vec<_> = came.iter().map(|came| came.doc).collect();
         assert_eq!(docs, [pages[3], pages[0], pages[0]]);
         let word = |says: &Option<Theirs>| says.as_ref().unwrap().as_str().to_owned();
@@ -231,7 +259,7 @@ mod tests {
             .map(|page| json!({ "page": page.to_string() }))
             .collect();
         assert_eq!(results.chooses(&json!(all), None, &[]), Some(NOT_ALL));
-        assert_eq!(results.came().0.len(), MOST);
+        assert_eq!(results.came().len(), MOST);
         // A picture that it didn't add here.
         let other = json!([{ "page": pages[1].to_string(), "picture": first.to_string() }]);
         assert_eq!(results.chooses(&other, None, &[]), Some(NOT_ALL));

@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_millis(250);
 const EVERY: Duration = Duration::from_secs(3);
 /// It says that it's still there, if nothing else.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(30);
-/// A job without a changed file gets a tab once it has a plan and takes this long.
+/// A job that changed no file and made nothing gets a tab once it has a plan and takes this long.
 const LONG: Duration = Duration::from_secs(30);
 /// After a failure.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -423,7 +423,8 @@ impl Keeper {
                 continue;
             }
             let is_long = !says.page.steps.is_empty() && began.elapsed() >= LONG;
-            if said.is_none() && !self.files.has_any() && !is_long {
+            let has_results = takes == Takes::More && says.results.has_any();
+            if said.is_none() && !self.files.has_any() && !has_results && !is_long {
                 match is_over {
                     true => return,
                     false => continue,

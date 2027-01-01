@@ -118,7 +118,7 @@ impl Docs {
                         .as_ref()
                         .filter(|one| went_in && one.id == job);
                     if let Some(page) = its.and_then(Job::made) {
-                        self.results.is_made(page);
+                        self.results.has_its_own(page);
                         self.results.is_written(page);
                     }
                 }

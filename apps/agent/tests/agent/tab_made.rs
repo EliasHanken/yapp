@@ -104,7 +104,8 @@ async fn what_came_of_a_job_fills_up_while_it_works(pool: PgPool) {
     work.types("y");
     let both = more(&pool, &order, names(2)).await;
     let (shopping, _) = work.env.once_it_says(&pool, "Shopping", "Milk").await;
-    assert_eq!(docs(&both), [&shop, &shopping]);
+    // The newest first, as that's what an app shows large.
+    assert_eq!(docs(&both), [&shopping, &shop]);
     assert!(!both.to_string().contains(&notes) && !both.to_string().contains(&plan));
 
     work.ai.may_go_on();
@@ -123,6 +124,25 @@ async fn what_came_of_a_job_fills_up_while_it_works(pool: PgPool) {
         told.last().unwrap().contains("Not all of `made` is shown"),
         "{told:?}"
     );
+}
+
+/// No file changed, and it's over long before a job gets a tab for its length.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_short_job_that_only_draws_has_a_tab_too(pool: PgPool) {
+    let (work, _) = with_a_place(&pool).await;
+    is_allowed(&work, &pool).await;
+    work.ai.plays(&[json!([
+        begin(),
+        { "wait": 3000 },
+        adds_picture("The shelf"),
+        { "wait": 3000 },
+        finish("The shelf is drawn."),
+    ])]);
+    let order = work.write("@forge draw the shelf").await;
+    tab(&pool, &order, is_done).await;
+    let done = more(&pool, &order, names(1)).await;
+    assert_eq!(done["made"][0]["says"], "The shelf");
+    assert!(done["made"][0]["picture"].is_string());
 }
 
 /// A picture on a page that was there before counts once the page shows it, and never before.

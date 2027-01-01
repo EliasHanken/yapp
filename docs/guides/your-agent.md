@@ -236,7 +236,7 @@ yapp-agent tabs forge-bot --off    # --on turns them on again
 Then no name of a file goes to a tab. Those that are there already stay until they go by themselves. It stays that way
 when you set the agent up or connect it anew.
 
-- **It comes once a file changed**, or once a job with a plan takes longer than half a minute. A short answer gets none.
+- **It comes once a file changed** or a page or picture was made, or once a job with a plan takes longer than half a minute. A short answer gets none.
 - **Everybody who reads the channel sees it**: names of files, never what's in them, no commands and nothing a test said.
 - **`yapp-agent` compares the folder itself**, so the files are those that really changed, also those you changed
   meanwhile. It looks at the folder before the agent gets your order, for 5 seconds at most. If that isn't

@@ -52,11 +52,10 @@ impl Names {
         }
     }
 
-    /// What's to be named now.
+    /// What's to be named now, the one that an app shows large first: the newest, until the AI chose.
     pub async fn now(&mut self, results: &Results, is_over: bool) -> Vec<JobMade> {
-        let (came, is_chosen) = results.came();
         let mut made: Vec<JobMade> = Vec::new();
-        for came in &came {
+        for came in &results.came() {
             if made.len() == MOST {
                 break;
             }
@@ -66,10 +65,6 @@ impl Names {
             };
             let one = self.names(came, is_over).await;
             made.extend(one.filter(|one| !is_there(one)));
-        }
-        // The newest were looked for first, and stand last, so that it fills up.
-        if !is_chosen {
-            made.reverse();
         }
         match self.refused.contains(&made) {
             true => self.named.clone(),
