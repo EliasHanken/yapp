@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 
 use gpui::{App, Global, WeakEntity};
+use yapp_client_core::AccountKey;
 use yapp_domain::{UserId, WorkspaceId};
 
 use super::draft::Draft;
 use super::{LookPage, Went};
 
 /// Whose page, and of which workspace.
-pub(super) type Whose = (UserId, WorkspaceId);
+pub(super) type Whose = (AccountKey, WorkspaceId);
 
 #[derive(Default)]
 struct Unsaved {
@@ -97,7 +98,7 @@ pub(super) fn saved_after_closing(whose: Whose, went: Went, sent: &Left, cx: &mu
     if let Some(page) = waiting.and_then(|page| page.upgrade()) {
         page.update(cx, |page, cx| page.went(went, sent, cx));
     } else if let Some(left) = Left::take(whose, cx) {
-        left.after(&went, sent, whose.0).keep(whose, cx);
+        left.after(&went, sent, whose.0.user()).keep(whose, cx);
     }
 }
 
@@ -109,6 +110,25 @@ mod tests {
     use super::super::draft::tests::a_cut;
     use super::super::tests::page_of;
     use super::*;
+
+    #[gpui::test]
+    fn whats_left_is_only_its_own_accounts(cx: &mut gpui::TestAppContext) {
+        let mut draft = Draft::of(&LookDto::default());
+        draft.picked(a_cut());
+        let left = Left {
+            draft,
+            name: None,
+            saving: false,
+        };
+        let [ida, elsewhere, bob] = crate::equal_ids_tests::keys();
+        let here = WorkspaceId::new();
+        cx.update(|cx| {
+            left.keep((ida, here), cx);
+            assert!(Left::take((elsewhere, here), cx).is_none());
+            assert!(Left::take((bob, here), cx).is_none());
+            assert!(Left::take((ida, here), cx).is_some());
+        });
+    }
 
     #[test]
     fn what_a_save_did_after_closing_is_no_longer_unsaved() {

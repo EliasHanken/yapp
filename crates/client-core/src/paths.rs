@@ -10,9 +10,17 @@ use yapp_domain::UserId;
 ///
 /// The origin is hashed so paths reveal neither the instance nor any username.
 pub fn instance_dir(data_dir: &Path, origin: &Url) -> PathBuf {
-    let digest = Sha256::digest(origin.origin().ascii_serialization().as_bytes());
-    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex: String = origin_digest(origin)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     data_dir.join("instances").join(hex)
+}
+
+/// The SHA-256 of `origin`.
+pub(crate) fn origin_digest(origin: &Url) -> [u8; 32] {
+    Sha256::digest(origin.origin().ascii_serialization().as_bytes()).into()
 }
 
 /// Cache database for one (instance origin, user) pair (ADR-0005, threat model T9).

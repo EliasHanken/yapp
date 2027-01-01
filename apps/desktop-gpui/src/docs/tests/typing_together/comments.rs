@@ -682,3 +682,21 @@ fn the_pages_beside_give_way_to_comments_and_to_your_call(cx: &mut TestAppContex
         assert!(has(&mut f, "docs-tree"), "{wide}");
     }
 }
+
+#[gpui::test]
+fn whats_unsent_is_only_its_own_accounts(cx: &mut TestAppContext) {
+    let mut f = with_comments(cx, true, Vec::new());
+    f.click("docs-comments");
+    f.types("Good page");
+    let (client, doc) = (f.client(), f.rules().id);
+    f.shell(|s, _, cx| s.close_docs(cx));
+    f.o.cx.run_until_parked();
+    let left = |client: &yapp_client_core::ClientHandle, cx: &mut gpui::VisualTestContext| {
+        let whose = client.account_key();
+        cx.update(|_, cx| crate::docs::comments::has_unsaid(whose, doc, cx))
+    };
+    assert!(left(&client, f.o.cx));
+    for (other, _dir) in crate::equal_ids_tests::others_with_the_same_ids(&client) {
+        assert!(!left(&other, f.o.cx), "the same ids, not theirs");
+    }
+}

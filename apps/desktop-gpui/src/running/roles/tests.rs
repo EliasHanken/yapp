@@ -15,6 +15,7 @@ use yapp_protocol::roles::{BuiltInRole, RoleDto, StillRoleDto};
 use super::catalog::Category;
 use super::{Doing, Open, RolesPage, starting, view};
 use crate::a11y_tree::{self, A11yTree};
+use crate::equal_ids_tests::others_with_the_same_ids;
 use crate::form::testing::press;
 use crate::role_look::tests::{a_member, a_role, built_ins};
 use crate::theme::Theme;
@@ -297,8 +298,15 @@ fn what_isnt_saved_is_still_there_when_the_page_opens_again(cx: &mut TestAppCont
     let first = open_in(workspace, page.cx);
     first.update(page.cx, |p, cx| p.flip(Switch::MovePeople, cx));
     drop(first);
-    page.cx.run_until_parked();
+    // What's dropped goes at the end of an update.
+    page.cx.update(|_, _| {});
 
+    for (other, _dir) in others_with_the_same_ids(&client) {
+        let (rt, theme) = (rt.clone(), Theme::load(false));
+        let theirs = (page.cx).new(|cx| RolesPage::new(rt, other, theme, workspace, admin(), cx));
+        let drafts = theirs.read_with(page.cx, |p, _| p.drafts.len());
+        assert_eq!(drafts, 0, "another account's, with the same ids");
+    }
     let elsewhere = open_in(WorkspaceId::new(), page.cx);
     assert!(!left(&elsewhere, page.cx), "another workspace's roles");
     let again = open_in(workspace, page.cx);
