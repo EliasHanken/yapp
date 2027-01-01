@@ -528,17 +528,13 @@ async fn a_key_held_for_another_server_opens_no_microphone(pool: PgPool) {
     assert!(asked_of_calls(&two.b).is_empty());
 
     // Still held as he goes over, and let go of there: here it's as good as up.
-    two.a.bob.hold_aside(true);
     two.joins(&two.b, two.lounge).await;
     assert!(!two.b.bob.mic_open(), "a key held for A isn't held for B");
     two.joins(&two.a, two.lounge).await;
     assert!(!two.a.bob.mic_open());
     assert!(never_sent_but(&two.engine, 0));
     two.a.bob.set_talking(true);
-    assert!(
-        eventually(T, sends(2)).await,
-        "the side talk's key is up too"
-    );
+    assert!(eventually(T, sends(2)).await, "until it's pressed anew");
     two.over().await;
 }
 

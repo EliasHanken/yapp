@@ -450,9 +450,14 @@ pub(crate) fn leave_here(sh: &Shared) {
 }
 
 /// And the server's part, after [`leave_here`].
-pub(crate) async fn tell_left(sh: &Shared) -> Result<(), ClientError> {
-    let me = sh.user.id;
+async fn tell_left(sh: &Shared) -> Result<(), ClientError> {
     let _turn = sh.voice.turn().lock().await;
+    tell_left_now(sh).await
+}
+
+/// The same, with the voice turn held.
+pub(crate) async fn tell_left_now(sh: &Shared) -> Result<(), ClientError> {
+    let me = sh.user.id;
     if let Err(e) = sh.api.leave_voice().await {
         sh.voice.leave_failed();
         voice_changed(sh);

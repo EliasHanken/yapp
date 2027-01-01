@@ -128,11 +128,17 @@ fn leave(sh: &Arc<Shared>) -> bool {
     }
     let choice = sh.voice.choice();
     // Its key goes to the call you're joining from now on, so letting go of it isn't heard here.
+    // Were it still down, the next press wouldn't count, and the whole room would hear you.
     sh.calls.aside_key.let_go();
     voice::leave_here(sh);
     let sh = sh.clone();
     crate::spawning::spawn(async move {
-        if let Err(e) = voice::tell_left(&sh).await {
+        let _turn = sh.voice.turn().lock().await;
+        if in_a_call(&sh) {
+            // You've joined here again since, and that came first: it's not to be undone.
+            return;
+        }
+        if let Err(e) = voice::tell_left_now(&sh).await {
             tracing::warn!(error = %e, "couldn't tell the server that you left for another call");
         }
     });
@@ -143,16 +149,21 @@ fn leave(sh: &Arc<Shared>) -> bool {
 mod tests {
     use futures_util::FutureExt;
     use url::Url;
-    use yapp_domain::UserId;
+    use yapp_domain::{ChannelId, UserId};
 
     use super::*;
     use crate::ClientHandle;
 
     /// Two clients of one app, for the same person's id.
     fn two(dir: &std::path::Path) -> (OneCall, [ClientHandle; 2]) {
+        // Nobody listens there.
+        two_at("http://127.0.0.1:9", dir)
+    }
+
+    fn two_at(origin: &str, dir: &std::path::Path) -> (OneCall, [ClientHandle; 2]) {
         let (one_call, ida) = (OneCall::default(), UserId::new());
         let clients = ["a", "b"].map(|name| {
-            let origin = Url::parse("http://127.0.0.1:9").unwrap();
+            let origin = Url::parse(origin).unwrap();
             let c = ClientHandle::without_tasks(&dir.join(name), ida, origin).unwrap();
             c.shared.calls.share_one_call(one_call.clone());
             c
@@ -172,6 +183,47 @@ mod tests {
         one.take(b).await.unwrap();
         assert!(one.line(a).await.is_none());
         assert!(one.line(b).await.is_some());
+    }
+
+    /// Else the next press of it there would be no news, and wouldn't shut the room out.
+    #[tokio::test]
+    async fn the_side_talk_key_is_up_in_the_client_you_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, [a, b]) = two(dir.path());
+        b.shared.state.send_replace(ConnectionState::Online);
+        one.take(&a.shared).await.unwrap();
+        a.shared.voice.begin_join(ChannelId::new());
+        a.hold_aside(true);
+        assert!(a.shared.calls.aside_key.now().is_down());
+
+        one.take(&b.shared).await.unwrap();
+        assert!(!a.shared.calls.aside_key.now().is_down());
+    }
+
+    /// You go over and straight back, and the word that you left is slower than that: told now, it
+    /// would end the seat you have since.
+    #[tokio::test]
+    async fn leaving_isnt_told_once_youre_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let (one, [a, b]) = two_at(&origin, dir.path());
+        b.shared.state.send_replace(ConnectionState::Online);
+        one.take(&a.shared).await.unwrap();
+        a.shared.voice.begin_join(ChannelId::new());
+        let turn = a.shared.voice.turn().lock().await;
+        one.take(&b.shared).await.unwrap();
+        // What's to tell it waits for its turn by now, behind the next join.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        a.shared.voice.begin_join(ChannelId::new());
+        drop(turn);
+
+        let _next = a.shared.voice.turn().lock().await;
+        let asked = server.accept().map(|(_, from)| from);
+        assert!(asked.is_err(), "the server was told");
     }
 
     /// However long that takes: nothing of the next call opens before.
