@@ -689,6 +689,19 @@ impl Work {
         }
     }
 
+    /// What the helpers' ball shows. Once none of them has anything to do it waits for the agent, and
+    /// stays there until the job is over.
+    pub(super) fn helpers_do(&self) -> State {
+        let steps = &self.says.steps;
+        let works = (steps.iter()).any(|step| step.by.is_some() && step.is == Is::Going);
+        match self.says.stands {
+            Stands::Done => State::Finished,
+            Stands::Going if works => State::Working,
+            Stands::Going | Stands::Waits => State::Waiting,
+            _ => State::Idle,
+        }
+    }
+
     /// The head of the helpers' lane: their ball, at work while one of their steps is. Who they are
     /// isn't known, only which number each has.
     fn draw_helpers(&self, out: &mut Out, ball_at: Ball, pad: f32, gone: f32) {
@@ -703,12 +716,7 @@ impl Work {
             (1, Some(n)) => format!("Helper {n}"),
             (many, _) => format!("{many} helpers"),
         };
-        let works = self.says.stands == Stands::Going && steps().any(|step| step.is == Is::Going);
-        let state = match self.says.stands {
-            Stands::Done => State::Finished,
-            _ if works => State::Working,
-            _ => State::Idle,
-        };
+        let state = self.helpers_do();
         let [x, y] = self.source(Lane::Helpers, ball_at);
         out.mark("helpers", [x, y]);
         let side = 28.0 * self.two.v.max(0.0);

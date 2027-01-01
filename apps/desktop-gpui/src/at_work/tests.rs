@@ -13,7 +13,8 @@ use gpui::{
 
 use super::*;
 use crate::a11y_tree;
-use crate::motion::frames::frame;
+use crate::ball::State;
+use crate::motion::frames::{frame, until_still};
 
 /// What moved on one frame, and where it was.
 type Frame = Vec<(String, [f32; 2])>;
@@ -305,6 +306,30 @@ fn helpers_have_their_lane_and_their_numbers(cx: &mut TestAppContext) {
     s.say(says(Stands::Going, all));
     s.frames(60);
     assert!(s.has("Do 2, done, Helper 1") && s.has("Do 1, done, Helper 3"));
+}
+
+/// As in the demo their ball stays when they're done, and waits. Then it's at rest too.
+#[gpui::test]
+fn helpers_that_are_done_wait_for_the_agent(cx: &mut TestAppContext) {
+    let mut s = shown(cx, 1000.0);
+    let mut all = steps(2);
+    all[2].by = Some(1);
+    let does = |s: &mut Shown<'_>, stands, all: &[Step]| {
+        s.say(says(stands, all.to_vec()));
+        let now = s.frames(60).pop().unwrap();
+        assert!(now.contains_key("helpers"), "it stays");
+        let work = s.view.read_with(s.cx, |view, _| view.work.clone());
+        work.unwrap().borrow().helpers_do()
+    };
+    assert_eq!(does(&mut s, Stands::Going, &all), State::Working);
+    all[2].is = Is::Done;
+    all.push(step(4, Is::Going));
+    assert_eq!(does(&mut s, Stands::Going, &all), State::Waiting);
+    assert!(!s.labels().iter().any(|label| label.contains("elper")));
+    all[3].is = Is::Done;
+    assert_eq!(does(&mut s, Stands::Waits, &all), State::Waiting);
+    until_still(s.cx);
+    assert_eq!(does(&mut s, Stands::Done, &all), State::Finished);
 }
 
 /// Of two that do the same, one is as wide as the window lets it, and the other as wide as it is.
