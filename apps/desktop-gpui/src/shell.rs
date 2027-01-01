@@ -4249,6 +4249,8 @@ impl Render for Shell {
             .children(self.render_profile_card(cx))
             .children(self.render_person_menu(MenuPlace::Window, cx))
             .children(listen_menu)
+            // Drawn over all of it, and here as the toast keeps clear of it.
+            .children(self.render_ask_card(window, cx))
             .children(self.render_toast(cx))
             .children(self.news.render())
             .children(self.render_lost_edits(cx))
@@ -4262,8 +4264,6 @@ impl Render for Shell {
             .children(self.render_call_notices(cx))
             // Never with a dialog open, so Tab needs no way to it from one.
             .children(self.render_call_question(cx))
-            // Over all of it: it goes by itself once you could read it.
-            .children(self.render_ask_card(window, cx))
             .child(self.watch_first_clicks(cx))
     }
 }

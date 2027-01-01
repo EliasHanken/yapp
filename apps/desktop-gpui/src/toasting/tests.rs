@@ -6,6 +6,7 @@ use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use yapp_domain::Role;
 
 use crate::a11y_tree;
+use crate::composer::ComposeTarget;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 use crate::ui::shortcut::testing::with_both_names;
 
@@ -102,6 +103,27 @@ fn in_a_narrow_window_its_words_wrap_and_undo_stays(cx: &mut TestAppContext) {
             assert!(toast.intersect(&undo) == undo, "{toast:?} {undo:?}");
         }
     });
+}
+
+/// The newest message may be the one you edit: its box stands where its words did.
+#[gpui::test]
+fn a_toast_keeps_clear_of_the_box_you_edit_in(cx: &mut TestAppContext) {
+    for width in [1200.0, 560.0] {
+        let mut o = general(cx, &["hello", "good morning"], (width, 800.0), "Copied");
+        o.shell(|s, window, cx| {
+            let list = s.list.as_mut().expect("messages");
+            let newest = list.row(list.len() - 1).expect("the newest");
+            s.start_edit(ComposeTarget::Channel, &newest, window, cx);
+        });
+        o.cx.run_until_parked();
+        let (toast, edit) = (at(&mut o, "toast"), at(&mut o, "edit-box"));
+        assert!(!toast.intersects(&edit), "{width}: {toast:?} {edit:?}");
+        assert!(toast.top() > px(400.0), "and still near the corner");
+        // Without it, back to its place.
+        o.shell(|s, window, cx| s.cancel_edit(window, cx));
+        o.cx.run_until_parked();
+        assert!(at(&mut o, "toast").top() > toast.top(), "{width}");
+    }
 }
 
 /// No room for both: the thread is where the chat was, with a composer of its own.

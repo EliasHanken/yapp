@@ -1,10 +1,11 @@
 //! Asking a bot aloud in the shell, over a call that isn't connected to anything, with made-up
 //! speech.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use yapp_client_core::ask::pretend::PretendVoice;
 use yapp_client_core::ask::{AskStep, ByHand, HOLD};
 use yapp_client_core::call::PretendCall;
@@ -285,6 +286,22 @@ fn held_your_words_show_and_let_go_of_they_wait_and_can_be_taken_back(cx: &mut T
         c.comes_to_nothing();
         assert_eq!(c.toast(), None, "{how}: you know");
     }
+}
+
+/// In a narrow window the card reaches as far to the right as a toast does.
+#[gpui::test]
+fn its_card_covers_no_toast(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.sets_key("f9");
+    c.o.cx.simulate_resize(size(px(560.0), px(600.0)));
+    c.o.shell(|s, _, cx| s.show_toast("Message deleted", Some(Rc::new(|_, _, _| {})), cx));
+    c.o.cx.simulate_keystrokes("f9");
+    c.says_it();
+    c.o.cx.run_until_parked();
+    let card = c.o.cx.debug_bounds("ask-card").expect("the card");
+    let toast = c.o.cx.debug_bounds("toast").expect("the toast");
+    assert!(!toast.intersects(&card), "{toast:?} {card:?}");
+    assert!(toast.top() > px(0.0), "and it's in sight: {toast:?}");
 }
 
 #[gpui::test]

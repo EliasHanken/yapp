@@ -24,6 +24,7 @@ use crate::emoji_picker::EmojiTarget;
 use crate::errors;
 use crate::icons::Icon;
 use crate::message_actions::last_editable;
+use crate::sections::Part;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, CaretMoved, MESSAGE_ROW, Submit, TextInput};
 use crate::theme::Theme;
@@ -388,8 +389,10 @@ impl Shell {
             |_, _, _, _| {},
         );
         div()
+            .debug_selector(|| "edit-box".into())
             .relative()
             .child(look.absolute().inset_0())
+            .child(self.toast_room.keeps_off(Part::of(pane)))
             // A click on a row focuses the message list; inside the edit it must not.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .pt(px(2.0))
