@@ -311,7 +311,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target == ComposeTarget::Channel && self.focus_panel(window, cx) {
+        let covered = self.panel_over_the_chat() || self.side_covers_the_chat();
+        if target == ComposeTarget::Channel && covered && self.focus_panel(window, cx) {
             return;
         }
         if let Some(composer) = self.composer(target) {
