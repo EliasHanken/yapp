@@ -174,6 +174,10 @@ pub(crate) trait Paged: Focusable + Render {
     fn inner_page(&self, _cx: &App) -> Option<SharedString> {
         None
     }
+    /// What that one is inside, if it isn't the page itself: the way back leads there.
+    fn around_inner_page(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
     /// Leave that one for the page it's inside.
     fn leave_inner_page(&mut self, _cx: &mut Context<Self>) {}
 
@@ -230,6 +234,14 @@ pub(crate) trait Paged: Focusable + Render {
         }
     }
 
+    /// Back to the page itself, from a page inside one inside it too.
+    fn go_all_the_way_back(&mut self, cx: &mut Context<Self>) {
+        if self.around_inner_page(cx).is_some() {
+            self.go_back(cx);
+        }
+        self.go_back(cx);
+    }
+
     /// The pages in the list now.
     fn pages(&self, cx: &App) -> Vec<Self::Tab> {
         let groups = self.menu(cx).into_iter();
@@ -242,7 +254,7 @@ pub(crate) trait Paged: Focusable + Render {
         self.leave(cx, move |this, cx| {
             find::forget(cx);
             if tab == this.frame().tab {
-                this.go_back(cx);
+                this.go_all_the_way_back(cx);
             }
             this.select_tab(tab, cx);
         });
@@ -253,7 +265,7 @@ pub(crate) trait Paged: Focusable + Render {
         self.leave(cx, move |this, cx| {
             this.select_tab(found.tab, cx);
             // It's on the page itself, not on one left open inside it.
-            this.go_back(cx);
+            this.go_all_the_way_back(cx);
             this.unfold(found, cx);
             let (frame, colour) = (this.frame(), this.theme().colors.accent);
             let resting = [frame.focus.clone(), frame.page.clone()];
@@ -295,6 +307,17 @@ pub(crate) fn size_in(room: Size<Pixels>) -> Size<Pixels> {
         width.min(room.width - around),
         height.min(room.height - around),
     )
+}
+
+/// How wide what's on a page is in an app window of `room`.
+pub(crate) fn column(room: Size<Pixels>) -> Pixels {
+    let list = match is_narrow(room) {
+        true => NARROW_LIST_WIDTH,
+        false => LIST_WIDTH,
+    };
+    // The window has a line around it.
+    let page = size_in(room).width - px(list + 2.0) - Theme::space(5) * 2.0;
+    page.min(px(COLUMN))
 }
 
 /// Whether the list is narrow in an app window of `room`.
