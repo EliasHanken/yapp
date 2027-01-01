@@ -189,6 +189,10 @@ fn the_dialog_says_what_it_does_and_works_by_keyboard(cx: &mut TestAppContext) {
     for label in ["Cancel", "Keep them out", "Close (Esc)"] {
         assert_eq!(tree.labelled(label).role, "Button");
     }
+    tree.explains(&[
+        "They're told that a moderator did this, not who or why. Other moderators can see both. \
+         Bots and webhooks they set up lose the channel too.",
+    ]);
     // The reason has the keyboard, and Escape there closes it.
     o.cx.simulate_input("spam");
     o.cx.simulate_keystrokes("escape");

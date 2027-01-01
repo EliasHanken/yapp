@@ -166,8 +166,9 @@ impl DocsPage {
         let in_menu = more.is_some();
         let title = inside.about.title.clone();
         let names = self.way_over(&inside.about);
+        let to = names[0].0.clone();
         let tree = self.render_tree_button(window, cx);
-        let way = self.render_way("Docs", names, Here::new("docs-title", title), cx);
+        let way = self.render_way(&to, names, Here::new("docs-title", title), cx);
         let status = live.and_then(|live| self.render_status(live, wide < px(STATUS_FROM), cx));
         let copy = || {
             IconButton::new("docs-copy", Icon::Copy, "Copy as Markdown")
@@ -275,10 +276,9 @@ impl DocsPage {
     /// ⋯ over a page people type in, with what can be done with it.
     fn render_more(&self, about: &DocSummaryDto, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (t, id) = (self.theme, about.id);
-        let menu = (self.menu_for(about)?)
-            .separator()
-            .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
-            .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending));
+        if !self.may_change(about) {
+            return None;
+        }
         let more = icon_button("docs-more", Icon::More, "More", &t)
             .aria_label(SharedString::from(format!("Menu for {}", about.title)))
             .debug_selector(|| "docs-more".to_owned())
@@ -286,8 +286,13 @@ impl DocsPage {
                 this.menu.button_clicked(id, click, window, cx);
                 cx.notify();
             }));
-        let shown = (self.menu.target() == Some(&id)).then_some(menu);
+        let is_asked = self.menu.target() == Some(&id);
+        let shown = is_asked.then(|| self.menu_for(about)).flatten();
         let shown = shown.and_then(|menu| {
+            let menu = menu
+                .separator()
+                .item(MenuItem::new(DocAction::Copy, "Copy as Markdown").icon(Icon::Copy))
+                .item(MenuItem::new(DocAction::History, "History").icon(Icon::Pending));
             (self.menu).render(menu, |this| &mut this.menu, Self::choose_from_menu, &t, cx)
         });
         let more = div().relative().flex_none().child(more).children(shown);

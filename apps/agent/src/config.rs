@@ -26,6 +26,10 @@ pub struct Config {
     pub channel: ChannelId,
     /// The one folder it works in, by its real path.
     pub folder: PathBuf,
+    /// Whether its jobs may have tabs in the channel, where that's allowed. Only `yapp-agent tabs`
+    /// writes it.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub tabs: bool,
     #[serde(default)]
     pub list: List,
     /// The page in Docs that each of its jobs gets one inside of. Only `yapp-agent pages-in` writes
@@ -60,6 +64,16 @@ pub struct Ai {
     /// through either.
     #[serde(default = "pause_without_server")]
     pub pause_without_server: u32,
+}
+
+/// Unless its owner said something else.
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // As serde asks for it.
+fn is_yes(tabs: &bool) -> bool {
+    *tabs
 }
 
 /// Unless its owner wrote something else.
@@ -113,6 +127,61 @@ impl Config {
 
     pub fn keep(&self, own: &Own) -> Result<()> {
         own.put(&own.config(), &toml::to_string(self)?, Kind::Kept)
+    }
+}
+
+/// What an agent's owner chose for it at this computer before it's set up or connected anew, as far as
+/// it holds back what leaves it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Before {
+    pub tabs: bool,
+    /// How long it goes on without its server, if it was one that we start.
+    pub pause_without_server: Option<u32>,
+    /// For the owner, before their yes: why there are no tabs.
+    pub word: Option<String>,
+}
+
+impl Before {
+    /// `config` as it's written over what's there now. Its owner may have said no in another window
+    /// after they were asked, so call this only while the agent is held ([`Own::hold`]).
+    pub fn kept_in(own: &Own, config: &Config) -> Config {
+        let now = Before::of(own);
+        let mut config = config.clone();
+        config.tabs &= now.tabs;
+        if let (Some(ai), Some(pause)) = (&mut config.ai, now.pause_without_server) {
+            ai.pause_without_server = pause;
+        }
+        config
+    }
+
+    /// Settings that are there and can't be read may have held a no, so that's no yes.
+    pub fn of(own: &Own) -> Before {
+        let old = is_there(&own.config()).then(|| Config::read(own));
+        let agent = own.path().file_name().unwrap_or_default().display();
+        let on = format!("To have some, end it and type: yapp-agent tabs {agent} --on");
+        let (tabs, word) = match &old {
+            None => (true, None),
+            Some(Ok(old)) if old.tabs => (true, None),
+            Some(Ok(_)) => (
+                false,
+                Some(format!(
+                    "Its jobs have no tabs in the channel, as before. {on}"
+                )),
+            ),
+            Some(Err(why)) => (
+                false,
+                Some(format!(
+                    "Its jobs have no tabs in the channel, as you may have turned them off: {why:#}. \
+                     {on}"
+                )),
+            ),
+        };
+        let ai = old.and_then(Result::ok).and_then(|old| old.ai);
+        Before {
+            tabs,
+            pause_without_server: ai.map(|ai| ai.pause_without_server),
+            word,
+        }
     }
 }
 
@@ -197,7 +266,9 @@ mod tests {
             agent: UserId::new(),
             username: "forge-bot".into(),
         };
+        assert!(config.tabs);
         let config = Config {
+            tabs: false,
             works_with: Some(forge),
             pages_in: Some(PagesIn {
                 page: DocId::new(),
@@ -209,6 +280,35 @@ mod tests {
         };
         config.keep(&own).unwrap();
         assert_eq!(Config::read(&own).unwrap(), config);
+    }
+
+    /// Set up anew, nothing turns the tabs on that its owner turned off.
+    #[test]
+    fn a_no_to_its_tabs_stays_one() {
+        let data = tempfile::tempdir().unwrap();
+        let own = Own::at(data.path().join("atlas-bot"));
+        std::fs::create_dir(own.path()).unwrap();
+        let before = |text: &str| {
+            std::fs::write(own.config(), text).unwrap();
+            Before::of(&own)
+        };
+        let is_new = Before::of(&own);
+        assert_eq!((is_new.tabs, is_new.word), (true, None));
+        assert!(before(ATLAS).tabs);
+        let off = before(&format!("tabs = false\n{ATLAS}"));
+        assert!(!off.tabs && off.word.unwrap().contains("tabs atlas-bot --on"));
+        for broken in ["", "tabs = maybe", &format!("{ATLAS}[more]\n")] {
+            let unknown = before(broken);
+            let word = unknown.word.unwrap();
+            assert!(
+                !unknown.tabs && word.contains("doesn't read right"),
+                "{word}"
+            );
+        }
+        std::fs::remove_file(own.config()).unwrap();
+        std::fs::create_dir(own.config()).unwrap();
+        let unknown = Before::of(&own);
+        assert!(!unknown.tabs && unknown.word.unwrap().contains("Can't read"));
     }
 
     #[test]

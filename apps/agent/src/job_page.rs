@@ -29,7 +29,8 @@ use yapp_bot::types::{DocChange, DocEditId, DocId, MakePageRequest, picture_addr
 use yapp_domain::{DocPictureId, DocTitle, MessageId};
 
 use crate::checked::Checked;
-use crate::job::shown::begins_with;
+use crate::job::Ended;
+use crate::job::shown::{begins_with, word};
 use crate::own::{Kind, Own};
 use crate::pace::{Pace, Request};
 pub use made::Made;
@@ -60,6 +61,8 @@ const END_BYTES: usize = RESULT_BYTES + NOT_CHECKED_BYTES;
 const HOW_BYTES: usize = 16_000;
 const ASKED_CHARS: usize = 1000;
 const SHOWS_CHARS: usize = 120;
+/// How much of a result tells where the page begins.
+const BELOW_CHARS: usize = 80;
 
 /// How the first line of the page begins until the job ends. When it began comes after it.
 const AT_WORK: &str = "**Working on it** since";
@@ -200,18 +203,50 @@ impl Show {
         self
     }
 
-    /// The top of the page once it's over: what its person has to do comes first.
+    /// What the page begins with once it's over: what its person has to do comes first.
+    fn begins(&self, no: Option<&str>) -> String {
+        let begins = begins_with(self.needs_you.as_deref(), no, self.not_done.is_some());
+        begins.unwrap_or_else(|| format!("**{}.**", word(Ended::Done)))
+    }
+
+    /// The top of the page once it's over.
     fn end(&self) -> Option<String> {
         let (result, not_checked) = (self.result.as_deref()?, self.not_checked.as_deref()?);
-        let (needs_you, not_done) = (self.needs_you.as_deref(), self.not_done.as_deref());
-        let begins = begins_with(needs_you, self.no, not_done.is_some());
-        let begins = begins.unwrap_or_else(|| "**Done.**".to_owned());
-        let not_done = not_done.or(self.no.filter(|_| needs_you.is_some()));
-        let not_done = not_done.map(|open| format!("**Not done:** {open}\n\n"));
-        let not_done = not_done.unwrap_or_default();
+        let begins = self.begins(self.no);
+        // Else it's in what it begins with.
+        let no = self.no.filter(|_| self.needs_you.is_some());
+        let open = [self.not_done.as_deref(), no];
+        let not_done: String = open.into_iter().flatten().map(not_done).collect();
         Some(format!(
             "{begins}\n\n{result}\n\n{not_done}**Not checked:** {not_checked}"
         ))
+    }
+
+    /// The top of the page knows of the no `there`, and this says what's known now.
+    fn begins_anew(&self, there: Option<&str>) -> Piece {
+        // The words below tell it from the same ones elsewhere. The server makes spaces of tabs.
+        let below = self.result.as_deref().and_then(|text| text.lines().next());
+        let below = below.and_then(|line| line.split('\t').next());
+        let below: String = below
+            .unwrap_or_default()
+            .chars()
+            .take(BELOW_CHARS)
+            .collect();
+        let no = self.no.filter(|_| self.needs_you.is_some());
+        let no = no.map(not_done).unwrap_or_default();
+        let (was, now) = (self.begins(there), self.begins(self.no));
+        Piece::put(
+            format!("{was}\n\n{below}"),
+            format!("{now}\n\n{no}{below}"),
+            Some(format!("\n{now}\n\n{no}")),
+        )
+    }
+
+    /// How the job ended by its result, if there's one.
+    fn ended(&self) -> Option<Ended> {
+        let (needs_you, not_done) = (self.needs_you.is_some(), self.not_done.is_some());
+        let ended = Ended::with_a_result(needs_you, not_done, self.no.is_some());
+        self.result.as_ref().map(|_| ended)
     }
 
     /// How a job was made, for one whose result comes later.
@@ -302,6 +337,10 @@ impl Show {
         (self.result.is_none() && with_it.iter().any(|text| text.is_some()))
             .then(|| "how, needs_you and not_done come with the result.".to_owned())
     }
+}
+
+fn not_done(open: &str) -> String {
+    format!("**Not done:** {open}\n\n")
 }
 
 fn says_ours(text: &str) -> bool {
@@ -413,6 +452,8 @@ struct There {
     /// How many of the added pieces.
     added: usize,
     end: bool,
+    /// What the end says wasn't allowed.
+    no: Option<&'static str>,
     how: bool,
     /// The end is that it was stopped.
     stopped: bool,
@@ -458,6 +499,8 @@ pub struct Job {
     how: Option<String>,
     /// The AI gave the result itself.
     finished: bool,
+    /// The AI's word with that.
+    result: Option<Show>,
     stopped: bool,
     page: Page,
     /// Why it has none, or gets no more.
@@ -487,6 +530,7 @@ impl Job {
             end: None,
             how: None,
             finished: false,
+            result: None,
             stopped: false,
             page,
             no_page: "",
@@ -567,15 +611,17 @@ impl Job {
                 "This job is finished already, with its result. Answer your person now.".to_owned(),
             );
         }
-        let end = show.end();
-        if let Some(add) = show.add {
+        if let Some(add) = &show.add {
             self.adds(add.to_string())?;
         }
-        self.steps = show.steps.unwrap_or(std::mem::take(&mut self.steps));
-        if end.is_some() {
-            self.end = end;
-            self.how = show.how.map(|how| how.to_string());
+        if let Some(steps) = &show.steps {
+            self.steps.clone_from(steps);
+        }
+        if let Some(end) = show.end() {
+            self.end = Some(end);
+            self.how = show.how.as_ref().map(|how| how.to_string());
             self.finished = true;
+            self.result = Some(show);
         }
         Ok(match self.page {
             Page::None => NO_PAGE.to_owned(),
@@ -603,6 +649,20 @@ impl Job {
 
     pub fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// How it ended, by the result that the AI gave.
+    pub fn ended(&self) -> Option<Ended> {
+        self.result.as_ref().and_then(Show::ended)
+    }
+
+    /// Something wasn't allowed once the AI had given its result: that isn't told as done then.
+    pub fn hears_a_no(&mut self, no: &'static str) {
+        let result = self.result.as_mut().filter(|_| self.finished);
+        if let Some(result) = result.filter(|result| result.no != Some(no)) {
+            result.no = Some(no);
+            self.end = result.end();
+        }
     }
 
     /// Whether the AI gave the result, and it isn't known yet what becomes of that.
@@ -857,6 +917,7 @@ impl Job {
             Page::There(page) => page,
         };
         let mut then = self.there.clone();
+        let no = self.result.as_ref().and_then(|result| result.no);
         if self.shut && !self.stopped {
             if self.there.end {
                 return None;
@@ -889,6 +950,13 @@ impl Job {
             });
             then.end = true;
             then.stopped = self.stopped;
+            then.no = no;
+        } else if let Some(result) = self.result.as_ref().filter(|_| {
+            let stands = self.has_its_result() && !self.stopped;
+            stands && self.there.no != no
+        }) {
+            pieces.push(result.begins_anew(self.there.no));
+            then.no = no;
         } else if self.stopped && self.misses_something() && !self.there.no_more {
             pieces.push(Piece {
                 change: DocChange::Append {

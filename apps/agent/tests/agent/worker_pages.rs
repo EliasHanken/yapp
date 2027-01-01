@@ -13,7 +13,7 @@ use crate::worker::{Work, begin, finish};
 const TITLE: &str = "The shop";
 
 /// Forge, let into a page called Jobs that Alice chose for its jobs. The page's id.
-async fn with_a_place(pool: &PgPool) -> (Work, String) {
+pub async fn with_a_place(pool: &PgPool) -> (Work, String) {
     let mut work = Work::new(pool).await;
     let forge = sqlx::query_scalar("SELECT id::text FROM users WHERE username = 'forge-bot'");
     work.env.bot = forge.fetch_one(pool).await.unwrap();
@@ -230,13 +230,13 @@ async fn however_it_ends_the_page_says_so(pool: PgPool) {
         .await;
     work.write("@forge two").await;
     work.env
-        .once_it_says(&pool, "Two", "**Ended without a result.**")
+        .once_it_says(&pool, "Two", "**Not finished.** The channel says why.")
         .await;
     work.write("@forge three").await;
     work.env.once_it_says(&pool, "Three", "## Steps").await;
     work.closes().await;
     work.env
-        .once_it_says(&pool, "Three", "**Ended without a result.**")
+        .once_it_says(&pool, "Three", "**Cut off.** The channel says why.")
         .await;
     assert!(!work.own.at_work().exists());
 }
@@ -387,7 +387,8 @@ async fn no_page_is_made_that_nobody_waits_for_or_said_yes_to(pool: PgPool) {
                 !answers.iter().any(|one| one.contains("Done")),
                 "{answers:?}"
             );
-            answers.iter().any(|one| one.starts_with(no))
+            let says = |what: &str| answers.iter().any(|one| one.contains(what));
+            says("Not finished, after") && says(no)
         }
     };
     let no_page = "Nobody said yes to a page";

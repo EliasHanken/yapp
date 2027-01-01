@@ -259,8 +259,8 @@ impl Shell {
     }
 
     /// The panel's title for `ch`, and what's going on there: who's in voice, what it's
-    /// for, what's pinned, what came lately, what its apps show, which panels it has if you
-    /// may add some, and then its people.
+    /// for, what's pinned, what came lately, what its apps show, which panels it has and
+    /// which agents may add some if you say so, and then its people.
     fn channel_details(
         &mut self,
         ch: ChannelSummary,
@@ -322,6 +322,7 @@ impl Shell {
         sections.extend(self.render_found(cx));
         sections.extend(self.render_widgets(cx));
         sections.extend(self.render_panels_kept(ch.id, cx));
+        sections.extend(self.render_tab_agents(ch.id, cx));
         sections.extend(private);
         sections.extend(not_refreshed.map(IntoElement::into_any_element));
         sections.push(people);

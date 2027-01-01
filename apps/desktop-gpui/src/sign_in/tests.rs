@@ -435,6 +435,7 @@ fn without_passkeys_the_code_step_is_as_it_was(cx: &mut TestAppContext) {
     assert!(s.until_it_says("Two-step sign-in"));
     run_jobs(&s.rt, s.cx);
     assert!(!s.says("passkey"));
+    (s.tree()).explains(&["Enter the 6-digit code from your authenticator app."]);
     s.cx.simulate_keystrokes("escape");
     assert_eq!(s.fields(), ["Server", "Username", "Password"]);
 }

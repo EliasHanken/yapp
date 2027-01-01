@@ -27,6 +27,7 @@ use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::retry_button;
+use crate::ui::note::note;
 use crate::ui::pill::{bot_tag, spoken};
 use crate::ui::problem::problem;
 
@@ -278,13 +279,11 @@ impl AddPanel {
 
     /// The line over the list: what a panel is, and what adding one does.
     fn render_intro(&self) -> Div {
-        let c = self.theme.colors;
-        let line = |text: &'static str| div().child(text);
+        let line = |text: &'static str| note(text, &self.theme);
         div()
             .flex()
             .flex_col()
             .gap(Theme::space(1))
-            .text_color(c.muted)
             .child(line(
                 "A panel is a page an app keeps beside the chat, on a tab of its own: a score, a \
                  plan, how something is doing.",

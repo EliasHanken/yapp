@@ -26,6 +26,7 @@ mod who;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -91,8 +92,20 @@ actions!(
     ]
 );
 
+/// Whether For you waits behind Docs, as you opened a page from there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForYou {
+    No,
+    /// Back leads there from the page.
+    BehindPage,
+    /// You've seen the list since: back leads there from that.
+    BehindList,
+}
+
 /// What the page asks of the shell.
 pub(crate) enum DocsAsk {
+    /// Back to For you, which waits.
+    BackToForYou,
     OpenLink(SharedString, SharedString),
     /// Show the card of whoever this names (`@ada`), at that point.
     Person(SharedString, Point<Pixels>),
@@ -140,8 +153,23 @@ struct Place {
     /// What's said while they may be old: they couldn't be loaded again.
     old: Option<String>,
     asked: Asked,
+    changed: Changed,
     _load: Option<Task<()>>,
 }
+
+/// What others changed in a workspace's list since it was asked for.
+enum Changed {
+    Nothing,
+    /// It's asked for in a moment: more changes may come until then.
+    JustNow {
+        _wait: Task<()>,
+    },
+    /// It's asked for as soon as the one that's on its way is here.
+    Since,
+}
+
+/// So long others' changes are waited for, to ask for the list once and not for each of them.
+const MORE_MAY_COME: Duration = Duration::from_secs(1);
 
 /// Where the question for a workspace's list is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +306,7 @@ pub(crate) struct DocsPage {
     text_menu: ContextMenu<TextSpot>,
     /// The names on the path that there's no room for.
     way_menu: ContextMenu<()>,
+    for_you: ForYou,
     /// Where the name in it was pressed whose menu is open, and the pointer then.
     behind_name: Option<(TextSpot, Point<Pixels>)>,
     inside: Option<Inside>,
@@ -365,6 +394,7 @@ impl DocsPage {
             menu: ContextMenu::new(cx),
             text_menu: ContextMenu::new(cx),
             way_menu: ContextMenu::new(cx),
+            for_you: ForYou::No,
             behind_name: None,
             inside: None,
             bin: None,
@@ -406,7 +436,7 @@ impl DocsPage {
     /// Something else takes the main area. A page people type in is closed: the others see
     /// who's there, and what you wrote is sent all the same.
     pub(crate) fn put_aside(&mut self, cx: &mut Context<Self>) {
-        self.is_aside = true;
+        (self.is_aside, self.for_you) = (true, ForYou::No);
         self.place.iter_mut().for_each(Place::stop_watching);
         (self.seeing, self.bin) = (None, None);
         self.cover_live(cx);
@@ -470,6 +500,23 @@ impl DocsPage {
         self.load_place(cx);
     }
 
+    /// What's shown was opened from For you, which waits.
+    pub(crate) fn came_from_for_you(&mut self, cx: &mut Context<Self>) {
+        self.for_you = ForYou::BehindPage;
+        cx.notify();
+    }
+
+    /// Whether the way back to For you is in the header here. What you write in has a header of
+    /// its own, without one.
+    pub(crate) fn leads_to_for_you(&self) -> bool {
+        self.for_you != ForYou::No && self.writing.is_none()
+    }
+
+    /// Around all of it that can have the keys.
+    pub(crate) fn scope(&self) -> &FocusHandle {
+        &self.scope
+    }
+
     /// Whether `doc` is what's open, also while it's on its way.
     pub(crate) fn is_in(&self, doc: DocId) -> bool {
         let inside = self.inside.as_ref().filter(|_| self.writing.is_none());
@@ -520,6 +567,7 @@ impl DocsPage {
                     open: DocsOpenNow::default(),
                     old: None,
                     asked: Asked::Answered,
+                    changed: Changed::Nothing,
                     _load: None,
                 }
             }
@@ -604,6 +652,10 @@ impl DocsPage {
     fn mind_the_list(&mut self, cx: &mut Context<Self>) {
         let (shows_list, in_history) = (self.shows_list(), self.in_history());
         self.keep_time(shows_list, cx);
+        if shows_list && self.for_you == ForYou::BehindPage {
+            self.for_you = ForYou::BehindList;
+        }
+        // Below that: a page with the tree beside it isn't the list.
         let shows_list = shows_list || self.side.is_shown;
         if !shows_list {
             self.overview.missed = true;
@@ -763,6 +815,9 @@ impl DocsPage {
             TogetherEvent::Link(text, address) => {
                 cx.emit(DocsAsk::OpenLink(text.clone(), address.clone()))
             }
+            TogetherEvent::Leave if self.for_you == ForYou::BehindPage => {
+                cx.emit(DocsAsk::BackToForYou)
+            }
             TogetherEvent::Leave => {
                 self.inside = None;
                 self.turned(cx);
@@ -781,10 +836,16 @@ impl DocsPage {
         if !matches!(place.docs, Remote::Loaded(_)) {
             place.docs = Remote::Loading;
         }
-        place.asked = Asked::Waiting;
+        (place.asked, place.changed) = (Asked::Waiting, Changed::Nothing);
         place._load = Some(cx.spawn(async move |this, cx| {
             let docs = Remote::from_result(job.await);
-            let _ = this.update(cx, |this, cx| this.heard_docs(docs, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.heard_docs(docs, cx);
+                let place = this.place.as_ref();
+                if place.is_some_and(|p| matches!(p.changed, Changed::Since)) {
+                    this.load_place(cx);
+                }
+            });
         }));
         // What left the list may be in the bin, and the other way round.
         self.load_bin(cx);
@@ -842,11 +903,26 @@ impl DocsPage {
         cx.notify();
     }
 
-    /// Which docs there are in `workspace`, or who sees them, changed for someone.
+    /// Which docs there are in `workspace`, or who sees them, changed for someone. Where many
+    /// write that's often, so the list is asked for once for all that changes within a moment.
     pub(crate) fn list_changed(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        self.reload(workspace, cx);
+        let place = self.place.as_mut().filter(|p| p.id == workspace);
+        let Some(place) = place.filter(|p| matches!(p.changed, Changed::Nothing)) else {
+            return;
+        };
+        let _wait = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MORE_MAY_COME).await;
+            let _ = this.update(cx, |this, cx| {
+                match &mut this.place {
+                    Some(place) if place.asked != Asked::Answered => place.changed = Changed::Since,
+                    _ => this.load_place(cx),
+                };
+            });
+        });
+        place.changed = Changed::JustNow { _wait };
     }
 
+    /// Ask for the list at once: you did something in it.
     pub(crate) fn reload(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if self.place(workspace).is_some() {
             self.load_place(cx);
@@ -958,6 +1034,8 @@ impl DocsPage {
     /// Something else is shown: it starts at its top, and the keys go there.
     fn turned(&mut self, cx: &mut Context<Self>) {
         (self.refocus, self.went_wrong) = (true, None);
+        // Or it's open again over the next page that has one.
+        self.way_menu.dismiss();
         self.side.chose();
         let place = self.inside.as_ref().map(|i| i.about.workspace_id);
         self.pictures.update(cx, |pictures, cx| match place {
@@ -1138,6 +1216,9 @@ impl DocsPage {
             // The list is under it.
         } else if self.history().is_some() {
             self.close_history(cx);
+        } else if self.for_you == ForYou::BehindPage {
+            cx.emit(DocsAsk::BackToForYou);
+            return true;
         } else {
             self.inside = None;
         }
