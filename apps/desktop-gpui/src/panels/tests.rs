@@ -653,6 +653,27 @@ fn it_fits_a_narrow_window_and_a_wide_one_light_and_dark(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn tabs_that_fit_dont_scroll_and_of_many_the_open_one_is_in_sight(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..14).map(|n| format!("Scores of week {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut o, _) = games(cx, &names[..2]);
+    resize(&mut o, WIDE);
+    let most = o.shell(|s, _, _| s.panels.tabs_scroll.max_offset().x);
+    assert_eq!(most, px(0.0));
+    let (mut o, _) = games(cx, &names);
+    resize(&mut o, (900.0, 600.0));
+    for n in [13, 3, 9] {
+        open_nth(&mut o, n);
+        o.cx.run_until_parked();
+        let row = o.cx.debug_bounds("panel-tabs").expect("the row");
+        let name: &'static str = format!("panel-tab-{}", n + 1).leak();
+        let tab = o.cx.debug_bounds(name).expect("a tab");
+        let whole = row.left() <= tab.left() && tab.right() <= row.right();
+        assert!(whole, "{n}: {tab:?} in {row:?}");
+    }
+}
+
+#[gpui::test]
 fn the_search_finds_the_open_channels_panels(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
     o.cx.simulate_keystrokes("cmd-k");

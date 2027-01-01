@@ -34,6 +34,7 @@ use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
 use crate::ui::above::above;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::keycap::keycap;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -657,6 +658,7 @@ impl Shell {
             .border_b_1()
             .border_color(c.line)
             .text_size(px(t.size.small))
+            .child(pill(Look::new(c.selected, t.radius.sm)))
             .children(Palette::TABS.iter().enumerate().map(|(i, scope)| {
                 let on = *scope == current;
                 let digit = i as u8 + 1;
@@ -670,10 +672,10 @@ impl Shell {
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
                     .map(|d| match on {
-                        true => d.bg(c.selected).font_weight(FontWeight::MEDIUM),
+                        true => d.font_weight(FontWeight::MEDIUM).child(here()),
                         false => d.text_color(c.soft).hover(|s| s.bg(c.hover)),
                     })
-                    .child(scope.title())
+                    .child(words(scope.title(), on, [c.soft, c.text]))
                     .on_click(cx.listener(move |this, _, _, cx| this.actions_scope(digit, cx)))
             }))
             .child(div().flex_1())

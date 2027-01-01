@@ -38,6 +38,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::terminal_grid::Cells;
 use crate::theme::Theme;
+use crate::ui::gliding::{Look, child, here_under, pill, words};
 use crate::ui::grid::Step;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
@@ -238,7 +239,7 @@ impl LinesBox {
         self.on = sheet;
         self.menu.dismiss();
         self.follow_whats_shown(cx);
-        self.tabs_scroll.scroll_to_item(sheet);
+        self.tabs_scroll.scroll_to_item(child(sheet));
         cx.notify();
     }
 
@@ -389,7 +390,6 @@ impl LinesBox {
                 .id(("lines-tab", i))
                 .debug_selector(move || format!("lines-tab-{i}"))
                 .aria_label(sheet.title.clone());
-            let under = div().absolute().bottom_0().left(px(9.0)).right(px(9.0));
             (self.tabs.tab(tab, chosen, window, t))
                 .relative()
                 .flex_none()
@@ -401,8 +401,12 @@ impl LinesBox {
                 .cursor_pointer()
                 .text_color(if chosen { c.text } else { c.muted })
                 .hover(|s| s.text_color(c.text))
-                .child(div().min_w_0().truncate().child(sheet.title.clone()))
-                .when(chosen, |d| d.child(under.h(px(2.0)).bg(c.accent)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(words(sheet.title.clone(), chosen, [c.muted, c.text])),
+                )
+                .when(chosen, |d| d.child(here_under(px(9.0))))
                 .on_click(cx.listener(move |this, _, _, cx| this.turn_to(i, cx)))
         });
         let tabs: Vec<_> = tabs.collect();
@@ -413,11 +417,13 @@ impl LinesBox {
                 let _ = this.update(cx, |this, cx| this.turn_to(i, cx));
             })
             .aria_label("Sheets")
+            .debug_selector(|| "lines-tabs".into())
             .size_full()
             .px(px(3.0))
             .flex()
             .overflow_x_scroll()
             .track_scroll(&self.tabs_scroll)
+            .child(pill(Look::new(c.accent, 0.0)))
             .children(tabs)
             .into_any_element()
     }

@@ -5,14 +5,15 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Point, Size, Styled as _, Window, canvas, ease_out_quint, point, px,
+    LayoutId, Pixels, Point, Size, Styled as _, Window, canvas, point, px,
 };
 
-const GLIDE: Duration = Duration::from_millis(180);
+use crate::motion::{Moving, trip};
+
 /// In its place.
 const STILL: Point<Pixels> = point(px(0.0), px(0.0));
 
@@ -56,18 +57,15 @@ struct Place {
     nth: usize,
     /// From where its list begins.
     at: Point<Pixels>,
-    /// How far away it came from, and when.
-    from: Point<Pixels>,
-    since: Instant,
+    /// How far from there it's still drawn, across and down.
+    off: [Moving; 2],
 }
 
 impl Place {
     /// How far from its place it's drawn at `now`.
     fn away(&self, now: Instant) -> Point<Pixels> {
-        let gone = now.saturating_duration_since(self.since);
-        let share = (gone.as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
-        let left = 1.0 - ease_out_quint()(share);
-        point(self.from.x * left, self.from.y * left)
+        let [x, y] = self.off.map(|off| px(off.at(now)));
+        point(x, y)
     }
 
     /// It's the `nth` now, at `at`. Coming from further than `most` either way it begins
@@ -79,26 +77,25 @@ impl Place {
         now: Instant,
         most: Size<Pixels>,
     ) -> Place {
-        let still = Place {
-            nth,
-            at,
-            from: STILL,
-            since: now,
+        let Some(was) = was else {
+            let off = [Moving::points(0.0, now); 2];
+            return Place { nth, at, off };
         };
-        match was {
-            None => still,
-            Some(was) if was.nth == nth => Place { at, ..was },
-            Some(was) => {
-                let from = was.at + was.away(now) - at;
-                Place {
-                    from: point(
-                        from.x.clamp(-most.width, most.width),
-                        from.y.clamp(-most.height, most.height),
-                    ),
-                    ..still
-                }
+        if was.nth == nth {
+            return Place { at, ..was };
+        }
+        let (moved, mut off) = (was.at - at, was.off);
+        let ways = [(moved.x, most.width), (moved.y, most.height)];
+        for (off, (moved, most)) in off.iter_mut().zip(ways) {
+            off.shift(f32::from(moved));
+            let (begins, most) = (off.at(now), f32::from(most));
+            if begins.abs() > most {
+                off.stand(begins.clamp(-most, most), now);
             }
         }
+        let by = trip(off[0].at(now).hypot(off[1].at(now)));
+        off.iter_mut().for_each(|off| off.go(0.0, by, now));
+        Place { nth, at, off }
     }
 }
 
@@ -169,6 +166,8 @@ impl Element for Glide {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui::size;
 
     use super::*;
@@ -187,7 +186,7 @@ mod tests {
         assert_eq!(first.away(t), STILL, "what's new stands still");
         let moved = Place::next(Some(first), 0, down(0.0), at(10), MOST);
         assert_eq!(moved.away(at(10)), down(160.0));
-        assert_eq!(moved.away(at(500)), STILL);
+        assert_eq!(moved.away(at(900)), STILL);
         // Turned round on its way, it goes on from there.
         let seen = moved.away(at(50));
         assert!(px(0.0) < seen.y && seen.y < px(160.0));
@@ -215,7 +214,7 @@ mod tests {
         let first = Place::next(None, 3, last_above, t, MOST);
         let moved = Place::next(Some(first), 2, point(px(310.0), px(185.0)), t, MOST);
         assert_eq!(moved.away(t), point(px(310.0), px(-185.0)));
-        let later = t + Duration::from_millis(500);
+        let later = t + Duration::from_millis(900);
         assert_eq!(moved.away(later), STILL);
         // A window that changed its size moves every tile, and none of them glides.
         let resized = Place::next(Some(first), 3, point(px(400.0), px(0.0)), t, MOST);

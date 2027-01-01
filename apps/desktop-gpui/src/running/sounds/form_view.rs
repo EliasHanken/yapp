@@ -4,7 +4,7 @@
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseDownEvent,
     ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window,
-    anchored, deferred, div, prelude::FluentBuilder as _, px,
+    anchored, deferred, div, px,
 };
 use yapp_client_core::emoji;
 
@@ -17,7 +17,7 @@ use crate::icons::{Icon, icon};
 use crate::popover::{may_click, pressed_at};
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::{answering_button, ghost_button, secondary_button};
+use crate::ui::button::{answering_button, ghost_button, secondary_button, secondary_button_if};
 use crate::ui::card_parts::group;
 use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
@@ -69,10 +69,9 @@ impl SoundForm {
             true => "Choose a file…",
             false => "Another file…",
         };
-        let choose = secondary_button("sound-choose", choose, &t)
+        let choose = secondary_button_if(!file.is_reading(), "sound-choose", choose, &t)
             .debug_selector(|| "sound-choose".into())
             .track_focus(&self.choose)
-            .when(file.is_reading(), |b| b.opacity(0.6).cursor_default())
             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)));
         let hear = file.read.as_ref().map(|_| self.render_hear(cx));
         // The keys are here when the file has been read: the same part, wherever it is now.

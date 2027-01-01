@@ -25,6 +25,7 @@ use crate::share_sound::{SECOND_IS_SILENT, no_sound_here, sound_before};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::says_disabled;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
@@ -433,10 +434,10 @@ impl SharePickerDialog {
                     .rounded(px(t.radius.sm))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if chosen { c.accent_text } else { c.muted })
-                    .when(chosen, |d| d.bg(c.accent_pill))
+                    .when(chosen, |d| d.child(here()))
                     .when(!chosen, |d| d.hover(|s| s.bg(c.hover)))
                     .cursor_pointer()
-                    .child(tab.name())
+                    .child(words(tab.name(), chosen, [c.muted, c.accent_text]))
                     .on_click(cx.listener(move |this, _, _, cx| this.turn_to(tab, cx)))
             })
             .collect();
@@ -447,6 +448,7 @@ impl SharePickerDialog {
                 let _ = this.update(cx, |this, cx| this.turn_to(offered[i], cx));
             })
             .aria_label("What to share")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .flex_wrap()
             .gap(px(2.0))

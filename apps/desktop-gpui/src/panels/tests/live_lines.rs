@@ -388,3 +388,18 @@ fn more_on_a_panel_and_on_its_lines_closes_what_it_opened(cx: &mut TestAppContex
         crate::menu_button_tests::toggles(w.o.cx, button);
     }
 }
+
+#[gpui::test]
+fn of_many_sheets_the_open_ones_tab_is_in_sight(cx: &mut TestAppContext) {
+    let mut w = watching(cx, Role::Member);
+    resize(&mut w.o, (900.0, 600.0));
+    let many = (0..14).map(|n| live(&format!("log-{n}"), &format!("Log of week {n}")));
+    shows(&mut w.o, vec![sheets(many.collect())]);
+    w.o.tab_to("Sheets");
+    w.o.press("end");
+    w.o.cx.run_until_parked();
+    let row = w.o.cx.debug_bounds("lines-tabs").expect("the row");
+    let last = w.o.cx.debug_bounds("lines-tab-13").expect("a tab");
+    let whole = row.left() <= last.left() && last.right() <= row.right();
+    assert!(whole, "{last:?} in {row:?}");
+}

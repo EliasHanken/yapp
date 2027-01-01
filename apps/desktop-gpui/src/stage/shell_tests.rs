@@ -326,7 +326,7 @@ fn what_comes_stands_last_and_the_gap_of_who_went_closes(cx: &mut TestAppContext
         cx.notify();
     });
     // Once they've glided there.
-    let glide = std::time::Duration::from_millis(400);
+    let glide = std::time::Duration::from_millis(900);
     o.cx.executor().advance_clock(glide);
     o.cx.run_until_parked();
     assert_eq!(standing(&mut o, &people[1..]), people[1..]);

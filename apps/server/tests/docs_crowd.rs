@@ -156,8 +156,9 @@ fn a_page_a_thousand_have_open_is_told_in_frames_that_fit() {
         .collect();
     let began = Instant::now();
     crowd.time_goes_by();
-    // Under a second by itself, and over 5 on a busy Windows machine beside the other tests. The
-    // limit is for work that grows out of hand, such as frames written for each person anew.
+    // Only against work that grows out of hand, such as frames written for each person anew. In
+    // a release build, one edit told to 1,200 connected readers took 18 ms while every two of
+    // them were compared, and 0.5 ms since those with a block are looked up once.
     assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
 
     let (mut people, mut cursors) = (None, HashSet::new());
@@ -181,6 +182,83 @@ fn a_page_a_thousand_have_open_is_told_in_frames_that_fit() {
     );
     let all: HashSet<UserId> = writing.into_iter().collect();
     assert_eq!(cursors, all, "every cursor is told");
+}
+
+/// What's told of edits and of cursors, as it was written.
+fn news(rx: &mut Receiver<EncodedFrame>) -> Vec<EncodedFrame> {
+    let frames = std::iter::from_fn(|| rx.try_recv().ok());
+    let is_news = |text: &EncodedFrame| {
+        let frame = ServerFrame::decode(text).unwrap();
+        matches!(
+            frame,
+            Some(ServerFrame::DocEdited(_) | ServerFrame::DocCursors(_))
+        )
+    };
+    frames.filter(is_news).collect()
+}
+
+#[test]
+fn news_is_written_once_for_all_who_block_nobody_there() {
+    let mut crowd = Crowd::new();
+    let doc = DocId::new();
+    let elsewhere = Blocks {
+        made: HashSet::from([UserId::new()]),
+        against: HashSet::from([UserId::new()]),
+    };
+    let readers = [Blocks::default(), Blocks::default(), elsewhere].map(|blocks| {
+        let (user, session) = (UserId::new(), SessionId::new());
+        let rx = crowd.connect(user, session, blocks);
+        crowd.open(doc, user, session, false);
+        rx
+    });
+    crowd.time_goes_by();
+    crowd.comes(doc, true, 1);
+    crowd.time_goes_by();
+    let [first, others @ ..] = readers.map(|mut rx| news(&mut rx));
+    assert_eq!(first.len(), 2, "the edit and the cursor");
+    for other in others {
+        let places = |frames: &[EncodedFrame]| -> Vec<*const u8> {
+            frames.iter().map(|text| text.as_str().as_ptr()).collect()
+        };
+        assert_eq!(places(&other), places(&first), "the very same memory");
+    }
+}
+
+#[test]
+fn a_block_hides_both_ways_when_only_one_of_the_two_is_connected() {
+    for you_blocked in [true, false] {
+        let mut crowd = Crowd::new();
+        let doc = DocId::new();
+        let (you, session) = (UserId::new(), SessionId::new());
+        let them = crowd.comes(doc, true, 1);
+        let one = HashSet::from([them]);
+        let (made, against) = match you_blocked {
+            true => (one, HashSet::new()),
+            false => (HashSet::new(), one),
+        };
+        let mut yours = crowd.connect(you, session, Blocks { made, against });
+        crowd.open(doc, you, session, false);
+        let other = crowd.comes(doc, true, 2);
+        crowd.time_goes_by();
+        let (mut authors, mut cursors) = (Vec::new(), Vec::new());
+        for frame in told(&mut yours) {
+            match frame {
+                ServerFrame::DocEdited(now) => {
+                    authors.extend(now.edits.into_iter().map(|e| e.user_id));
+                }
+                ServerFrame::DocCursors(now) => {
+                    cursors.extend(now.cursors.into_iter().map(|c| c.user_id));
+                }
+                ServerFrame::DocPeople(now) => {
+                    assert!(now.people.people.iter().all(|p| p.user_id != them));
+                }
+                _ => {}
+            }
+        }
+        assert!(!authors.contains(&Some(them)), "{authors:?}");
+        assert!(authors.contains(&Some(other)), "{authors:?}");
+        assert_eq!(cursors, [other]);
+    }
 }
 
 #[test]

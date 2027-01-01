@@ -32,6 +32,7 @@ use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
+use crate::in_sight::from_here;
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
 use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
@@ -679,7 +680,7 @@ impl Shell {
                 if this.window_active {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
-                    crate::motion::refresh(&mut this.motion_checked, cx);
+                    crate::motion::less::refresh(&mut this.motion_checked, cx);
                     this.ask_was_this_you(window, cx);
                 } else {
                     crate::keys::window_left(cx);
@@ -1077,7 +1078,7 @@ impl Shell {
                 }
             },
         );
-        crate::motion::refresh(&mut shell.motion_checked, cx);
+        crate::motion::less::refresh(&mut shell.motion_checked, cx);
         shell
     }
 
@@ -3921,6 +3922,7 @@ impl Render for Shell {
             .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body));
 
+        let root = root.child(from_here(self.window_covered()));
         let root = match &self.load_error {
             Some(e) => {
                 let error = centered(&t, problem(e.clone(), &t).text_color(c.muted));
@@ -4242,6 +4244,7 @@ impl Render for Shell {
         // Under what your call opens from them, and under a call that rings.
         let under_large = (!large.is_empty()).then(|| viewer.take()).flatten();
         let root = root
+            .child(from_here(false))
             .children(under_large)
             .children(large)
             .children(self.render_incoming_calls(cx))

@@ -6,6 +6,10 @@ use yapp_domain::MessageId;
 use yapp_protocol::agent_tabs::{PanelJobDto, TabAgentDto};
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
+use yapp_client_core::panels::PanelPage;
+use yapp_protocol::panels::RowTone;
+
+use super::super::doing::doing;
 use super::*;
 
 /// A tab of Forge, an agent of `owner`, for the job that `order` began.
@@ -121,6 +125,144 @@ fn a_jobs_page_begins_with_who_asked_for_it(cx: &mut TestAppContext) {
         assert!(line.starts_with(begins_with), "{line}");
         o.cx.simulate_keystrokes("escape");
     }
+}
+
+/// Its ball shows only what the page says, and for whom it waits.
+#[test]
+fn the_ball_of_a_job_does_what_its_page_says() {
+    use crate::ball::State;
+    let does = |over, tone, quiet: bool, yours| {
+        let mut tab = job(MessageId::new(), UserId::new());
+        tab.job.as_mut().unwrap().over = over;
+        let now = OffsetDateTime::now_utc();
+        let top = PanelRow {
+            tone: Some(tone),
+            ..PanelRow::new("job")
+        };
+        let page = PanelPage {
+            rev: 1,
+            content: vec![WidgetNode::Rows { rows: vec![top] }],
+            changed_at: now,
+            sent_at: now,
+            quiet_since: quiet.then_some(now),
+            ahead: time::Duration::ZERO,
+        };
+        assert_eq!(doing(&tab, None, yours), None, "nothing is known");
+        doing(&tab, Some(&page), yours).expect("the page says it")
+    };
+    use RowTone::{Bad, Busy, Good, Off, Warning};
+    assert_eq!(does(false, Busy, false, true), State::Working);
+    assert_eq!(does(false, Busy, true, true), State::Idle, "not heard from");
+    assert_eq!(does(false, Warning, false, true), State::YourYes);
+    assert_eq!(does(false, Warning, false, false), State::Waiting);
+    assert_eq!(does(true, Good, false, true), State::Done);
+    assert_eq!(does(true, Bad, false, true), State::Stuck);
+    for stands in [Warning, Off] {
+        assert_eq!(does(true, stands, false, true), State::Idle, "it's over");
+    }
+}
+
+/// A check says that a job is done just now. One that was done before its page came isn't.
+#[gpui::test]
+fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
+    use crate::ball::{State, tests::SHOWS};
+    use yapp_client_core::ConnectionState::{Offline, Online};
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    let stands = |rev, tone| {
+        let top = PanelRow {
+            tone: Some(tone),
+            ..PanelRow::new("job")
+        };
+        Ok(page(rev, vec![WidgetNode::Rows { rows: vec![top] }]))
+    };
+    // What it shows a while later: each thing is shown for a moment at least.
+    let shows = |o: &mut Opened<'_>| {
+        for _ in 0..50 {
+            o.cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            o.cx.run_until_parked();
+        }
+        SHOWS.get().expect("a ball")
+    };
+    let is_connected = |o: &mut Opened<'_>, online: bool| {
+        o.shell(|s, _, cx| {
+            s.connection = match online {
+                true => Online,
+                false => Offline { retry_in_ms: 1000 },
+            };
+            if online {
+                s.panels_after_reconnect(cx);
+            }
+            cx.notify();
+        });
+    };
+    assert_eq!(shows(&mut o), State::Idle, "its page isn't here");
+    answers(&mut o, stands(1, RowTone::Good));
+    assert_eq!(shows(&mut o), State::Idle, "it was done before");
+
+    is_connected(&mut o, false);
+    assert_eq!(shows(&mut o), State::Idle);
+    is_connected(&mut o, true);
+    assert_eq!(shows(&mut o), State::Idle);
+    answers(&mut o, stands(1, RowTone::Good));
+    assert_eq!(shows(&mut o), State::Idle, "nor is it news now");
+
+    // One at work isn't said to be while nobody knows.
+    o.shell(|s, _, cx| {
+        let mut tab = s.panels_here()[0].clone();
+        tab.job.as_mut().unwrap().over = false;
+        s.panels_listed(s.channel.unwrap(), vec![tab], cx);
+    });
+    answers(&mut o, stands(2, RowTone::Busy));
+    assert_eq!(shows(&mut o), State::Working);
+    is_connected(&mut o, false);
+    assert_eq!(shows(&mut o), State::Idle, "offline");
+    is_connected(&mut o, true);
+    assert_eq!(shows(&mut o), State::Idle, "its page is from before");
+    answers(&mut o, Err(yapp_client_core::ClientError::Closed));
+    assert_eq!(shows(&mut o), State::Idle, "and there's no newer one");
+    answers(&mut o, stands(3, RowTone::Busy));
+    assert_eq!(shows(&mut o), State::Working);
+}
+
+/// Under the settings nobody sees it: the window isn't drawn for it.
+#[gpui::test]
+fn the_ball_stands_still_under_a_dialog(cx: &mut TestAppContext) {
+    let (mut o, _) = with_a_job(cx, Role::Member, true);
+    open_nth(&mut o, 0);
+    o.shell(|s, _, cx| {
+        let mut tab = s.panels_here()[0].clone();
+        tab.job.as_mut().unwrap().over = false;
+        s.panels_listed(s.channel.unwrap(), vec![tab], cx);
+    });
+    let top = PanelRow {
+        tone: Some(RowTone::Busy),
+        ..PanelRow::new("job")
+    };
+    answers(
+        &mut o,
+        Ok(page(1, vec![WidgetNode::Rows { rows: vec![top] }])),
+    );
+    let drawn = |o: &mut Opened<'_>| {
+        let messages = |o: &mut Opened<'_>| o.shell(|s, _, cx| s.sections.messages.read(cx).drawn);
+        // Whatever comes in with the dialog is there by then.
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        o.cx.run_until_parked();
+        let before = messages(o);
+        for _ in 0..60 {
+            o.cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            o.cx.run_until_parked();
+        }
+        messages(o) - before
+    };
+    assert!(drawn(&mut o) > 10, "it's at work");
+    o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    assert!(drawn(&mut o) < 3, "nobody sees it");
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+    assert!(drawn(&mut o) > 10, "it goes on");
 }
 
 #[gpui::test]

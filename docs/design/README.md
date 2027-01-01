@@ -341,6 +341,11 @@ mockup's colour keeps its other jobs:
   place, a reaction's number rolls, someone joining a call steps in, a side panel slides
   from its edge. Each is under a fifth of a second, plays once, and never for what was
   there already or with reduced motion on. A new one takes its timing from there.
+- An agent at work is a small ball of dots (`ball.rs`), today over the page of its job. Each
+  agent has its own pattern, and each kind of work its own movement, shown for at least 0.6
+  seconds. Only an agent really at work goes on moving: waiting, stuck and done come to rest,
+  and then nothing is drawn. It shows only what's known to be so; with less motion the same
+  dots stand still. Every state has to be a full shape at 20 points, which a test checks.
 - Pointing at a workspace in the rail says what goes on there: who's online, who's in voice and
   what's unread, under its name and shortcut (`rail/pointed.rs`). It's the icon's tooltip, beside
   the rail: the same delay, gone as the pointer leaves, nothing in it to press. What isn't known

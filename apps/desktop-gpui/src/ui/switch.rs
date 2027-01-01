@@ -3,13 +3,15 @@
 //! Settings is a check row ([`crate::ui::check_box`]).
 
 use gpui::{
-    Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-    prelude::FluentBuilder as _, px,
+    AnimationExt as _, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled,
+    bounds, div, point, prelude::FluentBuilder as _, px, size, transparent_black,
 };
 
+use crate::motion::{COLOUR, mix};
 use crate::theme::Theme;
 use crate::ui::focus::{reachable, says_disabled};
+use crate::ui::gliding::{Look, pill_at};
 
 /// The row: `lead` (an icon) before `name`, `detail` in small under it. One that isn't
 /// `enabled` can't be reached with the keyboard, says so, and shows how it stands.
@@ -65,27 +67,32 @@ pub fn switch_row(
 /// How wide a switch is.
 pub(super) const WIDTH: Pixels = px(32.0);
 
-/// The switch itself, 18 high.
-pub(super) fn switch(on: bool, t: &Theme) -> Div {
+/// The knob, and the room round it inside the switch's line.
+const KNOB: f32 = 12.0;
+const ROOM: f32 = 2.0;
+
+/// The switch itself, 18 high. Its knob glides over, and the colours go with it. It goes in
+/// something with an id, one for each.
+pub(super) fn switch(on: bool, t: &Theme) -> impl IntoElement + use<> {
     let c = t.colors;
     div()
         .flex_none()
+        .relative()
         .w(WIDTH)
         .h(px(18.0))
-        .p(px(2.0))
         .rounded_full()
         .border_1()
-        .border_color(if on { c.accent_strong } else { c.muted })
-        .when(on, |d| d.bg(c.accent_strong))
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .size(px(12.0))
-                .rounded_full()
-                .bg(if on { c.on_strong } else { c.muted }),
-        )
+        .with_spring("switch", COLOUR.to(on), move |switch, at| {
+            let color = |off, lit| mix(off, lit, at.0);
+            let far = f32::from(WIDTH) - 2.0 - ROOM - KNOB;
+            let left = if on { far } else { ROOM };
+            let knob = bounds(point(px(left), px(ROOM)), size(px(KNOB), px(KNOB)));
+            let look = Look::new(color(c.muted, c.on_strong), KNOB / 2.0);
+            switch
+                .border_color(color(c.muted, c.accent_strong))
+                .bg(color(transparent_black(), c.accent_strong))
+                .child(pill_at(look, on.to_string(), knob))
+        })
 }
 
 #[cfg(test)]

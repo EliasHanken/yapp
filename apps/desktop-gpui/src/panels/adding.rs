@@ -24,7 +24,7 @@ use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::running::apps::MAKE_YOUR_OWN;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{secondary_button, secondary_button_if};
 use crate::ui::icon_button::icon_button;
 use crate::ui::load_failed::retry_button;
 use crate::ui::note::note;
@@ -352,9 +352,8 @@ impl AddPanel {
             )
             .child(div().text_color(t.colors.muted).child(MAKE_YOUR_OWN))
             .child(
-                secondary_button("add-panel-make", "Make your own", &t)
+                secondary_button_if(self.doing.is_none(), "add-panel-make", "Make your own", &t)
                     .debug_selector(|| "add-panel-make".into())
-                    .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.doing.is_none() {
                             cx.emit(AddPanelEvent::Make)

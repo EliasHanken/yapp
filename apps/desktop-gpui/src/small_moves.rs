@@ -1,9 +1,8 @@
 //! Six small movements that say what just changed (idea 18): a new message settles into
 //! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
 //! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). One set of timings, all under a
-//! fifth of a second, and none at all where the system asks for less motion (GPUI's animations then
-//! draw their end at once).
+//! that changed places glides to its new one ([`glide`]). They move as the rest of the app does
+//! ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
@@ -15,13 +14,14 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, ease_out_quint, px,
+    AnimationExt as _, AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Styled as _, Window, div, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 
 use crate::composer::ComposeTarget;
+use crate::motion::{LEAVING, NUMBER, SMALL};
 use crate::shell::Shell;
 
 mod found;
@@ -30,13 +30,8 @@ pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
 
-/// How long each takes.
-const SETTLE: Duration = Duration::from_millis(160);
-const ROLL: Duration = Duration::from_millis(140);
-const STEP_IN: Duration = Duration::from_millis(180);
-const SLIDE: Duration = Duration::from_millis(160);
-/// How long something counts as having just happened: the longest of them, and a frame.
-const JUST_NOW: Duration = Duration::from_millis(200);
+/// How long something counts as having just happened: until the longest of them is at rest.
+const JUST_NOW: Duration = Duration::from_millis(420);
 
 /// How far each comes from.
 const SETTLE_FROM: Pixels = px(8.0);
@@ -271,8 +266,8 @@ pub(crate) fn settling(row: AnyElement, id: i64) -> AnyElement {
         .relative()
         .w_full()
         .child(row)
-        .with_animation(id, once(SETTLE), |row, at| {
-            row.top(SETTLE_FROM * (1.0 - at)).opacity(at)
+        .with_spring(id, SMALL.once(), |row, at| {
+            row.top(SETTLE_FROM * (1.0 - at.0)).opacity(at.0.min(1.0))
         })
         .into_any_element()
 }
@@ -282,10 +277,10 @@ pub(crate) fn stepping_in(who: AnyElement, user: UserId) -> AnyElement {
     div()
         .relative()
         .child(who)
-        .with_animation(
+        .with_spring(
             ElementId::Name(format!("stepping-in-{user}").into()),
-            once(STEP_IN),
-            |who, at| who.left(-STEP_FROM * (1.0 - at)).opacity(at),
+            SMALL.once(),
+            |who, at| who.left(-STEP_FROM * (1.0 - at.0)).opacity(at.0.min(1.0)),
         )
         .into_any_element()
 }
@@ -300,8 +295,10 @@ pub(crate) fn making_room(
 ) -> AnyElement {
     let which = if comes { "comes" } else { "goes" };
     let id = ElementId::Name(format!("{which}-{user}").into());
+    let by = if comes { SMALL } else { LEAVING };
     (div().flex_none().child(face))
-        .with_animation(id, once(STEP_IN), move |place, at| {
+        .with_spring(id, by.once(), move |place, at| {
+            let at = at.0.min(1.0);
             let there = if comes { at } else { 1.0 - at };
             let place = place.w(px(wide * there)).opacity(there);
             // Once it's all there, its ring may reach out again.
@@ -317,8 +314,8 @@ pub(crate) fn making_room(
 pub(crate) fn dealing(card: Div, channel: ChannelId) -> AnyElement {
     let id = ElementId::Name(format!("dealing-{channel}").into());
     (card.relative())
-        .with_animation(id, once(STEP_IN), |card, at| {
-            card.left(STEP_FROM * (1.0 - at)).opacity(at)
+        .with_spring(id, SMALL.once(), |card, at| {
+            card.left(STEP_FROM * (1.0 - at.0)).opacity(at.0.min(1.0))
         })
         .into_any_element()
 }
@@ -331,8 +328,8 @@ pub(crate) fn sliding(panel: AnyElement, just_opened: bool) -> AnyElement {
     let id = "side-panel";
     match just_opened {
         true => panel
-            .with_animation(id, once(SLIDE), |panel, at| {
-                panel.left(SLIDE_FROM * (1.0 - at))
+            .with_spring(id, SMALL.once(), |panel, at| {
+                panel.left(SLIDE_FROM * (1.0 - at.0))
             })
             .into_any_element(),
         false => panel.id(id).into_any_element(),
@@ -346,8 +343,8 @@ pub(crate) fn sliding_over(sidebar: Div, just_opened: bool) -> AnyElement {
     let id = "sidebar-slides";
     match just_opened {
         true => sidebar
-            .with_animation(id, once(SLIDE), |sidebar, at| {
-                sidebar.left(-SLIDE_FROM * (1.0 - at))
+            .with_spring(id, SMALL.once(), |sidebar, at| {
+                sidebar.left(-SLIDE_FROM * (1.0 - at.0))
             })
             .into_any_element(),
         false => sidebar.id(id).into_any_element(),
@@ -368,19 +365,14 @@ pub(crate) fn rolling(was: u32, number: u32, line: Pixels) -> AnyElement {
         .h(line)
         .overflow_hidden()
         .child(
-            old.with_animation(id("rolls-out"), once(ROLL), move |n, at| {
-                n.top(-from * at).opacity(1.0 - at)
+            old.with_spring(id("rolls-out"), NUMBER.once(), move |n, at| {
+                n.top(-from * at.0).opacity(1.0 - at.0)
             }),
         )
-        .child(div().relative().child(number.to_string()).with_animation(
+        .child(div().relative().child(number.to_string()).with_spring(
             id("rolls-in"),
-            once(ROLL),
-            move |n, at| n.top(from * (1.0 - at)).opacity(at),
+            NUMBER.once(),
+            move |n, at| n.top(from * (1.0 - at.0)).opacity(at.0),
         ))
         .into_any_element()
-}
-
-/// Played once, quick at first and soft at the end.
-fn once(takes: Duration) -> Animation {
-    Animation::new(takes).with_easing(ease_out_quint())
 }

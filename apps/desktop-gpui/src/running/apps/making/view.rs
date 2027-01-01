@@ -15,7 +15,7 @@ use crate::rich_text::MONO;
 use crate::segmented::{segment, segmented};
 use crate::settings::helper_text;
 use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::button::{primary_button, secondary_button, secondary_button_if};
 use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
 use crate::ui::note::note;
@@ -458,9 +458,8 @@ impl Making {
 
     fn render_new_code(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let waits = self.is_asking();
-        secondary_button("making-new-code", "New code", &self.theme)
+        secondary_button_if(!waits, "making-new-code", "New code", &self.theme)
             .debug_selector(|| "making-new-code".into())
-            .when(waits, |d| d.opacity(0.6).cursor_default())
             .on_click(cx.listener(|this, _, _, cx| this.new_code(cx)))
     }
 
