@@ -1250,6 +1250,16 @@ mod tests {
     }
 
     #[test]
+    fn two_low_lines_around_an_address_stay_and_are_not_its() {
+        let address = "https://a.example/x";
+        let text = format!("__{address}__");
+        assert_eq!(looks(&text), [(address, "l".into())]);
+        let linked = |s: Vec<Segment>| s.into_iter().find_map(|s| s.style.link);
+        assert_eq!(linked(segments(&text)).as_deref(), Some(address));
+        assert_eq!(linked(page_segments(&text)).as_deref(), Some(address));
+    }
+
+    #[test]
     fn a_low_line_at_an_addresss_end_is_read_as_its_own_or_as_italics() {
         let address = "https://youtu.be/dQw4w9WgXc_";
         assert_eq!(looks(address), [(address, "l".into())]);

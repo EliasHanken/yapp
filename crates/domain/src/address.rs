@@ -15,7 +15,7 @@ const WEB: [&str; 2] = ["https://", "http://"];
 const WWW: &str = "www.";
 
 /// What the sentence puts after an address, and the quotes around one. A `_` is the address's
-/// own unless it closes italics ([`Italics`]).
+/// own unless it closes one before it ([`LowLines`]).
 const MARKS: &str = ".,;:!?'*_~…’‘”“»«›‹";
 
 /// Each address in `text`: its byte range, without the sentence's own marks after it. Not
@@ -23,7 +23,7 @@ const MARKS: &str = ".,;:!?'*_~…’‘”“»«›‹";
 /// know.
 pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
     let closed = LazyCell::new(|| closed_brackets(text));
-    let mut italics = Italics::default();
+    let mut low_lines = LowLines::default();
     let mut from = 0;
     text.match_indices(['h', 'w', '@'])
         .filter_map(move |(at, first)| {
@@ -38,9 +38,9 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
             let begins = starts_web(text, at)?;
             // What was looked at isn't looked at again, also when it's no address: a text full
             // of beginnings costs no more than a plain one.
-            let open = italics.open_at(text, at);
-            let span = at..web_end(text, at, begins, &closed, open);
-            italics.read = italics.read.max(span.end);
+            low_lines.read_to(text, at);
+            let span = at..web_end(text, at, begins, &closed, &low_lines);
+            low_lines.read = low_lines.read.max(span.end);
             from = span.end.max(at + begins.len());
             let address = &text[span.clone()];
             let whole = address.len() > begins.len() && (begins != WWW || has_a_site(address));
@@ -48,18 +48,17 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
-/// Whether a `_` opened italics on a line, as far as it's been read. Two or more together
-/// neither open nor close any, and in code none does.
+/// The runs of `_` that are open on a line, as far as it's been read. In code there are none.
 #[derive(Default)]
-struct Italics {
+struct LowLines {
     read: usize,
-    open: bool,
+    /// How long each is, the last one opened at the end. Of several as long only one counts.
+    open: Vec<usize>,
 }
 
-impl Italics {
-    /// Whether one is open before `at`, so that one closes it. Each part of the text is read
-    /// once, and what's in an address isn't.
-    fn open_at(&mut self, text: &str, at: usize) -> bool {
+impl LowLines {
+    /// Read on to `at`. Each part of the text is read once, and what's in an address isn't.
+    fn read_to(&mut self, text: &str, at: usize) {
         let unread = |read| {
             text.get(read..at)
                 .and_then(|t: &str| t.find(['_', '\n', '`']))
@@ -67,8 +66,8 @@ impl Italics {
         while let Some(next) = unread(self.read) {
             let start = self.read + next;
             let rest = &text[start..];
-            let many = rest.len() - rest.trim_start_matches('_').len();
-            self.read = start + many.max(1);
+            let run = low_lines(rest);
+            self.read = start + run.max(1);
             if let Some(inside) = rest.strip_prefix('`') {
                 let code = inside.find(['`', '\n']).unwrap_or(0);
                 if code > 0 && inside[code..].starts_with('`') {
@@ -76,19 +75,54 @@ impl Italics {
                 }
                 continue;
             }
+            if run == 0 {
+                self.open.clear();
+                continue;
+            }
             let before = text[..start].chars().next_back();
             let after = text[self.read..].chars().next();
             let in_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
             let at_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-            if many == 0 || (many == 1 && self.open && !at_space(before) && !in_word(after)) {
-                self.open = false;
-            } else if many == 1 && !in_word(before) && !at_space(after) {
-                self.open = true;
+            let closes = !at_space(before) && !in_word(after) && self.close(run);
+            let opens = !closes && !in_word(before) && !at_space(after);
+            if opens && !self.open.contains(&run) {
+                self.open.push(run);
             }
         }
         self.read = self.read.max(at);
-        self.open
     }
+
+    /// Close what a `run` in the text closes, if it does any. One alone is italics, which only
+    /// one alone closes there.
+    fn close(&mut self, run: usize) -> bool {
+        if let Some(same) = self.open.iter().rposition(|open| *open == run) {
+            self.open.remove(same);
+            return true;
+        }
+        let mut left = run;
+        for at in (0..self.open.len()).rev() {
+            let open = self.open[at];
+            if open <= left && (open > 1 || left == 1) {
+                self.open.remove(at);
+                left -= open;
+            }
+        }
+        left < run
+    }
+
+    /// How many of a `run` at an address's end are its own: a run is closed by one at least as
+    /// long, and what's left of that is the address's.
+    fn own(&self, run: usize) -> usize {
+        if self.open.contains(&run) {
+            return 0;
+        }
+        (self.open.iter().rev()).fold(run, |left, open| left.checked_sub(*open).unwrap_or(left))
+    }
+}
+
+/// How many `_` `text` begins with.
+fn low_lines(text: &str) -> usize {
+    text.len() - text.trim_start_matches('_').len()
 }
 
 /// What `text` begins with, if that's a web address.
@@ -115,13 +149,13 @@ fn has_a_site(address: &str) -> bool {
 /// Where the web address at `at`, which starts with `begins`, ends: before a space or a sign no
 /// address has, before a bracket that isn't closed or opened in it (`…/Rust_(language)` is
 /// whole, in brackets of the sentence's too), at a comma before the next address, and before
-/// the marks of the sentence, with the `_` that closes one that's `open`.
+/// the marks of the sentence, with the `_` that close what `before` has open.
 fn web_end(
     text: &str,
     at: usize,
     begins: &str,
     closed: &HashMap<usize, usize>,
-    open: bool,
+    before: &LowLines,
 ) -> usize {
     let mut end = at + begins.len();
     let mut in_host = true;
@@ -140,12 +174,10 @@ fn web_end(
         };
     }
     let kept = at + text[at..end].trim_end_matches(|c| MARKS.contains(c)).len();
-    let marks = &text[kept..end];
-    let low_lines = marks.len() - marks.trim_start_matches('_').len();
     // No host ends in one.
     match in_host {
         true => kept,
-        false => kept + low_lines.saturating_sub(open.into()),
+        false => kept + before.own(low_lines(&text[kept..end])),
     }
 }
 
@@ -186,9 +218,10 @@ fn mail(text: &str, from: usize, at: usize) -> Option<Range<usize>> {
     let site = site.trim_end_matches(['.', '-']);
     let end = at + 1 + site.len();
 
-    // `_name@example.com_` is in italics.
-    if text[end..].starts_with('_') && text[start..].starts_with('_') {
-        start += 1;
+    // `_name@example.com_` is in italics, and more of them are closed by as many.
+    let around = low_lines(&text[start..at]);
+    if around <= low_lines(&text[end..]) {
+        start += around;
     }
     // Markup between the two isn't seen, and a full stop alone is the sentence's.
     let mut after = text[end..]
@@ -313,8 +346,8 @@ mod tests {
                 ("_", "_"),
                 ("_see ", "_, yes"),
                 ("**_", "_**"),
-                ("__", ""),
-                ("__so ", ""),
+                ("___", ""),
+                ("___so ", ""),
                 ("_see ", "_ __"),
                 ("_a__ ", "_"),
                 ("`_a` ", ""),
@@ -334,8 +367,74 @@ mod tests {
         }
         let host = "https://a.example";
         assert_eq!(found("https://a.example_"), [host], "no host ends so");
-        let loose = "https://a.example/x__";
-        assert_eq!(found(&format!("__{loose}")), [loose], "two are no italics");
+    }
+
+    /// Two or more around an address are somebody's habit, and it's the address they mean.
+    #[test]
+    fn a_run_of_low_lines_is_closed_by_one_as_long_or_longer() {
+        let address = "https://a.example/x";
+        for (text, left) in [
+            ("__{}__", ""),
+            ("__{}__, yes", ""),
+            ("__see {}__", ""),
+            ("___{}___", ""),
+            ("**__{}__**", ""),
+            ("__**{}**__", ""),
+            ("_so __{}__ then_", ""),
+            ("_so __{}___", ""),
+            ("__so _{}___", ""),
+            ("__so _{}__", ""),
+            ("_so_ __{}__", ""),
+            ("__a_ {}__", ""),
+            // What's longer than what opened it has some of the address's own.
+            ("__{}___", "_"),
+            ("_{}__", "_"),
+            // Shorter, or with nothing open, it's all the address's.
+            ("__{}_", "_"),
+            ("___{}__", "__"),
+            ("{}__", "__"),
+            ("__so__ {}__", "__"),
+            ("__so___ {}__", "__"),
+            ("__so\n{}__", "__"),
+            ("`__so` {}__", "__"),
+            ("so__ {}__", "__"),
+            ("so __ {}__", "__"),
+            ("a__b {}__", "__"),
+        ] {
+            let text = text.replace("{}", address);
+            assert_eq!(found(&text), [format!("{address}{left}")], "{text}");
+        }
+        for whole in [
+            "https://a.example/__init__.py",
+            "https://a.example/a__b",
+            "https://a.example/?__a__=1",
+        ] {
+            for text in [
+                whole.to_owned(),
+                format!("__{whole}__"),
+                format!("_{whole}_"),
+            ] {
+                assert_eq!(found(&text), [whole], "{text}");
+            }
+        }
+        // The other marks at its end are never its own.
+        for mark in ["*", "**", "***", "~", "~~"] {
+            let text = format!("{mark}{address}{mark}");
+            assert_eq!(found(&text), [address], "{text}");
+        }
+    }
+
+    #[test]
+    fn low_lines_around_a_mail_address_are_not_its_name() {
+        let address = "me@good.example";
+        for around in ["_", "__", "___"] {
+            let text = format!("{around}{address}{around}");
+            assert_eq!(found(&text), [address], "{text}");
+        }
+        assert_eq!(found("__me@good.example"), ["__me@good.example"]);
+        assert_eq!(found("__me@good.example_"), ["__me@good.example"]);
+        assert_eq!(found("_me@good.example__"), [address]);
+        assert_eq!(found("__a__b@good.example__"), ["a__b@good.example"]);
     }
 
     #[test]
@@ -460,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_text_full_of_marks_costs_no_more_than_a_plain_one() {
-        for piece in [
+        for (piece, text) in [
             ".",
             "(",
             ")",
@@ -481,11 +580,18 @@ mod tests {
             "(https://a.b)",
             "_",
             "_a https://a.b/_ ",
+            "__a https://a.b/__ ",
+            "__a ___b ____c https://a.b/_ ",
             "`",
             "``_",
             "_`a https://a.b/_ ",
-        ] {
-            let text = piece.repeat(400_000 / piece.len());
+        ]
+        .map(|piece| (piece, piece.repeat(400_000 / piece.len())))
+        .into_iter()
+        .chain([("longer and longer", {
+            let open: String = (1..600).map(|n| "_".repeat(n) + "a ").collect();
+            open + &"https://a.b/_ ".repeat(15_000)
+        })]) {
             let began = Instant::now();
             address_spans(&text).for_each(drop);
             // Some hundredths of a second. Looking at the rest again for each would take minutes.
