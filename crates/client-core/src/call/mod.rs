@@ -1350,6 +1350,7 @@ impl ClientHandle {
 
     /// As [`Self::share_screen`], in `slot`: the share you have in the other goes on. A second
     /// one needs a server that knows of it ([`Self::may_share_two`]), and goes without sound.
+    /// What one shows can't be shared in the other too ([`ShareError::AlreadyShared`]).
     pub fn start_share(
         &self,
         slot: ShareSlot,

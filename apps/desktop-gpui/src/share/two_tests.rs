@@ -77,6 +77,69 @@ fn another_is_offered_beside_the_first_where_the_server_knows_two(cx: &mut TestA
     assert_eq!(ANOTHER, "Share another screen or window…");
 }
 
+/// The rows of the picker's tab that is open, and whether each can be picked.
+fn rows(o: &mut Opened<'_>) -> Vec<(String, bool)> {
+    o.run_jobs();
+    o.cx.run_until_parked();
+    let drawn = tree(o.cx);
+    let rows = drawn.with_role("RadioButton").into_iter();
+    let mut rows: Vec<_> = rows
+        .map(|row| (row.label.clone().unwrap(), row.accepts("Click")))
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[gpui::test]
+fn what_you_share_cant_be_picked_again_for_another(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    o.shell(|s, _, _| s.client.pretend_server_lets_two_share(true));
+    share_is(&mut o, SCREEN);
+    o.shell(|s, window, cx| s.share_another(window, cx));
+    let there = [("Screen 1, shared now", false), ("Screen 2", true)];
+    let there = there.map(|(name, can)| (name.to_owned(), can));
+    assert_eq!(rows(&mut o), there);
+
+    // A double click on it does nothing, nor do the arrows go there.
+    let row = o.cx.debug_bounds("share-source-0").expect("its row");
+    for click_count in [1, 2] {
+        o.cx.simulate_event(gpui::MouseDownEvent {
+            position: row.center(),
+            click_count,
+            ..Default::default()
+        });
+        o.cx.simulate_event(gpui::MouseUpEvent {
+            position: row.center(),
+            click_count,
+            ..Default::default()
+        });
+    }
+    catch_up(&mut o, &mut call);
+    assert!(tree(o.cx).has("Dialog", "Share another screen or window"));
+    o.cx.simulate_keystrokes("up up enter");
+    catch_up(&mut o, &mut call);
+    let second = ScreenShare::On(ShareTarget::Screen(2));
+    assert_eq!(yours(&mut o), [SCREEN, second], "the one that's free");
+}
+
+#[gpui::test]
+fn a_share_cant_switch_to_what_the_other_shows(cx: &mut TestAppContext) {
+    two_on!(cx, o, call);
+    o.shell(|s, window, cx| s.switch_share(ShareSlot::Second, window, cx));
+    // On the tab with its own window, which is the only one.
+    assert_eq!(rows(&mut o), [("Notes, shared now".to_owned(), false)]);
+    o.cx.simulate_keystrokes("down enter");
+    let tab = o.cx.debug_bounds("share-tab-0").expect("the tab");
+    o.cx.simulate_click(tab.center(), Default::default());
+    let there = [("Screen 1, shared now", false), ("Screen 2", true)];
+    let there = there.map(|(name, can)| (name.to_owned(), can));
+    assert_eq!(rows(&mut o), there);
+    o.cx.simulate_keystrokes("home enter");
+    catch_up(&mut o, &mut call);
+    let second = ScreenShare::On(ShareTarget::Screen(2));
+    assert_eq!(yours(&mut o), [SCREEN, second]);
+}
+
 /// Nobody has to know of the right-click.
 #[gpui::test]
 fn the_first_has_a_button_for_another_small_and_large(cx: &mut TestAppContext) {
