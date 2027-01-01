@@ -29,6 +29,10 @@
 //!   libwebrtc, to when bob's app takes the decoded frame (it doesn't include drawing
 //!   it: GPUI shows it at the next refresh).
 //!
+//! `scrolled_after_a_rest_1080p` measures something else: a page that stands still, as a screen on
+//! macOS that hands over no picture meanwhile, and is scrolled now and then. How late who watches
+//! sees it, what standing still costs, and how soon it's there for who opens it (#1064).
+//!
 //! A measurement, ignored by default (about two minutes a size at the default length). macOS only (it reads
 //! memory with `footprint`). With a LiveKit running as in tests/calls.rs:
 //!
@@ -42,18 +46,23 @@
 
 use crate::support;
 
+use std::collections::HashSet;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use livekit::webrtc::prelude::I420Buffer;
 use livekit::webrtc::video_source::VideoResolution;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use sqlx::PgPool;
 use support::{Person, Stack, eventually, livekit};
 use yapp_client_core::ClientEvent;
-use yapp_client_core::call::{ShareTarget, ShareVideo};
+use yapp_client_core::call::{ShareSupport, ShareTarget, ShareVideo};
 use yapp_domain::ChannelId;
-use yapp_media_livekit::capture::{FrameOut, FrameSize, ScreenSource as _, TestPattern, stamp};
+use yapp_media_livekit::capture::{
+    Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, TestPattern, stamp,
+};
 use yapp_media_livekit::{Headless, Say};
 
 const ALICE_HZ: f64 = 440.0;
@@ -401,4 +410,250 @@ async fn share_720p30(pool: PgPool) {
         height: 720,
     };
     bench(pool, size, 30).await;
+}
+
+/// How long the page stands still before it's scrolled, and how long that takes.
+const STANDS: Duration = Duration::from_secs(3);
+const SCROLLS: u32 = 30;
+
+/// A page of made-up small text, which stands still and hands over nothing meanwhile, as a screen
+/// on macOS does, and is scrolled now and then while `scrolled`. Each picture handed over is
+/// another one.
+#[derive(Debug, Clone)]
+pub(crate) struct Page {
+    size: FrameSize,
+    /// Its brightness, in twice as many dots each way as what's shared, as on a Mac's screen,
+    /// and twice as high as what's seen of it.
+    luma: Arc<Vec<u8>>,
+    scrolled: Arc<AtomicBool>,
+    /// A writing mark blinks in it, twice a second.
+    blinks: Arc<AtomicBool>,
+}
+
+impl Page {
+    pub(crate) fn new(size: FrameSize) -> Self {
+        let (w, h) = (size.width as usize * 2, size.height as usize * 4);
+        let mut luma = vec![30; w * h];
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        // Made-up letters.
+        for top in (40..h - 40).step_by(34) {
+            let ends = w / 3 + next() as usize % (w / 2);
+            for left in (40..ends).step_by(14) {
+                let letter = next();
+                if letter.is_multiple_of(6) {
+                    continue;
+                }
+                // Of 5 × 7 thick dots, half of them on.
+                for dot in (0..35).filter(|dot| letter >> (dot % 31) & 1 == 1) {
+                    let (x, y) = (left + dot % 5 * 2, top + dot / 5 * 3);
+                    for line in y..y + 3 {
+                        luma[line * w + x..][..2].fill(210);
+                    }
+                }
+            }
+        }
+        Page {
+            size,
+            luma: Arc::new(luma),
+            scrolled: Arc::default(),
+            blinks: Arc::default(),
+        }
+    }
+
+    /// What's seen of it, scrolled `down` so many of its dots, stamped with the time.
+    fn at(&self, down: usize, mark: bool) -> I420Buffer {
+        let (w, h) = (self.size.width as usize, self.size.height as usize);
+        let mut buffer = I420Buffer::new(self.size.width, self.size.height);
+        let (stride, ..) = buffer.strides();
+        let (y, u, v) = buffer.data_mut();
+        u.fill(128);
+        v.fill(128);
+        // Scaled down as a capture does it: text scrolled by an odd number comes out anew.
+        for (line, to) in y.chunks_mut(stride as usize).enumerate() {
+            let above = &self.luma[(down + line * 2) * w * 2..][..w * 4];
+            let (above, below) = above.split_at(w * 2);
+            for (x, to) in to[..w].iter_mut().enumerate() {
+                let dots = [
+                    above[x * 2],
+                    above[x * 2 + 1],
+                    below[x * 2],
+                    below[x * 2 + 1],
+                ];
+                *to = (dots.iter().map(|dot| u16::from(*dot)).sum::<u16>() / 4) as u8;
+            }
+        }
+        if mark {
+            for line in y.chunks_mut(stride as usize).skip(h / 2).take(18) {
+                line[w / 2..][..2].fill(235);
+            }
+        }
+        stamp::paint(y, stride as usize, w as u32, h as u32, stamp::now());
+        buffer
+    }
+}
+
+impl ScreenSource for Page {
+    fn support(&self) -> ShareSupport {
+        TestPattern::default().support()
+    }
+
+    fn open(
+        &self,
+        _: ShareTarget,
+        _: bool,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn OpenSource>, CaptureError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl OpenSource for Page {
+    fn size(&self) -> FrameSize {
+        self.size
+    }
+
+    fn shows_this_app(&self) -> bool {
+        false
+    }
+
+    fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
+        let goes_on = Arc::new(());
+        let held = Arc::downgrade(&goes_on);
+        std::thread::spawn(move || {
+            let far = 620.0;
+            let (mut from, mut to) = (0.0, far);
+            out.may_rest(true);
+            out.frame(self.at(0, false));
+            while held.strong_count() > 0 {
+                for half in 0..STANDS.as_millis() / 500 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if self.blinks.load(Ordering::SeqCst) && held.strong_count() > 0 {
+                        out.frame(self.at(from as usize, half % 2 == 0));
+                    }
+                }
+                if !self.scrolled.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let began = Instant::now();
+                for step in 1..=SCROLLS {
+                    // Fast at first, then slower, as a wheel does it.
+                    let left = 1.0 - f64::from(step) / f64::from(SCROLLS);
+                    out.frame(self.at((to + (from - to) * left * left) as usize, false));
+                    let next = began + Duration::from_secs(1) * step / 60;
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+                (from, to) = (to, from);
+            }
+        });
+        Ok(Capture::new(goes_on))
+    }
+}
+
+/// How late a page that stood still is when it's scrolled, and what it costs while it stands
+/// (#1064). The stamps of pictures sent again are old, so only the first of each counts.
+async fn bench_scrolling(pool: PgPool, size: FrameSize) {
+    let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
+    let stack = Stack::start(pool, &lk).await;
+    let page = Page::new(size);
+    let silent: Say = Arc::new(|_, frame| frame.fill(0));
+    let alice =
+        (stack.sign_in_sharing_saying("alice", ALICE_HZ, silent.clone(), Arc::new(page.clone())))
+            .await;
+    let bob = stack.sign_in_saying("bob", 660.0, silent).await;
+    stack.everyone_joins(&alice, &[&alice, &bob]).await;
+
+    let seen = Arc::new(Mutex::new((HashSet::new(), Vec::new())));
+    let taking = {
+        let (client, seen, sharer) = (bob.client.clone(), seen.clone(), alice.id);
+        let mut events = client.events();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(ClientEvent::ShareFrame { share }) if share.user == sharer => {
+                        let stamp = client
+                            .share_frame(sharer)
+                            .as_ref()
+                            .and_then(stamp::read_frame);
+                        let (known, late) = &mut *seen.lock().unwrap();
+                        if let Some(stamp) = stamp.filter(|stamp| known.insert(*stamp)) {
+                            late.push(stamp::age(stamp).as_secs_f64() * 1000.0);
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => return,
+                }
+            }
+        })
+    };
+    let phase = async |name: &str| {
+        let sent = || alice.client.call_stats().and_then(|s| s.share_sent);
+        let (cpu, began) = (cpu_time(), Instant::now());
+        let first = sent().and_then(|s| s.frames).unwrap_or(0);
+        let mut bitrates = Vec::new();
+        while began.elapsed() < phase_length() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            bitrates.extend(sent().and_then(|s| s.bitrate).map(f64::from));
+        }
+        let seconds = began.elapsed().as_secs_f64();
+        let frames = sent()
+            .and_then(|s| s.frames)
+            .unwrap_or(0)
+            .saturating_sub(first);
+        let late = std::mem::take(&mut seen.lock().unwrap().1);
+        println!(
+            "{name}: {:.0} kbit/s, {:.1} pictures a second sent, process {:.1}% of a core; {} new \
+             ones seen, late {}",
+            bitrates.iter().sum::<f64>() / bitrates.len().max(1) as f64 / 1000.0,
+            frames as f64 / seconds,
+            (cpu_time() - cpu).as_secs_f64() / seconds * 100.0,
+            late.len(),
+            ms(spread(&mut late.clone())),
+        );
+    };
+    alice
+        .client
+        .share_screen(ShareTarget::Screen(1))
+        .await
+        .unwrap();
+    // Until the media server pauses what nobody watches.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    phase("still, nobody watches").await;
+    bob.client.watch_share(alice.id);
+    let asked = Instant::now();
+    let watching = || async { !seen.lock().unwrap().0.is_empty() };
+    println!(
+        "first picture there: {}, after {:?}",
+        eventually(watching).await,
+        asked.elapsed()
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    seen.lock().unwrap().1.clear();
+    phase("still, watched").await;
+    page.scrolled.store(true, Ordering::SeqCst);
+    tokio::time::sleep(STANDS * 3).await;
+    seen.lock().unwrap().1.clear();
+    phase("scrolled now and then").await;
+    page.blinks.store(true, Ordering::SeqCst);
+    tokio::time::sleep(STANDS * 3).await;
+    seen.lock().unwrap().1.clear();
+    phase("scrolled now and then, and a mark blinks").await;
+    taking.abort();
+    stack.shutdown(vec![alice, bob]).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+#[ignore = "a measurement, run by hand (see the header)"]
+async fn scrolled_after_a_rest_1080p(pool: PgPool) {
+    let size = FrameSize {
+        width: 1920,
+        height: 1080,
+    };
+    bench_scrolling(pool, size).await;
 }
