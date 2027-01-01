@@ -101,6 +101,9 @@ pub struct Config {
     pub workspace_sign_ups_per_hour: usize,
     /// Accounts made by any one workspace's sign-up links in an hour.
     pub sign_ups_per_workspace_per_hour: usize,
+    /// The most accounts of people this server takes, whoever invites them; 0 is no limit.
+    /// Nobody who has an account is ever shut out by it.
+    pub most_accounts: u32,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
     /// How long a seat at a game outlives its device's dropped connection.
@@ -339,6 +342,7 @@ impl Default for Config {
             downloads_url: None,
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
+            most_accounts: crate::invites::MOST_ACCOUNTS,
             voice_grace: crate::voice::DEFAULT_GRACE,
             game_seat_grace: crate::games::seats::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
