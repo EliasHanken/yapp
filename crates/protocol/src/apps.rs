@@ -110,12 +110,23 @@ pub struct InstallAppRequest {
     pub approval: Approval,
 }
 
-/// A version waiting for an admin, because it asks for scopes not yet approved. The
-/// installation keeps running on the version it has until then.
+/// A version waiting for an admin, because it asks for scopes not yet approved, or adds or
+/// renames something that it asks people a yes for. The installation keeps running on the version
+/// it has until then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingUpgradeDto {
     pub version: String,
     pub scopes: Vec<String>,
+    /// All that this version asks people a yes for (`asks.v1`), new or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AppActionDto>,
+}
+
+/// Something an app may ask people a yes for: one of its manifest's `[[actions]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppActionDto {
+    pub id: String,
+    pub title: String,
 }
 
 /// An app installed in a workspace, as its owner and admins see it.

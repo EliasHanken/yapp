@@ -325,6 +325,7 @@ mod tests {
                 "members:read".into(),
                 "messages:write".into(),
             ],
+            actions: Vec::new(),
         }));
         let review = Review::upgrade(&i).unwrap();
         assert_eq!(review.version, "1.2.0");

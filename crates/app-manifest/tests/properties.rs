@@ -61,6 +61,9 @@ fn valid_table() -> impl Strategy<Value = toml::Table> {
                 if !names.is_empty() && !scopes.contains(&Scope::Commands) {
                     scopes.push(Scope::Commands);
                 }
+                if scopes.contains(&Scope::Asks) && !scopes.contains(&Scope::MessagesWrite) {
+                    scopes.push(Scope::MessagesWrite);
+                }
                 // Every event whose scope was granted.
                 let events: Vec<toml::Value> = EventType::ALL
                     .iter()

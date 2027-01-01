@@ -812,6 +812,11 @@ that it did.
 
 - **A scope, `asks`** ("Ask people for a yes"), beside `messages:write`, since the card is a message. The host API
   goes from 1.1 to 1.2. An installed bot gets the scope only when an admin approves it (section 1.8).
+  A manifest whose `host_api` ends before 1.2, such as `~1.1` or `<1.2`, doesn't fit any more: it's refused. An app
+  that is installed with one loses its commands and panels until its developer uploads another version; its bot goes on
+  otherwise. With `^1` nothing changes.
+  The scope needs `messages:write` with it. Until an approval names the actions too, the server takes no manifest that
+  asks for it **(new, 2027-01-01)**: else a list that nobody was shown would count as approved.
 - **An agent never gets `asks`** ([ADR-0022](0022-agents.md)), whoever would allow it. An agent's command runs on
   somebody's own computer, and here any admin may say yes, in front of the whole channel. So an agent has
   [a question of its own](../plans/2026-12-29-agents-server.md#endpoints): only its owner sees the command and can say
