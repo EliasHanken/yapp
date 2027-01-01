@@ -201,15 +201,19 @@ impl OpenSource for Drawn {
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let over = Arc::new(AtomicBool::new(false));
         let ends = Ends(over.clone());
-        let (size, every) = (out.size(), Duration::from_secs(1) / out.fps());
-        let sheet = self.sheet(size);
         std::thread::spawn(move || {
-            let (width, height) = (size.width as usize, size.height as usize);
+            let mut size = out.size();
+            let mut sheet = self.sheet(size);
             let mut due = Instant::now();
             for n in 0_usize.. {
                 if over.load(Ordering::SeqCst) {
                     return;
                 }
+                if size != out.size() {
+                    size = out.size();
+                    sheet = self.sheet(size);
+                }
+                let (width, height) = (size.width as usize, size.height as usize);
                 let at = if self.moves { n * 5 % ROOM } else { 0 };
                 let mut picture = I420Buffer::new(size.width, size.height);
                 let stride = picture.strides().0 as usize;
@@ -225,7 +229,7 @@ impl OpenSource for Drawn {
                 u.fill(120);
                 v.fill(135);
                 out.frame(picture);
-                due += every;
+                due += Duration::from_secs(1) / out.fps();
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
             }
         });
