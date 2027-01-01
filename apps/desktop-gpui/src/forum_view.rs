@@ -353,7 +353,7 @@ impl Shell {
                     .px(Theme::space(4))
                     .py(Theme::space(2))
                     .text_size(px(t.size.small))
-                    .text_color(c.accent)
+                    .text_color(c.accent_text)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.load_forum_page(Some(cursor.clone()), cx);

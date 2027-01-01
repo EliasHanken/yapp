@@ -430,7 +430,7 @@ impl RolesPage {
                 .justify_center()
                 .rounded(px(t.radius.md))
                 .border_1()
-                .border_color(if chosen { c.accent } else { c.line })
+                .border_color(if chosen { c.text } else { c.line })
                 .when(chosen, |d| d.bg(c.hover))
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))

@@ -406,16 +406,14 @@ impl EventsPage {
 /// How it's drawn.
 impl EventsPage {
     fn render_header(&self, inside: Option<&Listed>, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
+        let t = self.theme;
         let header = div()
             .flex_none()
             .h(px(t.layout.header_height))
             .px(Theme::space(4))
             .flex()
             .items_center()
-            .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(c.line);
+            .gap(Theme::space(1));
         let Some(listed) = inside else {
             return header
                 .justify_between()

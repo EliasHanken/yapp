@@ -211,6 +211,9 @@ pub enum ShareError {
     /// The server is too old for a second share: nothing was captured.
     #[error("this server takes one shared screen from each person")]
     OneOnly,
+    /// Your other share shows that already: nothing was captured.
+    #[error("you already share that")]
+    AlreadyShared,
     /// Capturing or sending didn't work: the window is gone, permission is missing, or
     /// this app can't share on this platform.
     #[error("couldn't share: {0}")]

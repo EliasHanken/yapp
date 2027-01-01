@@ -31,6 +31,10 @@ struct Being {
     busy: bool,
     /// Somebody deleted the bot's messages.
     cards_gone: bool,
+    /// Everybody sees the room where the bot may play.
+    everyone: bool,
+    /// Another room where it may play, which not everybody sees, has the same name.
+    namesake: bool,
 }
 
 async fn read(tcp: &mut TcpStream) -> (String, Value) {
@@ -62,7 +66,10 @@ async fn serve(listener: TcpListener, room: ChannelId, inside: UserId, asked: As
         let (line, body) = read(&mut tcp).await;
         let in_room = format!("/v1/bot/voice/{room}");
         let (status, answer) = if line.starts_with("GET /v1/bot/voice ") {
-            let rooms = json!([{ "channel_id": room, "name": ROOM, "anyone": true }]);
+            let is = is.lock().unwrap();
+            let named = |id, everyone| json!({ "channel_id": id, "name": ROOM, "anyone": true, "everyone": everyone });
+            let mut rooms = vec![named(room, is.everyone)];
+            rooms.extend(is.namesake.then(|| named(ChannelId::new(), false)));
             ("200 OK", json!({ "rooms": rooms }))
         } else if line.contains("/here") && is.lock().unwrap().busy {
             let error = json!({ "code": "rate_limited", "message": "too many" });
@@ -229,6 +236,7 @@ impl Trial {
             allowed: true,
             anyone,
             listened,
+            everyone: false,
         });
     }
 
@@ -307,13 +315,39 @@ fn tells(text: &str) -> bool {
 }
 
 #[tokio::test]
-async fn the_page_names_a_private_room_only_if_the_owner_did() {
-    let trial = Trial::new("page", None).await;
+async fn the_page_names_only_a_room_that_the_owner_named_and_everybody_sees() {
+    // Not named, it isn't chosen either, though it's the only one; and a private one isn't shown,
+    // also if it got the name later.
+    for (name, of_page, everyone) in [("page", None, true), ("private", Some(ROOM), false)] {
+        let trial = Trial::new(name, of_page).await;
+        trial.is.lock().unwrap().everyone = everyone;
+        trial.plays().await;
+        nothing_on_the_page_tells(&trial).await;
+        trial.over().await;
+    }
+
+    let trial = Trial::new("page-named", Some(ROOM)).await;
+    trial.is.lock().unwrap().everyone = true;
     trial.plays().await;
-    // It's the only room there is, and still not chosen.
+    let shows = async || {
+        let page = format!("{:?}", trial.music.page().await.unwrap());
+        page.contains(ROOM) && page.contains(SONG)
+    };
+    assert!(shows().await);
+    // A private one with the same name neither takes its place nor hides it.
+    trial.is.lock().unwrap().namesake = true;
+    assert!(shows().await);
+    // And it may be closed later.
+    trial.is.lock().unwrap().everyone = false;
+    nothing_on_the_page_tells(&trial).await;
+    trial.over().await;
+}
+
+/// Neither the page nor the answer to a press on it says anything of the room.
+async fn nothing_on_the_page_tells(trial: &Trial) {
     let page = format!("{:?}", trial.music.page().await.unwrap());
     assert!(!tells(&page), "{page}");
-    assert!(page.contains("Everybody who can read this channel then sees"));
+    assert!(page.contains("Only a room that everybody"), "{page}");
     trial.asked();
     let elsewhere = ChannelId::new();
     for button in [page::PAUSE, page::SKIP, page::CHOOSE] {
@@ -331,14 +365,6 @@ async fn the_page_names_a_private_room_only_if_the_owner_did() {
         assert_eq!(answer["ephemeral"], true, "{answer}");
         assert!(!tells(&answer.to_string()), "{answer}");
     }
-
-    trial.over().await;
-
-    let trial = Trial::new("page-named", Some(ROOM)).await;
-    trial.plays().await;
-    let page = format!("{:?}", trial.music.page().await.unwrap());
-    assert!(page.contains(ROOM) && page.contains(SONG), "{page}");
-    trial.over().await;
 }
 
 #[test]

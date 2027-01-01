@@ -2512,6 +2512,14 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         let apps_own = client.sound_prefs();
+        // The rest of the card may still be under the edge.
+        let on = cx.debug_bounds("soundboard-on").expect("drawn").center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: on,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-400.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
         click_at(cx, "soundboard-volume-50");
         assert_eq!(client.soundboard_prefs().volume, 50);
         click_at(cx, "soundboard-on");

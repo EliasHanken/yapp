@@ -508,6 +508,7 @@ impl Render for NewItemDialog {
             })
             .child(in_view("new-item-buttons", buttons));
         form::trap_focus(div().id("new-item"), &self.focus)
+            .debug_selector(|| "new-item".to_owned())
             .role(Role::Dialog)
             .aria_label(title)
             .w(px(400.0))
@@ -516,7 +517,7 @@ impl Render for NewItemDialog {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
             .bg(c.bg)
@@ -608,11 +609,23 @@ mod tests {
         }
     }
 
+    /// In a low window the room over the dialog goes to what's in it.
+    #[gpui::test]
+    fn in_the_smallest_window_it_has_most_of_the_height(cx: &mut TestAppContext) {
+        let mut top = |height| {
+            let o = in_a_window(cx, crate::NARROWEST_WINDOW, height);
+            o.cx.run_until_parked();
+            o.cx.debug_bounds("new-item").expect("drawn").top()
+        };
+        assert!(top(400.0) <= px(40.0));
+        assert_eq!(top(800.0), px(crate::shell::MODAL_TOP));
+    }
+
     /// Where there's room for all of it nothing scrolls, and the dialog is no higher.
     #[gpui::test]
     fn with_room_enough_nothing_scrolls(cx: &mut TestAppContext) {
         let mut o = in_a_window(cx, 1200.0, 1400.0);
-        create_is_in_sight(&mut o, 1000.0);
+        create_is_in_sight(&mut o, 1040.0);
         let scroll = o.shell(|s, _, cx| {
             let dialog = s.modal_view::<NewItemDialog>(ModalKind::NewItem);
             dialog.expect("open").read(cx).scroll.clone()

@@ -20,6 +20,7 @@ use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::stage::MenuOf;
 use crate::stage::TileId;
+use crate::ui::sheet::AROUND;
 use crate::watch_and_talk::tests::{press, seat, shows};
 
 /// Northside's #chess, with chess to play and Bo sitting at it, #general and a voice room.
@@ -195,9 +196,12 @@ fn it_stands_in_the_channel_with_the_chat_beside_it(cx: &mut TestAppContext) {
     assert_eq!(game.right(), chat.left(), "side by side");
     assert_eq!(game.top(), chat.top(), "under one header");
     assert!(title.bottom() <= game.top());
-    assert_eq!(chat.right(), px(1200.0));
+    assert_eq!(chat.right(), px(1200.0 - AROUND));
     assert_eq!((bar.top(), bar.size.width), (game.top(), game.size.width));
-    assert_eq!((game.bottom(), chat.bottom()), (px(800.0), px(800.0)));
+    assert_eq!(
+        (game.bottom(), chat.bottom()),
+        (px(800.0 - AROUND), px(800.0 - AROUND))
+    );
     assert!(!shows(&mut t.o, "game-row"), "the bar says it");
     assert!(!shows(&mut t.o, "call-strip"), "there's no call");
     assert!(shows(&mut t.o, "game-stand-in"));

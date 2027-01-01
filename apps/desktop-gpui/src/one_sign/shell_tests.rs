@@ -106,7 +106,7 @@ fn one_slim_line_says_all_you_share_and_its_stop_asks_which(cx: &mut TestAppCont
         assert!(o.tree().has("Region", LINE), "{wide} wide");
         let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
         assert!(
-            bar.size.height <= px(44.0),
+            bar.size.height <= px(crate::theme::LAYOUT.header_height),
             "one line, {wide} wide: {bar:?}"
         );
         for button in ["sharing-sound", "sharing-more", "sharing-stop"] {
@@ -338,7 +338,10 @@ fn the_line_warns_that_others_see_yapp_and_the_menu_says_they_dont(cx: &mut Test
             o.app.cx.simulate_resize(size(px(wide), px(500.0)));
             assert_eq!(has(&mut o, "Status", whole), !leaves_app_out, "{wide} wide");
             let bar = o.app.cx.debug_bounds("sharing-bar").expect("the sign");
-            assert!(bar.size.height <= px(44.0), "one line, {wide} wide");
+            assert!(
+                bar.size.height <= px(crate::theme::LAYOUT.header_height),
+                "one line, {wide} wide"
+            );
             if leaves_app_out {
                 assert!(o.app.cx.debug_bounds("sharing-yapp").is_none(), "no news");
                 continue;

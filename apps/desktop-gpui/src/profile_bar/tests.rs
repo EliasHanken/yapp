@@ -11,6 +11,7 @@ use super::*;
 use crate::a11y_tree;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, open, workspace};
+use crate::ui::cut::testing::fits;
 use crate::updates;
 
 const OWN_PLACE: &str = "cmd-0";
@@ -338,4 +339,24 @@ fn the_statuses_make_way_for_the_search(cx: &mut TestAppContext) {
     o.press("cmd-k");
     assert!(o.shell(|s, _, _| s.has_modal()));
     assert!(!menu_is_open(&mut o));
+}
+
+/// Your mark on your picture, the marks in the menu, and those on your card.
+#[gpui::test]
+fn every_mark_is_cut_out_of_what_it_lies_on(cx: &mut TestAppContext) {
+    let mut o = home(cx);
+    shown_as(&mut o, Presence::Idle, None);
+    fits(&mut o, "your-profile", 2);
+    click(&mut o, "your-status");
+    for presence in [Presence::Idle, Presence::DoNotDisturb, Presence::Invisible] {
+        let row = format!("menu: {}", status::choice_label(presence));
+        fits(&mut o, row.leak(), 1);
+    }
+    o.press("escape");
+    for presence in [Presence::Idle, Presence::DoNotDisturb, Presence::Invisible] {
+        shown_as(&mut o, presence, None);
+        click(&mut o, "your-profile");
+        fits(&mut o, "profile-card", 3);
+        o.press("escape");
+    }
 }

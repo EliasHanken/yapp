@@ -187,7 +187,7 @@ impl Shell {
             .gap(px(4.0))
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
-            .child(gliding::pill(gliding::Look::new(c.accent, 0.0)))
+            .child(gliding::pill(gliding::Look::new(c.text, 0.0)))
             .children(tabs);
         let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
             .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
@@ -538,7 +538,9 @@ impl Shell {
                 // Of what came before the connection was lost, nobody knows whether it's so.
                 let online = self.connection == ConnectionState::Online;
                 let is_true = online && self.panels.open.as_ref().is_some_and(|open| !open.old);
-                let doing = doing(panel, page.filter(|_| is_true), self.is_your_job(panel));
+                let yours = self.is_your_job(panel);
+                let now = time::OffsetDateTime::now_utc();
+                let doing = doing(panel, page.filter(|_| is_true), yours, now);
                 let id = format!("job-ball-{}-{}", panel.installation_id, panel.panel_id);
                 let pattern = Pattern::of(panel.bot.id);
                 ball(SharedString::from(id), pattern, doing, BALL, &c).into_any_element()

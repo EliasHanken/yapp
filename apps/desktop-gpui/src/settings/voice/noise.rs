@@ -62,7 +62,7 @@ impl SettingsPanel {
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .child(icon(Icon::NoiseSuppression, 18.0, c.accent))
+                    .child(icon(Icon::NoiseSuppression, 18.0, c.soft))
                     .child(
                         div()
                             .text_size(px(t.size.body))

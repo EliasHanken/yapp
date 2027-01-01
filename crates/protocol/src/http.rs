@@ -1413,6 +1413,12 @@ pub enum ErrorCode {
     WordsChanged,
     /// An agent wants a task of a page that somebody else has: the message says who. `409`.
     TaskTaken,
+    /// A bot can't play in this voice room now ([`crate::bot_voice`]): nobody is there. `409`.
+    RoomEmpty,
+    /// The same: as many bots play there as may. `409`.
+    BotsFull,
+    /// The same: the bot plays in as many rooms as it may. `409`.
+    TooManyRooms,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

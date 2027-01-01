@@ -75,9 +75,12 @@ The routes, frames and refusals are described where they're defined, in `crates/
 | Who | What |
 |---|---|
 | Bots, with `voice:speak` | `GET /v1/bot/voice`, `PUT` and `DELETE /v1/bot/voice/{channel}`, `POST /v1/bot/voice/{channel}/here` |
-| Bots, on their connection | `voice.room` (may it play there, is anyone there, does anyone listen), `voice.ended` (why it's out) |
+| Bots, on their connection | `voice.room` (may it play there, is anyone there, does anyone listen, does everybody see the room), `voice.ended` (why it's out) |
 | Who manages apps | `GET /v1/installations/{id}/voice-rooms`, `PUT` and `DELETE /v1/installations/{id}/voice-rooms/{channel}` |
 | Who may take people out | `DELETE /v1/channels/{id}/voice/{user}`, today's route, for a bot too |
+
+A bot that can't come in now hears why by a code of its own: `room_empty`, `bots_full` or `too_many_rooms`. Each room
+says whether everybody in the workspace sees it, so that a bot tells of no other one outside its own chat.
 
 In the call, a sound in `voice.company` says `bot` when a bot plays it. The feature is `bots.voice.v1`, for apps and in
 `features` of `GET /v1/bot/me`.

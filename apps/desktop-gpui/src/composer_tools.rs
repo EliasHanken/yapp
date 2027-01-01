@@ -1,5 +1,5 @@
 //! A composer's tool row (M3 slice 11, "Composer, ours"), the channel's and the
-//! thread's alike: the ⌘J button, then quiet icon tools (+ to add, @ to mention, emoji,
+//! thread's alike: the ⇧⌘J button, then quiet icon tools (+ to add, @ to mention, emoji,
 //! Aa to format) whose tooltips name them and their key, then one key hint for what
 //! you're doing and Send (in the channel, "Scheduled (n)" and the Send ▾ split). The +
 //! menu lists what you can add, in the channel apps' commands too; the Aa menu formats
@@ -41,6 +41,7 @@ pub(crate) enum Add {
     Mention,
     Emoji,
     Formatting,
+    Actions,
     /// `/` with only this app's commands listed.
     AppCommands(InstallationId),
 }
@@ -106,7 +107,7 @@ enum Room {
     All,
     /// Without the key hint.
     NoHint,
-    /// And ⌘J and "Scheduled (n)" without their words, and Play's GIF and sticker buttons.
+    /// And ⇧⌘J and "Scheduled (n)" without their words, and Play's GIF and sticker buttons.
     Icons,
     /// And Send without its word: the arrow alone.
     Arrow,
@@ -148,8 +149,12 @@ impl Shell {
         let (has_text, in_code) = (!input.text().is_empty(), input.in_code_block());
         let hint = key_hint_for(composer.replying_to().is_some(), has_text, in_code)
             .filter(|_| room < Room::NoHint);
-        let folded = room >= Room::OnePlus;
+        let asks = in_channel && self.asks_agent().is_some();
+        let offers_ai = in_channel && self.offers_ai();
+        // An agent is asked in words, with a file maybe: the rest is in the + menu.
+        let folded = asks || room >= Room::OnePlus;
         let send_in_words = room < Room::Arrow;
+        let hint = hint.filter(|_| !asks);
         // They're in the + menu too.
         let fun = room < Room::Icons && self.fun_within_reach(target);
         let add = match folded {
@@ -178,15 +183,20 @@ impl Shell {
             true => (format_menu, None),
             false => (None, format_menu),
         };
+        let actions = |with_key, cx: &mut Context<Self>| actions_button(&t, target, with_key, cx);
         let row = div()
             .w_full()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            // With little room they stand closer before any of them goes.
+            .gap(px(if room < Room::Arrow { 2.0 } else { 0.0 }))
             .px(Theme::space(2))
             .pt(px(4.0))
             .pb(Theme::space(2))
-            .child(actions_button(&t, target, room < Room::Icons, cx))
+            .children(offers_ai.then(|| self.render_chat_or_ai(false, cx)))
+            // Beside Chat and AI it would look like more of AI: there it's among the tools, and
+            // in the + menu where those are.
+            .children((!offers_ai).then(|| actions(room < Room::Icons, cx)))
             .when(room < Room::Icons, |d| {
                 d.child(div().w(px(1.0)).h(px(16.0)).mx(Theme::space(1)).bg(c.line))
             })
@@ -208,6 +218,7 @@ impl Shell {
         let row = match folded {
             true => row,
             false => row
+                .children(offers_ai.then(|| actions(false, cx)))
                 .child(
                     tool(
                         "composer-mention",
@@ -254,7 +265,8 @@ impl Shell {
                         .children(over_format),
                 ),
         };
-        row.child(div().flex_1())
+        row.children(self.render_asked(cx).filter(|_| asks))
+            .child(div().flex_1())
             .child(
                 div()
                     .flex_none()
@@ -268,8 +280,18 @@ impl Shell {
                         KeyHint::NewLine => key_hint(keys::NEW_LINE.shown(), "new line", &t),
                         KeyHint::SendFromCode => key_hint(keys::SEND_NOW.shown(), "send", &t),
                     }))
-                    .children(self.render_record_button(target, cx))
+                    .children((self.render_who_sees(room < Room::Arrow)).filter(|_| asks))
+                    .children(
+                        (!asks)
+                            .then(|| self.render_record_button(target, cx))
+                            .flatten(),
+                    )
                     .map(|d| match in_channel {
+                        true if asks => {
+                            d.child(send_button("Ask", send_in_words, &t).on_click(
+                                cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                            ))
+                        }
                         true => d
                             .children(self.render_scheduled_pill(room < Room::Icons, cx))
                             .child(self.render_send_split("Send", send_in_words, cx)),
@@ -379,6 +401,10 @@ impl Shell {
                 self.format_menu.clicked_for(target, None);
                 self.format_menu_keys.opened(window, cx);
             }
+            Add::Actions => {
+                self.writing_in = target;
+                self.toggle_actions(window, cx)
+            }
             Add::AppCommands(app) => {
                 let Some(composer) = self.composer_mut(target) else {
                     return;
@@ -482,6 +508,13 @@ impl Shell {
                         .icon(Icon::Bold)
                         .hint("Aa"),
                 );
+            if self.tools_for == ComposeTarget::Channel && self.offers_ai() {
+                menu = menu.item(
+                    MenuItem::new(Add::Actions, "Actions")
+                        .icon(Icon::Actions)
+                        .shortcut(keys::ACTIONS.shown()),
+                );
+            }
         }
         // Apps' commands are the channel's (a command isn't a reply in a thread).
         let apps = match self.tools_for {
@@ -589,7 +622,7 @@ fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.0))
+        .rounded_full()
         .border_1()
         .border_color(gpui::transparent_black())
         .text_size(px(12.5))

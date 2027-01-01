@@ -19,6 +19,7 @@ use yapp_client_core::call::{ShareFrame, ShareId};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::ShareDto;
 
+use crate::call_box::bar_ground;
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::room_row::all_of;
@@ -27,6 +28,7 @@ use crate::shell::Shell;
 use crate::sidebar::Sits;
 use crate::stage::{TileAction, TileId};
 use crate::theme::Theme;
+use crate::ui::cut;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::note::note;
@@ -384,7 +386,7 @@ impl Shell {
             .overflow_hidden()
             .bg(c.rail)
             .child(video)
-            .children(rounded_off(t.radius.md, c.panel, &t))
+            .children(rounded_off(t.radius.md, bar_ground(&t), &t))
             .child(whose)
             .child(div().absolute().top(px(4.0)).right(px(4.0)).child(fold));
         Some(
@@ -428,5 +430,5 @@ pub(crate) fn rounded_off(corner: f32, under: Hsla, t: &Theme) -> [Div; 2] {
     let line = (over().inset_0().border_1())
         .border_color(t.colors.line)
         .rounded(px(corner));
-    [cover, line]
+    [cut::from(cover, under, COVER), line]
 }

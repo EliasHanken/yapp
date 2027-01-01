@@ -152,6 +152,9 @@ fn your_yes(form: &Form, i: usize, t: f64) -> Dot {
     }
 }
 
+/// How light each dot is at least: 3 to 1 in amber on what's behind it, light or dark.
+const STUCK_AT_LEAST: f32 = 0.76;
+
 /// Sunk together. It tries to get up twice, and stays down.
 fn stuck(form: &Form, i: usize, t: f64) -> Dot {
     let up: f32 = (TRIES.iter())
@@ -165,7 +168,8 @@ fn stuck(form: &Form, i: usize, t: f64) -> Dot {
     Dot {
         at: [x * mix(0.98, 0.9, up) + shake, 0.95 - tall + y * tall, 0.0],
         size: rests.size,
-        light: rests.light * mix(0.62, 0.9, up),
+        // Dimmer than at rest, and still to be seen in amber on white.
+        light: (rests.light * mix(0.8, 0.95, up)).max(STUCK_AT_LEAST),
     }
 }
 

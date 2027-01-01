@@ -1,11 +1,10 @@
 //! A button with words. One look per job:
-//! - [`primary_button`]: the one main action of a dialog or page (Save, Create).
+//! - [`primary_button`]: the one main action of a dialog, page or card (Save, Create,
+//!   Message): white on a dark theme, black on a light one.
 //!   [`answering_button`] is the same for one that can say what's still missing.
-//! - [`secondary_button`]: an action beside it (Cancel, Close); framed by a hairline.
+//! - [`secondary_button`]: an action beside it (Cancel, Close), on a quiet fill.
 //! - [`ghost_button`]: a quiet action in a row or a panel, with no frame until hovered.
 //! - [`danger_button`]: what can't be undone (Delete, Ban, Sign out), after a confirm.
-//! - [`ink_button`]: the one main action on a card (Message on a profile card): filled
-//!   with the text colour, so it's dark on a light theme and light on a dark one.
 //!
 //! Each returns the button for the caller to add `.on_click`.
 
@@ -16,8 +15,8 @@ use gpui::{
 };
 
 use crate::theme::Theme;
-use crate::ui::focus::{reachable, says_disabled};
-use crate::ui::press::{Fill, face};
+use crate::ui::focus::{reachable, ring_around, says_disabled};
+use crate::ui::press::{Fill, ROUND, face, pointed_fill};
 
 /// Which of the looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +30,6 @@ enum Kind {
     },
     Ghost,
     Danger,
-    Ink,
 }
 
 /// The place of a [`ghost_button`] that says `label`, before it's known whether it comes: as
@@ -42,8 +40,8 @@ pub fn ghost_place(label: impl Into<SharedString>, t: &Theme) -> Div {
 
 /// As large as a button is around its words.
 fn sized<D: Styled>(d: D, t: &Theme) -> D {
-    d.px(Theme::space(3))
-        .py(px(6.0))
+    d.px(px(14.0))
+        .py(px(5.0))
         .border_1()
         .text_size(px(t.size.body))
         .font_weight(FontWeight::MEDIUM)
@@ -153,15 +151,6 @@ pub fn danger_button_if(
     button_that(enabled, id, label, Kind::Danger, t).when(!enabled, dimmed)
 }
 
-/// The main action on a card, in ink: the text colour as its fill.
-pub fn ink_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    t: &Theme,
-) -> Stateful<Div> {
-    button(id, label, Kind::Ink, t)
-}
-
 /// An action that lies over what it's about (New lines), so it's filled with `fill`. `round` is
 /// its corner.
 pub(crate) fn button_over(
@@ -194,20 +183,22 @@ fn button_that(
     let c = t.colors;
     let label = label.into();
     let (color, words, line) = match kind {
-        Kind::Primary => (Some(c.accent_strong), c.on_strong, None),
-        Kind::Danger => (Some(c.danger_strong), c.on_strong, None),
-        Kind::Ink => (Some(c.text), c.bg, None),
-        Kind::Secondary => (None, c.text, Some(c.line)),
+        Kind::Primary => (Some(c.act), c.on_act, None),
+        Kind::Danger => (Some(c.danger_strong), c.on_danger, None),
+        Kind::Secondary => (Some(c.fill), c.text, None),
         Kind::Over { fill, .. } => (Some(fill), c.text, Some(c.line)),
         Kind::Ghost => (None, c.soft, None),
     };
     let round = match kind {
         Kind::Over { round, .. } => round,
-        _ => t.radius.sm,
+        _ => ROUND,
     };
     // A filled button pales a touch when it's pointed at; a frame or nothing fills in.
-    let strong = matches!(kind, Kind::Primary | Kind::Danger | Kind::Ink);
-    let pointed_at = if strong { color } else { Some(c.hover) };
+    let strong = matches!(kind, Kind::Primary | Kind::Danger);
+    let pointed_at = match strong {
+        true => color,
+        false => Some(pointed_fill(color, t)),
+    };
     let face = face(Fill { color, line }, round)
         .pointed_at(Fill {
             color: pointed_at,
@@ -228,10 +219,13 @@ fn button_that(
         .text_color(words)
         .cursor_pointer()
         .map(|d| match strong {
-            true => d.hover(|s| s.opacity(0.9)),
-            false => d.hover(|s| s.text_color(c.text)),
+            true => d
+                .hover(|s| s.opacity(0.88))
+                .focus_visible(|s| s.shadow(ring_around(&c))),
+            false => d
+                .hover(|s| s.text_color(c.text))
+                .focus_visible(|s| s.border_color(c.focus_ring)),
         })
-        .focus_visible(|s| s.border_color(c.focus_ring))
         .map(|d| face.of(d))
         .child(label)
 }
@@ -253,7 +247,6 @@ mod tests {
                 .child(secondary_button("cancel", "Cancel", &t))
                 .child(ghost_button("more", "Show more", &t))
                 .child(danger_button("ban", "Ban", &t))
-                .child(ink_button("message", "Message", &t))
         }
     }
 
@@ -305,7 +298,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Save", "Cancel", "Show more", "Ban", "Message"].map(|n| Some(n.to_owned()))
+            ["Save", "Cancel", "Show more", "Ban"].map(|n| Some(n.to_owned()))
         );
     }
 }

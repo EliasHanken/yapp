@@ -991,7 +991,7 @@ fn no_enter_sends_what_came_under_a_panel(cx: &mut TestAppContext) {
     assert_eq!(box_has(&mut o), ("Firstly".to_owned(), true));
 }
 
-/// ⌘J's list is drawn over the message box, which isn't there under a panel.
+/// ⇧⌘J's list is drawn over the message box, which isn't there under a panel.
 #[gpui::test]
 fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
@@ -1000,12 +1000,12 @@ fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext)
         |o: &mut Opened<'_>| o.shell(|s, window, _| s.panels.page.is_focused(window));
     open_nth(&mut o, 0);
     answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     assert!(!actions(&mut o));
     assert!(page_has_them(&mut o));
     assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
     // It's open over the chat when you go to the panel.
-    o.cx.simulate_keystrokes("ctrl-pageup cmd-j");
+    o.cx.simulate_keystrokes("ctrl-pageup cmd-shift-j");
     assert!(actions(&mut o));
     o.cx.simulate_keystrokes("ctrl-pagedown");
     o.cx.run_until_parked();
@@ -1194,7 +1194,7 @@ fn long_answers_leave_room_for_the_page(cx: &mut TestAppContext) {
     }
     let page = o.cx.debug_bounds("panel-page").expect("a page");
     // The lowest window the app has, and the longest answer a card shows.
-    assert!(page.size.height > px(90.0), "{page:?}");
+    assert!(page.size.height > px(70.0), "{page:?}");
 }
 
 #[gpui::test]

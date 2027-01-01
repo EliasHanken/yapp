@@ -341,7 +341,7 @@ impl Shell {
             .items_center()
             .gap(px(1.0))
             .p(px(2.0))
-            .rounded(px(t.radius.md))
+            .rounded_full()
             .border_1()
             .border_color(c.line)
             .bg(c.panel)

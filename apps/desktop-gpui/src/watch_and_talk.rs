@@ -26,6 +26,7 @@ use crate::sidebar::Sits;
 use crate::stage::stage_mode;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::sheet;
 
 pub(crate) mod chat_place;
 pub(crate) mod over_picture;
@@ -161,7 +162,7 @@ impl Shell {
     /// Before drawing: how big the window is, and no picture alone once there is none, so the
     /// next one opens with everything around it. While it isn't known who shares, the picture
     /// may be back in a moment, alone again. A thread that's in sight again is read, whatever
-    /// was over it, and ⌘J's list goes with the message box it's over.
+    /// was over it, and ⇧⌘J's list goes with the message box it's over.
     pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_is = window.viewport_size().map(f32::from);
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
@@ -194,7 +195,7 @@ impl Shell {
             Sits::Beside => layout.sidebar_width,
             Sits::Away | Sits::Over => 0.0,
         };
-        self.window_is.width - layout.rail_width - sidebar
+        self.window_is.width - layout.rail_width - sidebar - sheet::AROUND
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -267,8 +268,6 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(self.theme.colors.line)
             .children(chat)
             .into_any_element()
     }

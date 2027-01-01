@@ -65,7 +65,7 @@ impl Shell {
 
     /// ⌃Tab: the last place you were, and from there back again. From a page over the
     /// channel (For you, Friends), that channel. Not while something covers the window, or
-    /// ⌘J's list is open.
+    /// ⇧⌘J's list is open.
     pub(crate) fn go_to_last_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.modal_is(ModalKind::Settings) && self.confirming.is_none();
         if (self.window_covered() && !settings) || self.actions.is_some() {

@@ -837,6 +837,13 @@ impl Driver {
             let _ = reply.send(Err(ShareError::Busy));
             return;
         }
+        // The system's picker doesn't say what was picked, so that can't be told.
+        let others = (ShareSlot::BOTH.into_iter()).filter(|other| *other != slot);
+        let mut shown = others.filter_map(|other| live.shares[other.index()].shows());
+        if target != ShareTarget::SystemPicker && shown.any(|other| other == target) {
+            let _ = reply.send(Err(ShareError::AlreadyShared));
+            return;
+        }
         if asks == Asks::Switch {
             return self.switch_share(slot, target, reply);
         }

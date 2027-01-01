@@ -40,6 +40,7 @@ use crate::ui::pill;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::{heading_button, section_label};
+use crate::ui::sheet;
 use crate::ui::shortcut;
 use crate::ui::tooltip::Tooltip;
 use crate::unread::badge;
@@ -387,7 +388,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c.selected)
+            .bg(c.fill)
             .child(icon(HOME_ICON, ON_THE_RAIL, tint));
         let button = ringed(div().id("home"), size, open, &t)
             .debug_selector(|| "home".into())
@@ -430,13 +431,13 @@ impl Shell {
         let foot = self.render_foot(window, cx);
         let messages = self.render_your_messages(cx);
         let header = div()
+            // Level with the page's header.
+            .mt(px(sheet::AROUND))
             .h(px(t.layout.header_height))
             .flex_none()
             .flex()
             .items_center()
             .px(Theme::space(2))
-            .border_b_1()
-            .border_color(c.line)
             .gap(Theme::space(1))
             .child(
                 div()
@@ -460,8 +461,6 @@ impl Shell {
             .w(px(t.layout.sidebar_width))
             .h_full()
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
             .child(header)

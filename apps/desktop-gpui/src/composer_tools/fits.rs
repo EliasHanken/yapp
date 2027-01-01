@@ -20,7 +20,7 @@ use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::ui::shortcut::testing::with_both_names;
 
 /// The narrowest window with the chat beside something large.
-const BESIDE: f32 = 1012.0;
+const BESIDE: f32 = 1044.0;
 /// As little room as it was made for.
 const SMALL: f32 = crate::shell_fixture::TIGHT;
 
@@ -214,7 +214,7 @@ fn a_form_fits_in_a_thread(cx: &mut TestAppContext) {
     });
 }
 
-/// What doesn't fit goes in an order: the key hint, the words on ⌘J, the word on Send;
+/// What doesn't fit goes in an order: the key hint, the words on ⇧⌘J, the word on Send;
 /// and it all comes back with the room.
 #[gpui::test]
 fn what_goes_first_is_what_you_need_least(cx: &mut TestAppContext) {
@@ -346,7 +346,7 @@ fn a_thread_and_the_chat_both_have_room_or_one_of_them_all(cx: &mut TestAppConte
                 None => alone.push(window),
             }
         }
-        assert_eq!(alone.last(), Some(&880), "from there on beside each other");
+        assert_eq!(alone.last(), Some(&900), "from there on beside each other");
         o.cx.simulate_resize(size(px(SMALL), px(800.0)));
         o.shell(|s, window, cx| s.close_thread(window, cx));
         assert!(o.cx.debug_bounds("composer-box").is_some(), "and back");
