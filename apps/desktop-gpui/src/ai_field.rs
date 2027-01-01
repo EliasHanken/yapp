@@ -173,6 +173,20 @@ impl Shell {
         }
     }
 
+    /// What `order`, which `target`'s field sends, has before the words that were written.
+    pub(crate) fn put_before(
+        &self,
+        target: ComposeTarget,
+        order: &str,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let agent = (self.asks_agent()).filter(|_| target == ComposeTarget::Channel)?;
+        let typed = self.composer.draft_text(cx);
+        let before = order.strip_suffix(typed.trim())?;
+        let names_it = before == format!("@{} ", agent.username);
+        names_it.then(|| SharedString::from(before.to_owned()))
+    }
+
     /// `text`, which was taken back, as it was written.
     pub(crate) fn as_written<'a>(&self, text: &'a str) -> &'a str {
         match self.asks_agent() {
