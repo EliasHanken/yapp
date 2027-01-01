@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowDisplayAffinity,
     HTCLIENT, IsWindowVisible, MA_ACTIVATE, RegisterClassW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE,
-    WM_MOVE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_ACTIVATE, WM_MOVE, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::w;
 
@@ -137,8 +137,10 @@ thread_local! {
     /// there: that of the display with most of it.
     pub(super) static DISPLAYS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
     pub(super) static BY_WINDOWS: Cell<f32> = const { Cell::new(1.0) };
-    /// The scale that GPUI was told last.
+    /// The scale that GPUI was told last, and the one it draws with: it takes a new one over
+    /// only once the window is sized, moved or activated (`Window::bounds_changed`).
     static TOLD: Cell<f32> = const { Cell::new(0.0) };
+    static DRAWN: Cell<f32> = const { Cell::new(0.0) };
 }
 
 /// The scale of the made-up display with most of `tile` on it.
@@ -201,6 +203,9 @@ unsafe extern "system" fn as_gpui(window: HWND, message: u32, w: WPARAM, l: LPAR
             )
         }
         .unwrap();
+    }
+    if matches!(message, WM_SIZE | WM_MOVE | WM_ACTIVATE) {
+        DRAWN.set(TOLD.get());
     }
     match message {
         WM_MOVE => windows_looks(window),
@@ -385,6 +390,7 @@ fn a_tile_carried_over_the_border_of_two_scales_comes_to_rest() {
         DISPLAYS.set(displays.clone());
         BY_WINDOWS.set(1.0);
         TOLD.set(own);
+        DRAWN.set(own);
         let by = point(px(hold), px(90.0));
         for x in (1700..2400).chain((1700..2400).rev()) {
             let pointer = POINT { x, y: 500 };
@@ -398,11 +404,45 @@ fn a_tile_carried_over_the_border_of_two_scales_comes_to_rest() {
                 scaled(px(180.0), scale),
             );
             assert_eq!(there, under, "held at {hold}, the pointer at {x}");
-            assert_eq!(TOLD.get(), scale, "held at {hold}, the pointer at {x}");
+            assert_eq!(DRAWN.get(), scale, "held at {hold}, the pointer at {x}");
             carry(window.0, by, pointer, &displays).unwrap();
             assert_eq!(area_of(window.0).unwrap(), there, "it rests");
         }
         DISPLAYS.take();
+    }
+}
+
+/// Held near one edge, the pointer is on the display of the larger scale, and the tile's
+/// middle, which says where it goes, is still on the other.
+#[test]
+fn a_tile_let_go_at_the_border_of_two_scales_is_drawn_at_that_of_its_own_display() {
+    for (hold, x, of_own) in [(300.0, 1925, "left"), (20.0, 1915, "right")] {
+        let window = Unseen::new();
+        refuse_the_keyboard(window.0).unwrap();
+        // SAFETY: a plain question about this test's own window.
+        let own = unsafe { GetDpiForWindow(window.0) } as f32 / USER_DEFAULT_SCREEN_DPI as f32;
+        let scale = |name| if name == of_own { own } else { own * 1.5 };
+        let displays = [
+            monitor("left", area(0, 0, 1920, 1080), scale("left")),
+            monitor("right", area(1920, 0, 1920, 1080), scale("right")),
+        ];
+        let (wide, high) = (scaled(px(320.0), own), scaled(px(180.0), own));
+        let begins = if of_own == "left" { 900 } else { 2500 };
+        let place = area(begins, 300, wide, high);
+        put(window.0, place, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        DISPLAYS.set(displays.to_vec());
+        BY_WINDOWS.set(own);
+        let by = point(px(hold), px(90.0));
+        carry(window.0, by, POINT { x, y: 500 }, &displays).unwrap();
+        assert_eq!(DRAWN.get(), own * 1.5, "that of the pointer's display");
+        let there = area_of(window.0).unwrap();
+        assert_eq!(monitor_of(&displays, there).unwrap().name, of_own);
+
+        let corner = area(begins, 800, wide, high);
+        put(window.0, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        DISPLAYS.take();
+        assert_eq!(area_of(window.0).unwrap(), corner);
+        assert_eq!(DRAWN.get(), own, "held at {hold}");
     }
 }
 
@@ -414,16 +454,20 @@ fn a_tile_that_was_carried_goes_by_windows_scale_again_once_its_put() {
     let displays = [monitor("all", area(0, 0, 1920, 1080), 3.0)];
     let by = point(px(10.0), px(10.0));
     carry(window.0, by, POINT { x: 700, y: 400 }, &displays).unwrap();
-    assert_eq!(TOLD.get(), 3.0);
+    assert_eq!(DRAWN.get(), 3.0);
+    let held = area_of(window.0).unwrap();
+    says_the_scale(window.0, 1.5, area(0, 0, 50, 50));
+    assert_eq!(TOLD.get(), 3.0, "Windows' own word waits");
+    assert_eq!(area_of(window.0).unwrap(), held);
     let place = area(120, 90, 480, 270);
     put(window.0, place, SET_WINDOW_POS_FLAGS(0)).unwrap();
     // SAFETY: a plain question about this test's own window.
     let own = unsafe { GetDpiForWindow(window.0) } as f32 / USER_DEFAULT_SCREEN_DPI as f32;
-    assert_eq!(TOLD.get(), own);
+    assert_eq!(DRAWN.get(), own);
     assert_eq!(area_of(window.0).unwrap(), place);
     let larger = area(120, 90, 720, 405);
     says_the_scale(window.0, 1.5, larger);
-    assert_eq!(TOLD.get(), 1.5, "and it hears of a new one");
+    assert_eq!(DRAWN.get(), 1.5, "and it hears of a new one");
     assert_eq!(area_of(window.0).unwrap(), larger);
 }
 

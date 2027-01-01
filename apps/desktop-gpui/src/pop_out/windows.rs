@@ -258,6 +258,9 @@ fn put(window: HWND, area: RECT, more: SET_WINDOW_POS_FLAGS) -> Result<()> {
     let was_carried = CARRIED.get().is_some_and(|tile| tile.window == window);
     if was_carried {
         CARRIED.set(None);
+        // First: GPUI draws with a new scale only once the window changes after it was told.
+        // SAFETY: a plain question; a handle whose window is gone is refused.
+        rescale(window, unsafe { GetDpiForWindow(window) }, area);
     }
     // On a display of another scale, GPUI takes the size that Windows suggests as it comes
     // there, which is this one scaled once more. The second time it's there already.
@@ -277,10 +280,6 @@ fn put(window: HWND, area: RECT, more: SET_WINDOW_POS_FLAGS) -> Result<()> {
         if area_of(window)? == area {
             break;
         }
-    }
-    if was_carried {
-        // SAFETY: a plain question; a handle whose window is gone is refused.
-        rescale(window, unsafe { GetDpiForWindow(window) }, area);
     }
     Ok(())
 }

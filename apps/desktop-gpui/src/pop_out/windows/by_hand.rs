@@ -101,6 +101,16 @@ fn stands(shell: &Entity<Shell>, target: Target, cx: &mut AsyncApp) -> (RECT, HW
     (pixels(&monitors(), at).expect("a display"), window)
 }
 
+/// The scale that GPUI draws `target`'s tile with.
+fn drawn_at(shell: &Entity<Shell>, target: Target, cx: &mut AsyncApp) -> f32 {
+    let window = shell.update(cx, |shell, _| {
+        let out = shell.pop_outs.find(target).expect("popped out");
+        out.opened.as_ref().expect("its window opened").window
+    });
+    let scale = window.update(cx, |_, window, _| window.scale_factor());
+    scale.expect("open")
+}
+
 /// `message` to `window` alone, with the pointer said to be at `x`, `y` in it.
 fn send(window: HWND, message: u32, held: usize, (x, y): (i32, i32)) {
     let at = LPARAM(((y as isize) << 16) | (x as isize & 0xffff));
@@ -222,6 +232,7 @@ async fn check(main: &WindowHandle<Shell>, shell: &Entity<Shell>, tile: Target, 
             carry(window, by, pointer, &halves).unwrap();
             swings += (area_of(window).unwrap() != rests) as u32;
             let larger = if x < border { 1.0 } else { 1.5 };
+            assert_eq!(drawn_at(shell, tile, cx), scale * larger, "at {x}");
             let sized = (rests.right - rests.left) as f32 == (wide * larger).round();
             assert!(sized || swings > 0, "at {x}: {rests:?}");
         }
@@ -231,6 +242,30 @@ async fn check(main: &WindowHandle<Shell>, shell: &Entity<Shell>, tile: Target, 
         put(window, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
         settles(cx).await;
         assert_eq!(area_of(window).unwrap(), corner, "put back at its size");
+    }
+
+    // Let go right at that border, from either side: the pointer is on the half of the larger
+    // scale, the tile's middle on the one that has the display's own.
+    for (part, past, left, right) in [(0.94, 5, 1.0, 1.5), (0.06, -5, 1.5, 1.0)] {
+        let halves = [
+            monitor("left", half(all.left, border), scale * left),
+            monitor("right", half(border, all.right), scale * right),
+        ];
+        let by = point(px(wide / scale * part), px(90.0));
+        let pointer = POINT {
+            x: border + past,
+            y: 500,
+        };
+        carry(window, by, pointer, &halves).unwrap();
+        let held = drawn_at(shell, tile, cx);
+        put(window, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        let (at_once, place) = (drawn_at(shell, tile, cx), area_of(window).unwrap());
+        settles(cx).await;
+        let later = drawn_at(shell, tile, cx);
+        println!("held at {part}, drawn at {held}, let go: {at_once}, later {later}");
+        assert_eq!((held, at_once, later), (scale * 1.5, scale, scale));
+        assert_eq!(place, corner);
+        assert_eq!(area_of(window).unwrap(), corner);
     }
 
     // "Go to its window", while YAPP is in front.
