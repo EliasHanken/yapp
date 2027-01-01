@@ -95,10 +95,10 @@ impl Drop for Sizing {
 async fn keep_sized(most: ShareSize, shown: Shown, track: LocalVideoTrack, lines: Arc<AtomicU32>) {
     let (mut steps, mut size) = (Steps::new(most), ShareSize::Smooth);
     let mut before = None;
-    for look in 1_u32.. {
+    for look in (1..=COUNT_EVERY).cycle() {
         tokio::time::sleep(LOOK_EVERY).await;
         // The smallest is the smallest, whatever gets lost.
-        let went = match size > ShareSize::Smooth && look.is_multiple_of(COUNT_EVERY) {
+        let went = match size > ShareSize::Smooth && look == COUNT_EVERY {
             true => {
                 let now = Counted::of(&track).await;
                 let before = std::mem::replace(&mut before, now);

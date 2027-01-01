@@ -84,9 +84,7 @@ impl Steps {
         if !self.chip_can {
             to = to.min(ShareSize::Sharp);
         }
-        if to >= self.now {
-            self.goes_to(to);
-        } else if at - *self.unused_since.get_or_insert(at) >= GOES_DOWN_AFTER {
+        if to >= self.now || at - *self.unused_since.get_or_insert(at) >= GOES_DOWN_AFTER {
             self.goes_to(to);
         }
         self.now
