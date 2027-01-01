@@ -500,6 +500,11 @@ pub const AGENTS_READERS: &str = "agents.readers.v1";
 /// `GET /v1/bot/me`.
 pub const AGENTS_TAB: &str = "agents.tab.v1";
 
+/// Agents say what kind of work they do ([`crate::agent_doing`]), and the frame `agent.doing`, which
+/// reaches only connections that name this. Listed where [`AGENTS`] is, and for agents in `features`
+/// of `GET /v1/bot/me`.
+pub const AGENTS_DOING: &str = "agents.doing.v1";
+
 /// Bots are told that a message is a forwarded copy
 /// ([`BotMessageDto::forwarded`](crate::bot::BotMessageDto::forwarded)). For bots alone, so it's in
 /// `features` of `GET /v1/bot/me` and not among [`FEATURES`].
@@ -602,6 +607,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASK,
     APPS_ANSWER,
     AGENTS_TAB,
+    AGENTS_DOING,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

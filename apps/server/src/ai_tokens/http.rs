@@ -100,7 +100,7 @@ pub async fn set_tools(
     }
     let now = super::set_enabled(&state.pool, session.user.id, workspace, req.enabled).await?;
     if !req.enabled {
-        (state.bot_gateways).agents_look_again(|_, place| place == workspace);
+        state.agents_look_again(|_, place| place == workspace).await;
     }
     Ok(Json(now))
 }

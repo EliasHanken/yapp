@@ -501,6 +501,11 @@ pub enum ClientEvent {
     /// What a friend is doing changed, or what they see of you (`doing.v1`). Read it with
     /// [`ClientHandle::doing_of`] and [`ClientHandle::my_doing`].
     DoingChanged,
+    /// What an agent does for a job in this channel changed, or is over (`agents.doing.v1`). Read it
+    /// with [`ClientHandle::agent_doing`].
+    AgentDoingChanged {
+        channel_id: ChannelId,
+    },
     /// Your passkeys changed (`passkeys.v1`): one was added, named, used or removed, here
     /// or on another device, or the list was read for the first time. Read them with
     /// [`ClientHandle::passkeys`]; [`ClientHandle::take_passkeys_added`] says whether to
@@ -1060,6 +1065,7 @@ impl ClientHandle {
             looks: Default::default(),
             waves: Default::default(),
             doings: Default::default(),
+            agent_doings: Default::default(),
             link_cards: Default::default(),
             repositories: Default::default(),
             kept_out: Default::default(),
