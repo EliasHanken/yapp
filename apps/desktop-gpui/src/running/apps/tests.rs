@@ -214,6 +214,10 @@ fn from_yapp_never_shows_a_button_that_does_nothing(cx: &mut TestAppContext) {
     // Not running: why, and how, but no Add.
     let tree = show(cx, offered(false, vec![whos_in()]), none());
     assert!(!says(&tree, "Add Who's in?"));
+    tree.explains(&[
+        "This server isn't running YAPP's bots right now, so there's nothing to add. Whoever runs \
+         the server can start them.",
+    ]);
     tree.labelled("How to start them");
     // A server that runs none doesn't say which it could have.
     let tree = show(cx, offered(false, vec![]), none());
@@ -298,6 +302,11 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     }
     tree.labelled("Choose a manifest…");
     tree.labelled("Paste a manifest");
+    tree.explains(&[
+        "Version 1.2.0 is waiting for your approval.",
+        "Its yapp-app.toml, from whoever made it. You'll see what it may do before anything is \
+         installed.",
+    ]);
 
     cx.update(|_, cx| {
         view.update(cx, |p, cx| {
@@ -307,6 +316,14 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     });
     let tree = a11y_tree::tree(cx);
     tree.labelled("Upgrade Poll to 1.2.0?");
+    // What's approved, and which of it is new.
+    tree.explains(&["com.example.poll"]);
+    for may in [
+        "Add slash commands, and answer them and its buttons",
+        "See who's in the workspace, new",
+    ] {
+        assert!(tree.has("ListItem", may), "{may}");
+    }
     assert_eq!(tree.labelled("Approve upgrade").role, "Button");
     assert!(
         tree.nodes
@@ -314,6 +331,16 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
             .all(|n| n.label.as_deref() != Some("Choose a manifest…")),
         "the review takes Install's place"
     );
+}
+
+#[gpui::test]
+fn a_new_token_says_who_gets_it_and_that_its_shown_once(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.installations = Remote::Loaded(vec![]));
+    view.update(cx, |p, cx| p.pretend_new_token(cx));
+    a11y_tree::tree(cx).explains(&[
+        "Give it to whoever runs the bot, as YAPP_BOT_TOKEN or saved as .yapp/bot-token. It's \
+         shown only now; New token makes another.",
+    ]);
 }
 
 /// The chat's commands follow at once, also when the answer got lost: the change may

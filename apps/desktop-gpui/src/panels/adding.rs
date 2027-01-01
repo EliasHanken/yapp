@@ -462,7 +462,7 @@ impl AddPanel {
             .border_1()
             .border_color(c.line)
             .child(head)
-            .children(besides.map(|may| div().text_color(c.muted).child(may)))
+            .children(besides.map(|may| note(may, &t).id(("add-panel-besides", at))))
             .children(way_in)
             .children(rows)
             .into_any_element()

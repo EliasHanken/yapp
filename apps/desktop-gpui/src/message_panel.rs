@@ -3,8 +3,8 @@
 //! can be unsaved from here. First pieces of a personal home.
 
 use gpui::{
-    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
+    App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
@@ -25,6 +25,8 @@ use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 
 /// How many mentions are listed at most.
@@ -237,13 +239,12 @@ impl Render for MessagePanel {
         self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
-        let note = |text: SharedString| {
-            div()
-                .px(Theme::space(3))
+        let line = |line: Stateful<Div>| {
+            line.px(Theme::space(3))
                 .py(Theme::space(2))
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
-                .child(text)
+                .into_any_element()
         };
         let shown = |rows| -> Vec<(usize, &PanelRow)> {
             let rows = <[PanelRow]>::iter(rows).enumerate();
@@ -251,8 +252,8 @@ impl Render for MessagePanel {
         };
         let rows = (self.rows.as_ref()).map(|rows| rows.as_ref().map(|rows| shown(rows)));
         let body = match rows {
-            None => note("Looking…".into()).into_any_element(),
-            Some(Err(e)) => note(format!("Couldn't list them: {e}").into()).into_any_element(),
+            None => line(note("Looking…", &t)),
+            Some(Err(e)) => line(problem(format!("Couldn't list them: {e}"), &t)),
             Some(Ok(rows)) if rows.is_empty() => self.render_empty(cx).into_any_element(),
             Some(Ok(rows)) => div()
                 .flex()

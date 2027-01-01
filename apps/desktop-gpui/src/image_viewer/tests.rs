@@ -67,11 +67,15 @@ fn can_go_back(o: &mut Opened<'_>) -> bool {
     a11y_tree::tree(o.cx).has("Button", "Previous image")
 }
 
-/// What the viewer says failed, as a screen reader is told at once.
+/// What stands for an image that isn't here, as none is in these tests.
+const NOT_LOADED: &str = "Couldn't load this image";
+
+/// What else the viewer says failed, as a screen reader is told at once.
 fn failure(o: &mut Opened<'_>) -> Option<String> {
     let tree = a11y_tree::tree(o.cx);
     let dialog = tree.one("Dialog");
-    let alert = |n: &&&a11y_tree::A11yNode| n.role == "Alert";
+    let alert =
+        |n: &&&a11y_tree::A11yNode| n.role == "Alert" && n.label.as_deref() != Some(NOT_LOADED);
     let mut below = tree.children_of(dialog);
     let mut at = 0;
     while at < below.len() {
@@ -110,6 +114,24 @@ fn images_of_people_you_blocked_are_passed_over(cx: &mut TestAppContext) {
     view_newest(&mut o, &messages);
     step(&mut o, "left");
     assert!(shows(&mut o, "1.png"));
+}
+
+#[gpui::test]
+fn an_image_that_didnt_load_says_so_at_once(cx: &mut TestAppContext) {
+    let (home, messages) = general(1..=1, &[1], |_| person("Mira"));
+    let id = messages[0].attachments[0].id;
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    o.shell(|s, _, cx| {
+        s.local_files.insert(id, LocalFile::Failed);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", NOT_LOADED)),
+        "{:?}",
+        tree.said()
+    );
 }
 
 /// The start of the channel isn't held, and the server can't be reached.

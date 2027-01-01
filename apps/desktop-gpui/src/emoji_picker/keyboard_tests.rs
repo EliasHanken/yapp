@@ -431,3 +431,20 @@ fn the_skin_tones_say_which_one_is_chosen(cx: &mut TestAppContext) {
     let chosen: Vec<_> = chosen.filter_map(|n| n.label.as_deref()).collect();
     assert_eq!(chosen, ["Skin tone: default"]);
 }
+
+#[gpui::test]
+fn no_gifs_are_explained_and_a_failure_is_said_at_once(cx: &mut TestAppContext) {
+    let mut o = picking(cx, Kind::Gifs);
+    let shelf = picker(&mut o).read_with(o.cx, |p, _| p.gifs.clone().expect("GIFs"));
+    shelf.update(o.cx, |s, cx| s.pretend_found(Vec::new(), None, cx));
+    a11y_tree::tree(o.cx).explains(&["No GIFs found."]);
+    const WHY: &str = "Can't reach the server.";
+    shelf.update(o.cx, |s, cx| s.pretend_failed(WHY, cx));
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", WHY)),
+        "{:?}",
+        tree.said()
+    );
+    assert_eq!(tree.times_said(WHY), 1);
+}

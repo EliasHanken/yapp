@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, prelude::FluentBuilder as _,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
@@ -323,7 +323,11 @@ impl RunPanel {
                                 }),
                             )
                             .when(!why.is_empty(), |d| {
-                                d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
+                                d.child(
+                                    note(why, &t)
+                                        .id(entry_id("ban-why", id))
+                                        .pl(Theme::space(8)),
+                                )
                             });
                         in_view(entry_id("ban-part", id), row).into_any_element()
                     })

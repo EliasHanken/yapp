@@ -307,3 +307,24 @@ fn enter_never_runs_what_took_the_place_of_your_choice(cx: &mut TestAppContext) 
     o.cx.simulate_keystrokes("down enter");
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
 }
+
+#[gpui::test]
+fn that_the_server_couldnt_search_is_said_at_once(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx);
+    o.cx.simulate_keystrokes("cmd-k");
+    o.cx.simulate_input("dark");
+    o.shell(|s, _, cx| {
+        let overlay = s.search_overlay().expect("open");
+        overlay.update(cx, |search, cx| {
+            search.server = super::ServerSearch::Failed("too slow".into());
+            cx.notify();
+        });
+    });
+    let tree = a11y_tree::tree(o.cx);
+    let why = "Server search failed: too slow";
+    assert!(
+        tree.said().contains(&("Assertive", why)),
+        "{:?}",
+        tree.said()
+    );
+}

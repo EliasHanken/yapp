@@ -22,6 +22,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 
 const INTRO: &str = "Sign in with Touch ID, Windows Hello or a security key, without your \
     password or a code. You can still use your password.";
@@ -74,7 +75,7 @@ impl Render for PasskeysSection {
             }
         };
         section(&t, "Passkeys")
-            .child(div().text_color(t.colors.muted).child(INTRO))
+            .child(note(INTRO, &t))
             .children(body)
     }
 }
@@ -82,7 +83,6 @@ impl Render for PasskeysSection {
 impl PasskeysSection {
     fn row(&self, passkey: &PasskeyDto, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let c = t.colors;
         let id = passkey.id;
         let line = match passkey.works {
             true => when_line(passkey, OffsetDateTime::now_utc(), &self.tz),
@@ -124,10 +124,9 @@ impl PasskeysSection {
                             .child(passkey.name.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(line),
+                        note(line, &t)
+                            .id(SharedString::from(format!("passkey-line-{id}")))
+                            .text_size(px(t.size.caption)),
                     ),
             )
             .child(first)

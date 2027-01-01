@@ -289,7 +289,9 @@ fn an_apps_page_comes_in_named_cards_with_its_controls(cx: &mut TestAppContext) 
         Some("Dice test")
     );
 
-    let places = labels(&tree, "ListItem");
+    let mut places = labels(&tree, "ListItem");
+    let may = places.remove(0);
+    assert_eq!(may, "Post messages, and edit and delete its own");
     assert!(
         places[0].starts_with("Friends, Working, version 1.2.0, Last delivery "),
         "{places:?}"
@@ -328,6 +330,10 @@ fn a_paused_or_switched_off_app_says_so_and_offers_resume(cx: &mut TestAppContex
     let p = page(cx, dice_page(dice(true, true, false)));
     let tree = a11y_tree::tree(p.cx);
     tree.labelled("Dice, alice.dice, version 1.2.0, Switched off by this server's admin");
+    tree.explains(&[
+        "This server's admin switched it off everywhere. Only they can switch it back on.",
+        "Rolls dice",
+    ]);
     assert!(!has_label(&tree, "Review"));
 }
 
@@ -442,7 +448,7 @@ fn older_pages_add_on_and_the_errors_filter_starts_over(cx: &mut TestAppContext)
     });
     let tree = a11y_tree::tree(p.cx);
     let rows = labels(&tree, "ListItem").len();
-    assert_eq!(rows, 2 + 3, "two workspaces and three log rows");
+    assert_eq!(rows, 1 + 2 + 3, "what it may do, two workspaces, the log");
     assert!(!has_label(&tree, "Show older"), "no more pages");
 
     p.view.update(p.cx, |pg, cx| pg.show_errors_only(true, cx));

@@ -52,6 +52,8 @@ use crate::ui::button::{ghost_button, ghost_place, ink_button, secondary_button}
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::UnderButton;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::steady::Steady;
 use crate::ui::waiting::waiting;
@@ -373,11 +375,7 @@ fn bio(content: &CardContent, t: &Theme) -> Option<Stateful<Div>> {
             t,
         ))),
         Known::Failed(why) => Some(
-            div()
-                .id("card-bio")
-                .text_size(px(t.size.small))
-                .text_color(c.danger)
-                .child(format!("Couldn't load the profile: {why}")),
+            problem(format!("Couldn't load the profile: {why}"), t).text_size(px(t.size.small)),
         ),
     }
 }
@@ -395,13 +393,11 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
     };
     let shares_time = content.own.is_some() && content.extras.local_time.is_some();
     let note = shares_time.then(|| {
-        div()
+        note("People see your local time", t)
             .flex_1()
             .min_w_0()
             .truncate()
             .text_size(px(t.size.small))
-            .text_color(t.colors.muted)
-            .child("People see your local time")
     });
     let row = div()
         .flex()
@@ -633,6 +629,25 @@ mod tests {
             .iter()
             .map(|b| b.label.clone().unwrap_or_default())
             .collect()
+    }
+
+    #[gpui::test]
+    fn that_it_didnt_load_is_said_at_once(cx: &mut TestAppContext) {
+        let bio = Known::Failed("no connection".into());
+        let (cx, _) = draw(
+            cx,
+            Shown {
+                bio,
+                ..Shown::default()
+            },
+        );
+        let tree = a11y_tree::tree(cx);
+        let why = "Couldn't load the profile: no connection";
+        assert!(
+            tree.said().contains(&("Assertive", why)),
+            "{:?}",
+            tree.said()
+        );
     }
 
     #[gpui::test]

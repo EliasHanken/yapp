@@ -513,8 +513,11 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = appearance::theme(window, cx);
         let content: AnyElement = match &self.screen {
-            Screen::Opening => centered(&t, "Opening…".into()).into_any_element(),
-            Screen::Failed(e) => centered(&t, e.clone()).into_any_element(),
+            Screen::Opening => centered(&t, "Opening…").into_any_element(),
+            Screen::Failed(e) => {
+                let why = crate::ui::problem::problem(e.clone(), &t).text_color(t.colors.muted);
+                centered(&t, why).into_any_element()
+            }
             Screen::TooOld(view) => view.clone().into_any_element(),
             Screen::SignIn { view, .. } => view.clone().into_any_element(),
             Screen::Codes { view, .. } => view.clone().into_any_element(),

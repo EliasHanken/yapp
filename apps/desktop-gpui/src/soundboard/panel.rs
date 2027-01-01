@@ -29,6 +29,7 @@ use crate::theme::Theme;
 use crate::ui::button::ghost_button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::retry_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -355,11 +356,7 @@ impl SoundPanel {
     }
 
     fn quiet_line(&self, line: &'static str) -> AnyElement {
-        div()
-            .py(Theme::space(2))
-            .text_color(self.theme.colors.muted)
-            .child(line)
-            .into_any_element()
+        (note(line, &self.theme).py(Theme::space(2))).into_any_element()
     }
 
     /// The way to another sound, for whoever may add one.

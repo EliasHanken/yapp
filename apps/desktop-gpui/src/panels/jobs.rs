@@ -21,6 +21,7 @@ use yapp_protocol::widgets::WidgetNode;
 use super::managing::why;
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
+use crate::settings::helper_text;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
@@ -209,12 +210,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(6.0))
                 .child(section_label("Tabs from agents", &t))
-                .child(
-                    div()
-                        .text_size(px(t.size.small))
-                        .text_color(t.colors.muted)
-                        .child(about),
-                )
+                .child(helper_text(about, &t))
                 .children(rows)
                 .into_any_element(),
         )

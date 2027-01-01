@@ -12,6 +12,7 @@ use yapp_client_core::ClientError;
 use super::card;
 use crate::remote::Remote;
 use crate::theme::Theme;
+use crate::ui::note;
 use crate::ui::problem::problem;
 
 pub(super) struct SavedOnPress<T> {
@@ -99,12 +100,7 @@ impl<T: Copy + PartialEq + Send + 'static> SavedOnPress<T> {
         };
         card(title, t)
             .child(body)
-            .child(
-                div()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(note),
-            )
+            .child(note::note(note, t).text_size(px(t.size.caption)))
             .when_some(self.error.clone(), |d, e| d.child(problem(e, t)))
     }
 }

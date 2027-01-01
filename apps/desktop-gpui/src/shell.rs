@@ -60,6 +60,7 @@ use crate::ui::in_view;
 use crate::ui::list::{People, Room};
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
+use crate::ui::problem::problem;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _, with_unloaded};
 use crate::ui::section_label::{heading_button, section_label};
@@ -3918,7 +3919,7 @@ impl Render for Shell {
 
         let root = match &self.load_error {
             Some(e) => {
-                let error = centered(&t, e.clone());
+                let error = centered(&t, problem(e.clone(), &t).text_color(c.muted));
                 self.settle_sign_menu(window, cx);
                 // A call goes on, and so does what you share in it.
                 root.flex_col()
@@ -4303,7 +4304,7 @@ impl Shell {
     }
 }
 
-pub fn centered(t: &Theme, text: String) -> impl IntoElement {
+pub fn centered(t: &Theme, text: impl IntoElement) -> impl IntoElement {
     div()
         .size_full()
         .flex()

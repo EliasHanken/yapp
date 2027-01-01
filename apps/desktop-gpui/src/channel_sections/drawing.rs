@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
 use yapp_domain::{ChannelId, SectionId};
@@ -19,6 +19,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::section_label::section_label;
 use crate::unread;
@@ -127,7 +128,8 @@ impl Shell {
                     .children(rows)
                     .when(empty, |d| {
                         // Not "empty": it may hold channels you can't see.
-                        d.child(hint("Drag channels here, or use a channel's menu", &t))
+                        let id = SharedString::from(format!("empty-section-{section}"));
+                        d.child(hint("Drag channels here, or use a channel's menu", &t).id(id))
                     });
                 if !self.may_arrange_here() {
                     return part;
@@ -148,7 +150,7 @@ impl Shell {
     }
 
     /// Where to let a channel go that's to be in no section, when none is.
-    fn render_no_section(&self, cx: &mut Context<Self>) -> Div {
+    fn render_no_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let place = hint("In no section", &t)
             .rounded(px(t.radius.sm))
@@ -364,13 +366,11 @@ impl Shell {
 }
 
 /// A line of small print among the rows.
-fn hint(text: &'static str, t: &Theme) -> Div {
-    div()
+fn hint(text: &'static str, t: &Theme) -> Stateful<Div> {
+    note(text, t)
         .px(Theme::space(2))
         .py(px(4.0))
         .text_size(px(t.size.caption))
-        .text_color(t.colors.muted)
-        .child(text)
 }
 
 #[cfg(test)]

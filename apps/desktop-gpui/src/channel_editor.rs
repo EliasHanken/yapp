@@ -439,11 +439,10 @@ impl Render for ChannelEditor {
                 d.child(form::field("Topic", &self.topic, &t, window, cx))
             })
             .when_some(hint, |d, (text, over)| {
-                d.child(
-                    div()
-                        .text_color(if over { c.danger } else { c.muted })
-                        .child(text),
-                )
+                d.child(match over {
+                    true => crate::ui::problem::too_long(text, &t),
+                    false => note(text, &t),
+                })
             })
             .children(self.render_slow_mode(cx))
             .children(self.render_access(cx))

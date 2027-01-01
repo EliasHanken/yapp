@@ -23,6 +23,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 /// What the card is called, on the page and in the search.
@@ -210,10 +211,9 @@ impl SettingsPanel {
                             .child(title.clone()),
                     )
                     .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(format!("Since {}", day(&self.tz, one.since))),
+                        note(format!("Since {}", day(&self.tz, one.since)), &t)
+                            .id(("games-that-know-since", i))
+                            .text_size(px(t.size.caption)),
                     ),
             )
             .child(

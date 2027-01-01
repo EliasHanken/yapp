@@ -23,6 +23,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::note::note;
 
 /// The drawing's width, where there's room for it.
 const WIDTH: f32 = 254.0;
@@ -126,7 +127,10 @@ impl Shell {
             .gap(Theme::space(2))
             .text_color(t.colors.muted)
             .child(icon(Icon::Failed, 16.0, t.colors.warning))
-            .child("This voice message is damaged and can't be played.")
+            .child(
+                note("This voice message is damaged and can't be played.", &t)
+                    .id(SharedString::from(format!("voice-damaged-{}", file.id))),
+            )
             .child(
                 IconButton::new("voice-save", Icon::Download, "Save…")
                     .build(&t)
