@@ -108,7 +108,7 @@ pub(crate) struct Section {
     draw: Draw,
     _shell_changes: Subscription,
     /// How often it was drawn, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "drawing-bench"))]
     pub drawn: usize,
 }
 
@@ -120,7 +120,7 @@ impl Section {
             part,
             draw,
             _shell_changes: cx.observe(&shell, |_, _, cx| cx.notify()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "drawing-bench"))]
             drawn: 0,
         })
     }
@@ -128,7 +128,7 @@ impl Section {
 
 impl Render for Section {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "drawing-bench"))]
         {
             self.drawn += 1;
         }

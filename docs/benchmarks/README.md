@@ -217,6 +217,20 @@ pictures of the words on their way to their row, and how long each frame of that
 a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
 most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
 
+`drawing gifs <fixture>` adds six GIFs to a chat, one after the other, whose frames stay for 100,
+100, 100, 70, 50 and 40 ms (#872), and lets 20 seconds go by on a screen of 60 and of 240 Hz. It says
+how many pictures of the window a second that makes, which parts are drawn for them, and what one
+drawing costs for everything, for the messages and for a small view. On 2027-01-01, a release build on
+a busy Mac (load 10), the processor's work alone, three runs in turns with the build before:
+
+| Screen | GIFs each at their own moment | In step |
+|---|---|---|
+| 60 Hz | 49.3 pictures a second, 1.3 to 1.6 % of a core | 40.0, 1.0 to 1.3 % |
+| 240 Hz | 76.5 pictures a second, 1.7 to 2.4 % of a core | 48.6, 1.2 to 1.7 % |
+
+Of the cached parts only the messages are drawn for them. That takes 0.24 ms in the middle, and the
+least one can draw in the window 0.12 ms.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

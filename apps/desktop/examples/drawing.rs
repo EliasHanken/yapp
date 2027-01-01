@@ -4,7 +4,8 @@
 //! `drawing ball <folder>` puts pictures of all an agent's ball does there, and with a
 //! fixture after it those of a job's page, and what a frame of that costs. `drawing ai <folder>
 //! <fixture>` does the same for the message field that asks an agent. `drawing beside <folder>`
-//! puts pictures of who's in a channel there, agents and people.
+//! puts pictures of who's in a channel there, agents and people. `drawing gifs <fixture>` says
+//! what a chat full of GIFs costs, and adds them to the fixture.
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
@@ -25,6 +26,10 @@ fn main() -> Result<(), String> {
         Some("beside") => {
             let folder = args.next().ok_or("which folder?")?;
             yapp_gpui::drawing_bench::beside::run(folder.as_ref())
+        }
+        Some("gifs") => {
+            let chat = args.next().ok_or("which fixture?")?;
+            yapp_gpui::drawing_bench::gifs::run(chat.as_ref())
         }
         Some("sends") => {
             let folder = args.next().ok_or("which folder?")?;
