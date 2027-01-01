@@ -40,6 +40,10 @@ impl Shell {
             self.show_problem(why);
             return cx.notify();
         }
+        if self.asks_agent().is_some() {
+            self.show_problem("An agent can't be asked later. Send it when you want it done");
+            return cx.notify();
+        }
         let draft = self.composer.input.read(cx).text().to_owned();
         let text = match later_text(&draft) {
             Ok(text) => text.to_owned(),
@@ -108,6 +112,10 @@ impl Shell {
         };
         if let Some(why) = self.why_not_later(channel) {
             self.show_problem(why);
+            return cx.notify();
+        }
+        if self.asks_agent().is_some() {
+            self.show_problem("An agent can't be asked later. Send it when you want it done");
             return cx.notify();
         }
         let draft = self.composer.input.read(cx).text().to_owned();
