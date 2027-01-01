@@ -1,0 +1,57 @@
+//! The server's tests whose file starts with o to z: see all.rs, which has the others.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+#![allow(clippy::duplicate_mod)]
+
+mod official_apps;
+mod old_sign_ins;
+mod onboarding;
+mod panels;
+mod picture_notes;
+mod pins;
+mod play_cards;
+mod polls;
+mod presence;
+mod profile_extras;
+mod profiles;
+mod reactions;
+mod reading;
+mod reminders;
+mod renames;
+mod replies;
+mod reports;
+mod roles;
+mod roles_matrix;
+mod rooms;
+mod saved;
+mod scheduled;
+mod search;
+mod second_share;
+mod sections;
+mod shipped_games;
+mod slow_mode;
+mod soundboard;
+mod stickers;
+mod stopping;
+mod terminal;
+mod thread_follows;
+mod threads;
+mod thrown;
+mod timeouts;
+mod tls;
+mod tone;
+mod topics;
+mod trusted_proxy;
+mod typing;
+mod videos;
+mod voice;
+mod voice_host;
+mod voice_messages;
+mod voice_pings;
+mod voice_restart;
+mod voice_rights;
+mod webhook_attacks;
+mod welcome;
+mod widgets;
+mod word_filter;
+mod workspaces;

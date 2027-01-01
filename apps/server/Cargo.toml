@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
-# One binary for the tests, and one for each file that needs its own (tests/all.rs).
+# Three binaries for the tests, and one for each file that needs its own (tests/all.rs).
 autotests = false
 license.workspace = true
 
@@ -95,6 +95,14 @@ jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-fa
 [[test]]
 name = "server"
 path = "tests/all.rs"
+
+[[test]]
+name = "server_d_to_n"
+path = "tests/all_d_to_n.rs"
+
+[[test]]
+name = "server_o_to_z"
+path = "tests/all_o_to_z.rs"
 
 [[test]]
 name = "export_memory"

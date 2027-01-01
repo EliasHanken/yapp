@@ -155,9 +155,9 @@ Wrap at 72 columns.
   fast machines and flaky on slow ones.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
   in the crate's `tests/` folder, one file per feature. The server's and client-core's are
-  one program each, as linking one per file took CI minutes: list a new file in the
-  crate's `tests/all.rs` (a test fails if it's missing there), and run one file's tests
-  with `cargo test -p yapp-server --test server gateway::`, or
+  a few programs, as linking one per file took CI minutes: list a new file in the
+  crate's `tests/all.rs` or the one beside it for its first letter (a test fails if it's missing there), and run one file's tests
+  with `cargo test -p yapp-server --test 'server*' gateway::`, or
   `-p yapp-client-core --test client_core <file>::`.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a
