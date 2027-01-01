@@ -7,7 +7,7 @@
 //! Skipped unless a LiveKit is running; see tests/calls.rs's header.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -105,6 +105,7 @@ async fn share_screen(room: &Room) -> RoomResult<LocalTrackPublication> {
 #[tokio::test]
 async fn livekit_carries_a_share_only_with_a_pass_that_allows_it() {
     let Some(env) = livekit() else { return };
+    let _one = crate::one_call().await;
     let media = media(&env);
     let pass = |user, channel, sources| pass(&media, user, channel, sources);
     let (lounge, den) = (ChannelId::new(), ChannelId::new());
@@ -156,6 +157,7 @@ async fn livekit_carries_a_share_only_with_a_pass_that_allows_it() {
 #[tokio::test]
 async fn a_share_and_a_camera_already_on_end_and_the_microphone_goes_on() {
     let Some(env) = livekit() else { return };
+    let _one = crate::one_call().await;
     let media = media(&env);
     let (bob, lounge) = (UserId::new(), ChannelId::new());
     let all = [
