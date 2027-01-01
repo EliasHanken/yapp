@@ -142,7 +142,16 @@ impl Home {
 
     /// `program` in a terminal of this person, and nothing of ours in it.
     pub fn terminal(&self, program: impl AsRef<Path>) -> Command {
-        let mut run = Command::new(program.as_ref());
+        let program = program.as_ref();
+        // A script that this test wrote itself: as with `makes_program`, a test beside it may have
+        // it open for writing still. What's started is a copy that only another program wrote.
+        if program.starts_with(self.agents()) {
+            let copies = "cp -p \"$1\" \"$1.copy\" && mv -f \"$1.copy\" \"$1\"";
+            let mut copy = Command::new("/bin/sh");
+            copy.args(["-c", copies, "sh"]).arg(program);
+            assert!(copy.status().unwrap().success(), "{}", program.display());
+        }
+        let mut run = Command::new(program);
         run.env_clear()
             .env("HOME", &self.path)
             .env(
