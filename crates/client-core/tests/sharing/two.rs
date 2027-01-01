@@ -118,15 +118,48 @@ async fn a_second_share_starts_and_stops_without_the_first(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_one_share_shows_isnt_shared_in_the_other_too(pool: PgPool) {
+    let two = in_a_call(pool).await;
+    let (first, second) = (ShareSlot::First, ShareSlot::Second);
+    let already = Err(ShareError::AlreadyShared);
+    two.alice.share_screen(SCREEN).await.unwrap();
+    assert_eq!(two.alice.start_share(second, SCREEN).await, already);
+    two.on_alice
+        .with(0, |c| assert!(c.seconds.is_empty(), "never captured"));
+
+    two.alice.start_share(second, WINDOW).await.unwrap();
+    assert_eq!(two.alice.switch_share(second, SCREEN).await, already);
+    assert_eq!(two.alice.switch_share(first, WINDOW).await, already);
+    let on = ShareSlot::BOTH.map(|slot| two.alice.your_share(slot));
+    assert_eq!(on, [SCREEN, WINDOW].map(ScreenShare::On), "both go on");
+
+    // Once the first is over, the second may show it.
+    two.alice.stop_screen_share().await;
+    two.alice.stop_share(second).await;
+    two.alice.start_share(second, SCREEN).await.unwrap();
+}
+
+/// It doesn't say what was picked, so picking in it twice is no reason to refuse.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_systems_picker_can_be_used_for_both(pool: PgPool) {
+    let two = in_a_call(pool).await;
+    for slot in ShareSlot::BOTH {
+        let picked = two.alice.start_share(slot, ShareTarget::SystemPicker).await;
+        assert_eq!(picked, Ok(()), "{slot:?}");
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_app_in_only_the_second_share_counts_as_seen(pool: PgPool) {
     let two = in_a_call(pool).await;
     two.alice.share_screen(SCREEN).await.unwrap();
     assert_eq!(two.alice.app_in_your_shares(), Some(AppInShare::LeftOut));
     two.alice.set_hides_app_in_shares(false);
     two.on_alice.shares_show_us.store(true, Ordering::SeqCst);
-    (two.alice.start_share(ShareSlot::Second, SCREEN))
-        .await
-        .unwrap();
+    (two.alice
+        .start_share(ShareSlot::Second, ShareTarget::Screen(2)))
+    .await
+    .unwrap();
     let of = ShareSlot::BOTH.map(|slot| two.alice.app_in_share(slot));
     assert_eq!(of, [Some(AppInShare::LeftOut), Some(AppInShare::Seen)]);
     assert_eq!(two.alice.app_in_your_shares(), Some(AppInShare::Seen));

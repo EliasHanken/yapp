@@ -25,6 +25,8 @@ use yapp_protocol::share::ShareSlot;
 
 /// Small and dark.
 const DARK: ShareTarget = ShareTarget::Window(1);
+/// Another like it.
+const DARK_TOO: ShareTarget = ShareTarget::Window(5);
 /// A whole screen, light.
 const LIGHT: ShareTarget = ShareTarget::Screen(2);
 /// Open, and never a picture of it: as one that is minimized.
@@ -110,7 +112,7 @@ impl OpenSource for Window {
             captured: self.captured.clone(),
         };
         let brightness = match self.target {
-            DARK => Some(40),
+            DARK | DARK_TOO => Some(40),
             LIGHT => Some(220),
             _ => None,
         };
@@ -225,8 +227,8 @@ async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: P
     let b = stack.sign_in("bob", 660.0).await;
     let lounge = stack.everyone_joins(&a, &[&a, &b]).await;
     let (alice, bob) = (&a.client, &b.client);
-    for slot in ShareSlot::BOTH {
-        alice.start_share(slot, DARK).await.unwrap();
+    for (slot, window) in ShareSlot::BOTH.into_iter().zip([DARK, DARK_TOO]) {
+        alice.start_share(slot, window).await.unwrap();
     }
     let shares = ShareId::both(a.id);
     let on = || shares.iter().all(|of| shows(bob, lounge, *of));
