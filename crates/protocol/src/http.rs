@@ -1909,6 +1909,11 @@ pub struct MediaGrantDto {
     /// from older servers don't say, and are the microphone's.
     #[serde(default = "crate::share::sources_before_sharing")]
     pub sources: Vec<crate::share::MediaSource>,
+    /// The most each screen you share may use, in kilobits a second, as whoever runs the
+    /// server set it. Your app keeps to it: the media server doesn't know of it. Missing from
+    /// an older server, which has no such setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_max_kbps: Option<u32>,
 }
 
 impl std::fmt::Debug for MediaGrantDto {
@@ -1920,6 +1925,7 @@ impl std::fmt::Debug for MediaGrantDto {
             .field("token", &Redacted)
             .field("expires_at", &self.expires_at)
             .field("sources", &self.sources)
+            .field("share_max_kbps", &self.share_max_kbps)
             .finish()
     }
 }
