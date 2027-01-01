@@ -55,11 +55,13 @@ impl Ctx {
         let app: RegisterAppResponse = r.json().await.unwrap();
         if asks {
             let whole = Manifest::from_toml(&whole).unwrap();
-            let sql = "UPDATE app_versions SET manifest = $2, scopes = $3 WHERE app_id = $1";
+            let sql = "UPDATE app_versions SET manifest = $2, scopes = $3, events = $4 \
+                       WHERE app_id = $1";
             let stored = sqlx::query(sql)
                 .bind(app.app.id.as_uuid())
                 .bind(whole.to_canonical_json())
-                .bind(scopes);
+                .bind(scopes)
+                .bind(Vec::from_iter(whole.events().iter().map(|e| e.as_str())));
             stored.execute(&self.pool).await.unwrap();
         }
         let r = self

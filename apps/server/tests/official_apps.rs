@@ -1454,3 +1454,37 @@ impl Ctx {
         .await
     }
 }
+
+/// At each start of their process, for one: whoever held the token before may have asked.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_token_ends_what_an_official_bot_asked(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Ctx::with_config(pool, with_bots(dir.path())).await;
+    let alice = c.login("alice").await;
+    let probe = c.add_probe(&alice).await.installation;
+    // None of ours asks yet, so this one is made by another bot, and then the probe's.
+    let action = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let scopes = ["asks", "messages:write"];
+    let shop = c.bot_app(&alice, "com.example.shop", &scopes, action).await;
+    let words = json!({
+        "client_ask_id": uuid::Uuid::now_v7(), "action": "order", "title": "Send this order?",
+        "to": "the pottery", "exactly": { "type": "text", "text": "forty blue mugs" },
+        "yes": "send it", "undo": { "can": "no" },
+    });
+    let path = format!("/v1/bot/channels/{}/asks", c.s.a_general);
+    let r = c.post_json(&shop.token, &path, &words).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    sqlx::query("UPDATE app_asks SET app_id = $1, installation_id = $2")
+        .bind(probe.app_id.as_uuid())
+        .bind(probe.id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let token = Process::new(&c, dir.path()).token(probe.id).await;
+    assert!(token.is_ok(), "{token:?}");
+    let state: String = sqlx::query_scalar("SELECT state FROM app_asks")
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "stopped");
+}

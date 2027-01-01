@@ -136,6 +136,15 @@ impl Shop {
         self.now(ask).await.state
     }
 
+    /// The state that's written down, whatever the clock says.
+    pub async fn written(&self, ask: &Asked) -> String {
+        sqlx::query_scalar("SELECT state FROM app_asks WHERE id = $1")
+            .bind(ask.id.parse::<Uuid>().unwrap())
+            .fetch_one(&self.c.pool)
+            .await
+            .unwrap()
+    }
+
     /// Somebody makes a new token for the bot, and it goes on with that.
     pub async fn new_token(&mut self) {
         let r = self
