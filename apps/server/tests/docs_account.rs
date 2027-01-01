@@ -814,7 +814,7 @@ async fn comments_stay_when_the_deletion_is_called_off(pool: PgPool) {
     assert_eq!(f.said(plan).await, expected);
 }
 
-/// The server stops between two pages, and in the middle of one.
+/// The server stops between two pages, as it waits for its turn at the second.
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_comments_goes_on_after_a_restart(pool: PgPool) {
     let mut f = Fx::new(pool).await;
