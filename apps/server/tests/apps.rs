@@ -921,6 +921,31 @@ async fn an_upgrade_asking_for_more_waits_for_approval_and_keeps_the_old_scopes(
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
 
+/// Nobody would be shown what they approve it to ask a yes for, as an approval names only the
+/// version and the scopes. So no such app gets in until it names the actions too.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_asks_for_a_yes_isnt_taken_yet(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let (id, asks) = ("com.example.shop", ["asks", "messages:write"]);
+    let order = "[[actions]]\nid = \"order\"\ntitle = \"Send an order\"\n";
+    let refused = async |r: reqwest::Response| {
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let why = r.text().await.unwrap();
+        assert!(why.contains("scopes: asks"), "{why}");
+    };
+    for actions in ["", order] {
+        let toml = manifest_for(id, "1.0.0", &asks, actions);
+        refused(c.register(&alice, &toml).await).await;
+    }
+    let installed = c.bot_app(&alice, id, &["messages:write"], "").await;
+    let (app, installation) = (installed.installation.app_id, installed.installation.id);
+    let toml = manifest_for(id, "1.1.0", &asks, order);
+    refused(c.upload(&alice, app, &toml).await).await;
+    let now = c.installation(&alice, installation).await;
+    assert_eq!((now.version.as_str(), now.pending_upgrade), ("1.0.0", None));
+}
+
 /// An admin approved what the bot asks people a yes for, by its name (ADR-0016, 2026-12-28).
 #[sqlx::test(migrations = "./migrations")]
 async fn an_update_that_changes_an_action_waits(pool: PgPool) {
@@ -934,8 +959,7 @@ async fn an_update_that_changes_an_action_waits(pool: PgPool) {
     let installed = c.bot_app(&alice, id, &scopes, order).await.installation;
     let upload = async |version: &str, actions: &str| {
         let toml = manifest_for(id, version, &scopes, actions);
-        let r = c.upload(&alice, installed.app_id, &toml).await;
-        assert_eq!(r.status(), StatusCode::OK);
+        c.offers(installed.app_id, &toml).await;
         c.installation(&alice, installed.id).await
     };
 
