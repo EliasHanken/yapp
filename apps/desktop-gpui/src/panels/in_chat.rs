@@ -40,6 +40,9 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::pill;
 
+/// By then a picture has faded into the next one.
+const FADED: Duration = Duration::from_secs(1);
+
 /// From the top of the agent's message to the top of its work, past its name.
 const UNDER_NAME: f32 = 30.0;
 
@@ -66,7 +69,7 @@ pub(super) struct InChat {
     asked: HashMap<PanelKey, Asked>,
     /// Those who are known to be agents, as only agents have jobs.
     agents: HashSet<UserId>,
-    pictures: HashMap<(DocId, DocPictureId), Fetched>,
+    pub(super) pictures: HashMap<(DocId, DocPictureId), Fetched>,
     /// Who was at work under each message when that was drawn last, before a first answer.
     under: HashMap<MessageId, Vec<UserDto>>,
     /// The messages whose words the work stands for, by their rows, and what of those stays.
@@ -92,17 +95,20 @@ struct Asked {
     told: Option<Task<()>>,
 }
 
-enum Fetched {
+pub(super) enum Fetched {
     Coming(#[expect(dead_code, reason = "dropped, it stops")] Task<()>),
     Here(Arc<RenderImage>),
-    /// There is none, or it can't be read.
+    /// It can't be read.
     Not,
+    /// It didn't come this time.
+    Failed,
 }
 
 impl InChat {
     /// What was asked for may be old: each is asked for again as it's drawn.
     pub(super) fn may_be_old(&mut self) {
         self.asked.clear();
+        (self.pictures).retain(|_, picture| !matches!(picture, Fetched::Failed));
     }
 }
 
@@ -938,7 +944,20 @@ impl Shell {
                     id: id.as_uuid().as_u128(),
                 });
             }
-            Some(Fetched::Coming(_) | Fetched::Not) => return None,
+            // The one before it stands until then.
+            Some(Fetched::Coming(_)) => {
+                let all = self.panels.in_chat.pictures.iter();
+                return all
+                    .into_iter()
+                    .find_map(|((of, before), picture)| match picture {
+                        Fetched::Here(image) if *of == doc => Some(Picture {
+                            image: image.clone(),
+                            id: before.as_uuid().as_u128(),
+                        }),
+                        _ => None,
+                    });
+            }
+            Some(Fetched::Not | Fetched::Failed) => return None,
             None => {}
         }
         let job = self
@@ -947,18 +966,43 @@ impl Shell {
         let task = cx.spawn(async move |this, cx| {
             let got = match job.await {
                 Ok(Ok(Some(image))) => Fetched::Here(Arc::new(image)),
-                _ => Fetched::Not,
+                Ok(Ok(None)) => Fetched::Not,
+                Ok(Err(e)) => {
+                    log::warn!("loading a picture of what was made: {e}");
+                    Fetched::Failed
+                }
+                Err(_) => Fetched::Failed,
             };
             let _ = this.update(cx, |this, cx| {
                 this.panels.in_chat.pictures.insert((doc, id), got);
                 cx.notify();
             });
+            // By then the one before has faded out under it.
+            cx.background_executor().timer(FADED).await;
+            let _ = this.update(cx, |this, cx| this.let_go_of_pictures(cx));
         });
         self.panels
             .in_chat
             .pictures
             .insert((doc, id), Fetched::Coming(task));
         None
+    }
+
+    /// Gives back the memory of the pictures that no page here names any more: a job may make a new one
+    /// again and again.
+    pub(super) fn let_go_of_pictures(&mut self, cx: &mut Context<Self>) {
+        let pages = self.panels.held.values().filter_map(PanelShows::page);
+        let jobs = pages.filter_map(|page| page.job.as_ref());
+        let made = jobs.flat_map(|job| &job.made.pages);
+        let named: HashSet<_> = made
+            .filter_map(|page| Some((page.doc, page.picture?)))
+            .collect();
+        let pictures = &mut self.panels.in_chat.pictures;
+        for (_, picture) in pictures.extract_if(|picture, _| !named.contains(picture)) {
+            if let Fetched::Here(image) = picture {
+                cx.drop_image(image, None);
+            }
+        }
     }
 
     /// The channel is left, and the memory of its pictures is given back.

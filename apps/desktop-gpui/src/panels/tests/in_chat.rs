@@ -4,14 +4,14 @@
 use gpui::Modifiers;
 use yapp_client_core::agent_doing::AgentDoing;
 use yapp_client_core::panels::{PanelPage, PanelShows};
-use yapp_domain::MessageId;
+use yapp_domain::{DocId, DocPictureId, MessageId};
 use yapp_protocol::agent_doing::{self, AgentDoingDto, AgentDoingKind};
 use yapp_protocol::agent_tabs::{
-    JobDto, JobMadeDto, JobStepDto, PanelJobDto, StepCountDto, StepStands,
+    JobDto, JobMadeDto, JobStepDto, MadePageDto, PanelJobDto, StepCountDto, StepStands,
 };
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
-use super::super::in_chat::{Known, Place, said as said_of, what_stays};
+use super::super::in_chat::{Fetched, Known, Place, said as said_of, what_stays};
 use super::*;
 use crate::agent_word::Whose;
 use crate::at_work::{Is, Says, Stands};
@@ -967,4 +967,41 @@ fn what_an_agent_at_work_is_told_isnt_said_to_be_sent(cx: &mut TestAppContext) {
     crate::motion::frames::a_second(o.cx);
     does(&mut o, &next, &bot, Some(AgentDoingKind::Running));
     assert!(!sets_out(&mut o, 30), "only once");
+}
+
+/// A job makes its picture again and again: only what a page names is kept. One that didn't come is
+/// asked for again once the connection is back, and one that can't be read isn't.
+#[gpui::test]
+fn only_pictures_that_are_shown_are_kept(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&forge(), order.id, false);
+    let doc = DocId::new();
+    let [old, new, lost, broken] = [(); 4].map(|()| DocPictureId::new());
+    let mut page = held(WORKING, plan());
+    page.job.as_mut().unwrap().made.pages = vec![MadePageDto {
+        doc,
+        title: "The shop".into(),
+        picture: Some(new),
+        says: None,
+    }];
+    has_page(&mut o, &tab, page);
+    let image = || {
+        let dots = image::RgbaImage::new(2, 2);
+        let image = crate::avatar::render_image(vec![image::Frame::new(dots)]);
+        Fetched::Here(std::sync::Arc::new(image))
+    };
+    o.shell(|s, _, cx| {
+        let chat = &mut s.panels.in_chat;
+        chat.pictures.insert((doc, lost), Fetched::Failed);
+        chat.pictures.insert((doc, broken), Fetched::Not);
+        chat.may_be_old();
+        let has = |s: &Shell, id| s.panels.in_chat.pictures.contains_key(&(doc, id));
+        assert!(!has(s, lost) && has(s, broken));
+        for id in [old, new] {
+            s.panels.in_chat.pictures.insert((doc, id), image());
+        }
+        s.let_go_of_pictures(cx);
+        assert!(has(s, new) && !has(s, old));
+    });
 }
