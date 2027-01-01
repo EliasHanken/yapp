@@ -1,0 +1,25 @@
+# The runner's own server keeps its files on C:, where making and dropping a test's database
+# took three times as long. The data lasts as long as the job, so nothing waits for the disk;
+# it listens on this machine only.
+name: Postgres on Windows
+description: The Postgres that is on the runner, with its files on the fast disk, and a database yapp
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $data = Join-Path $env:RUNNER_TEMP "postgres"
+        & (Join-Path $env:PGBIN "initdb.exe") -D $data -U yapp -A trust -E UTF8 --locale=C --no-sync
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Add-Content (Join-Path $data "postgresql.conf") @"
+        listen_addresses = '127.0.0.1'
+        fsync = off
+        synchronous_commit = off
+        full_page_writes = off
+        "@
+        # Not `pg_ctl` in this shell: it would wait for the server's output to end.
+        $start = Start-Process -PassThru -WindowStyle Hidden (Join-Path $env:PGBIN "pg_ctl.exe") `
+          -ArgumentList "-D `"$data`" -l `"$data\log.txt`" -w start"
+        $start.WaitForExit(60000) | Out-Null
+        & (Join-Path $env:PGBIN "psql.exe") -h 127.0.0.1 -U yapp -d postgres -c "CREATE DATABASE yapp" -c "SELECT version()"
+        if ($LASTEXITCODE) { Get-Content "$data\log.txt"; exit 1 }
