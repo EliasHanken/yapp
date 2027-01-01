@@ -3,9 +3,11 @@
 //! Centred in the space it's given.
 
 use gpui::{
-    AnyElement, Div, FontWeight, IntoElement as _, ParentElement as _, SharedString, Stateful,
-    Styled as _, div, px,
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+
+use yapp_client_core::{ClientHandle, ConnectionState};
 
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
@@ -21,6 +23,22 @@ pub fn empty_state(
     t: &Theme,
 ) -> Div {
     with_icon(glyph, title, noted(hint, t), t)
+}
+
+/// In place of an empty list while there's no connection: that it's empty may only mean
+/// that nothing was heard. `then` says what's there once there is one.
+pub fn not_connected(
+    client: &ClientHandle,
+    then: &'static str,
+    t: &Theme,
+) -> Option<Stateful<Div>> {
+    const TITLE: &str = "Not connected";
+    matches!(client.connection(), ConnectionState::Offline { .. }).then(|| {
+        empty_state(Icon::Offline, TITLE, Some(then.into()), t)
+            .id("not-connected")
+            .role(Role::Status)
+            .aria_label(TITLE)
+    })
 }
 
 /// In place of a page that couldn't be shown: `why`, which a screen reader says at once.

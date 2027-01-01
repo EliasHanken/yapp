@@ -26,7 +26,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::thread_summary::{ago, ago_spoken};
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::{empty_state, failed_state, moves_row};
+use crate::ui::empty_state::{empty_state, failed_state, moves_row, not_connected};
 use crate::ui::scrollbar::Scrolls as _;
 
 /// The most posts listed from the cache at once.
@@ -323,6 +323,10 @@ impl Shell {
         let first = moves_row(first);
         let body = if let Some(e) = &forum.error {
             failed_state(e.clone(), &t).into_any_element()
+        } else if forum.posts.is_empty()
+            && let Some(page) = not_connected(&self.client, "The posts show here once you are.", &t)
+        {
+            page.into_any_element()
         } else if forum.posts.is_empty() {
             empty_state(
                 Icon::Channel,
