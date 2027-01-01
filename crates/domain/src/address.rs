@@ -69,9 +69,9 @@ impl Italics {
             let rest = &text[start..];
             let many = rest.len() - rest.trim_start_matches('_').len();
             self.read = start + many.max(1);
-            if rest.starts_with('`') {
-                let code = rest[1..].find(['`', '\n']).unwrap_or(0);
-                if code > 0 && rest[1 + code..].starts_with('`') {
+            if let Some(inside) = rest.strip_prefix('`') {
+                let code = inside.find(['`', '\n']).unwrap_or(0);
+                if code > 0 && inside[code..].starts_with('`') {
                     self.read += code + 1;
                 }
                 continue;
