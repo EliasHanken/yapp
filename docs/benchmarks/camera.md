@@ -88,9 +88,9 @@ For a laptop that doesn't build YAPP, build it elsewhere:
 cargo test --release -p yapp-media-livekit --lib --no-run
 ```
 
-The last line names a file, `target\release\deps\yapp_media_livekit-….exe`. Copy it to the
-laptop as `camera-cost.exe`, close big programs, and in PowerShell, once plugged in and once on
-battery:
+The last line names a file, `yapp_media_livekit-….exe` somewhere under `target\release`. Copy
+it to the laptop as `camera-cost.exe`, close big programs, and in PowerShell, once plugged in
+and once on battery:
 
 ```
 .\camera-cost.exe measure_outline_by_windows --ignored --nocapture | Tee-Object outline.txt
