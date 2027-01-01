@@ -35,7 +35,7 @@ fn kind(card: &LinkCardDto) -> Option<(Icon, &'static str)> {
         LinkCardKind::Commit => Some((Icon::Code, "Commit")),
         LinkCardKind::Release => Some((Icon::Package, "Release")),
         LinkCardKind::File => Some((Icon::File, "File")),
-        LinkCardKind::Unknown => None,
+        LinkCardKind::YouTube | LinkCardKind::Unknown => None,
     }
 }
 

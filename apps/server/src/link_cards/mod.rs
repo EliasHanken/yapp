@@ -10,6 +10,9 @@
 //! part of its message: it's read by whoever may read the message, each time, and bots,
 //! AI tools, search and notifications don't get it.
 //!
+//! A link to a video on YouTube gets one too, with its title and channel ([`youtube`]):
+//! asked for by this server as well, with limits of its own.
+//!
 //! In a channel with a repository ([`repository`]), `#123` is a link too. The app makes it;
 //! this server is asked for its title only when someone wants to see it.
 //!
@@ -26,24 +29,28 @@ mod http;
 mod links;
 mod repository;
 mod store;
+mod youtube;
 
 use std::sync::Mutex;
 use std::time::Duration;
 
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::link_cards::LinkCardsChange;
+use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardsChange};
 
 pub use github::API_URL;
 pub use http::{hide, refresh, set_enabled};
 pub use repository::{choose as choose_repository, number};
+pub use youtube::{SITE_URL as YOUTUBE_URL, YouTubeConfig};
 
 use self::budget::Budget;
 use self::github::{GitHub, Said};
+use self::youtube::YouTube;
 use crate::app::AppState;
 use crate::auth::LoginLimiter;
 use crate::error::AppError;
@@ -78,6 +85,7 @@ pub struct LinkCardsConfig {
     pub numbers_per_workspace: (usize, Duration),
     /// How often what waits is looked at, besides when something new does.
     pub every: Duration,
+    pub youtube: YouTubeConfig,
 }
 
 impl Default for LinkCardsConfig {
@@ -94,6 +102,7 @@ impl Default for LinkCardsConfig {
             numbers_per_person: (10, hour),
             numbers_per_workspace: (20, hour),
             every: Duration::from_secs(30),
+            youtube: YouTubeConfig::default(),
         }
     }
 }
@@ -112,6 +121,7 @@ pub struct LinkCards {
     wanted: Notify,
     /// Rung after each item that was looked at, or given up.
     looked: Notify,
+    youtube: YouTube,
 }
 
 impl std::fmt::Debug for LinkCards {
@@ -198,6 +208,7 @@ impl LinkCards {
             to_read: Mutex::new(Some(to_read)),
             wanted: Notify::new(),
             looked: Notify::new(),
+            youtube: YouTube::new(&config.youtube)?,
             config,
         })
     }
@@ -238,8 +249,13 @@ pub(crate) fn noticed(state: &AppState, message: &MessageDto) {
 }
 
 /// Fill in the cards of `messages`, for someone who may read them. An empty list says a
-/// message shows none; nothing is said in a conversation, or without link cards.
-pub(crate) async fn attach(state: &AppState, messages: &mut [MessageDto]) -> Result<(), AppError> {
+/// message shows none; nothing is said in a conversation, or without link cards. Those for
+/// videos only if the reader's app knows `videos` (`link_cards.youtube.v1`).
+pub(crate) async fn attach(
+    state: &AppState,
+    messages: &mut [MessageDto],
+    videos: bool,
+) -> Result<(), AppError> {
     if state.config.link_cards.is_none() || messages.is_empty() {
         return Ok(());
     }
@@ -248,18 +264,54 @@ pub(crate) async fn attach(state: &AppState, messages: &mut [MessageDto]) -> Res
     let mut shown = store::cards(&mut conn, &ids).await?;
     for m in messages {
         m.link_cards = shown.remove(&m.id.as_uuid());
+        if let (Some(cards), false) = (&mut m.link_cards, videos) {
+            leave_out_videos(cards);
+        }
     }
     Ok(())
 }
 
+/// As an app gets `cards` that doesn't know those for videos. It would keep them for good,
+/// which YouTube doesn't allow.
+fn leave_out_videos(cards: &mut Vec<LinkCardDto>) {
+    cards.retain(|card| card.kind != LinkCardKind::YouTube);
+}
+
+/// Send `frame`, with a message's cards in it, to those of `channel`'s readers that
+/// `audience` admits. Apps that don't know cards for videos get it without them.
+pub(crate) fn publish(
+    state: &AppState,
+    channel: ChannelId,
+    frame: &ServerFrame,
+    audience: Audience,
+) {
+    let mut older = frame.clone();
+    let cards = match &mut older {
+        ServerFrame::LinkCardChanged(change) => Some(&mut change.cards),
+        ServerFrame::MessageUpdated { message } | ServerFrame::ThreadReplyUpdated { message } => {
+            message.link_cards.as_mut()
+        }
+        _ => None,
+    };
+    if let Some(cards) = cards {
+        leave_out_videos(cards);
+    }
+    match older == *frame {
+        true => {
+            state.hub.publish_to(channel, frame, audience);
+        }
+        false => state.hub.publish_cards(channel, frame, &older, audience),
+    }
+}
+
 /// `message`, just edited, for its channel's readers: with the cards its text still has,
-/// so one whose link went goes with the edit.
+/// so one whose link went goes with the edit. To be sent with [`publish`].
 pub(crate) async fn with_cards(state: &AppState, message: &MessageDto) -> MessageDto {
     let mut message = message.clone();
     if message.author.bot {
         return message;
     }
-    if let Err(e) = attach(state, std::slice::from_mut(&mut message)).await {
+    if let Err(e) = attach(state, std::slice::from_mut(&mut message), true).await {
         tracing::warn!(error = %e, "an edited message goes out without its cards");
     }
     message
@@ -309,6 +361,13 @@ pub(crate) fn spawn(state: AppState) {
             }
         }
     });
+    let (watching, on_youtube) = (state.clone(), cards.clone());
+    tokio::spawn(async move {
+        tokio::select! {
+            () = watching.shutdown.cancelled() => {}
+            () = on_youtube.youtube.run(&watching, on_youtube.config.every) => {}
+        }
+    });
     tokio::spawn(async move {
         let mut budget = Budget::new(cards.config.per_hour, OffsetDateTime::now_utc());
         loop {
@@ -335,7 +394,7 @@ async fn read_links(state: &AppState, noticed: Noticed) -> Result<(), AppError> 
     let Noticed { channel, message } = noticed;
     let mut tx = state.pool.begin().await?;
     let links_now = store::linking(&mut tx, message).await?;
-    let links_to_something = links_now.is_some_and(|l| !l.items.is_empty());
+    let links_to_something = links_now.is_some_and(|l| !l.links.is_empty());
     if !links_to_something && !store::has_links(&mut tx, message).await? {
         return Ok(());
     }
@@ -343,11 +402,11 @@ async fn read_links(state: &AppState, noticed: Noticed) -> Result<(), AppError> 
     let rev = messaging::next_rev(&mut tx, channel).await?;
     let linking = store::linking(&mut tx, message).await?;
     let before = store::cards(&mut tx, &[message.as_uuid()]).await?;
-    let ids = match &linking {
-        Some(l) => store::set_links(&mut tx, l.workspace, channel, message, &l.items).await?,
+    let held = match &linking {
+        Some(l) => store::set_links(&mut tx, l.workspace, channel, message, &l.links).await?,
         None => {
             store::forget_links(&mut tx, message).await?;
-            Vec::new()
+            store::Held::default()
         }
     };
     // Cards that went did so with the edit itself ([`with_cards`]).
@@ -355,18 +414,40 @@ async fn read_links(state: &AppState, noticed: Noticed) -> Result<(), AppError> 
     if changed {
         messaging::take_rev(&mut tx, channel, message, rev).await?;
     }
-    let due = store::due(&mut tx, &ids, OffsetDateTime::now_utc()).await?;
+    let due = due(&mut tx, &held).await?;
     tx.commit().await?;
     if changed {
         tell(state, channel, message).await?;
     }
     if let Some(linking) = linking.filter(|l| l.on) {
-        ask(state, linking.author, Cause::Link, &due).await?;
+        ask_for(state, linking.author, Cause::Link, &due).await?;
     }
     Ok(())
 }
 
-/// Queue `items` to be looked at, for what `person` did.
+/// Those of `held` whose last answer is too old, or that have none.
+async fn due(conn: &mut PgConnection, held: &store::Held) -> Result<store::Held, sqlx::Error> {
+    let now = OffsetDateTime::now_utc();
+    Ok(store::Held {
+        items: store::due(conn, &held.items, now).await?,
+        videos: youtube::store::due(conn, &held.videos, now).await?,
+    })
+}
+
+/// Queue what's `due` to be looked at, for what `person` did.
+async fn ask_for(
+    state: &AppState,
+    person: UserId,
+    cause: Cause,
+    due: &store::Held,
+) -> Result<(), AppError> {
+    if let Some(cards) = &state.config.link_cards {
+        (cards.youtube.ask(state, person, cause, &due.videos)).await?;
+    }
+    ask(state, person, cause, &due.items).await
+}
+
+/// Queue GitHub's `items` to be looked at, for what `person` did.
 async fn ask(
     state: &AppState,
     person: UserId,
@@ -436,9 +517,15 @@ async fn look_at_wanted(
         if !news && card.is_none() {
             continue;
         }
-        for (channel, message) in store::shown_on(&state.pool, wanted.id).await? {
-            tell(state, channel, message).await?;
-        }
+        tell_all(state, wanted.id).await?;
+    }
+    Ok(())
+}
+
+/// Tell the readers of the newest messages showing `item` which cards those show now.
+async fn tell_all(state: &AppState, item: Uuid) -> Result<(), AppError> {
+    for (channel, message) in store::shown_on(&state.pool, item).await? {
+        tell(state, channel, message).await?;
     }
     Ok(())
 }
@@ -465,8 +552,12 @@ async fn try_later(state: &AppState, wanted: &store::Wanted) -> Result<(), sqlx:
 async fn tell(state: &AppState, channel: ChannelId, message: MessageId) -> Result<(), AppError> {
     let mut conn = state.pool.acquire().await?;
     if let Some((change, audience)) = shown_now(&mut conn, channel, message).await? {
-        let frame = ServerFrame::LinkCardChanged(change);
-        state.hub.publish_to(channel, &frame, audience);
+        publish(
+            state,
+            channel,
+            &ServerFrame::LinkCardChanged(change),
+            audience,
+        );
     }
     Ok(())
 }
@@ -474,7 +565,7 @@ async fn tell(state: &AppState, channel: ChannelId, message: MessageId) -> Resul
 /// `message`'s cards as they are, and who may hear of them: a reply only in a thread is
 /// known only to apps that speak threads (ADR-0015). None for one that's gone.
 async fn shown_now(
-    conn: &mut sqlx::PgConnection,
+    conn: &mut PgConnection,
     channel: ChannelId,
     message: MessageId,
 ) -> Result<Option<(LinkCardsChange, Audience)>, sqlx::Error> {

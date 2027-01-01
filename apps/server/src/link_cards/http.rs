@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, MessageId, Power, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
@@ -57,7 +56,7 @@ pub async fn hide(
     tx.commit().await?;
     if changed {
         let frame = ServerFrame::LinkCardChanged(change.clone());
-        state.hub.publish_to(channel, &frame, audience);
+        super::publish(&state, channel, &frame, audience);
     }
     Ok(Json(change))
 }
@@ -85,10 +84,10 @@ pub async fn refresh(
     .fetch_one(&mut *conn)
     .await?;
     if on {
-        let items = store::linked_in(&mut conn, channel).await?;
-        let due = store::due(&mut conn, &items, OffsetDateTime::now_utc()).await?;
+        let held = store::linked_in(&mut conn, channel).await?;
+        let due = super::due(&mut conn, &held).await?;
         drop(conn);
-        super::ask(&state, reader, Cause::Visit, &due).await?;
+        super::ask_for(&state, reader, Cause::Visit, &due).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

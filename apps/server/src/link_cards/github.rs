@@ -226,11 +226,11 @@ async fn names_a_limit(response: Response) -> bool {
 }
 
 /// An answer's body, if it's whole within `most` bytes.
-async fn read_bounded(mut response: Response, most: usize) -> Option<Vec<u8>> {
+pub(super) async fn read_bounded(mut response: Response, most: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > most {
-            tracing::debug!("GitHub's answer is too long");
+            tracing::debug!("an answer about a link is too long");
             return None;
         }
         body.extend_from_slice(&chunk);

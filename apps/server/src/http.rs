@@ -1762,6 +1762,7 @@ impl HistoryQuery {
 pub async fn history(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path(id): Path<String>,
     query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<HistoryResponse>, AppError> {
@@ -1776,7 +1777,7 @@ pub async fn history(
         q.limit.unwrap_or(50),
     )
     .await?;
-    crate::link_cards::attach(&state, &mut messages).await?;
+    crate::link_cards::attach(&state, &mut messages, features.youtube_cards).await?;
     Ok(Json(HistoryResponse { messages, has_more }))
 }
 
@@ -1847,6 +1848,7 @@ pub async fn followed_threads(
 pub async fn thread_page(
     State(state): State<AppState>,
     session: AuthedSession,
+    features: ClientFeatures,
     Path((channel, root)): Path<(String, String)>,
     query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<ThreadPageResponse>, AppError> {
@@ -1863,8 +1865,9 @@ pub async fn thread_page(
         q.limit.unwrap_or(50),
     )
     .await?;
-    crate::link_cards::attach(&state, std::slice::from_mut(&mut root)).await?;
-    crate::link_cards::attach(&state, &mut messages).await?;
+    let videos = features.youtube_cards;
+    crate::link_cards::attach(&state, std::slice::from_mut(&mut root), videos).await?;
+    crate::link_cards::attach(&state, &mut messages, videos).await?;
     Ok(Json(ThreadPageResponse {
         root,
         messages,

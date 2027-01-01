@@ -122,11 +122,11 @@ enum Command {
         /// starts without it. Managing them still works (the kill switch).
         #[arg(long, env = "YAPP_NO_INCOMING_WEBHOOKS", value_parser = clap::builder::FalseyValueParser::new())]
         no_incoming_webhooks: bool,
-        /// Never ask GitHub about anything: links to pull requests, issues and workflow
-        /// runs stay links. Without this, a public one linked in a workspace's channel
-        /// shows a card with its title and state, which this server asks
-        /// api.github.com for (each workspace has its own switch too). In the
-        /// environment, `1`, `true`, `yes` or `on`.
+        /// Never ask GitHub or YouTube about anything: links to pull requests, issues,
+        /// workflow runs and videos stay links. Without this, a public one linked in a
+        /// workspace's channel shows a card with its title, which this server asks
+        /// api.github.com or www.youtube.com for (each workspace has its own switch too).
+        /// In the environment, `1`, `true`, `yes` or `on`.
         #[arg(long, env = "YAPP_NO_LINK_CARDS", value_parser = clap::builder::FalseyValueParser::new())]
         no_link_cards: bool,
         /// Development only: ask a stand-in for GitHub's API on this machine

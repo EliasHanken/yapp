@@ -161,7 +161,7 @@ curl https://chat.example.org/healthz      # prints "ok"
 The server refuses plain HTTP on a public address. Without `YAPP_TLS_CERT` and
 `YAPP_TLS_KEY` it only binds to this machine (127.0.0.1).
 
-### What the server asks GitHub
+### What the server asks GitHub and YouTube
 
 A link to a public pull request, issue, workflow run, commit, release or to lines of a file
 on GitHub, in a workspace's channel, shows a card with what it is. The server asks `https://api.github.com` for it,
@@ -170,6 +170,13 @@ are linked, never who linked them or where. It answers 60 such requests an hour 
 address: past that, new links stay plain links until the next hour, and cards keep the time
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
+
+A link to a video on YouTube gets a card with its title and channel. The server asks
+`https://www.youtube.com` for them, without an account: at most 120 requests an hour, of
+which one person's links and visits may cause 15 and a workspace's 30. YouTube sees your
+server's address and which videos are linked, never who linked them, who reads it or where.
+What it said is deleted after 30 days; your database backups keep it as long as you keep
+them.
 
 In a channel that has a repository, a number like `#123` is a link to its issue or pull
 request, and resting the pointer on it asks for the title, if it isn't held already: 10 an

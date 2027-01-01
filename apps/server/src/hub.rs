@@ -178,6 +178,8 @@ struct Conn {
     games_together: bool,
     /// Negotiated `lines.live.v1`.
     live_lines: bool,
+    /// Negotiated `link_cards.youtube.v1`: may be sent cards for videos.
+    youtube_cards: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
@@ -312,6 +314,7 @@ pub struct Registration {
     pub wants_later: bool,
     pub wants_games_together: bool,
     pub wants_live_lines: bool,
+    pub wants_youtube_cards: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -640,6 +643,7 @@ impl Hub {
             wants_later,
             wants_games_together,
             wants_live_lines,
+            wants_youtube_cards,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -674,6 +678,7 @@ impl Hub {
             later: wants_later,
             games_together: wants_games_together,
             live_lines: wants_live_lines,
+            youtube_cards: wants_youtube_cards,
         };
         let mut out = voice::Outbox::default();
         let mut dead = Vec::new();
