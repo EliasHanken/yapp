@@ -196,7 +196,18 @@ async fn on_message(tx: &mut PgConnection, message: MessageId) -> sqlx::Result<O
 
 /// `message` is deleted: its ask is over, and everything it said goes, waiting events included.
 /// The row stays, so that it still counts for the day.
+///
+/// The ask's app is held first: storing the event of this delete needs it, and whoever stops the
+/// app or gives it a new version holds it and then wants its asks. The other way round, the two
+/// would wait for each other.
 pub(crate) async fn forget(tx: &mut PgConnection, message: MessageId) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT 1 FROM apps WHERE id = (SELECT app_id FROM app_asks WHERE message_id = $1) \
+         FOR KEY SHARE",
+    )
+    .bind(message.as_uuid())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE app_asks SET asked = NULL, card = NULL, fingerprint = NULL, answer_says = NULL, \
          bot_says = NULL, untold = false, over_at = coalesce(over_at, clock_timestamp()), \

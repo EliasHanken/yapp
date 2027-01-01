@@ -912,6 +912,9 @@ kept out of one channel doesn't wait for any of these today. An answer at that s
 and the question at the take finds it. Time is `clock_timestamp()`. `now()` is when the transaction began, and one that
 waited for a lock would say yes after the end.
 
+**Deleting an ask's message holds its app before the ask.** The bot may hear of the delete, and storing that event needs
+the app. Pausing, killing, uninstalling and a new version hold the app and then want its asks.
+
 ### Once
 
 `open` → `yes` → `begun` → `done` or `failed`. From `open` also `no`, `ran out`, `taken back` and `stopped`. From

@@ -444,3 +444,68 @@ async fn only_a_bot_that_may_asks(pool: PgPool) {
         (StatusCode::FORBIDDEN, "missing_scope")
     );
 }
+
+/// Somebody deletes an ask's message, and a moment later somebody else does `stop`: each holds
+/// what the other needs next, unless both take the app before the ask.
+async fn deleted_just_before(pool: PgPool, stop: impl AsyncFnOnce(&Shop)) {
+    let mut s = Shop::new(pool).await;
+    // The bot hears of the delete, and storing that needs its app.
+    let scopes = ["asks", "commands", "messages:read", "messages:write"];
+    let more = format!("events = [\"message.deleted\"]\n{MORE}");
+    s.app = s.c.bot_app(&s.alice, LISTENS, &scopes, &more).await;
+    let ask = s.asks().await;
+    let id: Uuid = ask.id.parse().unwrap();
+    let held = s.c.hold(ONE_ASK, &[id]).await;
+    let path = format!(
+        "/v1/channels/{}/messages/{}",
+        s.channel, ask.made.message_id
+    );
+    let deletes = s.c.delete(&s.alice, &path);
+    let (deleted, ()) = s.c.one_behind_the_other(held, deletes, stop(&s)).await;
+    assert!(deleted.status().is_success(), "{}", deleted.status());
+    assert_eq!(s.written(&ask).await, "stopped");
+    let sql = "SELECT count(*) FROM app_asks WHERE card IS NOT NULL";
+    let left: i64 = sqlx::query_scalar(sql).fetch_one(&s.c.pool).await.unwrap();
+    assert_eq!(left, 0, "its words are gone");
+}
+
+const LISTENS: &str = "com.example.listens";
+const ONE_ASK: &str = "SELECT 1 FROM app_asks WHERE id = ANY($1) FOR UPDATE";
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_an_ask_never_keeps_its_app_from_being_paused(pool: PgPool) {
+    deleted_just_before(pool, async |s| {
+        let app = s.app.installation.app_id;
+        let r =
+            s.c.patch_app(&s.alice, app, json!({ "paused": true }))
+                .await;
+        assert!(r.status().is_success(), "{}", r.status());
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_an_ask_never_keeps_its_app_from_being_killed(pool: PgPool) {
+    deleted_just_before(pool, async |s| {
+        let r =
+            s.c.set_killed(&s.alice, s.app.installation.app_id, true)
+                .await;
+        assert!(r.status().is_success(), "{}", r.status());
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_an_ask_never_keeps_its_app_from_a_new_version(pool: PgPool) {
+    deleted_just_before(pool, async |s| {
+        let scopes = ["asks", "commands", "messages:read", "messages:write"];
+        let next = manifest_for(LISTENS, "1.0.1", &scopes, MORE).replace("\"Poll\"", "\"Shop\"");
+        s.c.offers(s.app.installation.app_id, &next).await;
+    })
+    .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_an_ask_never_keeps_its_app_from_being_uninstalled(pool: PgPool) {
+    deleted_just_before(pool, async |s| s.uninstalls().await).await;
+}
