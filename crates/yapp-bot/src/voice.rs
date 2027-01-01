@@ -27,6 +27,9 @@ pub enum VoiceNews {
         anyone: bool,
         /// Somebody listens to the bot there.
         listened: bool,
+        /// Everybody in the workspace sees the room. If not, its name and what plays there are
+        /// for its own chat only.
+        everyone: bool,
     },
     /// The bot's place in a room ended, and not because it left.
     Ended { channel: ChannelId, why: PlaceEnded },
@@ -40,7 +43,8 @@ pub trait HearsVoice: Send + Sync {
 }
 
 impl Client {
-    /// The voice rooms an admin let the bot play in, as far as it can see them.
+    /// The voice rooms an admin let the bot play in, as far as it can see them. Name one
+    /// elsewhere than in its own chat only if [`everyone`](BotVoiceRoomDto::everyone) sees it.
     pub async fn voice_rooms(&self) -> Result<Vec<BotVoiceRoomDto>> {
         let rooms: BotVoiceRooms = self.get(&["voice"]).await?;
         Ok(rooms.rooms)
@@ -48,7 +52,12 @@ impl Client {
 
     /// Take a place in a voice room, or say what's playing if the bot has one: `playing` is 1 to
     /// 60 characters on one line. A pass comes when it takes the place, and with `new_pass`,
-    /// for a bot that lost its connection to the media server.
+    /// for a bot that lost its connection to the media server. If it can't play there now, the
+    /// error's code says why: [`RoomEmpty`], [`BotsFull`] or [`TooManyRooms`].
+    ///
+    /// [`RoomEmpty`]: yapp_protocol::http::ErrorCode::RoomEmpty
+    /// [`BotsFull`]: yapp_protocol::http::ErrorCode::BotsFull
+    /// [`TooManyRooms`]: yapp_protocol::http::ErrorCode::TooManyRooms
     pub async fn take_place(
         &self,
         room: ChannelId,

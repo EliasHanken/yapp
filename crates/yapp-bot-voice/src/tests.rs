@@ -40,7 +40,6 @@ struct Is {
     has_place: bool,
     /// How long it takes to answer.
     takes: Duration,
-    anyone: bool,
     /// So many goodbyes don't reach it.
     unheard: usize,
 }
@@ -105,10 +104,6 @@ impl Server for Made {
         Ok(())
     }
 
-    async fn anyone_in(&self, _: ChannelId) -> yapp_bot::Result<bool> {
-        Ok(self.is.lock().unwrap().anyone)
-    }
-
     async fn who_is_in(&self, _: ChannelId, all: &[UserId]) -> yapp_bot::Result<Vec<UserId>> {
         Ok(all[..1].to_vec())
     }
@@ -149,6 +144,7 @@ impl Trial {
             allowed: true,
             anyone,
             listened,
+            everyone: true,
         });
     }
 
@@ -422,7 +418,7 @@ async fn an_empty_room_holds_the_song_until_somebody_comes() {
     sleep(SECOND).await;
     trial
         .server
-        .refuses((0..3).map(|_| refusal(409, ErrorCode::Conflict)));
+        .refuses((0..3).map(|_| refusal(409, ErrorCode::RoomEmpty)));
     trial.ends(PlaceEnded::Empty);
     sleep(150 * SECOND).await;
     assert_eq!(room.state(), State::NobodyThere);
@@ -443,7 +439,7 @@ async fn a_room_that_stays_empty_is_given_up() {
     // Each look into the empty room is refused.
     trial
         .server
-        .refuses((0..100).map(|_| refusal(409, ErrorCode::Conflict)));
+        .refuses((0..100).map(|_| refusal(409, ErrorCode::RoomEmpty)));
     let from = Instant::now();
     let over = tokio::time::timeout(60 * 60 * SECOND, room.ended()).await;
     assert!(over.is_ok(), "it waits for ever");
@@ -467,7 +463,7 @@ async fn a_bot_may_wait_for_somebody_for_ever() {
     // Each look into the empty room is refused.
     trial
         .server
-        .refuses((0..10_000).map(|_| refusal(409, ErrorCode::Conflict)));
+        .refuses((0..10_000).map(|_| refusal(409, ErrorCode::RoomEmpty)));
     sleep(24 * 3600 * SECOND).await;
     assert_eq!(room.state(), State::NobodyThere);
     let left = tokio::time::timeout(60 * SECOND, voice.leave_all()).await;
@@ -492,7 +488,7 @@ async fn two_calls_to_enter_at_once_are_one_place() {
 #[tokio::test(start_paused = true)]
 async fn if_the_first_of_two_cant_enter_the_second_tries_itself() {
     let trial = Trial::new();
-    trial.server.refuses([refusal(409, ErrorCode::Conflict)]);
+    trial.server.refuses([refusal(409, ErrorCode::RoomEmpty)]);
     let (one, two) = tokio::join!(
         trial.voice.join(trial.channel),
         trial.voice.join(trial.channel)
@@ -530,14 +526,17 @@ async fn why_it_cant_enter_is_told_and_no_place_is_left_behind() {
     let trial = Trial::new();
     trial.server.refuses([
         refusal(403, ErrorCode::Forbidden),
-        refusal(409, ErrorCode::Conflict),
+        refusal(409, ErrorCode::RoomEmpty),
+        refusal(409, ErrorCode::BotsFull),
+        refusal(409, ErrorCode::TooManyRooms),
         Error::Network("nobody answers".into()),
     ]);
-    trial.server.is.lock().unwrap().anyone = true;
     let join = || trial.voice.join(trial.channel);
     assert!(matches!(join().await, Err(JoinError::NotAllowed(_))));
+    assert!(matches!(join().await, Err(JoinError::NobodyThere)));
     assert!(matches!(join().await, Err(JoinError::Full)));
-    assert_eq!(trial.server.asked(), ["enter -", "enter -"]);
+    assert!(matches!(join().await, Err(JoinError::TooManyRooms)));
+    assert_eq!(trial.server.asked(), ["enter -"; 4]);
     assert!(matches!(join().await, Err(JoinError::Server(_))));
     // It may have been heard after all.
     assert_eq!(trial.server.asked(), ["enter -", "leave"]);

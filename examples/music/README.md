@@ -21,8 +21,8 @@ One person has at most 20 songs waiting. When nobody has listened for five minut
 there, the bot forgets the queue and leaves, until somebody writes `/play` again.
 
 The panel **Music** shows the same on a page beside a chat, with folders and stations to press. It
-shows a room only if you name it as `room` in `music.toml`: whoever reads that chat then sees the
-room's name and what plays there, also if they can't see the room.
+shows a room only if you name it as `room` in `music.toml`, and only while everybody in the
+community can see that room: never a private one, or one that somebody is kept out of.
 
 | File | What's in it |
 |---|---|
@@ -55,8 +55,8 @@ like: their rules forbid it.
 
 Ogg and FLAC files, AAC stations, covers, and votes to skip.
 
-- `room` in `music.toml` is a name. If that room goes and another one gets its name, the page shows
-  that one.
+- `room` in `music.toml` is a name. If that room goes and another one that everybody sees gets its
+  name, the page shows that one.
 - A mistake in a line of `music.toml` with an address in it is told by the line's number alone.
 - Songs are found when the bot starts. A folder in it that's exchanged for a link afterwards is
   followed.

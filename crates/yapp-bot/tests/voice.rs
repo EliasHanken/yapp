@@ -128,7 +128,7 @@ async fn the_gateway_tells_of_voice_rooms_in_order() {
     let channel = ChannelId::new();
     let room = |listened: bool| {
         json!({ "type": "voice.room", "channel_id": channel, "allowed": true, "anyone": true,
-                "listened": listened })
+                "listened": listened, "everyone": listened })
     };
     let frames = [
         json!({ "type": "ready", "installation_id": yapp_bot::types::InstallationId::new(),
@@ -157,6 +157,7 @@ async fn the_gateway_tells_of_voice_rooms_in_order() {
         allowed: true,
         anyone: true,
         listened,
+        everyone: listened,
     };
     let why = PlaceEnded::SentOut;
     let heard = [

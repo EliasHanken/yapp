@@ -85,6 +85,7 @@ impl Done {
         let seated = seated.chain(state.hub.players_in(channel));
         let seated: Vec<UserId> = seated.chain(state.hub.speakers_in(channel)).collect();
         state.recheck_seats(&seated).await;
+        crate::apps::speaking::seen_by_others(state, channel).await;
     }
 }
 
