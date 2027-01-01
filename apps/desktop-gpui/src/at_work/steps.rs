@@ -151,6 +151,13 @@ impl Work {
         work
     }
 
+    /// It goes, as nobody works on it any more and nothing was said, or it's there after all.
+    pub(crate) fn stays(&mut self, stays: bool, now: Instant) {
+        let at = Moment { now, less: false };
+        let to = if stays { 1.0 } else { 0.0 };
+        self.came.go(to, plain(300.0), at);
+    }
+
     /// How much of it is there now, from 0 to 1.
     pub(crate) fn came(&mut self, now: Instant, less: bool) -> f32 {
         self.came.tick(Moment { now, less });
@@ -836,6 +843,7 @@ impl Work {
         let is = match row.kind {
             Kind::Asking => None,
             Kind::Step(Is::Going) if self.says.stands == Stands::Waits => Some("waits"),
+            Kind::Step(Is::Going) if self.says.stands == Stands::Quiet => Some("begun"),
             Kind::Step(Is::Going) => Some("going on"),
             Kind::Step(Is::Done) => Some("done"),
             Kind::Step(Is::Failed) => Some("didn't work"),

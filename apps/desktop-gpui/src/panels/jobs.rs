@@ -60,20 +60,29 @@ impl Shell {
         owner == Some(self.client.user_id())
     }
 
+    /// The tab of the job that `row` is about, if it's the message that changes with that job: an agent
+    /// answers more than once, and the one that says where to look names the tab.
+    fn tab_named_in(&self, row: &MessageView) -> Option<&PanelDto> {
+        let order = row.reply_to.as_ref()?.id;
+        self.panels_here().iter().find(|panel| {
+            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
+            is_its
+                && panel.bot.id == row.author.id
+                && row.body.contains(&format!("**{}**", panel.title))
+        })
+    }
+
+    pub(super) fn names_its_tab(&self, row: &MessageView) -> bool {
+        self.tab_named_in(row).is_some()
+    }
+
     /// The way from `row`, the message that says how a job stands, to the job's tab.
     pub(crate) fn render_job_tab(
         &self,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let order = row.reply_to.as_ref()?.id;
-        // An agent answers more than once. The one that says where to look names the tab.
-        let tab = self.panels_here().iter().find(|panel| {
-            let is_its = panel.job.as_ref().is_some_and(|job| job.order == order);
-            is_its
-                && panel.bot.id == row.author.id
-                && row.body.contains(&format!("**{}**", panel.title))
-        })?;
+        let tab = self.tab_named_in(row)?;
         let (key, title) = (PanelKey::from(tab), tab.title.clone());
         let id = format!("open-job-tab-{}", row.local_id);
         let open = secondary_button(id, "Open the tab", &self.theme)

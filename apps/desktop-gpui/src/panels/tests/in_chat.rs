@@ -9,7 +9,7 @@ use yapp_protocol::agent_doing::{self, AgentDoingDto, AgentDoingKind};
 use yapp_protocol::agent_tabs::PanelJobDto;
 use yapp_protocol::http::{MessageDto, ReplyRef};
 
-use super::super::in_chat::{Known, Place, said as said_of};
+use super::super::in_chat::{Known, Place, said as said_of, what_stays};
 use super::*;
 use crate::agent_word::Whose;
 use crate::at_work::{Is, Says, Stands};
@@ -354,4 +354,416 @@ fn its_first_word_comes_in_softly(cx: &mut TestAppContext) {
         assert_eq!(moved > 5, !less, "{tops:?}");
         assert!(steps.iter().all(|step| *step < 30.0), "{tops:?}");
     }
+}
+
+/// The tab says that the job is over, and the page that's here is from before that.
+#[test]
+fn a_job_that_is_over_isnt_said_to_go_on() {
+    let says = of(Some(&held(WORKING, plan())), None, true).expect("a job");
+    assert_ne!(says.stands, Stands::Going);
+}
+
+/// A page that can't be read as a job's says nothing, so the message keeps its words.
+#[gpui::test]
+fn a_page_that_isnt_understood_hides_no_words(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    assert!(is_seen(&mut o, "text-1"), "before its page is here");
+    has_page(&mut o, &tab, held(("Later", RowTone::Unsure), plan()));
+    does(&mut o, &order, &agent, Some(AgentDoingKind::Thinking));
+    assert!(is_seen(&mut o, "text-1"));
+}
+
+/// Whether the words called `selector` are drawn.
+fn is_seen(o: &mut Opened<'_>, selector: &'static str) -> bool {
+    let at = o.cx.debug_bounds(selector);
+    at.is_some_and(|at| at.size.height > px(0.0))
+}
+
+const RESULT: &str = "All of it is there. Checked: the whole suite, by yapp-agent";
+
+/// The agent's first answer isn't loaded: the result is no first answer, and its words stay.
+#[gpui::test]
+fn a_result_keeps_its_words_while_the_first_answer_isnt_loaded(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, true);
+    arrives(&mut o, message(channel, 90, &person("Kim"), "Good morning"));
+    arrives(&mut o, answer(&order, 91, &agent, RESULT));
+    assert!(is_seen(&mut o, "text-1"), "before its page is here");
+    has_page(&mut o, &tab, held(("Done", RowTone::Good), plan()));
+    assert!(is_seen(&mut o, "text-1"));
+}
+
+/// The same with all of it here, and much said in between: only what's near the screen is read.
+#[gpui::test]
+fn a_result_keeps_its_words_far_below_the_first_answer(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let (agent, kim) = (forge(), person("Kim"));
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, true);
+    let first = answer(&order, 2, &agent, PROMISE);
+    let result = answer(&order, 203, &agent, RESULT);
+    let between = (3..203).map(|n| message(channel, n, &kim, "And what else?"));
+    let all = [order, first].into_iter().chain(between).chain([result]);
+    let kept = o.cache.apply_messages(all.collect());
+    o.rt.block_on(kept).expect("kept");
+    o.shell(|s, _, cx| {
+        s.on_event(
+            Some(ClientEvent::MessagesChanged {
+                channel_id: channel,
+            }),
+            cx,
+        );
+    });
+    o.run_jobs();
+    assert!(is_seen(&mut o, "text-202"), "before its page is here");
+    has_page(&mut o, &tab, held(("Done", RowTone::Good), plan()));
+    assert!(is_seen(&mut o, "text-202"));
+}
+
+/// Somebody deletes the agent's first word. Its result isn't that, and stays.
+#[gpui::test]
+fn a_result_keeps_its_words_once_the_first_answer_is_deleted(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, true);
+    let first = answer(&order, 2, &agent, PROMISE);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, first.clone());
+    arrives(&mut o, answer(&order, 3, &agent, RESULT));
+    has_page(&mut o, &tab, held(("Done", RowTone::Good), plan()));
+    assert!(is_seen(&mut o, "text-2"), "with the first one there");
+    arrives(
+        &mut o,
+        MessageDto {
+            deleted: true,
+            body: String::new(),
+            rev: 1,
+            ..first
+        },
+    );
+    let rows = o.shell(|s, _, _| s.list.as_ref().unwrap().len());
+    assert_eq!(rows, 2, "the order and the result");
+    assert!(is_seen(&mut o, "text-1"));
+}
+
+/// What isn't drawn of the message, as the work says it, isn't read out either.
+#[gpui::test]
+fn words_that_the_work_stands_for_arent_read_out(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    has_page(&mut o, &tab, held(WORKING, plan()));
+    assert!(!is_seen(&mut o, "text-1"));
+    let all = said(&mut o);
+    let read: Vec<_> = all.iter().filter(|l| l.contains("I'll add it")).collect();
+    assert!(read.is_empty(), "{read:?}");
+}
+
+/// A server that has the page of one job, and counts how often it was asked for it.
+struct Serves {
+    page: std::sync::Arc<std::sync::Mutex<PanelPage>>,
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Serves {
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The open channel of an app that's connected to such a server, with `tab` and its `page`.
+fn served<'a>(cx: &'a mut TestAppContext, first: PanelPage) -> (Opened<'a>, ChannelId, Serves) {
+    let serves = Serves {
+        page: std::sync::Arc::new(std::sync::Mutex::new(first)),
+        asked: std::sync::Arc::default(),
+    };
+    let (page, asked) = (serves.page.clone(), serves.asked.clone());
+    let answer = move |request: crate::form::testing::Asked| {
+        let is_page = request.path.contains("/panels/");
+        let body = match is_page {
+            true => {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let page = page.lock().unwrap().clone();
+                let answer = PanelAnswer::Page {
+                    rev: page.rev,
+                    content: page.content,
+                    changed_at: page.changed_at,
+                    sent_at: page.sent_at,
+                    quiet_since: page.quiet_since,
+                    now: None,
+                };
+                (200, serde_json::to_vec(&answer).expect("an answer"))
+            }
+            false => (
+                403,
+                br#"{"error": {"code": "forbidden", "message": "no"}}"#.to_vec(),
+            ),
+        };
+        async move { body }
+    };
+    let home = workspace("Home", Role::Member, &["games"]);
+    let channel = home.channels[0].id;
+    let mut o = crate::shell_fixture::open_served(cx, vec![home], answer);
+    o.shell(|s, _, cx| {
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.client.pretend_online();
+        s.client.pretend_server_has_panels(true);
+        s.select_channel(channel, cx);
+    });
+    o.bring_to_front();
+    resize(&mut o, WIDE);
+    (o, channel, serves)
+}
+
+fn lists(o: &mut Opened<'_>, channel: ChannelId, tab: &PanelDto) {
+    o.shell(|s, _, cx| s.panels_listed(channel, vec![tab.clone()], cx));
+    o.run_jobs();
+}
+
+/// The job ends while one reads further down, more than a minute after its page last changed, so
+/// the server tells this app nothing of that page. Back at it, it's over.
+#[gpui::test]
+fn a_job_that_ended_while_scrolled_away_is_over(cx: &mut TestAppContext) {
+    let (mut o, channel, serves) = served(cx, held(WORKING, plan()));
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab);
+    assert!(says(&mut o, "Write it, going on"));
+    let kim = person("Kim");
+    let more = (3..203).map(|n| message(channel, n, &kim, "And what else?"));
+    o.rt.block_on(o.cache.apply_messages(more.collect()))
+        .expect("kept");
+    o.shell(|s, _, cx| {
+        let channel_id = channel;
+        s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx);
+        let list = s.list.as_ref().unwrap();
+        list.state.scroll_to_end();
+        cx.notify();
+    });
+    o.run_jobs();
+    assert!(!says(&mut o, "Write it, going on"), "out of sight");
+    o.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(180));
+    o.run_jobs();
+    let mut done = held(("Done", RowTone::Good), vec![("Read it".into(), PAST)]);
+    done.rev = 2;
+    *serves.page.lock().unwrap() = done;
+    lists(&mut o, channel, &tab_over(&tab));
+    o.shell(|s, _, cx| {
+        let list = s.list.as_ref().unwrap();
+        list.state.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        cx.notify();
+    });
+    o.run_jobs();
+    crate::motion::frames::a_second(o.cx);
+    o.run_jobs();
+    assert!(
+        !says(&mut o, "Write it, going on"),
+        "asked {}",
+        serves.asked()
+    );
+    assert!(says(&mut o, "Done in 12 minutes, 1 step"));
+}
+
+fn tab_over(tab: &PanelDto) -> PanelDto {
+    let mut tab = tab.clone();
+    tab.job.as_mut().unwrap().over = true;
+    tab
+}
+
+/// An agent that's gone while it waits for a yes: nothing moves, so nothing draws, and the page is
+/// asked for all the same.
+#[gpui::test]
+fn one_that_vanished_while_it_waited_isnt_waited_for(cx: &mut TestAppContext) {
+    let waits = held(("Waits for its owner", RowTone::Warning), plan());
+    let (mut o, channel, serves) = served(cx, waits.clone());
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab);
+    crate::motion::frames::a_second(o.cx);
+    let before = serves.asked();
+    *serves.page.lock().unwrap() = PanelPage {
+        quiet_since: Some(OffsetDateTime::now_utc()),
+        ..waits
+    };
+    for _ in 0..10 {
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(30));
+        o.cx.run_until_parked();
+    }
+    o.run_jobs();
+    assert!(serves.asked() > before, "asked {before} times in all");
+    assert!(says(&mut o, "Forge: Not heard from"));
+}
+
+/// What the work doesn't say of the message that changes with the job.
+#[test]
+fn what_only_the_message_says_stays() {
+    let stays = |body| what_stays(body).unwrap_or_default();
+    let body = "I'll add it.\n0 of 2 · 1 minute · 2 messages of yours wait · watch it on the tab \
+                **Dark theme**\n0 of 2 steps done. See it grow in Docs: `Dark theme`.";
+    assert_eq!(
+        stays(body),
+        "2 messages of yours wait · See it grow in Docs: Dark theme."
+    );
+    assert_eq!(stays(PROMISE), "");
+    assert_eq!(stays("No messages of yours wait"), "");
+}
+
+/// It's seen under the work, and read out.
+#[gpui::test]
+fn the_way_to_its_page_in_docs_stays(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    let body = format!("{PROMISE}\nSee it grow in Docs: `The shop`.");
+    arrives(&mut o, answer(&order, 2, &agent, &body));
+    assert!(!is_seen(&mut o, "work-stays"));
+    has_page(&mut o, &tab, held(WORKING, plan()));
+    assert!(is_seen(&mut o, "work-stays") && !is_seen(&mut o, "text-1"));
+    let read = said(&mut o);
+    let read = read.iter().filter(|l| l.contains("grow in Docs: The shop"));
+    assert_eq!(read.count(), 1);
+}
+
+/// The page says that nothing was heard of the agent, and after that a word of it came.
+#[test]
+fn a_newer_word_was_heard_after_all() {
+    let ago = |minutes| OffsetDateTime::now_utc() - time::Duration::minutes(minutes);
+    let silent = |since| PanelPage {
+        quiet_since: Some(since),
+        ..held(WORKING, plan())
+    };
+    let stands = |page, kind| of(Some(&page), kind, false).expect("a job").stands;
+    let works = Some(AgentDoingKind::Editing);
+    assert_eq!(stands(silent(ago(2)), None), Stands::Quiet);
+    assert_eq!(stands(silent(ago(2)), works), Stands::Going);
+    assert_eq!(stands(silent(ago(-2)), works), Stands::Quiet);
+}
+
+/// An agent that stops without a word doesn't go in one frame; and it's an agent as in any message.
+#[gpui::test]
+fn one_that_stops_without_an_answer_goes_softly(cx: &mut TestAppContext) {
+    for less in [false, true] {
+        let (mut o, channel) = games(cx, &[]);
+        o.cx.update(|_, cx| cx.set_reduce_motion(less));
+        resize(&mut o, WIDE);
+        let agent = forge();
+        let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+        arrives(&mut o, order.clone());
+        let here = vec![agent.clone()];
+        o.shell(|s, _, _| s.channel_people.insert(channel, here));
+        does(&mut o, &order, &agent, Some(AgentDoingKind::Thinking));
+        crate::motion::frames::a_second(o.cx);
+        assert!(says(&mut o, "Forge's profile"));
+        does(&mut o, &order, &agent, None);
+        let mut there = 0;
+        for _ in 0..60 {
+            crate::motion::frames::frame(o.cx);
+            there += usize::from(o.cx.debug_bounds("work-taken-up").is_some());
+        }
+        assert_eq!(there > 5, !less, "there for {there} frames");
+        assert!(there < 40, "it's gone");
+        does(&mut o, &order, &agent, Some(AgentDoingKind::Thinking));
+        crate::motion::frames::a_second(o.cx);
+        assert!(o.cx.debug_bounds("work-taken-up").is_some(), "it's back");
+    }
+}
+
+/// The page of a job changes often. Only who has it on screen asks for it each time.
+#[gpui::test]
+fn a_job_out_of_sight_is_asked_for_once_its_back(cx: &mut TestAppContext) {
+    let (mut o, channel, serves) = served(cx, held(WORKING, plan()));
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    let kim = person("Kim");
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab);
+    let more = (3..203).map(|n| message(channel, n, &kim, "And what else?"));
+    o.rt.block_on(o.cache.apply_messages(more.collect()))
+        .expect("kept");
+    let scrolls = |o: &mut Opened<'_>, to: usize| {
+        o.shell(|s, _, cx| {
+            s.list.as_ref().unwrap().state.scroll_to(gpui::ListOffset {
+                item_ix: to,
+                offset_in_item: px(0.0),
+            });
+            cx.notify();
+        });
+        o.run_jobs();
+    };
+    let changes = |o: &mut Opened<'_>| {
+        o.shell(|s, _, cx| s.job_changed(&PanelKey::from(&tab), cx));
+        o.run_jobs();
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        o.run_jobs();
+    };
+    o.shell(|s, _, cx| {
+        let channel_id = channel;
+        s.on_event(Some(ClientEvent::MessagesChanged { channel_id }), cx)
+    });
+    scrolls(&mut o, 190);
+    let before = serves.asked();
+    changes(&mut o);
+    changes(&mut o);
+    assert_eq!(serves.asked(), before, "nobody sees it");
+    scrolls(&mut o, 0);
+    o.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    o.run_jobs();
+    assert_eq!(serves.asked(), before + 1, "once for both");
+    changes(&mut o);
+    assert_eq!(serves.asked(), before + 2);
+}
+
+/// Once the page says how the job ended there's nothing to ask for, and nothing goes on by itself.
+#[gpui::test]
+fn a_job_that_is_over_is_asked_for_no_more(cx: &mut TestAppContext) {
+    let (mut o, channel, serves) = served(cx, held(("Done", RowTone::Good), plan()));
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, true);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    lists(&mut o, channel, &tab);
+    let before = serves.asked();
+    assert!(before > 0);
+    for _ in 0..5 {
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(61));
+        o.run_jobs();
+    }
+    assert_eq!(serves.asked(), before);
+    assert!(o.shell(|s, _, _| s.panels.in_chat.clock.is_none()));
 }

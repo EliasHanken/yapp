@@ -113,13 +113,14 @@ impl Shell {
         let collapsed = self.is_collapsed(&row);
         let official = self.is_official(&row.author, cx);
         let agent = row.author.bot && self.is_known_agent(row.author.id);
-        let label = row_label(&row, &name, &time, collapsed, (official, agent));
         let being_edited = self.editing.as_ref().is_some_and(|e| e.is(row.id));
         let work = (in_channel && !collapsed)
-            .then(|| self.work_in_row(&row, prev.as_ref(), cx))
+            .then(|| self.work_in_row(ix, &row, cx))
             .flatten();
+        let read = self.as_read_out(&row);
+        let label = row_label(&read, &name, &time, collapsed, (official, agent));
         let taken_up = match in_channel && !row.author.bot {
-            true => self.render_taken_up(&row, cx),
+            true => self.render_taken_up(ix, &row, cx),
             false => Vec::new(),
         };
         // An agent at work has its ball and its name, whoever wrote before.
@@ -200,7 +201,10 @@ impl Shell {
         let drag_active = selection.is_some_and(|sel| sel.dragging);
         let edited = edited_mark(row.edited, row.author.bot);
         let gutter = match (working_ball, layout.header) {
-            (Some(ball), _) => ball,
+            (Some(ball), _) => {
+                let id = ("msg-author-picture", local_id as u64 as usize);
+                self.opens_profile(id.into(), &row.author, ball, cx)
+            }
             (None, true) => self.render_author_picture(&row, cx),
             (None, false) => gutter_time(&time, local_id, edited, &t),
         };
@@ -416,7 +420,8 @@ impl Shell {
         let collapsed = self.is_collapsed(row);
         let agent = row.author.bot && self.is_known_agent(row.author.id);
         let name = shown_name(&row.author);
-        row_label(row, name, &time, collapsed, (official, agent))
+        let read = self.as_read_out(row);
+        row_label(&read, name, &time, collapsed, (official, agent))
     }
 
     /// The list of messages above `pane`'s composer, if it's open.
@@ -483,10 +488,22 @@ impl Shell {
     fn render_author_picture(&mut self, row: &MessageView, cx: &mut Context<Self>) -> AnyElement {
         let size = self.theme.layout.avatar_size;
         let picture = self.render_avatar(&row.author, size, cx);
-        let author = row.author.clone();
-        let menu_for = row.author.clone();
+        let id = ("msg-author-picture", row.local_id as u64 as usize);
+        self.opens_profile(id.into(), &row.author, picture, cx)
+    }
+
+    /// `picture` of `author`: pressed it opens their card, and right-clicked their menu.
+    pub(crate) fn opens_profile(
+        &self,
+        id: gpui::ElementId,
+        author: &yapp_protocol::http::UserDto,
+        picture: impl gpui::IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let size = self.theme.layout.avatar_size;
+        let (author, menu_for) = (author.clone(), author.clone());
         div()
-            .id(("msg-author-picture", row.local_id as u64 as usize))
+            .id(id)
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{}'s profile",
@@ -495,7 +512,7 @@ impl Shell {
             .flex_none()
             .h(px(size))
             .cursor_pointer()
-            .map(|d| opens_card(d, &row.author, cx))
+            .map(|d| opens_card(d, &author, cx))
             .on_click(cx.listener(move |this, click, window, cx| {
                 cx.stop_propagation();
                 this.toggle_profile_card(author.clone(), Opener::Author, click, window, cx)

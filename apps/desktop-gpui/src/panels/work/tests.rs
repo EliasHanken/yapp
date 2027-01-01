@@ -131,3 +131,10 @@ fn a_step_put_in_before_others_makes_them_no_new_ones() {
     );
     assert_ne!(before[1], before[2], "two of the same words are two");
 }
+
+/// The list says that the job is over, and the page that's here is from before.
+#[test]
+fn a_question_from_before_the_end_is_no_trouble() {
+    let waits = [top("Waits for its owner", RowTone::Warning, "")];
+    assert_eq!(Work::read(&waits, true).unwrap().stands, Stands::Waits);
+}

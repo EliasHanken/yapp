@@ -4,6 +4,7 @@
 //! The page of the job's tab says how it stands, and the live word what goes on right now
 //! ([`said`]); `at_work.rs` draws it. Without a page there's only the word.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -18,7 +19,7 @@ use yapp_client_core::agent_doing::AgentDoing;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::cards;
 use yapp_client_core::panels::{PanelKey, PanelPage, PanelShows, a_moment};
-use yapp_client_core::{ClientError, ConnectionState};
+use yapp_client_core::{ClientError, ConnectionState, format};
 use yapp_domain::{MessageId, UserId, mentions_bot};
 use yapp_protocol::agent_doing::AgentDoingKind;
 use yapp_protocol::http::UserDto;
@@ -58,6 +59,14 @@ pub(super) struct InChat {
     asked: HashMap<PanelKey, Asked>,
     /// Those who are known to be agents, as only agents have jobs.
     agents: HashSet<UserId>,
+    /// Who was at work under each message when that was drawn last, before a first answer.
+    under: HashMap<MessageId, Vec<UserDto>>,
+    /// The messages whose words the work stands for, by their rows, and what of those stays.
+    stands_for: HashMap<i64, Option<String>>,
+    /// Draws the chat now and then while a job in it isn't over, as each is asked for as it's drawn.
+    pub(super) clock: Option<Task<()>>,
+    /// Such a job was drawn since that last happened.
+    goes: bool,
 }
 
 /// A page that's shown in the chat was asked for.
@@ -65,9 +74,13 @@ struct Asked {
     at: Instant,
     /// The answer isn't here yet.
     waits: bool,
-    /// Something happened since: ask once more after the answer.
-    again: bool,
-    /// It was told that the page changed, and waits a moment before asking.
+    /// The job was over by then, so that its page says how it ended.
+    over: bool,
+    /// Such a page came: there's nothing more to ask for.
+    ended: bool,
+    /// The page changed since. It's asked for as it's drawn, and not out of sight.
+    changed: bool,
+    /// It waits a moment before asking, as everyone who sees the page is told at once.
     told: Option<Task<()>>,
 }
 
@@ -121,9 +134,8 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     } = *known;
     let name = cards::name(agent).to_owned();
     let page = known.tab.and_then(|(tab, page)| {
-        let over = tab.job.as_ref().is_some_and(|job| job.over);
         let page = page?;
-        Some((page, work::Work::read(&page.content, over)?))
+        Some((page, work::Work::read(&page.content, is_over(tab))?))
     });
     let word = live.as_ref().map(|live| agent_word::word(live, whose));
     let asked = match whose {
@@ -162,9 +174,14 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
         return Some(says);
     };
     let over = work.stands.is_over();
-    let quiet = !over && (page.quiet_since.is_some() || !online);
+    // The page is from before the end, and how that was isn't known yet.
+    let ended = !over && known.tab.is_some_and(|(tab, _)| is_over(tab));
+    // A newer word was heard after all.
+    let silent =
+        (page.quiet_since).is_some_and(|since| live.is_none_or(|live| live.since <= since));
+    let quiet = !over && (silent || !online);
     says.stands = match (work.stands, live) {
-        _ if quiet => Stands::Quiet,
+        _ if quiet || ended => Stands::Quiet,
         (work::Stands::Done, _) => Stands::Done,
         (work::Stands::Stopped, _) => Stands::Ended { trouble: false },
         (work::Stands::Trouble, _) => Stands::Ended { trouble: true },
@@ -175,6 +192,7 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
     };
     let plain = |words: String| (None, words);
     says.head = match (says.stands, word) {
+        (Stands::Quiet, _) if ended => plain("It has ended".to_owned()),
         (Stands::Quiet, _) if online => plain("Not heard from".to_owned()),
         (Stands::Quiet, _) => plain("Not connected".to_owned()),
         (Stands::Waits, _) => plain(needs_a_yes(whose)),
@@ -202,6 +220,39 @@ pub(super) fn said(known: &Known<'_>) -> Option<Says> {
         }
     }
     Some(says)
+}
+
+fn is_over(tab: &PanelDto) -> bool {
+    tab.job.as_ref().is_some_and(|job| job.over)
+}
+
+/// What of the message that changes with a job isn't in its work: where its page is in Docs, and that
+/// more was asked meanwhile. The agent's program writes both (`apps/agent/src/job/shown.rs`).
+pub(super) fn what_stays(body: &str) -> Option<String> {
+    const IN_DOCS: [&str; 4] = [
+        "See it grow in Docs: ",
+        "The result is at the top of ",
+        "The result may not be in ",
+        "It's in Docs: ",
+    ];
+    let in_docs = |line: &str| {
+        let from = IN_DOCS.iter().find_map(|words| line.find(words))?;
+        Some(format::rendered(&line[from..]).text.to_string())
+    };
+    let waits = |line: &str| {
+        let waits = |part: &&str| {
+            let words = part.trim_start_matches(|c: char| c.is_ascii_digit());
+            let known = [" message of yours waits", " messages of yours wait"];
+            words.len() < part.len() && known.contains(&words)
+        };
+        line.split(" · ").find(waits).map(str::to_owned)
+    };
+    let lines = || body.lines().rev();
+    let stays: Vec<String> = [lines().find_map(waits), lines().find_map(in_docs)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!stays.is_empty()).then(|| stays.join(" · "))
 }
 
 /// What goes on, on top: the newest step under way. Only what no step is called, as thinking, is said
@@ -301,13 +352,12 @@ impl Shell {
         is_one
     }
 
-    /// The first message of those here with which `agent` answers `order`.
-    fn first_answer(&self, (order, agent): Job) -> Option<i64> {
-        let mut rows = self.list.as_ref()?.loaded_rows();
-        let answers = |row: &&MessageView| {
+    /// Whether `agent` answers `order` in a message that's here.
+    fn has_answered(&self, (order, agent): Job) -> bool {
+        let answers = |row: &MessageView| {
             row.author.id == agent && row.reply_to.as_ref().is_some_and(|to| to.id == order)
         };
-        rows.find(answers).map(|row| row.local_id)
+        (self.list.as_ref()).is_some_and(|list| list.loaded_rows().any(answers))
     }
 
     /// Your agents that only show themselves as typing, and can only mean `row`: the newest that you
@@ -343,7 +393,7 @@ impl Shell {
         let it_is = types
             && self.client.agent_doing(self.channel?, agent).is_empty()
             && self.newest_asked(agent) == Some(order)
-            && self.first_answer((order, agent)).is_none();
+            && !self.has_answered((order, agent));
         it_is.then(|| AgentDoing {
             order,
             kind: AgentDoingKind::Working,
@@ -352,24 +402,55 @@ impl Shell {
         })
     }
 
-    /// The work that `row` is the message of, if it's an agent's first answer to what began a job.
+    /// The work that row `ix` is the message of, if it's an agent's first answer to what began a job.
     pub(crate) fn work_in_row(
         &mut self,
+        ix: usize,
         row: &MessageView,
-        before: Option<&MessageView>,
         cx: &mut Context<Self>,
     ) -> Option<WorkHere> {
+        self.panels.in_chat.stands_for.remove(&row.local_id);
         let job = (row.reply_to.as_ref()?.id, row.author.id);
-        if !row.author.bot || self.first_answer(job) != Some(row.local_id) {
+        let list = self.list.as_mut().filter(|_| row.author.bot)?;
+        if !list.is_first_answer(ix, job.0, job.1) {
             return None;
         }
+        let before = ix.checked_sub(1).and_then(|before| list.row(before));
         let is_under = before.is_some_and(|before| before.id == Some(job.0));
-        self.render_work_here(job, &row.author, Place::Chat { is_under }, cx)
+        let mut here = self.render_work_here(job, &row.author, Place::Chat { is_under }, cx)?;
+        // Any other message says something of its own, as what came of the job.
+        here.says_it_all &= self.names_its_tab(row);
+        if here.says_it_all {
+            let stays = what_stays(&row.body);
+            let line = stays.clone().map(|words| {
+                let t = self.theme;
+                let line = div().debug_selector(|| "work-stays".into());
+                let line = line
+                    .text_size(px(t.size.caption))
+                    .text_color(t.colors.muted);
+                line.pb(Theme::space(1)).child(words)
+            });
+            here.work = div().child(here.work).children(line).into_any_element();
+            self.panels.in_chat.stands_for.insert(row.local_id, stays);
+        }
+        Some(here)
+    }
+
+    /// `row` as it's read out: what the work in it says isn't said twice.
+    pub(crate) fn as_read_out<'a>(&self, row: &'a MessageView) -> Cow<'a, MessageView> {
+        match self.panels.in_chat.stands_for.get(&row.local_id) {
+            Some(stays) => Cow::Owned(MessageView {
+                body: stays.clone().unwrap_or_default(),
+                ..row.clone()
+            }),
+            None => Cow::Borrowed(row),
+        }
     }
 
     /// Under the message `row`: each agent that took it up and hasn't answered yet.
     pub(crate) fn render_taken_up(
         &mut self,
+        ix: usize,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -380,12 +461,33 @@ impl Shell {
         };
         let mut agents = self.client.agents_doing_for(channel, order);
         agents.extend(self.types_for(row));
-        agents.retain(|agent| self.first_answer((order, *agent)).is_none());
+        let before = self.panels.in_chat.under.remove(&order).unwrap_or_default();
+        if agents.is_empty() && before.is_empty() {
+            return Vec::new();
+        }
+        let mut waits = |agent: &UserId| {
+            let list = self.list.as_mut();
+            list.is_some_and(|list| !list.is_answered(ix, order, *agent))
+        };
+        agents.retain(&mut waits);
+        let gone = before.into_iter();
+        let gone = gone.filter(|one| !agents.contains(&one.id) && waits(&one.id));
+        let gone: Vec<UserDto> = gone.collect();
         self.ask_who_they_are(channel, &agents, cx);
         let who = |agent: &UserId| self.node_reader(channel).person(*agent).cloned();
-        let agents: Vec<UserDto> = agents.iter().filter_map(who).collect();
-        let entry = |agent: UserDto| {
-            let here = self.render_work_here((order, agent.id), &agent, UNDER, cx)?;
+        let here: Vec<UserDto> = agents.iter().filter_map(who).collect();
+        let all = here.into_iter().map(|agent| (agent, true));
+        let all: Vec<_> = all
+            .chain(gone.into_iter().map(|one| (one, false)))
+            .collect();
+        let entry = |(agent, works): (UserDto, bool)| {
+            let job = (order, agent.id);
+            let here = match works {
+                true => self.render_work_here(job, &agent, UNDER, cx)?,
+                false => self.render_going(job, &agent, cx)?,
+            };
+            let under = self.panels.in_chat.under.entry(order).or_default();
+            under.push(agent.clone());
             let t = self.theme;
             let official = self.is_official(&agent, cx);
             let head = div()
@@ -403,9 +505,12 @@ impl Shell {
             let entry = entry.opacity(came).mb(px(-ENTRY * (1.0 - came)));
             let entry = entry.flex().gap(Theme::space(3)).mx(Theme::space(2));
             let entry = entry.px(Theme::space(2)).pt(px(t.layout.message_group_gap));
-            Some(entry.child(here.ball).child(words).into_any_element())
+            let id = format!("work-picture-{order}-{}", agent.id);
+            let id = gpui::SharedString::from(id).into();
+            let ball = self.opens_profile(id, &agent, here.ball, cx);
+            Some(entry.child(ball).child(words).into_any_element())
         };
-        agents.into_iter().filter_map(entry).collect()
+        all.into_iter().filter_map(entry).collect()
     }
 
     pub(super) fn render_work_here(
@@ -423,7 +528,7 @@ impl Shell {
         let key = tab.as_ref().map(PanelKey::from);
         // The open page is asked for by itself.
         if let (Some(key), Some(tab), Place::Chat { .. }) = (&key, &tab, place) {
-            self.look_at_job(key, tab.job.as_ref().is_some_and(|job| job.over), cx);
+            self.look_at_job(key, is_over(tab), cx);
         }
         let owner = tab.as_ref().and_then(|tab| Some(tab.job.as_ref()?.owner));
         // Without a tab it's whoever wrote what began it.
@@ -469,7 +574,9 @@ impl Shell {
             }
             (None, None) => None,
         };
-        let says_it_all = page.is_some();
+        let read = tab.as_ref().zip(page);
+        let says_it_all =
+            read.is_some_and(|(tab, page)| work::Work::read(&page.content, is_over(tab)).is_some());
         let now = cx.background_executor().now();
         let begins =
             place == UNDER && (self.panels.in_chat.drawn).is_some_and(|drawn| now >= drawn + OPENS);
@@ -486,12 +593,45 @@ impl Shell {
         };
         let work = kept.get_or_insert_with(|| Rc::new(RefCell::new(new())));
         let work = work.clone();
+        work.borrow_mut().stays(true, now);
+        let mut here = self.draw_work(job, work, does, key, cx);
+        here.says_it_all = says_it_all;
+        Some(here)
+    }
+
+    /// The word of `agent`, which stopped without an answer, on its way out.
+    fn render_going(
+        &mut self,
+        job: Job,
+        agent: &UserDto,
+        cx: &mut Context<Self>,
+    ) -> Option<WorkHere> {
+        let work = self.panels.in_chat.works.get(&job)?.clone()?;
+        work.borrow_mut()
+            .stays(false, cx.background_executor().now());
+        let here = self.draw_work((job.0, agent.id), work, None, None, cx);
+        if here.came <= 0.0 {
+            self.panels.in_chat.works.remove(&job);
+            return None;
+        }
+        Some(here)
+    }
+
+    fn draw_work(
+        &self,
+        job @ (order, agent): Job,
+        work: Rc<RefCell<Work>>,
+        does: Option<State>,
+        key: Option<PanelKey>,
+        cx: &mut Context<Self>,
+    ) -> WorkHere {
+        let now = cx.background_executor().now();
         let came = work.borrow_mut().came(now, cx.reduce_motion());
         let on_press = self.on_work_pressed(work.clone(), key, cx);
         let t = self.theme;
         let side = t.layout.avatar_size;
         let element = AtWork {
-            id: format!("work-{order}-{}", agent.id).into(),
+            id: format!("work-{order}-{agent}").into(),
             work,
             ball: Ball {
                 middle: [
@@ -504,15 +644,15 @@ impl Shell {
             theme: t,
             on_press,
         };
-        Some(WorkHere {
+        WorkHere {
             ball: self.render_working_ball(job, does),
             work: div()
                 .pt(px(UNDER_NAME - 22.0))
                 .child(element)
                 .into_any_element(),
             came,
-            says_it_all,
-        })
+            says_it_all: false,
+        }
     }
 
     /// The agent's ball, as its picture beside its work.
@@ -554,20 +694,66 @@ impl Shell {
         })
     }
 
-    /// The page of the job on tab `key` is shown in the chat: it's asked for if it isn't here, and
-    /// again after a while for as long as the job isn't `over`.
+    /// The page of the job on tab `key` is drawn in the chat: it's asked for if it isn't here, once it
+    /// changed, and now and then until it came after the job was `over`.
     fn look_at_job(&mut self, key: &PanelKey, over: bool, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let old = match self.panels.in_chat.asked.get(key) {
-            None => true,
-            Some(asked) => !over && !asked.waits && now - asked.at > ASK_EVERY,
+        let chat = &mut self.panels.in_chat;
+        let Some(asked) = chat.asked.get_mut(key) else {
+            chat.goes = true;
+            self.keep_looking(cx);
+            return self.ask_for_job(key, over, cx);
         };
-        if old {
-            self.ask_for_job(key, cx);
+        chat.goes |= !asked.ended;
+        if asked.waits || asked.told.is_some() {
+            return;
+        }
+        if asked.changed {
+            let key = key.clone();
+            asked.told = Some(cx.spawn(async move |this, cx| {
+                let wait: Duration = a_moment();
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| this.ask_for_job(&key, over, cx));
+            }));
+            return;
+        }
+        let just_over = over && !asked.over;
+        let old = self.window_active && now - asked.at >= ASK_EVERY;
+        let asks = !asked.ended && (just_over || old);
+        if !asked.ended {
+            self.keep_looking(cx);
+        }
+        if asks {
+            self.ask_for_job(key, over, cx);
         }
     }
 
-    fn ask_for_job(&mut self, key: &PanelKey, cx: &mut Context<Self>) {
+    /// Has the chat drawn every [`ASK_EVERY`], for as long as a job that isn't over is drawn in it: one
+    /// that stands still draws nothing by itself, and nobody tells that an agent is gone.
+    fn keep_looking(&mut self, cx: &mut Context<Self>) {
+        if self.panels.in_chat.clock.is_some() {
+            return;
+        }
+        self.panels.in_chat.clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ASK_EVERY).await;
+                let goes = this.update(cx, |this, cx| {
+                    let chat = &mut this.panels.in_chat;
+                    let goes = std::mem::take(&mut chat.goes);
+                    match goes {
+                        true => cx.notify(),
+                        false => chat.clock = None,
+                    }
+                    goes
+                });
+                if !goes.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn ask_for_job(&mut self, key: &PanelKey, over: bool, cx: &mut Context<Self>) {
         let online = self.client.connection() == ConnectionState::Online;
         let (Some(channel), true, false) = (self.channel, online, self.fixture) else {
             return;
@@ -576,7 +762,9 @@ impl Shell {
         let asked = Asked {
             at: now,
             waits: true,
-            again: false,
+            over,
+            ended: false,
+            changed: false,
             told: None,
         };
         self.panels.in_chat.asked.insert(key.clone(), asked);
@@ -606,7 +794,7 @@ impl Shell {
             return;
         };
         asked.waits = false;
-        let mut again = asked.again;
+        asked.ended = asked.over && answer.is_ok();
         match answer {
             Ok(answer) => {
                 let before = self.panels.held.remove(key);
@@ -615,37 +803,22 @@ impl Shell {
                     Some(shows) => {
                         self.panels.held.insert(key.clone(), shows);
                     }
-                    None => again |= had_one,
+                    None if had_one => asked.changed = true,
+                    None => {}
                 }
             }
             // It's asked for again in a while. The list says whether the tab is gone.
             Err(e) => log::warn!("loading the page of a job in the chat: {e}"),
         }
-        if again {
-            self.ask_for_job(key, cx);
-        }
         cx.notify();
     }
 
-    /// The server says that the page of tab `key` changed: if it's shown in the chat it's asked for,
-    /// after a moment, as everyone who sees it is told at once.
+    /// The server says that the page of tab `key` changed: where it's in sight it's asked for.
     pub(super) fn job_changed(&mut self, key: &PanelKey, cx: &mut Context<Self>) {
-        let Some(asked) = self.panels.in_chat.asked.get_mut(key) else {
-            return;
-        };
-        if asked.waits {
-            asked.again = true;
-            return;
+        if let Some(asked) = self.panels.in_chat.asked.get_mut(key) {
+            asked.changed = true;
+            cx.notify();
         }
-        if asked.told.is_some() {
-            return;
-        }
-        let key = key.clone();
-        asked.told = Some(cx.spawn(async move |this, cx| {
-            let wait: Duration = a_moment();
-            cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, |this, cx| this.ask_for_job(&key, cx));
-        }));
     }
 
     /// The channel is left.

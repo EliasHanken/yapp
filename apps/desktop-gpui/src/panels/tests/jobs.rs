@@ -300,7 +300,7 @@ fn nothing_is_drawn_once_all_is_in_its_place(cx: &mut TestAppContext) {
     // once, on any panel. Something that moves draws 60 times a second.
     let rests = |o: &mut Opened<'_>| {
         drawn(o);
-        (0..6).map(|_| drawn(o)).sum::<usize>() <= 3
+        (0..6).map(|_| drawn(o)).sum::<usize>() <= 6
     };
     for less_motion in [false, true] {
         o.cx.update(|_, cx| cx.set_reduce_motion(less_motion));

@@ -24,6 +24,9 @@ pub(super) enum Stands {
     Trouble,
 }
 
+/// What the server calls a job that waits. One that isn't finished has the same tone.
+const WAITS: &str = "Waits for its owner";
+
 impl Stands {
     pub(super) fn is_over(self) -> bool {
         !matches!(self, Stands::Working | Stands::Waits)
@@ -93,7 +96,10 @@ impl Work {
         if top.id != "job" {
             return None;
         }
+        let waits = top.value.as_deref() == Some(WAITS);
         let stands = match (top.tone?, over) {
+            // Read before the job was over: how it ended isn't on it.
+            (RowTone::Warning, true) if waits => Stands::Waits,
             (RowTone::Busy, _) => Stands::Working,
             (RowTone::Warning, false) => Stands::Waits,
             (RowTone::Good, _) => Stands::Done,
