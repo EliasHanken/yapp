@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseExitEvent, Pixels, Point, TestAppContext, VisualTestContext, Window,
-    WindowKind, WindowVisibility, point, px, size,
+    MouseButton, MouseDownEvent, MouseExitEvent, Pixels, PlatformInput, Point, TestAppContext,
+    VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareId, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -161,7 +161,7 @@ fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> 
     DRAGGED_TO.set(None);
     POINTER.set(None);
     HELD.set(false);
-    POINTED_AT.set(true);
+    POINTED_AT.set(false);
     DISPLAYS.set(two_displays());
     let mut spec = FixtureSpec::v1();
     spec.users = 12;
@@ -1046,6 +1046,7 @@ fn going_to_a_tile_asks_the_system_for_the_keyboard(cx: &mut TestAppContext) {
 fn takes_hold(on: &mut VisualTestContext, at: Point<Pixels>, on_desktop: Point<Pixels>) {
     let none = Modifiers::none();
     POINTER.set(Some(on_desktop));
+    POINTED_AT.set(true);
     HELD.set(true);
     on.simulate_mouse_move(at, None, none);
     on.simulate_mouse_down(at, MouseButton::Left, none);
@@ -1158,6 +1159,67 @@ fn off_it(on: &mut VisualTestContext) {
 #[gpui::test]
 fn a_tile_notices_itself_that_the_pointer_left_it(cx: &mut TestAppContext) {
     the_pointer_leaves(cx, left_to_yapp(), off_it);
+}
+
+/// The pointer jumps back to the very point where it left, as with a finger, a pen or a
+/// remote control. GPUI on Windows keeps that move to itself, and only draws the window again.
+#[gpui::test]
+fn a_tile_notices_a_pointer_that_jumps_back_to_the_same_point(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    let shows = |on: &mut VisualTestContext| {
+        on.run_until_parked();
+        let button = tree(on).has("Button", "Put back");
+        (button, on.debug_bounds("menu: Larger").is_some())
+    };
+    POINTED_AT.set(true);
+    on.update(|window, _| window.refresh());
+    assert_eq!(shows(&mut on), (true, false), "pointed at");
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    assert_eq!(shows(&mut on), (true, true), "its menu");
+    off_it(&mut on);
+    assert_eq!(shows(&mut on), (false, false), "left");
+
+    // On it, pressed and off again before anything is drawn.
+    POINTED_AT.set(true);
+    let press = MouseDownEvent {
+        button: MouseButton::Right,
+        position: middle,
+        click_count: 1,
+        ..Default::default()
+    };
+    on.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseDown(press), cx);
+        POINTED_AT.set(false);
+    });
+    assert_eq!(shows(&mut on), (false, false), "pressed in passing");
+}
+
+/// A press without the system having said that the pointer is there: the menu would be gone
+/// before it's seen.
+#[gpui::test]
+fn a_menu_opened_by_a_press_out_of_nowhere_can_be_used(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    off_it(&mut on);
+    on.run_until_parked();
+    assert!(on.debug_bounds("menu: Larger").is_some());
+    POINTED_AT.set(true);
+    on.simulate_mouse_move(middle, None, none);
+    off_it(&mut on);
+    on.run_until_parked();
+    assert!(on.debug_bounds("menu: Larger").is_none(), "left");
 }
 
 /// A quick hand is ahead of the window for a moment.
