@@ -29,6 +29,7 @@ use crate::ui::button;
 use crate::ui::day_grid::{DayGrid, GridEvent};
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 use crate::ui::problem::{not_yet, problem};
 
 /// How long a new one is.
@@ -426,17 +427,13 @@ impl EventForm {
         let (t, c) = (self.theme, self.theme.colors);
         let empty = self.when.read(cx).text().trim().is_empty();
         match self.starts.at(Timestamp::now()) {
-            Ok(at) => div()
-                .text_color(c.soft)
-                .child(self.starts.said(at))
-                .into_any_element(),
+            Ok(at) => (note(self.starts.said(at), &t).text_color(c.soft)).into_any_element(),
             Err(why) if !empty || self.tried => {
                 not_yet(errors::sentence(&why.to_string()), &t).into_any_element()
             }
-            Err(_) => div()
-                .text_color(c.muted)
-                .child(format!("A day and a time, in {}", self.starts.whose()))
-                .into_any_element(),
+            Err(_) => {
+                note(format!("A day and a time, in {}", self.starts.whose()), &t).into_any_element()
+            }
         }
     }
 }

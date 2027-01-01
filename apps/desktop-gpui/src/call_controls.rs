@@ -377,12 +377,7 @@ impl Shell {
         let mine = self.client.my_voice_channel();
         let label = join_label(channel, mine, voice_room);
         let may = self.client.may_use(channel, ChannelUse::Join);
-        let note = |says: &'static str| {
-            div()
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(says)
-        };
+        let note = |says: &'static str| crate::settings::helper_text(says, &t);
         // In it on another device: say so, so "Join here" makes sense.
         let elsewhere =
             (mine == Some(channel)).then(|| note("You're in this call on another device"));

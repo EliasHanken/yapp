@@ -191,6 +191,33 @@ fn an_events_message_is_its_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_its_about_where_it_is_and_its_new_time_are_read(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    let mut event = an_event("Games", OffsetDateTime::now_utc() + Duration::hours(48));
+    event.text = "Bring snacks.".into();
+    event.in_voice = true;
+    event.mine = Some(MyEventDto {
+        asked_again: vec![yapp_protocol::channel_events::EventDay(event.dates[0].day)],
+        ..MyEventDto::default()
+    });
+    f.arrives(event);
+    a11y_tree::tree(f.o.cx).explains(&[
+        "Bring snacks.",
+        "In a voice room you can’t see",
+        "It has a new time. Still coming?",
+    ]);
+
+    // On its page nothing else says when it is, or who goes.
+    f.click("open-events".into());
+    f.o.cx.simulate_keystrokes("enter");
+    f.o.cx.run_until_parked();
+    let tree = a11y_tree::tree(f.o.cx);
+    assert!(tree.has("Heading", "Games"));
+    tree.explains(&["Bring snacks.", "Nobody has said they’re going yet"]);
+    assert_eq!(tree.notes_said_twice(), Vec::<&str>::new());
+}
+
+#[gpui::test]
 fn your_own_is_changed_and_cancelled_from_its_menu(cx: &mut TestAppContext) {
     let mut f = acme(cx, true);
     let event = f.comes("Board games", 48, true);
@@ -575,6 +602,9 @@ fn slash_event_opens_the_dialog_with_its_name(cx: &mut TestAppContext) {
     f.o.cx.run_until_parked();
     let tree = a11y_tree::tree(f.o.cx);
     assert!(tree.has("Dialog", "New event"));
+    let notes = tree.with_role("Note").into_iter();
+    let mut notes = notes.filter_map(|n| n.label.as_deref());
+    assert!(notes.any(|n| n.starts_with("A day and a time, in ")));
     let left =
         f.o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(left, "", "nothing is left to send");

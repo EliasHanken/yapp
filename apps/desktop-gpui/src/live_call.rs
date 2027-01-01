@@ -29,6 +29,7 @@ use crate::stage::{TileAction, TileId};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::note::note;
 use crate::ui::tooltip::Tooltip;
 use crate::watchers::SHOWS_SHORT;
 use crate::watching::share_name;
@@ -402,13 +403,11 @@ impl Shell {
     /// Why there are no faces: the server is away, most likely.
     fn render_nobody_shown(&self, call: ChannelId) -> AnyElement {
         let t = self.theme;
-        div()
+        note(self.nobody_shown(call), &t)
             .debug_selector(|| "live-call-nobody-shown".to_owned())
             .px(px(8.0))
             .min_w_0()
             .text_size(px(t.size.caption))
-            .text_color(t.colors.muted)
-            .child(self.nobody_shown(call))
             .into_any_element()
     }
 }

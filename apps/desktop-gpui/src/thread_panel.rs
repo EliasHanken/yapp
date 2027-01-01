@@ -35,6 +35,7 @@ use crate::theme::Theme;
 use crate::thread_also::AlsoSend;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
 
@@ -808,7 +809,6 @@ impl Shell {
     /// #channel", or (while that isn't offered) that replies stay in the thread.
     pub(crate) fn render_thread_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let c = t.colors;
         let panel = self.thread.as_ref()?;
         Some(match &panel.error {
             Some(e) => problem(e.clone(), &t)
@@ -816,7 +816,7 @@ impl Shell {
                 .into_any_element(),
             None => match self.render_also_send(cx) {
                 Some(check) => check,
-                None => div().text_color(c.muted).child(HINT).into_any_element(),
+                None => note(HINT, &t).into_any_element(),
             },
         })
     }

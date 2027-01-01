@@ -114,6 +114,10 @@ fn the_card_counts_nobody_while_they_arent_known(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(call.o.cx);
     assert!(tree.has("Button", "Back to the call in lounge"));
     assert!(call.shows("live-call-nobody-shown"));
+    let why = call
+        .o
+        .shell(|s, _, _| s.nobody_shown(s.client.voice_here().expect("in it")));
+    tree.explains(&[why]);
     // Back, with Ada still on their way.
     let lounge = call.lounge;
     call.o.shell(|s, _, cx| {
