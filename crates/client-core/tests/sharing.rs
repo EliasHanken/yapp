@@ -167,6 +167,8 @@ struct Placed {
 #[derive(Debug, Default)]
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
+    /// Each time it was said whether the graphics chip may encode shares.
+    on_chip: Arc<Mutex<Vec<bool>>>,
     refuse_shares: Arc<AtomicBool>,
     cancel_shares: Arc<AtomicBool>,
     shares_show_us: Arc<AtomicBool>,
@@ -220,6 +222,14 @@ impl CallEngine for FakeEngine {
             picker_closes: true,
             leaves_app_out: false,
         }
+    }
+
+    fn can_share_on_chip(&self) -> bool {
+        true
+    }
+
+    fn shares_on_chip(&self, on: bool) {
+        self.on_chip.lock().unwrap().push(on);
     }
 
     fn share_sources(&self) -> BoxFuture<'_, Result<Vec<ShareSource>, CallError>> {
@@ -1823,6 +1833,33 @@ async fn whether_the_app_is_in_your_shares_is_remembered_on_this_device(pool: Pg
             .unwrap();
         assert_eq!(alice.hides_app_in_shares(), hides, "another run");
     }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whether_the_graphics_chip_may_is_remembered_and_said_before_each_share(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let said = || std::mem::take(&mut *engine.on_chip.lock().unwrap());
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    assert!(alice.can_share_on_chip() && alice.shares_on_chip());
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
+    assert_eq!(said(), [true]);
+    alice.set_shares_on_chip(false);
+    assert_eq!(said(), [false], "at once");
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(!alice.shares_on_chip());
+    join(&alice, lounge).await;
+    alice.share_screen(ShareTarget::Screen(1)).await.unwrap();
+    assert_eq!(said(), [false]);
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

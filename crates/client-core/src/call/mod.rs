@@ -35,6 +35,7 @@ mod camera_hold;
 mod camera_preview;
 mod camera_settings;
 mod chat_place;
+mod chip;
 pub(crate) mod company;
 mod cut_off;
 mod delay;
@@ -169,6 +170,18 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     /// ask the OS for a permission. Engines that can't share say so (the default).
     fn share_support(&self) -> ShareSupport {
         ShareSupport::unavailable("This app can't share a screen.")
+    }
+
+    /// Whether a graphics chip may be let encode shares here ([`Self::shares_on_chip`]). Must be
+    /// quick. False by default.
+    fn can_share_on_chip(&self) -> bool {
+        false
+    }
+
+    /// Let the graphics chip encode shares where it's good at it, or never. Said before each
+    /// share, and when it changes: never goes at once.
+    fn shares_on_chip(&self, on: bool) {
+        let _ = on;
     }
 
     /// Whether this engine can send a camera ([`Call::start_camera`]). Must be quick and
@@ -844,6 +857,8 @@ struct CallsInner {
     quieter_shares: Option<bool>,
     /// Whether this app is left out of a whole screen you share, likewise.
     hides_app_in_shares: Option<bool>,
+    /// Whether the graphics chip may encode your shares, likewise.
+    shares_on_chip: Option<bool>,
     /// Whether a share you watch stays in view while you read, likewise.
     keeps_in_view: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.

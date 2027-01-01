@@ -31,6 +31,8 @@ pub(super) const KEEP_CALL_IN_VIEW: &str = "Keep the call in view";
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where the system can leave YAPP out.
 pub(super) const HIDE_YAPP: &str = "Hide YAPP when I share a whole screen";
+/// On Sharing, where the graphics chip may encode what you share.
+pub(super) const CHIP: &str = "Graphics chip";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 /// Whether YAPP stays by the clock, where it can.
@@ -155,6 +157,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "privacy private confidential own windows show visible invisible seen leave out",
             ),
             (
+                CHIP,
+                "gpu card hardware encoder acceleration processor cpu nvidia geforce intel nvenc slow fps",
+            ),
+            (
                 QUICK_CAPTURE,
                 "quick capture screenshot snip region shortcut hotkey keys",
             ),
@@ -251,6 +257,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
         (SettingsTab::Sharing, HIDE_YAPP) => client.share_support().leaves_app_out,
+        (SettingsTab::Sharing, CHIP) => client.can_share_on_chip(),
         (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
         (SettingsTab::Notifications, ROOM_BELLS) => {
             !super::notifications::room_bells(client).is_empty()

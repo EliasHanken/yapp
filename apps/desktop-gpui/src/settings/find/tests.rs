@@ -61,6 +61,7 @@ fn every_setting_can_be_found(cx: &mut TestAppContext) {
 struct MaybeEngine {
     camera: Arc<AtomicBool>,
     leaves_app_out: Arc<AtomicBool>,
+    chip: Arc<AtomicBool>,
 }
 
 impl Global for MaybeEngine {}
@@ -85,6 +86,10 @@ impl CallEngine for MaybeEngine {
             picker_closes: true,
             leaves_app_out: self.leaves_app_out.load(Ordering::Relaxed),
         }
+    }
+
+    fn can_share_on_chip(&self) -> bool {
+        self.chip.load(Ordering::Relaxed)
     }
 
     fn connect(
@@ -116,6 +121,7 @@ pub(in crate::settings) struct Has {
     pub soundboard: bool,
     pub room_bell: bool,
     pub leaves_app_out: bool,
+    pub chip: bool,
 }
 
 impl Has {
@@ -134,6 +140,7 @@ impl Has {
         soundboard: true,
         room_bell: true,
         leaves_app_out: true,
+        chip: true,
     };
     const NONE: Has = Has {
         friends: false,
@@ -150,6 +157,7 @@ impl Has {
         soundboard: false,
         room_bell: false,
         leaves_app_out: false,
+        chip: false,
     };
 
     /// A microphone and speakers, as an engine would list them.
@@ -175,11 +183,12 @@ impl Has {
         let engine = cx.update(|_, cx| cx.default_global::<MaybeEngine>().clone());
         engine.camera.store(self.camera, Ordering::Relaxed);
         (engine.leaves_app_out).store(self.leaves_app_out, Ordering::Relaxed);
+        engine.chip.store(self.chip, Ordering::Relaxed);
         client.pretend_engine(Arc::new(engine));
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 16] {
+    fn each_way() -> [Has; 17] {
         let all = Has::ALL;
         [
             Has {
@@ -238,6 +247,7 @@ impl Has {
                 leaves_app_out: false,
                 ..all
             },
+            Has { chip: false, ..all },
             Has::NONE,
             all,
         ]

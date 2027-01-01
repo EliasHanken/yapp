@@ -1,7 +1,7 @@
 //! Screen sharing on this device (M2b slice 3): what it can share, how you choose, and
 //! whether its sound can go along, as the call engine gives the platform's abilities; and
 //! whether YAPP's own windows are in a whole screen, which is yours to set where the system
-//! can leave them out.
+//! can leave them out. On Windows also whether the graphics chip may encode it.
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -10,9 +10,11 @@ use gpui::{
 use yapp_client_core::call::{AppInShare, SharePicking, ShareSupport};
 
 use super::check::Check;
-use super::find::{HIDE_YAPP, available};
+use super::find::{CHIP, HIDE_YAPP, available};
 use super::{SettingsPanel, SettingsTab, helper_text, section};
 use crate::form;
+use crate::paged::find::Findable as _;
+use crate::segmented::{segment, segmented};
 use crate::share_sound::{but_ours, no_sound_here};
 use crate::theme::Theme;
 
@@ -133,6 +135,7 @@ impl SettingsPanel {
                     .into_any_element()
             })
             .chain(self.render_hide_yapp(cx))
+            .chain(self.render_chip(cx))
             .collect();
         section(&t, "Screen sharing").children(form::with_dividers(sections, &t))
     }
@@ -170,6 +173,53 @@ impl SettingsPanel {
         Some(both.child(row).children(not_yet).into_any_element())
     }
 }
+
+impl SettingsPanel {
+    /// Automatic, or off; `None` where there's no choice.
+    fn render_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !available(&self.client, SettingsTab::Sharing, CHIP) {
+            return None;
+        }
+        let t = self.theme;
+        let on = self.client.shares_on_chip();
+        let choices = [("Automatic", true), ("Off", false)].map(|(label, choice)| {
+            segment(
+                ("sharing-chip", usize::from(choice)),
+                label,
+                on == choice,
+                &t,
+            )
+            .debug_selector(move || format!("sharing-chip-{label}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.client.set_shares_on_chip(choice);
+                cx.notify();
+            }))
+        });
+        let row = div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(2))
+            .findable(CHIP)
+            .child(
+                div()
+                    .text_color(t.colors.text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(CHIP),
+            )
+            .child(
+                div()
+                    .max_w(px(360.0))
+                    .child(segmented("sharing-chip", CHIP, &t).children(choices)),
+            )
+            .child(helper_text(CHIP_DETAIL, &t));
+        Some(row.into_any_element())
+    }
+}
+
+/// As the engine does it (media-livekit's share/chip).
+const CHIP_DETAIL: &str = "With a GeForce or an Intel chip, your shared screen takes much less of \
+    your processor. If the chip can't, your processor does it. Turn it off if others see your \
+    screen badly. Off works right away, Automatic from your next share.";
 
 #[cfg(test)]
 mod tests {
@@ -310,6 +360,38 @@ mod tests {
         press(cx);
         assert!(client.hides_app_in_shares());
         assert_eq!(switch(cx), (Some("True".into()), true), "not in this share");
+    }
+
+    #[gpui::test]
+    fn the_graphics_chip_is_automatic_until_you_turn_it_off(cx: &mut gpui::TestAppContext) {
+        use crate::settings::tests::{everything_on, panel};
+
+        /// Which of the two is chosen, if there's a choice.
+        fn chosen(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+            let tree = crate::a11y_tree::tree(cx);
+            let ours = |label: &str| ["Automatic", "Off"].contains(&label);
+            let radios = tree.with_role("RadioButton").into_iter();
+            let on = radios.filter(|n| n.toggled.as_deref() == Some("True"));
+            on.filter_map(|n| n.label.clone())
+                .filter(|label| ours(label))
+                .collect()
+        }
+
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Sharing);
+        assert!(chosen(cx).is_empty(), "not where there's no choice");
+        everything_on(&view, cx, &rt, &client);
+        assert_eq!(chosen(cx), ["Automatic"]);
+        for (label, on) in [("Off", false), ("Automatic", true)] {
+            let selector: &'static str = match on {
+                true => "sharing-chip-Automatic",
+                false => "sharing-chip-Off",
+            };
+            let at = cx.debug_bounds(selector).expect("its choice");
+            cx.simulate_click(at.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(client.shares_on_chip(), on);
+            assert_eq!(chosen(cx), [label]);
+        }
     }
 
     #[test]

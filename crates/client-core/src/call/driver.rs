@@ -39,8 +39,8 @@ use super::{
     HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareId, ShareSoundState,
     ShareStarted, ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker,
-    app_in_shares, company, delay, devices, effects, even_voices, microphone, noise, person_volume,
-    quieter_shares, share, share_volume, stats, terminals,
+    app_in_shares, chip, company, delay, devices, effects, even_voices, microphone, noise,
+    person_volume, quieter_shares, share, share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -849,6 +849,7 @@ impl Driver {
         if asks == Asks::Switch {
             return self.switch_share(slot, target, reply);
         }
+        chip::tell(&self.sh);
         let starting = live
             .call
             .share(slot, target, app_in_shares::chosen(&self.sh));
