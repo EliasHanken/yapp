@@ -9,8 +9,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetForegroundWindow, GetWindowDisplayAffinity, HTCLIENT, IsWindowVisible,
-    MA_ACTIVATE, RegisterClassW, SendMessageW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE,
-    WM_LBUTTONDOWN, WM_MOVE, WM_RBUTTONDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    MA_ACTIVATE, RegisterClassW, SendMessageW, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE, WM_MOVE,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::w;
 
@@ -157,6 +157,15 @@ unsafe extern "system" fn as_gpui(window: HWND, message: u32, w: WPARAM, l: LPAR
         }
         .unwrap();
     }
+    match message {
+        // SAFETY: plain calls about this test's own window. No button is down, so nobody
+        // else misses anything.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => unsafe {
+            SetCapture(window);
+        },
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => unsafe { ReleaseCapture() }.unwrap(),
+        _ => {}
+    }
     // SAFETY: handed on as it came.
     unsafe { DefWindowProcW(window, message, w, l) }
 }
@@ -192,6 +201,12 @@ impl Unseen {
             )
         };
         Unseen(window.unwrap())
+    }
+
+    /// Have it hear `message`, of a button.
+    fn hears(&self, message: u32) {
+        // SAFETY: to this test's own window, with values only.
+        unsafe { SendMessageW(self.0, message, Some(WPARAM(0)), Some(LPARAM(0))) };
     }
 
     /// What it says to a press of the button that `message` is for.
@@ -289,17 +304,35 @@ fn a_tile_is_left_out_of_captures() {
     assert_eq!(now, WDA_EXCLUDEFROMCAPTURE.0);
 }
 
-/// GPUI captures the mouse at each press and lets go of it as the button comes up.
+/// Windows itself swaps the two, where somebody asked for that: what comes as the left one
+/// is the main one.
 #[test]
-fn the_button_is_held_while_a_window_of_ours_hears_all_of_the_mouse() {
+fn only_the_main_button_holds_a_tile() {
     let window = Unseen::new();
-    assert!(!held());
-    // SAFETY: plain calls about this test's own window. No button is down, so nobody else
-    // misses anything.
-    unsafe { SetCapture(window.0) };
-    assert!(held());
+    refuse_the_keyboard(window.0).unwrap();
+    for (down, up) in [
+        (WM_RBUTTONDOWN, WM_RBUTTONUP),
+        (WM_MBUTTONDOWN, WM_MBUTTONUP),
+    ] {
+        window.hears(down);
+        assert!(!held(), "another button");
+        window.hears(up);
+
+        window.hears(WM_LBUTTONDOWN);
+        assert!(held());
+        window.hears(down);
+        window.hears(up);
+        assert!(held(), "a click of another one meanwhile");
+        window.hears(WM_LBUTTONUP);
+        assert!(!held(), "let go");
+    }
+    // Another window takes the mouse: nobody would tell of the button coming up.
+    window.hears(WM_LBUTTONDOWN);
+    let other = Unseen::new();
+    // SAFETY: as in `as_gpui`.
+    unsafe { SetCapture(other.0) };
+    assert!(!held(), "taken away");
     unsafe { ReleaseCapture() }.unwrap();
-    assert!(!held());
 }
 
 /// Before Windows 10 version 2004: whoever watches a recording or a call in another program

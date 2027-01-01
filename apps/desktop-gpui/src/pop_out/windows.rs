@@ -8,6 +8,7 @@
 //! counted in points of its own from there: as none has a scale under 100 %, no two overlap.
 #![allow(unsafe_code)] // Win32 calls; each block says why it is sound.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{Bounds, Pixels, Point, Window, point, px, size};
@@ -17,15 +18,15 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFOEXW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, EDD_GET_DEVICE_INTERFACE_NAME, GWL_EXSTYLE, GWL_STYLE,
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE,
     MONITORINFOF_PRIMARY, PostMessageW, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    USER_DEFAULT_SCREEN_DPI, WINDOW_EX_STYLE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY,
-    WM_POINTERACTIVATE, WS_EX_NOACTIVATE, WS_POPUP,
+    USER_DEFAULT_SCREEN_DPI, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POINTERACTIVATE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_NOACTIVATE, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
@@ -39,6 +40,11 @@ use crate::staying::handle;
 const TAKE_KEYBOARD: u32 = WM_APP + 851;
 /// Which of a window's additions this one is.
 const OURS: usize = 851;
+
+thread_local! {
+    /// The main button went down on a tile and isn't up yet.
+    static HELD: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Windows' ports. None where it can't leave a window out of recordings and pictures of the
 /// screen (before Windows 10 version 2004): who watches one made by another program would see
@@ -129,12 +135,11 @@ fn pointer() -> Option<Point<Pixels>> {
     Some(points(&monitors(), area)?.origin)
 }
 
-/// See [`super::ports::Ports::held`]. GPUI has a window of ours hear all of the mouse from
+/// See [`super::ports::Ports::held`]. GPUI has a tile's window hear all of the mouse from
 /// the press until the button is let go. Windows' own answer (`GetAsyncKeyState`) is always
 /// "no" while a program run as administrator is in front.
 fn held() -> bool {
-    // SAFETY: a plain question about this thread.
-    !unsafe { GetCapture() }.is_invalid()
+    HELD.get()
 }
 
 fn warn(what: &str, done: Result<()>) {
@@ -174,6 +179,20 @@ unsafe extern "system" fn procedure(
     _: usize,
 ) -> LRESULT {
     match message {
+        WM_LBUTTONDOWN => {
+            // SAFETY: handed on as it came. GPUI takes the mouse with that.
+            let heard = unsafe { DefSubclassProc(window, message, w, l) };
+            HELD.set(true);
+            return heard;
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => HELD.set(false),
+        // At any other button that comes up, GPUI would let go of the mouse, and of the tile.
+        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN
+        | WM_XBUTTONUP
+            if HELD.get() =>
+        {
+            return LRESULT(0);
+        }
         // Not to the front, and the press counts all the same: a mouse, and a finger or a pen.
         WM_MOUSEACTIVATE | WM_POINTERACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         TAKE_KEYBOARD => {
@@ -184,6 +203,7 @@ unsafe extern "system" fn procedure(
             return LRESULT(0);
         }
         WM_NCDESTROY => {
+            HELD.set(false);
             // SAFETY: takes off what `refuse_the_keyboard` put on, on the same thread.
             let _ = unsafe { RemoveWindowSubclass(window, Some(procedure), OURS) };
         }
