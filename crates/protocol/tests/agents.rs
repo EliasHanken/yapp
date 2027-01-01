@@ -274,11 +274,15 @@ fn job_page() -> JobPage {
             JobStep {
                 title: "Make the dark colours".into(),
                 how: StepHow::Past,
+                failed: false,
+                instead: None,
                 by: None,
             },
             JobStep {
                 title: "Run the tests".into(),
                 how: StepHow::Now,
+                failed: false,
+                instead: None,
                 by: None,
             },
         ],
@@ -301,10 +305,16 @@ fn job_shown() -> JobDto {
         title: title.into(),
         how,
         by: None,
+        failed: false,
+        instead: None,
     };
     JobDto {
         steps: vec![
-            step("Make the dark colours", StepStands::Past),
+            JobStepDto {
+                failed: true,
+                instead: Some(3),
+                ..step("Make the dark colours", StepStands::Past)
+            },
             JobStepDto {
                 by: Some(2),
                 ..step("Run the tests", StepStands::Unfinished)
@@ -403,6 +413,10 @@ fn golden_agent_tabs() {
     let mut helped = job_page();
     helped.steps[1].by = Some(2);
     check("job_page_helper", &helped);
+    let mut failed = job_page();
+    failed.steps[0].failed = true;
+    failed.steps[0].instead = Some(2);
+    check("job_page_failed_step", &failed);
     let how = JobHow::CutOff;
     check("end_tab_request", &EndTabRequest { how });
     check(
@@ -460,6 +474,9 @@ fn a_job_says_only_what_it_may() {
         ("/steps/0/by", json!({ "n": 1, "name": "Mira" })),
         ("/made", json!([{ "doc": doc(40), "title": "Approved" }])),
         ("/made", json!([{ "doc": "https://a.example" }])),
+        ("/steps/0/failed", json!("yes")),
+        ("/steps/0/instead", json!(-1)),
+        ("/steps/0/why", json!("It was too slow")),
         ("/files/named/0/text", json!("let a = 1;")),
         ("/files/named/0/lines/new", json!(-1)),
     ] {

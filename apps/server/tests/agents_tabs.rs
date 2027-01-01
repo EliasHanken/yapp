@@ -485,13 +485,20 @@ async fn the_most_a_job_may_say_is_kept(pool: PgPool) {
     let mut page = planned("unfinished", &plan);
     let one = |picture| json!({ "doc": plans, "picture": picture, "says": title });
     page["made"] = pictures.iter().map(one).collect();
+    for step in page["steps"].as_array_mut().unwrap().iter_mut().take(29) {
+        step["how"] = json!("past");
+        step["failed"] = json!(true);
+        step["instead"] = json!(30);
+    }
     for step in page["steps"].as_array_mut().unwrap() {
         step["by"] = json!(9);
     }
     let r = a.set_tab(&agent, general, order, page);
     ok::<SetPanelResponse>(r.await).await;
     let shown = a.page_of(&a.alice, general, &agent, order).await;
-    assert_eq!(steps(&shown), vec![(&*title, "unfinished"); 30]);
+    let mut all = vec![(&*title, "past"); 29];
+    all.push((&*title, "unfinished"));
+    assert_eq!(steps(&shown), all);
     assert_eq!(made(&shown["job"]).pages.len(), 4);
 }
 
@@ -551,6 +558,90 @@ async fn a_step_says_which_helper_does_it(pool: PgPool) {
     let over = shown().await;
     assert_eq!(helpers(&over), [Some(1), Some(1)]);
     assert_eq!(steps(&over), [(COLOURS, "past"), (TESTS, "unfinished")]);
+}
+
+/// Older apps read it on the page, and newer ones beside it.
+#[sqlx::test]
+async fn a_step_that_didnt_work_says_what_was_done_for_it(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let plan = [
+        (COLOURS, "past"),
+        (TESTS, "past"),
+        ("Use the old colours", "past"),
+    ];
+    let failing = |how: &str, failed: Value| {
+        let mut page = planned(how, &plan);
+        let step = page["steps"][0].as_object_mut().unwrap();
+        step.extend(failed.as_object().unwrap().clone());
+        page
+    };
+    let before = a.page_of(&a.alice, general, &agent, order).await["rev"].as_u64();
+    let didnt = json!({ "failed": true });
+    let first = a.sets(&agent, order, failing("working", didnt)).await;
+    assert!(first.changed && Some(first.rev) > before);
+    // The page says the same with a way round, and it's news all the same.
+    let way_round = json!({ "failed": true, "instead": 3 });
+    let second = a
+        .sets(&agent, order, failing("working", way_round.clone()))
+        .await;
+    assert!(second.changed && second.rev > first.rev);
+    a.sets(&agent, order, failing("done", way_round)).await;
+    let shown = a.page_of(&a.alice, general, &agent, order).await;
+    let first = json!({ "title": COLOURS, "how": "past", "failed": true, "instead": 3 });
+    assert_eq!(shown["job"]["steps"][0], first);
+    assert_eq!(
+        shown["job"]["steps"][1],
+        json!({ "title": TESTS, "how": "past" })
+    );
+    let page = shown["content"].to_string();
+    for text in [
+        "Didn't work",
+        "The agent says so",
+        "2 of 3 done",
+        "The plan",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
+    }
+}
+
+#[sqlx::test]
+async fn only_a_later_step_is_done_instead(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    // Of three steps, the second.
+    let with = |how: &str, failed: bool, instead: Value| {
+        let plan = [(COLOURS, "past"), (TESTS, how), ("Ask Mira", "open")];
+        let mut page = planned("working", &plan);
+        page["steps"][1]["failed"] = json!(failed);
+        page["steps"][1]["instead"] = instead;
+        page
+    };
+    for (how, failed, instead) in [
+        ("past", true, json!(0)),
+        ("past", true, json!(1)),
+        ("past", true, json!(2)),
+        ("past", true, json!(4)),
+        ("past", true, json!(u32::MAX)),
+        ("past", false, json!(3)),
+        ("now", true, json!(null)),
+        ("open", true, json!(null)),
+    ] {
+        let page = with(how, failed, instead.clone());
+        let r = a.set_tab(&agent, general, order, page).await;
+        assert_eq!(
+            r.status(),
+            StatusCode::BAD_REQUEST,
+            "{how} {failed} {instead}"
+        );
+    }
+    a.sets(&agent, order, with("past", true, json!(3))).await;
 }
 
 // ---- What came of a job ----

@@ -258,6 +258,8 @@ mod tests {
             steps: vec![JobStepDto {
                 title: "Run the tests".into(),
                 how: StepStands::Past,
+                failed: false,
+                instead: None,
                 by: None,
             }],
             made: made(),

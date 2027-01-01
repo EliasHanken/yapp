@@ -20,7 +20,9 @@
     },
     "steps": [
       {
+        "failed": true,
         "how": "past",
+        "instead": 3,
         "title": "Make the dark colours"
       },
       {

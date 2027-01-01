@@ -304,6 +304,8 @@ impl Says {
                 How::Open => StepHow::Open,
             },
             by: None,
+            failed: false,
+            instead: None,
         };
         let steps = job.steps.iter().map(step);
         Says {

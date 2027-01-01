@@ -33,6 +33,9 @@ const SOME: &str = "Files may have changed where it isn't sure what's private.";
 const NOT_KNOWN: &str = "If files changed, it isn't known which.";
 pub(super) const PROGRAM_ENDED: &str = "Its program ended in the middle";
 const NOT_FINISHED: &str = "Not finished";
+const DIDNT_WORK: &str = "Didn't work";
+/// Of what YAPP didn't see itself.
+const SAYS_SO: &str = "The agent says so";
 
 /// Who wants to know, and of what.
 #[derive(Debug, Clone, Copy)]
@@ -82,12 +85,27 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
             "at most {JOB_STEPS} steps and {JOB_FILES} named files"
         )));
     }
-    for step in &job.steps {
+    for (n, step) in job.steps.iter().enumerate() {
         fits("steps.title", &step.title, NAME_CHARS)?;
         if step.by.is_some_and(|by| !(1..=MOST_HELPERS).contains(&by)) {
             return Err(AppError::InvalidRequest(format!(
                 "steps.by: a helper's number, 1 to {MOST_HELPERS}"
             )));
+        }
+        if step.failed && step.how != StepHow::Past {
+            return Err(AppError::InvalidRequest(
+                "steps.failed: only of a step that's past".into(),
+            ));
+        }
+        if let Some(instead) = step.instead {
+            // Steps are counted from 1, so a later one's number is more than this one's `n + 1`.
+            let is_later =
+                usize::try_from(instead).is_ok_and(|i| i > n + 1 && i <= job.steps.len());
+            if !step.failed || !is_later {
+                return Err(AppError::InvalidRequest(
+                    "steps.instead: the number of a later step, for one that failed".into(),
+                ));
+            }
         }
     }
     let mut names = HashSet::new();
@@ -131,7 +149,7 @@ pub(super) fn page(of: Of, job: &JobPage) -> Result<Page, AppError> {
         content.push(rows(vec![PanelRow {
             title: Some("Not checked".into()),
             note: Some(words.clone()),
-            value: Some("The agent says so".into()),
+            value: Some(SAYS_SO.into()),
             tone: Some(RowTone::Unsure),
             ..PanelRow::new("not-checked")
         }]));
@@ -236,14 +254,15 @@ pub(super) fn step_stands(step: &JobStep, how: JobHow) -> StepStands {
     }
 }
 
-/// How many steps are done.
+/// How many steps are done. One that didn't work isn't, whatever was done for it.
 fn past(job: &JobPage) -> usize {
-    let is_past = |step: &&JobStep| step_stands(step, job.how) == StepStands::Past;
+    let is_past = |step: &&JobStep| !step.failed && step_stands(step, job.how) == StepStands::Past;
     job.steps.iter().filter(is_past).count()
 }
 
 fn planned(n: usize, step: &JobStep, how: JobHow) -> PanelRow {
     let stands = match step_stands(step, how) {
+        _ if step.failed => Some((DIDNT_WORK, RowTone::Warning)),
         StepStands::Past => Some(("Done", RowTone::Good)),
         StepStands::Now => Some(("Now", RowTone::Busy)),
         StepStands::Unfinished => Some((NOT_FINISHED, RowTone::Off)),
@@ -253,6 +272,7 @@ fn planned(n: usize, step: &JobStep, how: JobHow) -> PanelRow {
         lead: Some((n + 1).to_string()),
         title: Some(step.title.clone()),
         value: stands.map(|(value, _)| value.into()),
+        value_note: step.failed.then(|| SAYS_SO.into()),
         tone: stands.map(|(_, tone)| tone),
         ..PanelRow::new(format!("step-{n}"))
     }
@@ -351,6 +371,8 @@ mod tests {
             title: title.into(),
             how,
             by: None,
+            failed: false,
+            instead: None,
         };
         let file = |name: &str, is, lines| JobFile {
             name: name.into(),
@@ -444,6 +466,31 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_didnt_work_isnt_done_and_says_whose_word_that_is() {
+        let mut job = job(JobHow::Done);
+        job.steps[0].failed = true;
+        job.steps[0].instead = Some(2);
+        let done = said(&job);
+        for text in [
+            THE_PLAN,
+            "1 of 2 done",
+            "1 · Make the dark colours · Didn't work · The agent says so",
+            "2 · Run the tests · Done",
+        ] {
+            assert!(done.contains(text), "{text}: {done}");
+        }
+        // Nor is it taken for the step that it was at, when the job ends without a word.
+        job.how = JobHow::Working;
+        let mut content = page(OF, &job).unwrap().content;
+        ended(&mut content, OF, JobHow::CutOff, PROGRAM_ENDED);
+        let said = words(&content).join("\n");
+        assert!(
+            said.contains("Make the dark colours · Didn't work"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn where_its_not_sure_it_says_no_number() {
         let mut job = job(JobHow::Done);
         job.files = Some(JobFiles {
@@ -516,8 +563,10 @@ mod tests {
         job.steps = vec![
             JobStep {
                 title: long.clone(),
-                how: StepHow::Now,
+                how: StepHow::Past,
                 by: None,
+                failed: true,
+                instead: None,
             };
             JOB_STEPS
         ];

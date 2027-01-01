@@ -135,6 +135,14 @@ pub struct JobStep {
     /// (ADR-0022, 17). Only a server with [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<u32>,
+    /// It's `past`, and didn't work, by what the AI says. It isn't counted as done. Only a server with
+    /// [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes this and `instead`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The number of the step that was done for this one, which failed: a later one. The first step
+    /// is 1, as on the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<u32>,
 }
 
 /// Where the AI is with a step, by what it says.
@@ -295,10 +303,17 @@ pub struct MadePageDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobStepDto {
     pub title: String,
+    /// `past` for one that failed, so look at that first.
     pub how: StepStands,
     /// The number of the helper that does it, as the AI says. Nothing if the agent does it itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<u32>,
+    /// It didn't work, as the AI says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The number of the later step that was done for it, if it failed. The first step is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<u32>,
 }
 
 /// How a step stands in its job.

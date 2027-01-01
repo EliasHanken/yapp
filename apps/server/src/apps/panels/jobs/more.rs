@@ -38,6 +38,8 @@ impl More {
             how: step_stands(step, job.how),
             title: step.title.trim().to_owned(),
             by: step.by,
+            failed: step.failed,
+            instead: step.instead,
         };
         let made = |one: &JobMade| JobMade {
             says: one.says.as_ref().map(|says| says.trim().to_owned()),
