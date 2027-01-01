@@ -3,6 +3,7 @@
 //! agent does the same, and everyone in the channel sees it. The button is the same in every
 //! message field; elsewhere it sends.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -22,18 +23,24 @@ use crate::peace::slow_wait_text;
 use crate::send_menu::SendPage;
 use crate::shell::Shell;
 use crate::theme::contrast::over;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{reachable, ring_around};
 use crate::ui::tooltip::Tooltip;
 
 /// An agent that hasn't stopped by then can be told again.
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
 
-/// Whom you told to stop, and when.
-#[derive(Clone, Copy)]
-pub(super) struct Stopping {
-    channel: ChannelId,
-    agent: UserId,
-    at: Instant,
+/// The button that was just for asking stops nothing yet: the second press of a double click was
+/// for that.
+const COUNTS_AFTER: Duration = Duration::from_millis(500);
+
+/// An agent where it works.
+type Job = (ChannelId, UserId);
+
+/// Since when the button stops what it stops now, and whom you told to, and when.
+#[derive(Default)]
+pub(super) struct Stops {
+    since: Option<(Job, Instant)>,
+    told: HashMap<Job, Instant>,
 }
 
 /// How long the button is held for the ways to send.
@@ -80,21 +87,26 @@ impl Shell {
     }
 
     fn is_stopping(&self, agent: UserId, now: Instant) -> bool {
-        self.ai_field.stopping.is_some_and(|stopping| {
-            (Some(stopping.channel), stopping.agent) == (self.channel, agent)
-                && now.saturating_duration_since(stopping.at) < AGAIN_AFTER
-        })
+        let told = self
+            .channel
+            .and_then(|channel| self.ai_field.stops.told.get(&(channel, agent)));
+        told.is_some_and(|told| now.saturating_duration_since(*told) < AGAIN_AFTER)
     }
 
-    /// Before each draw: an agent that stopped can be told again when it works the next time.
-    pub(super) fn settle_stopping(&mut self) {
-        let Some(stopping) = self.ai_field.stopping else {
-            return;
-        };
-        let works = self.agent_does(stopping.agent).is_some();
-        if self.channel == Some(stopping.channel) && !works {
-            self.ai_field.stopping = None;
+    /// Before each draw: since when the button stops something, and an agent that stopped can be
+    /// told again when it works the next time.
+    pub(super) fn settle_stops(&mut self, cx: &App) {
+        let open = self.channel;
+        let stops = open.zip(self.to_stop(cx));
+        if self.ai_field.stops.since.map(|(job, _)| job) != stops {
+            let now = cx.background_executor().now();
+            self.ai_field.stops.since = stops.map(|job| (job, now));
         }
+        let told = std::mem::take(&mut self.ai_field.stops.told).into_iter();
+        let told = told.filter(|((channel, agent), _)| {
+            open != Some(*channel) || self.agent_does(*agent).is_some()
+        });
+        self.ai_field.stops.told = told.collect();
     }
 
     /// The round button at the foot of the field of `target`: an arrow that sends, or a square
@@ -139,6 +151,7 @@ impl Shell {
             .rounded_full()
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
+            .focus_visible(|s| s.shadow(ring_around(&c)))
             .tooltip(Tooltip::with_keys(label, keys, t))
             .when(has_ways, |button| {
                 // A right click, or holding it, has the other ways to send.
@@ -155,7 +168,10 @@ impl Shell {
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.ai_field.held.is_down = false),
+                        cx.listener(|this, _, _, _| {
+                            let held = &mut this.ai_field.held;
+                            (held.is_down, held.opened) = (false, false);
+                        }),
                     )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -206,7 +222,10 @@ impl Shell {
         let Some(username) = asked.map(|asked| asked.username.clone()) else {
             return;
         };
-        if self.is_stopping(agent, now) {
+        let job = (channel, agent);
+        let counts = (self.ai_field.stops.since)
+            .is_some_and(|(of, at)| of == job && now.saturating_duration_since(at) >= COUNTS_AFTER);
+        if !counts || self.is_stopping(agent, now) {
             return;
         }
         let cant = if self.trying_out.is_some() {
@@ -222,27 +241,23 @@ impl Shell {
             self.show_problem_in(ComposeTarget::Channel, format!("Not stopped: {why}"));
             return cx.notify();
         }
-        self.ai_field.stopping = Some(Stopping {
-            channel,
-            agent,
-            at: now,
-        });
+        self.ai_field.stops.told.insert(job, now);
         self.drop_problem_in(ComposeTarget::Channel);
         let client = self.client.clone();
         let says = format!("@{username} stop");
-        let job = self.rt.spawn(async move {
+        let sends = self.rt.spawn(async move {
             let sent = client.send_with(channel, &says, Vec::new(), SendOptions::default());
             sent.await
         });
         cx.spawn(async move |this, cx| {
-            let why = match job.await {
+            let why = match sends.await {
                 Ok(Ok(_)) => None,
                 Ok(Err(e)) => Some(e.to_string()),
                 Err(e) => Some(e.to_string()),
             };
             if let Some(why) = why {
                 let _ = this.update(cx, |this, cx| {
-                    this.ai_field.stopping = None;
+                    this.ai_field.stops.told.remove(&job);
                     this.show_problem_in(ComposeTarget::Channel, format!("Not stopped: {why}"));
                     cx.notify();
                 });

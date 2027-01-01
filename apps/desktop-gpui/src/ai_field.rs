@@ -69,7 +69,7 @@ pub(crate) struct AiField {
     /// When it turned to AI.
     turned: Option<Instant>,
     /// Whom you told to stop.
-    stopping: Option<stop::Stopping>,
+    stops: stop::Stops,
     /// The channel and the agent that the empty field's words are for.
     said: (Option<ChannelId>, Option<UserId>),
     /// Whoever is asked is at work for as long as it's measured.
@@ -86,7 +86,7 @@ impl AiField {
             menu: ContextMenu::new(cx),
             held: Default::default(),
             turned: None,
-            stopping: None,
+            stops: Default::default(),
             said: (None, None),
             #[cfg(feature = "drawing-bench")]
             works_on: false,
@@ -338,7 +338,7 @@ impl Shell {
         if asked.is_none() {
             self.ai_field.menu.dismiss();
         }
-        self.settle_stopping();
+        self.settle_stops(cx);
         self.ai_field.menu.settle(window, cx);
         let now = (self.channel, asked);
         if self.ai_field.said != now && !self.has_form(ComposeTarget::Channel) {

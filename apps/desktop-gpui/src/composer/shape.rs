@@ -191,7 +191,10 @@ impl Shell {
         let offers_ai = in_channel && self.offers_ai();
         let writes = self.is_opened(target, cx) && !asks && composer.command().is_none();
         let tools = writes.then(|| self.render_quick_tools(target, cx));
-        let scheduled = (in_channel && !asks).then(|| self.render_scheduled_pill(false, cx));
+        // With least room it's in the + menu alone.
+        let has_room = !composer.drawn.is_narrower(NARROW_ALONE);
+        let scheduled =
+            (in_channel && !asks && has_room).then(|| self.render_scheduled_pill(false, cx));
         let waiting = (self.timeline_of(target))
             .and_then(|here| self.slow_wait(here.channel()))
             .is_some();

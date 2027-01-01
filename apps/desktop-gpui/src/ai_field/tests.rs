@@ -410,4 +410,5 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
 }
 
 mod alive;
+mod ends;
 mod whom;

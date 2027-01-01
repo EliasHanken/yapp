@@ -79,6 +79,7 @@ fn ask_is_stop_while_it_works_and_the_field_is_empty(cx: &mut TestAppContext) {
     o.press("backspace");
     o.press("enter");
     assert_eq!(sent(&mut o), None, "Enter in an empty field is nothing");
+    settles(&mut o);
     o.tab_to("Stop Atlas");
     o.press("enter");
     assert_eq!(sent(&mut o).as_deref(), Some("@atlas-bot stop"));

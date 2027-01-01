@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
@@ -27,8 +28,26 @@ pub(crate) struct SoftHeight {
     child: AnyElement,
 }
 
-/// How wide it was drawn last, and how high it is.
-type Kept = Rc<Cell<Option<(Pixels, Moving)>>>;
+/// How it was drawn last.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawn {
+    wide: Pixels,
+    height: Moving,
+    /// How wide the window was.
+    window: Pixels,
+}
+
+type Kept = Rc<Cell<Option<Drawn>>>;
+
+/// It goes on to `goal`, or is that high at once.
+fn goes(height: &mut Moving, goal: f32, at_once: bool, now: Instant) {
+    let far = goal - height.goal();
+    match at_once {
+        true => height.stand(goal, now),
+        false if far.abs() > 0.5 => height.go(goal, trip(far), now),
+        false => {}
+    }
+}
 
 /// The height that what's in it wants within `width`.
 fn wants(child: &mut AnyElement, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
@@ -62,22 +81,18 @@ impl Element for SoftHeight {
             (kept.clone(), kept)
         });
         // Nobody knows how wide it is until it was drawn once.
-        let Some((width, mut height)) = kept.get() else {
+        let Some(mut drawn) = kept.get() else {
             return (self.child.request_layout(window, cx), (kept, false));
         };
         let now = cx.background_executor().now();
-        let goal: f32 = wants(&mut self.child, width, window, cx).into();
-        let far = goal - height.goal();
-        if far.abs() > 0.5 {
-            match cx.reduce_motion() {
-                true => height.stand(goal, now),
-                false => height.go(goal, trip(far), now),
-            }
-            kept.set(Some((width, height)));
+        let goal: f32 = wants(&mut self.child, drawn.wide, window, cx).into();
+        if (goal - drawn.height.goal()).abs() > 0.5 {
+            goes(&mut drawn.height, goal, cx.reduce_motion(), now);
+            kept.set(Some(drawn));
         }
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
-        style.size.height = px(height.at(now).max(0.0)).into();
+        style.size.height = px(drawn.height.at(now).max(0.0)).into();
         style.flex_shrink = 0.0;
         (window.request_layout(style, [], cx), (kept, true))
     }
@@ -92,22 +107,29 @@ impl Element for SoftHeight {
         cx: &mut App,
     ) {
         let now = cx.background_executor().now();
+        let (wide, whole) = (bounds.size.width, window.viewport_size().width);
         if !*by_itself {
-            let height = Moving::points(bounds.size.height.into(), now);
-            kept.set(Some((bounds.size.width, height)));
+            kept.set(Some(Drawn {
+                wide,
+                height: Moving::points(bounds.size.height.into(), now),
+                window: whole,
+            }));
             self.child.prepaint(window, cx);
             return;
         }
-        if let Some((width, mut height)) = kept.get()
-            && width != bounds.size.width
+        if let Some(mut drawn) = kept.get()
+            && drawn.wide != wide
         {
-            // Another width isn't another line: it's that high at once, from the next frame.
-            let wants = wants(&mut self.child, bounds.size.width, window, cx);
-            height.stand(wants.into(), now);
-            kept.set(Some((bounds.size.width, height)));
+            // Another window isn't another line: it's that high at once, from the next frame.
+            // What gives it another width within the window moves, and it goes along.
+            let goal = wants(&mut self.child, wide, window, cx).into();
+            let at_once = cx.reduce_motion() || drawn.window != whole;
+            goes(&mut drawn.height, goal, at_once, now);
+            (drawn.wide, drawn.window) = (wide, whole);
+            kept.set(Some(drawn));
             window.request_animation_frame();
         }
-        let moves = kept.get().is_some_and(|(_, height)| height.moves(now));
+        let moves = kept.get().is_some_and(|drawn| drawn.height.moves(now));
         if moves {
             window.request_animation_frame();
         }
@@ -128,7 +150,7 @@ impl Element for SoftHeight {
         cx: &mut App,
     ) {
         let now = cx.background_executor().now();
-        let moves = kept.get().is_some_and(|(_, height)| height.moves(now));
+        let moves = kept.get().is_some_and(|drawn| drawn.height.moves(now));
         let mask = moves.then_some(ContentMask { bounds });
         window.with_content_mask(mask, |window| self.child.paint(window, cx));
     }

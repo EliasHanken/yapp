@@ -99,7 +99,7 @@ impl Shell {
         let chip = match others > 0 && self.asks_agent().is_some() {
             false => chip
                 .role(Role::Label)
-                .aria_value(SharedString::from(format!("Asks {name}{does}"))),
+                .aria_value(SharedString::from(format!("Asks {name}"))),
             true => chip
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("Ask {name}. Choose another")))
@@ -151,7 +151,8 @@ impl Shell {
             Some(notice) => Some(notice),
             None => self.how_it_goes(cx).map(|(says, color)| {
                 // What it does, for who can't see its ball.
-                let does = self.asks_agent().and_then(|agent| {
+                let asked = self.asks_agent().filter(|_| self.why_cant_ask().is_none());
+                let does = asked.and_then(|agent| {
                     let (_, does) = self.agent_does(agent.id)?;
                     Some(format!("{}: {does}", shown_name(agent)))
                 });
@@ -163,6 +164,7 @@ impl Shell {
                     .aria_value(heard)
                     .min_w_0()
                     .text_color(color)
+                    .tooltip(Tooltip::builder(says.clone(), t))
                     .child(soft_words("how-it-goes-words", says))
                     .into_any_element()
             }),
@@ -171,12 +173,13 @@ impl Shell {
         let sees = div()
             .id("who-sees")
             .debug_selector(|| "who-sees".into())
-            .flex_none()
+            .min_w_0()
+            .truncate()
             .role(Role::Label)
             .aria_value(sees.clone())
             .text_color(t.colors.muted)
             .tooltip(Tooltip::builder(
-                "You ask in the channel, and it answers there",
+                format!("{sees}. You ask in the channel, and it answers there"),
                 t,
             ))
             .child(sees);
@@ -189,8 +192,9 @@ impl Shell {
             .gap(Theme::space(3))
             .text_color(t.colors.text)
             .child(
+                // With little room both give way, and neither is all gone.
                 div()
-                    .flex_1()
+                    .flex_grow_1()
                     .min_w_0()
                     .flex()
                     .gap(Theme::space(3))
