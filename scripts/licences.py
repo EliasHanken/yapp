@@ -223,7 +223,8 @@ def cargo_tree(packages, target):
 
     None if it's never been fetched here and can't be now. Anything else cargo can't do, such as
     reading a Cargo.lock that's out of date, ends the script."""
-    command = ["cargo", "tree", "--locked", "--target", target, "-e", "normal,no-proc-macro"]
+    command = ["cargo", "tree", "--color", "never", "--locked", "--target", target]
+    command += ["-e", "normal,no-proc-macro"]
     command += ["--prefix", "none", "-f", "{p}|{l}|{r}"]
     for package in packages:
         command += ["-p", package]

@@ -6,7 +6,7 @@ use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
-use super::rules::clicked;
+use super::pressed;
 use crate::a11y_tree;
 use crate::room_row::tests::{asked, joined, seat};
 use crate::settings::SettingsTab;
@@ -89,7 +89,7 @@ impl Rooms<'_> {
             panic!("{there:?}")
         };
         let action = button.then(|| notice.actions[0].id.to_string());
-        let click = clicked(&notice.tag, action.as_deref()).expect("a click");
+        let (_, click) = pressed(&notice.tag, action.as_deref()).expect("a click");
         self.o.shell(|s, _, cx| s.notification_clicked(click, cx));
         self.o.cx.run_until_parked();
     }
@@ -146,7 +146,7 @@ fn an_old_join_never_takes_you_out_of_a_call(cx: &mut TestAppContext) {
     let studio = r.studio;
     joined(&mut r.o, studio);
     r.comes(&bob, r.hangout);
-    let join = clicked(&old.tag, Some(&old.actions[0].id)).unwrap();
+    let (_, join) = pressed(&old.tag, Some(&old.actions[0].id)).unwrap();
     r.o.shell(|s, _, cx| s.notification_clicked(join, cx));
     assert!(asked(&mut r.o).is_empty());
     assert_eq!(r.open_channel(), Some(r.hangout));

@@ -21,8 +21,8 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::live_docs::{LiveDoc, LiveState};
-use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{DocCommentId, DocId, MAX_DOC_COMMENT_CHARS, MAX_DOC_COMMENT_LINES, UserId};
+use yapp_client_core::{AccountKey, ClientError, ClientHandle};
+use yapp_domain::{DocCommentId, DocId, MAX_DOC_COMMENT_CHARS, MAX_DOC_COMMENT_LINES};
 use yapp_protocol::docs_comments::{DocCommentDto, DocThreadDto};
 use yapp_protocol::docs_live::DocSelection;
 use yapp_protocol::http::UserDto;
@@ -80,11 +80,17 @@ enum Asked {
     Refused(String),
 }
 
-/// What somebody wrote and didn't send, by who and in which page. Kept until YAPP quits.
+/// What somebody wrote and didn't send, by whose account and in which page. Kept until YAPP quits.
 #[derive(Default)]
-struct Unsaid(HashMap<(UserId, DocId), Written>);
+struct Unsaid(HashMap<(AccountKey, DocId), Written>);
 
 impl Global for Unsaid {}
+
+/// Whether `whose` left something unsent in the page `doc`.
+#[cfg(test)]
+pub(super) fn has_unsaid(whose: AccountKey, doc: DocId, cx: &App) -> bool {
+    (cx.try_global::<Unsaid>()).is_some_and(|all| all.0.contains_key(&(whose, doc)))
+}
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Written {
@@ -185,7 +191,7 @@ impl Comments {
         editor: Entity<TextEditor>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let whose = (client.user_id(), live.id());
+        let whose = (client.account_key(), live.id());
         let new = cx.new(|cx| {
             let mut input = TextInput::new("Write a comment", input_colors(&theme), cx);
             input.set_label("Write a comment", cx);

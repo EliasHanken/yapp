@@ -8,10 +8,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use gpui::RenderImage;
 use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
+use yapp_client_core::AccountKey;
 
 use super::PictureId;
 
-type Key = (PictureId, u32);
+/// Whose client it was fetched with, which picture, and its size.
+pub(super) type Key = (AccountKey, PictureId, u32);
 
 static MADE: LazyLock<Mutex<HashMap<Key, Weak<RenderImage>>>> = LazyLock::new(Mutex::default);
 
@@ -36,10 +38,10 @@ pub(super) fn keep(key: Key, picture: &Arc<RenderImage>) {
 
 /// What to draw until the picture `key` is made: the same one from another size if there is
 /// one, or else a calm patch.
-pub(super) fn stand_in((id, side): Key) -> Arc<RenderImage> {
+pub(super) fn stand_in((whose, id, side): Key) -> Arc<RenderImage> {
     let other = (lock(&MADE).iter())
-        .filter(|((other, _), _)| *other == id)
-        .filter_map(|((_, side), made)| Some((*side, made.upgrade()?)))
+        .filter(|((account, other, _), _)| (*account, *other) == (whose, id))
+        .filter_map(|((.., side), made)| Some((*side, made.upgrade()?)))
         .max_by_key(|(side, _)| *side);
     let resized = other.and_then(|(_, made)| {
         let size = made.size(0);
@@ -72,18 +74,19 @@ mod tests {
 
     #[test]
     fn a_picture_stands_in_for_itself_at_another_size() {
+        let whose = crate::equal_ids_tests::keys()[0];
         let id = PictureId::Person(ProfileImageId::new());
         let small = picture(8, [1, 2, 3, 255]);
-        keep((id, 8), &small);
-        assert!(made((id, 8)).is_some_and(|m| Arc::ptr_eq(&m, &small)));
-        assert!(made((id, 32)).is_none());
-        let larger = stand_in((id, 32));
+        keep((whose, id, 8), &small);
+        assert!(made((whose, id, 8)).is_some_and(|m| Arc::ptr_eq(&m, &small)));
+        assert!(made((whose, id, 32)).is_none());
+        let larger = stand_in((whose, id, 32));
         assert_eq!(larger.size(0).width.0, 32);
         assert_eq!(larger.as_bytes(0).unwrap()[..4], [1, 2, 3, 255]);
 
         drop(small);
-        assert!(made((id, 8)).is_none(), "nobody has it any more");
-        let patch = stand_in((id, 32));
+        assert!(made((whose, id, 8)).is_none(), "nobody has it any more");
+        let patch = stand_in((whose, id, 32));
         assert_eq!(patch.as_bytes(0).unwrap()[..4], PATCH.0);
     }
 }
