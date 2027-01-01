@@ -8,7 +8,7 @@
 //! - **What it sends is your message**, in the channel, and begins with the agent's name: that is
 //!   what makes it an order. So it says that everyone there sees it.
 //! - **What you wrote is the same text in both**, so nothing is lost as you go from one to the
-//!   other. Which of them a channel has is kept as long as the app runs.
+//!   other. Which of them a channel has, and [`whom`] it asks, stays as you left it.
 //!
 //! An agent doesn't read threads, and a command, a form or a voice message isn't an order. There
 //! the field is for the chat.
@@ -18,8 +18,9 @@ mod light;
 pub(crate) mod made_up;
 #[cfg(test)]
 mod tests;
+mod whom;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
@@ -47,9 +48,9 @@ pub(crate) use light::light;
 const BALL: f32 = 20.0;
 
 pub(crate) struct AiField {
-    /// The channels whose field asks an agent.
-    on: HashSet<ChannelId>,
-    /// Your agents in each workspace, as last fetched.
+    /// Whom each channel's field asks.
+    whom: whom::Whom,
+    /// Your agents in each workspace, as last fetched, those that are switched off too.
     yours: HashMap<WorkspaceId, Vec<AgentDto>>,
     /// Counts the times they were asked for: an older answer doesn't win.
     looks: u64,
@@ -67,7 +68,7 @@ pub(crate) struct AiField {
 impl AiField {
     pub(crate) fn new(cx: &mut App) -> Self {
         AiField {
-            on: HashSet::new(),
+            whom: whom::Whom::default(),
             yours: HashMap::new(),
             looks: 0,
             menu: ContextMenu::new(cx),
@@ -132,7 +133,8 @@ impl Shell {
             let channel = self.channel.filter(|_| self.forum.is_none())?;
             let readers = self.channel_people.get(&channel)?;
             let yours = self.ai_field.yours.get(&self.workspace_of(channel)?)?;
-            let reads = |agent: &&AgentDto| readers.iter().any(|one| one.id == agent.bot.id);
+            let reads =
+                |agent: &&AgentDto| !agent.off && readers.iter().any(|one| one.id == agent.bot.id);
             Some(yours.iter().filter(reads).collect::<Vec<_>>())
         };
         let mut agents = found().unwrap_or_default();
@@ -149,37 +151,32 @@ impl Shell {
 
     /// Whether the field has Chat and AI to choose from.
     pub(crate) fn offers_ai(&self) -> bool {
-        !self.holds_no_words() && !self.agents_to_ask().is_empty()
+        self.asks_agent().is_some() || (!self.holds_no_words() && !self.agents_to_ask().is_empty())
     }
 
-    /// The agent that the open channel's field asks: the one you asked last, if it's here.
-    /// Nothing while the field is for the chat.
-    pub(crate) fn asks_agent(&self) -> Option<&AgentDto> {
-        let on = self.channel.is_some_and(|c| self.ai_field.on.contains(&c));
-        if !on || self.holds_no_words() {
-            return None;
-        }
-        let agents = self.agents_to_ask();
-        let last = self.client.asked_last();
-        let last = agents.iter().find(|agent| Some(agent.bot.id) == last);
-        last.or(agents.first()).copied()
-    }
-
-    /// `text` as `target`'s field sends it.
-    pub(crate) fn as_sent(&self, target: ComposeTarget, text: String, files: bool) -> String {
+    /// `text` as `target`'s field sends it, or why it can't.
+    pub(crate) fn as_sent(
+        &self,
+        target: ComposeTarget,
+        text: String,
+        files: bool,
+    ) -> Result<String, String> {
         let to = self
             .asks_agent()
             .filter(|_| target == ComposeTarget::Channel);
         match to {
-            Some(agent) if files || !text.trim().is_empty() => order(&agent.bot.username, &text),
-            _ => text,
+            Some(agent) if files || !text.trim().is_empty() => match self.why_cant_ask() {
+                Some(why) => Err(why),
+                None => Ok(order(&agent.username, &text)),
+            },
+            _ => Ok(text),
         }
     }
 
     /// `text`, which was taken back, as it was written.
     pub(crate) fn as_written<'a>(&self, text: &'a str) -> &'a str {
         match self.asks_agent() {
-            Some(agent) => written(&agent.bot.username, text),
+            Some(agent) => written(&agent.username, text),
             None => text,
         }
     }
@@ -213,7 +210,10 @@ impl Shell {
         if ai && let Some(why) = self.why_no_ai() {
             return self.show_toast(why, None, cx);
         }
-        if ai {
+        if ai && self.asks_agent().is_none() {
+            let Some(agent) = self.whom_to_ask() else {
+                return;
+            };
             let rests = !self.is_opened(ComposeTarget::Channel, cx);
             if rests && !cx.reduce_motion() {
                 let now = cx.background_executor().now();
@@ -221,9 +221,12 @@ impl Shell {
                 opens.go(1.0, motion::PAGE, now);
                 self.ai_field.opens = Some(opens);
             }
-            self.ai_field.on.insert(channel);
-        } else {
-            self.ai_field.on.remove(&channel);
+            self.ask_this_one(agent, cx);
+        } else if !ai {
+            if self.asks_agent().is_some() {
+                self.say("Writing to people", gpui::accesskit::Live::Polite, cx);
+            }
+            self.ai_field.whom.back_to_chat(channel, &self.client);
             self.ai_field.menu.dismiss();
         }
         self.composer.stays_open = true;
@@ -265,6 +268,9 @@ impl Shell {
     pub(crate) fn ai_field_elsewhere(&mut self, cx: &mut Context<Self>) {
         self.ai_field.opens = None;
         self.ai_field.menu.dismiss();
+        if let Some(channel) = self.channel {
+            self.ai_field.whom.recall(channel, &self.client);
+        }
         self.look_at_your_agents(cx);
     }
 
@@ -301,7 +307,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let me = self.client.user_id();
-        agents.retain(|agent| agent.owner.id == me && !agent.off);
+        agents.retain(|agent| agent.owner.id == me);
         if self.ai_field.yours.get(&workspace) != Some(&agents) {
             self.ai_field.yours.insert(workspace, agents);
             cx.notify();
@@ -311,7 +317,7 @@ impl Shell {
     /// Before each draw: a closed menu gives the keys back, and the empty field says whom it's
     /// for.
     pub(crate) fn settle_ai_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = self.asks_agent().map(|agent| agent.bot.id);
+        let asked = self.asks_agent().map(|agent| agent.id);
         if asked.is_none() {
             self.ai_field.menu.dismiss();
         }
@@ -327,7 +333,7 @@ impl Shell {
     /// What the empty field says while it asks an agent.
     pub(crate) fn ai_placeholder(&self) -> Option<String> {
         let agent = self.asks_agent()?;
-        Some(format!("Ask {} to do something", shown_name(&agent.bot)))
+        Some(format!("Ask {} to do something", shown_name(agent)))
     }
 
     /// Chat and AI, the one it is lit. Tab finds it unless the field is `at_rest`: there it goes
@@ -369,7 +375,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let agent = self.asks_agent()?;
-        let name = shown_name(&agent.bot).to_owned();
+        let name = shown_name(agent).to_owned();
         let chip = div()
             .id("ask-agent")
             .debug_selector(|| "ask-agent".to_owned())
@@ -384,11 +390,14 @@ impl Shell {
             .border_color(gpui::transparent_black())
             .text_size(px(t.size.small))
             .text_color(c.text)
-            .child(self.agents_ball("asked", agent))
+            .child(self.agents_ball("asked", agent.id))
             .child(div().min_w_0().truncate().child(name.clone()));
-        let several = self.agents_to_ask().len() > 1;
-        let chip = match several {
-            false => chip,
+        let others = self.agents_to_ask().into_iter();
+        let others = others.filter(|other| other.bot.id != agent.id).count();
+        let chip = match others > 0 {
+            false => chip
+                .role(Role::Label)
+                .aria_value(SharedString::from(format!("Asks {name}"))),
             true => chip
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("Ask {name}. Choose another")))
@@ -409,8 +418,7 @@ impl Shell {
     }
 
     /// The ball of `agent`, which does what it does in this channel.
-    fn agents_ball(&self, place: &str, agent: &AgentDto) -> AnyElement {
-        let bot = agent.bot.id;
+    fn agents_ball(&self, place: &str, bot: UserId) -> AnyElement {
         let state = self.agent_does(bot).map_or(State::Idle, |does| does.0);
         let id = SharedString::from(format!("{place}-{bot}"));
         ball(id, Pattern::of(bot), Some(state), BALL, &self.theme.colors).into_any_element()
@@ -436,7 +444,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(self.agents_ball("at-work", agent))
+                .child(self.agents_ball("at-work", agent.bot.id))
                 .child(div().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_color(c.muted).child(does));
             Some(line.into_any_element())
@@ -462,18 +470,20 @@ impl Shell {
 
     /// Whether the agent that the field asks is at work here, and not waiting for you.
     pub(crate) fn asked_is_at_work(&self) -> bool {
-        let does = self.asks_agent().and_then(|a| self.agent_does(a.bot.id));
+        let does = self
+            .asks_agent()
+            .and_then(|agent| self.agent_does(agent.id));
         does.is_some_and(|(state, _)| state != State::YourYes)
     }
 
     fn render_agents_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.ai_field.menu.target()?;
-        let asked = self.asks_agent()?.bot.id;
+        let asked = self.asks_agent()?.id;
         let mut menu = Menu::new("agents-menu", "Whom to ask");
         for agent in self.agents_to_ask() {
             let id = agent.bot.id;
             let mut item = MenuItem::new(id, shown_name(&agent.bot).to_owned())
-                .lead(self.agents_ball("to-ask", agent))
+                .lead(self.agents_ball("to-ask", id))
                 .checked(id == asked);
             if !agent.connected {
                 item = item.detail("Not connected");
@@ -488,9 +498,11 @@ impl Shell {
                 cx.notify();
                 this.ai_field.menu.close(window, cx);
                 if let MenuEvent::Chose(agent) = event {
-                    let client = this.client.clone();
-                    this.voice_job(async move { client.set_asked_last(agent).await }, cx);
-                    this.focus_composer_of(ComposeTarget::Channel, window, cx);
+                    let mut here = this.agents_to_ask().into_iter();
+                    let agent = here.find(|one| one.bot.id == agent);
+                    if let Some(agent) = agent.map(|one| one.bot.clone()) {
+                        this.chose_agent(agent, window, cx);
+                    }
                 }
             },
             &self.theme,
@@ -503,14 +515,19 @@ impl Shell {
     pub(crate) fn render_who_sees(&self, in_words: bool) -> Option<AnyElement> {
         let t = self.theme;
         let agent = self.asks_agent()?;
-        let (says, more, color, sign) = match agent.connected {
-            true => {
+        let connected = self.asked_here().is_none_or(|agent| agent.connected);
+        let (says, more, color, sign) = match (self.why_cant_ask(), connected) {
+            (Some(why), _) => {
+                let more = "What you write stays here. Choose another, or Chat";
+                (why, more, t.colors.warning, Icon::Offline)
+            }
+            (None, true) => {
                 let says = format!("Everyone in {} sees it", self.channel_as_said());
                 let more = "You ask in the channel, and it answers there";
                 (says, more, t.colors.muted, Icon::Members)
             }
-            false => {
-                let says = format!("{} isn't connected", shown_name(&agent.bot));
+            (None, false) => {
+                let says = format!("{} isn't connected", shown_name(agent));
                 let more = "It takes what you ask if it's back within ten minutes";
                 (says, more, t.colors.warning, Icon::Offline)
             }

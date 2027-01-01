@@ -389,7 +389,13 @@ impl Shell {
         let files = self
             .composer(target)
             .map_or(0, |c| c.model().attachments().len());
-        let text = self.as_sent(target, text, files > 0 || gif.is_some());
+        let text = match self.as_sent(target, text, files > 0 || gif.is_some()) {
+            Ok(text) => text,
+            Err(why) => {
+                self.show_problem_in(target, format!("Not sent: {why}"));
+                return cx.notify();
+            }
+        };
         match sending(&text, files, gif.is_some()) {
             // Asked for by name (Send silently), so say why nothing happened.
             Sending::Nothing if silent => {

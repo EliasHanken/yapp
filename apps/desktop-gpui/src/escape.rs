@@ -293,7 +293,8 @@ impl Shell {
     fn closes(&self, layer: Layer, window: &Window, cx: &gpui::App) -> bool {
         let written = layer == Layer::Edit || (layer.in_composer() && layer != Layer::Recording);
         let unseen = (written && self.chat_unseen())
-            || (layer == Layer::Edit && !self.edit_may_go(window, cx));
+            || (layer == Layer::Edit && !self.edit_may_go(window, cx))
+            || (layer == Layer::AiField && !self.escape_leaves_ai(window, cx));
         self.is_open(layer, cx) && !unseen
     }
 
