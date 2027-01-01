@@ -499,7 +499,9 @@ fn the_address_and_the_programs_are_looked_at_first() {
     let said = words(&run.output().unwrap());
     assert!(said.contains("On the PATH of this terminal is"), "{said}");
     let within = shop.join("yapp-agent");
-    fs::copy(OURS, &within).unwrap();
+    // By a program of its own, for the same reason as in `makes_program`.
+    let copied = Command::new("cp").arg(OURS).arg(&within).status().unwrap();
+    assert!(copied.success());
     refused(
         &within,
         &shop,

@@ -180,8 +180,8 @@ impl Home {
             claude: &self.path.join("bin/claude"),
             also: vec!["CLAUDE_CONFIG_DIR"],
         };
-        own.put(&own.start(), &start::script(&line, &own), Kind::Runs)
-            .unwrap();
+        // Not by `put`: it would be written from in here, and a test starts it right away.
+        makes_program(&own.start(), &start::script(&line, &own));
         own
     }
 
