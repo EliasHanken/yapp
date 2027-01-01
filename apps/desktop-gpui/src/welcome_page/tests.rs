@@ -156,7 +156,10 @@ fn rules_come_first_and_agreeing_goes_on_to_what_to_do(cx: &mut TestAppContext) 
     assert!(s.until(|s| s.agreed_now));
     s.cx.run_until_parked();
     let three = "Three things to do first";
-    assert_eq!(s.headings(), ["Welcome to Night Owls", three]);
+    assert_eq!(
+        s.headings(),
+        ["Welcome to Night Owls", three, "New to YAPP?"]
+    );
     assert_eq!(*s.said.lock().unwrap(), ["agreed"], "it stays open");
     a11y_tree::tree(s.cx).labelled("Read the rules, You agreed just now, done");
 
@@ -164,7 +167,10 @@ fn rules_come_first_and_agreeing_goes_on_to_what_to_do(cx: &mut TestAppContext) 
     s.press("Read the rules again");
     assert_eq!(s.headings(), ["The rules"], "said once");
     s.press("Back to Welcome");
-    assert_eq!(s.headings(), ["Welcome to Night Owls", three]);
+    assert_eq!(
+        s.headings(),
+        ["Welcome to Night Owls", three, "New to YAPP?"]
+    );
 
     s.press("Go to #plans");
     assert_eq!(*s.said.lock().unwrap(), ["agreed", "open"]);
@@ -373,7 +379,12 @@ fn someone_silenced_by_rules_can_read_them_from_the_call(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_help_for_someone_new_comes_last_and_leads_there(cx: &mut TestAppContext) {
-    let mut s = sheet(cx, page());
+    let agreed = WelcomeDto {
+        must_accept: false,
+        accepted_version: 2,
+        ..page()
+    };
+    let mut s = sheet(cx, agreed);
     s.press("Search");
     assert_eq!(*s.said.lock().unwrap(), ["search"]);
     let (sheet, room) = (s.sheet.clone(), ChannelId::new());

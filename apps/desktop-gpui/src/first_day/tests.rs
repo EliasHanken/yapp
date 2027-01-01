@@ -140,7 +140,7 @@ fn with_no_room_you_start_one_if_you_may(cx: &mut TestAppContext) {
     assert_eq!(talk_in(&mut o), None);
     o.shell(|s, _, _| {
         let home = &s.workspaces[0];
-        s.client.pretend_all_to_run(home.id, home.standing);
+        s.client.pretend_may_start_rooms(home.id);
     });
     let start = "Start a voice room, and whoever is here can join you.";
     assert_eq!(talk_in(&mut o), Some((start.into(), false)));
