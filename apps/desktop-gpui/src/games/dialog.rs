@@ -19,7 +19,7 @@ use super::{LABEL, about};
 use crate::errors;
 use crate::form;
 use crate::icons::Icon;
-use crate::shell::MODAL_TOP;
+use crate::shell::modal_top;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::grid::{Grid, GridKey, Step, Went};
@@ -535,7 +535,7 @@ impl Render for GamesDialog {
             .collect();
         let who_sees = chosen.as_ref().and_then(|game| self.who_sees(game));
         // In a low window the list scrolls: who sees it and the buttons stay in view.
-        let room = window.viewport_size().height - px(MODAL_TOP + AROUND);
+        let room = window.viewport_size().height - modal_top(window) - px(AROUND);
         let has_program = chosen.as_ref().is_some_and(|game| game.program.is_some());
         let low = room < px(LIST_LOW + LONGER);
         let room = match has_program && !low {
