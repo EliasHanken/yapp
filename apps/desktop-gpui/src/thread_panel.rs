@@ -5,6 +5,8 @@
 //! caught up while it's open. Text sent there is queued like any message, so it goes
 //! out offline too, and what's typed and not sent is kept as the thread's draft.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, AppContext as _, Context, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role, SharedString,
@@ -129,6 +131,8 @@ pub(crate) struct ThreadPanel {
     pub(crate) error: Option<String>,
     /// A reply to show once the replies are caught up (it wasn't held here yet).
     reveal: Option<Reply>,
+    /// Held while replies that were said before are still to come: they don't arrive.
+    behind: Option<Rc<()>>,
     /// "Also send to #channel", unchecked each time the thread opens.
     pub(crate) also: AlsoSend,
     /// The replies list's, for moving through them by keyboard (#238).
@@ -268,6 +272,7 @@ impl Shell {
             composer,
             error: None,
             reveal: None,
+            behind: None,
             also: AlsoSend::default(),
             list_focus,
             _subs: subs,
@@ -462,6 +467,8 @@ impl Shell {
         if self.fixture {
             return;
         }
+        // They were said before: they don't arrive now.
+        let catching_up = (self.thread.as_ref()).map(|panel| panel.list.moves.catch_up());
         let client = self.client.clone();
         let job = self
             .rt
@@ -488,6 +495,7 @@ impl Shell {
                 }
                 cx.notify();
             });
+            drop(catching_up);
         })
         .detach();
     }
@@ -507,6 +515,8 @@ impl Shell {
                 0
             }
         };
+        let lacks_some = (client.thread_hole(panel.root)).is_ok_and(|hole| hole.is_some());
+        panel.behind = lacks_some.then(|| panel.list.moves.catch_up());
         match client.message(panel.root) {
             Ok(Some(root)) => panel.root_row = Some(root),
             Ok(None) => {}

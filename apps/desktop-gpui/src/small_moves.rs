@@ -1,5 +1,5 @@
-//! Six small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
+//! Six small movements that say what just changed (idea 18): the chat makes room for a new
+//! message ([`arriving`]), a reaction's number rolls to the next, someone joining a call steps in, faces
 //! in a row make room for one that comes, a panel at the side slides from its edge, and a row
 //! that changed places glides to its new one ([`glide`]). Words that change
 //! have a way too ([`turning`]). They move as the rest of the app does
@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -22,27 +23,24 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 
 use crate::composer::ComposeTarget;
-use crate::landing::coming_in;
 use crate::motion::{LEAVING, NUMBER, SMALL};
 use crate::shell::Shell;
 
+pub(crate) mod arriving;
 mod found;
 pub(crate) use self::found::Found;
 pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turning;
+use self::arriving::Arrivals;
 
 /// How long something counts as having just happened: until the longest of them is at rest.
 const JUST_NOW: Duration = Duration::from_millis(420);
 
 /// How far each comes from.
-const SETTLE_FROM: Pixels = px(8.0);
 const STEP_FROM: Pixels = px(10.0);
 const SLIDE_FROM: Pixels = px(28.0);
-
-/// More new messages than this at once is catching up, not talking: they stand still.
-const MOST_SETTLING: usize = 3;
 
 /// What "just now" is told by: the time, which `look` holds still while it photographs a
 /// frame, as it does GPUI's.
@@ -87,10 +85,10 @@ impl<K: Eq + Hash> JustNow<K> {
 }
 
 /// What just moved in a list of messages.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RowMoves {
-    /// Messages that just came at its end, by their local id.
-    settling: JustNow<i64>,
+    /// Messages that just came at its end.
+    arrivals: Arrivals,
     /// The reactions as they were last read, to tell a number that changed.
     numbers: HashMap<(i64, ReactionEmoji), u32>,
     /// The numbers that just changed, and what they were.
@@ -99,24 +97,28 @@ pub(crate) struct RowMoves {
 
 impl RowMoves {
     /// The list went from `before` rows to `after`, `prepended` of them older ones, its
-    /// end in view or not. The new ones at the end settle; `id` says which each is.
+    /// end in view or not. The new ones at the end arrive; `id` says which each is.
     pub(crate) fn grew(
         &mut self,
         [before, prepended, after]: [usize; 3],
         end_in_view: bool,
-        mut id: impl FnMut(usize) -> Option<i64>,
+        id: impl FnMut(usize) -> Option<i64>,
     ) {
         let first = before + prepended;
-        let new = after.saturating_sub(first);
-        if !end_in_view || before == 0 || new == 0 || new > MOST_SETTLING {
+        if !end_in_view || before == 0 || after <= first {
             return;
         }
-        let now = time();
-        for ix in first..after {
-            if let Some(id) = id(ix) {
-                self.settling.note(id, now);
-            }
-        }
+        // Of a whole lot, the last are enough to see that it is one.
+        let rows = (first..after).rev().take(arriving::MOST + 1);
+        let mut rows: Vec<i64> = rows.filter_map(id).collect();
+        rows.reverse();
+        self.arrivals.came(rows);
+    }
+
+    /// What was missed is fetched, until what this gives is let go of: it doesn't arrive.
+    #[must_use]
+    pub(crate) fn catch_up(&self) -> Rc<()> {
+        self.arrivals.catch_up()
     }
 
     /// `rows` were read again: note the numbers that changed since they were last.
@@ -137,10 +139,6 @@ impl RowMoves {
     /// The rows read so far were let go of: what they were like no longer counts.
     pub(crate) fn forget(&mut self) {
         self.numbers.clear();
-    }
-
-    pub(crate) fn settles(&self, row: i64) -> bool {
-        self.settling.has(&row, time())
     }
 
     /// What the number of `emoji` on `row` was until just now, if it changed.
@@ -245,7 +243,7 @@ impl Shell {
         (self.stepped_in).follow(call, people, self.client.voice_complete());
     }
 
-    /// Row `ix` of `pane`'s list, settling into place when it just came.
+    /// Row `ix` of `pane`'s list, in the room the list makes for it when it just came.
     pub(crate) fn render_moving_row(
         &mut self,
         pane: ComposeTarget,
@@ -258,29 +256,33 @@ impl Shell {
             return drawn;
         };
         let id = row.local_id;
-        if let Some(landing) = self.landing(pane, &row, cx) {
-            return coming_in(drawn, &landing, cx.background_executor().now());
+        let now = cx.background_executor().now();
+        let landing = self.landing(pane, &row, cx);
+        // What landed is in its place, and nobody sees what comes behind a page.
+        let stands = self.has_landed(pane, id)
+            || cx.reduce_motion()
+            || self.window_covered()
+            || !(self.timeline_of(pane)).is_some_and(|of| self.news.is_news(of.channel(), row.seq));
+        let list = match pane {
+            ComposeTarget::Channel => self.list.as_mut(),
+            ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
+        };
+        let arrivals = list.map(|list| &mut list.moves.arrivals);
+        if let Some(landing) = landing {
+            arrivals.into_iter().for_each(|a| a.stands(id));
+            return landing.room().around(drawn, false, now);
         }
-        // What landed is in its place.
-        let settles = !self.has_landed(pane, id);
-        match self.moves_in(pane).is_some_and(|m| m.settles(id)) && settles {
-            true => settling(drawn, id),
-            false => drawn,
+        let Some(arrivals) = arrivals else {
+            return drawn;
+        };
+        if stands && arrivals.is_new(id) {
+            arrivals.stands(id);
+        }
+        match arrivals.room(id, now) {
+            Some(room) => room.around(drawn, true, now),
+            None => drawn,
         }
     }
-}
-
-/// A new message, coming the last few points up into its place.
-pub(crate) fn settling(row: AnyElement, id: i64) -> AnyElement {
-    let id = ElementId::NamedInteger("settling".into(), id as u64);
-    div()
-        .relative()
-        .w_full()
-        .child(row)
-        .with_spring(id, SMALL.once(), |row, at| {
-            row.top(SETTLE_FROM * (1.0 - at.0)).opacity(at.0.min(1.0))
-        })
-        .into_any_element()
 }
 
 /// Someone who just joined, coming in from the side.

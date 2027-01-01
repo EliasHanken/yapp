@@ -22,6 +22,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 | Switches and tabs | one pill, its front edge ahead of its back edge | 220 and 340 ms |
 | Field, call, page | spring | 380 to 500 ms |
 | The light round a field | runs round its edge both ways from what was pressed, then rests | 900 ms, gone in 150 |
+| A message that comes | the chat makes room and it shows there, those above slide up. Not for what was only caught up on | 340 ms, a high one up to 600 |
 | Long trips | spring on a low arc, longer the further | up to 600 ms |
 | Leaving | fast start, soft end, no bounce | 150 ms, always quicker than coming |
 | Groups | one after the other, 18 to 40 ms apart | under 300 ms in all |
