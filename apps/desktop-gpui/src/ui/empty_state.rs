@@ -10,6 +10,7 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::note::note;
+use crate::ui::problem::alert;
 
 /// The page. A screen reader finds `hint` in it as a note; the caller names the whole after
 /// `title`.
@@ -22,7 +23,15 @@ pub fn empty_state(
     with_icon(glyph, title, noted(hint, t), t)
 }
 
-/// The same with `hint` only drawn: for what has the keys, and says all of it in its name.
+/// In place of a page that couldn't be shown: `why`, which a screen reader says at once.
+#[track_caller]
+pub fn failed_state(why: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let why = why.into();
+    let page = with_icon(Icon::Failed, why.clone(), None, t);
+    alert(why).flex_1().flex().flex_col().child(page)
+}
+
+/// [`empty_state`] with `hint` only drawn: for what has the keys, and says all of it in its name.
 pub fn drawn_empty_state(
     glyph: Icon,
     title: impl Into<SharedString>,

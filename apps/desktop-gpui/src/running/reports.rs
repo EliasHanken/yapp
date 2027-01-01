@@ -25,6 +25,7 @@ use crate::settings::{self, helper_text};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::in_view::in_view;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 /// What resolving one group may do, for someone who stands at `me`: `them` is how high the
@@ -185,9 +186,10 @@ impl RunPanel {
         let body = match reports {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-            Remote::Loaded(list) if list.is_empty() => div()
-                .text_color(c.muted)
-                .child("Nothing to look at. Reported messages and people show up here."),
+            Remote::Loaded(list) if list.is_empty() => div().child(note(
+                "Nothing to look at. Reported messages and people show up here.",
+                &t,
+            )),
             Remote::Loaded(list) => {
                 let groups: Vec<_> = list.iter().map(|g| self.render_group(g, cx)).collect();
                 div()

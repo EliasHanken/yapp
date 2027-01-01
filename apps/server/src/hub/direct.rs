@@ -87,12 +87,16 @@ impl Hub {
     /// with nothing sent, unless `to` is still [`Hub::direct_peer`] of that seat. One that
     /// stands between these two seats isn't made again, or their apps would start anew: as
     /// one connects while the other joins, both ask, and the second is told it still stands.
+    ///
+    /// Without an answer to say it in (`by_gateway`), `session` is told of a new offer here as
+    /// well, before the other device can send it a signal.
     pub fn offer_direct(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
         to: UserId,
+        by_gateway: bool,
     ) -> Option<DirectOffer> {
         let mut out = Outbox::default();
         {
@@ -108,6 +112,9 @@ impl Hub {
                 channel_id: channel,
                 direct: DirectOffer::Offered,
             };
+            if by_gateway {
+                inner.tell_direct(&mut out, (user, session), &offered);
+            }
             inner.tell_direct(&mut out, peer, &offered);
         }
         self.finish_voice(out);

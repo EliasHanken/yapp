@@ -1,24 +1,28 @@
-//! What you pin or save shows on the click (#840). If the server says no, it's as the server
-//! last said, and says why.
+//! What you pin, save or follow, and a reminder that's done, shows on the click (#840). If the
+//! server says no, it's as the server last said, and says why.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::TestAppContext;
 use tokio::sync::watch;
+use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, MessageId, Role};
-use yapp_protocol::http::MessageDto;
+use yapp_protocol::http::{MessageDto, ThreadStateDto};
+use yapp_protocol::reminders::ReminderDto;
 
 use crate::a11y_tree::tree;
 use crate::form::testing::Asked;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open_served, person, workspace};
 
-/// A server with one message, saved or pinned there or not.
+/// A server with one message, saved or pinned there or not, or its thread followed.
 struct Server {
     said: MessageDto,
     saved: AtomicBool,
     pinned: AtomicBool,
+    followed: AtomicBool,
+    reminder: AtomicBool,
     /// It says no to every change.
     refuses: AtomicBool,
     /// Changes are answered; until then they wait.
@@ -30,6 +34,8 @@ impl Server {
         let of = match request.path.rsplit('/').next() {
             Some("saved") => &self.saved,
             Some("pin" | "pins") => &self.pinned,
+            Some("follow") => &self.followed,
+            Some("reminder") => &self.reminder,
             _ => return refusal(),
         };
         if request.method == "GET" {
@@ -76,6 +82,8 @@ fn unconnected(cx: &mut TestAppContext) -> Window<'_> {
         said: said.clone(),
         saved: false.into(),
         pinned: false.into(),
+        followed: false.into(),
+        reminder: false.into(),
         refuses: true.into(),
         answers: watch::Sender::new(false),
     });
@@ -93,15 +101,16 @@ fn unconnected(cx: &mut TestAppContext) -> Window<'_> {
     }
 }
 
-/// Saved or pinned: what's the same about them.
+/// Saved, pinned or followed: what's the same about them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mark {
     Saved,
     Pinned,
+    Followed,
 }
 
 impl Mark {
-    const BOTH: [Mark; 2] = [Mark::Saved, Mark::Pinned];
+    const ALL: [Mark; 3] = [Mark::Saved, Mark::Pinned, Mark::Followed];
 }
 
 impl Window<'_> {
@@ -110,14 +119,17 @@ impl Window<'_> {
         self.o.shell(|s, _, cx| match mark {
             Mark::Saved => s.set_saved(channel, message, on, cx),
             Mark::Pinned => s.set_pinned(channel, message, on, cx),
+            Mark::Followed => s.set_following(channel, message, on, cx),
         });
     }
 
     fn shows(&mut self, mark: Mark) -> bool {
+        self.o.cx.run_until_parked();
         let (channel, message) = (self.channels[0], self.message);
         self.o.shell(|s, _, _| match mark {
             Mark::Saved => s.is_saved(message),
             Mark::Pinned => s.is_pinned(channel, message),
+            Mark::Followed => s.followed.follows(message),
         })
     }
 
@@ -126,6 +138,7 @@ impl Window<'_> {
         match mark {
             Mark::Saved => self.server.saved.store(on, Ordering::SeqCst),
             Mark::Pinned => self.server.pinned.store(on, Ordering::SeqCst),
+            Mark::Followed => self.followed_there(on),
         }
         self.reads_again(mark);
     }
@@ -135,8 +148,32 @@ impl Window<'_> {
         self.o.shell(|s, _, cx| match mark {
             Mark::Saved => s.load_saved_ids(cx),
             Mark::Pinned => s.load_pinned(channel, cx),
+            Mark::Followed => s.on_event(Some(ClientEvent::ThreadFollowsChanged), cx),
         });
         self.o.run_jobs();
+    }
+
+    /// The server told of the thread, as it does by itself.
+    fn followed_there(&mut self, following: bool) {
+        let state = ThreadStateDto {
+            channel_id: self.channels[0],
+            root_id: self.message,
+            following,
+            read_seq: yapp_domain::Seq::ZERO,
+        };
+        (self.o.rt)
+            .block_on(self.o.cache.apply_thread_state(state))
+            .expect("kept");
+    }
+
+    /// A reminder of the message, due now.
+    fn is_due(&self) -> ReminderDto {
+        ReminderDto {
+            message: self.server.said.clone(),
+            remind_at: time::OffsetDateTime::UNIX_EPOCH,
+            only_if_no_reply: false,
+            due_since: Some(time::OffsetDateTime::UNIX_EPOCH),
+        }
     }
 
     /// The server answers what waits, and what comes from now on.
@@ -153,7 +190,7 @@ impl Window<'_> {
 #[gpui::test]
 fn a_refused_one_goes_back_and_says_why(cx: &mut TestAppContext) {
     let mut w = window(cx);
-    for mark in Mark::BOTH {
+    for mark in Mark::ALL {
         w.server.answers.send_replace(false);
         w.press(mark, true);
         assert!(w.shows(mark), "{mark:?}: on the click");
@@ -166,7 +203,7 @@ fn a_refused_one_goes_back_and_says_why(cx: &mut TestAppContext) {
 #[gpui::test]
 fn pressed_twice_with_both_refused_its_as_it_was(cx: &mut TestAppContext) {
     let mut w = window(cx);
-    for mark in Mark::BOTH {
+    for mark in Mark::ALL {
         w.server.answers.send_replace(false);
         for on in [true, false] {
             w.press(mark, on);
@@ -180,7 +217,7 @@ fn pressed_twice_with_both_refused_its_as_it_was(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refusal_leaves_what_changed_elsewhere_meanwhile(cx: &mut TestAppContext) {
     let mut w = window(cx);
-    for mark in Mark::BOTH {
+    for mark in Mark::ALL {
         w.server.answers.send_replace(false);
         w.press(mark, true);
         w.changed_elsewhere(mark, true);
@@ -209,7 +246,7 @@ fn what_you_pinned_still_shows_back_from_another_channel(cx: &mut TestAppContext
 #[gpui::test]
 fn without_a_connection_nothing_looks_done(cx: &mut TestAppContext) {
     let mut w = unconnected(cx);
-    for mark in Mark::BOTH {
+    for mark in Mark::ALL {
         w.press(mark, true);
         assert!(!w.shows(mark), "{mark:?}");
     }
@@ -231,10 +268,15 @@ fn a_row_taken_off_a_list_is_back_if_its_refused(cx: &mut TestAppContext) {
     let mut w = window(cx);
     w.server.saved.store(true, Ordering::SeqCst);
     w.server.pinned.store(true, Ordering::SeqCst);
+    w.followed_there(true);
+    let due = w.is_due();
+    w.o.shell(|s, _, _| s.client.pretend_reminders(vec![due]));
     type Opens = fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>);
-    let lists: [(Opens, &str); 2] = [
+    let lists: [(Opens, &str); 4] = [
         (Shell::open_saved, "Nothing saved yet"),
         (Shell::open_pins, "Nothing pinned yet"),
+        (Shell::open_threads, "You follow no threads yet"),
+        (Shell::open_reminders, "No reminders"),
     ];
     for (opens, empty) in lists {
         w.server.answers.send_replace(false);
@@ -248,6 +290,42 @@ fn a_row_taken_off_a_list_is_back_if_its_refused(cx: &mut TestAppContext) {
         assert_eq!(listed(&mut w), 0, "on the click");
         assert!(tree(w.o.cx).has("Status", empty));
         w.answers();
-        assert_eq!(listed(&mut w), 1, "back");
+        assert_eq!(listed(&mut w), 1, "back: {empty}");
     }
+}
+
+#[gpui::test]
+fn a_reminder_thats_done_is_due_again_if_its_refused(cx: &mut TestAppContext) {
+    let mut w = window(cx);
+    let (channel, message) = (w.channels[0], w.message);
+    let due = w.is_due();
+    w.o.shell(|s, _, _| s.client.pretend_reminders(vec![due]));
+    let shows = |w: &mut Window<'_>| {
+        w.o.shell(|s, _, _| (s.reminders_due(), s.reminder_said(message).is_some()))
+    };
+    assert_eq!(shows(&mut w), (1, true));
+    for refuses in [true, false] {
+        w.server.answers.send_replace(false);
+        w.server.refuses.store(refuses, Ordering::SeqCst);
+        w.o.shell(|s, _, cx| s.clear_reminder(channel, message, cx));
+        assert_eq!(shows(&mut w), (0, false), "on the click");
+        w.answers();
+        assert_eq!(shows(&mut w), (usize::from(refuses), refuses));
+        assert_eq!(w.says_why(), refuses);
+        w.o.shell(|s, _, _| s.composer_notice = None);
+    }
+}
+
+#[gpui::test]
+fn without_a_connection_a_reminder_isnt_done(cx: &mut TestAppContext) {
+    let mut w = unconnected(cx);
+    let (channel, message) = (w.channels[0], w.message);
+    let due = w.is_due();
+    w.o.shell(|s, _, cx| {
+        s.client.pretend_reminders(vec![due]);
+        s.clear_reminder(channel, message, cx);
+        assert_eq!(s.reminders_due(), 1);
+    });
+    w.answers();
+    assert!(w.says_why());
 }

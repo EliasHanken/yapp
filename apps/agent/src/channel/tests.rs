@@ -1517,6 +1517,69 @@ fn a_job_waits_for_the_other_agent_too() {
     }
 }
 
+/// The list in the channel says no more of a job than its page does.
+#[test]
+fn a_job_that_isnt_all_done_isnt_called_done() {
+    let me = me();
+    let now = Instant::now();
+    for (more, is) in [
+        (json!({}), "**Done**"),
+        (json!({ "not_done": "The rest" }), "**Not finished**"),
+        (json!({ "needs_you": "A name" }), "**Needs you**"),
+    ] {
+        for is_told in [true, false] {
+            let (mut channel, order) = at_work(&me, now);
+            let there = MessageId::new();
+            let begun = channel.wants_to("1", "Read", now).1;
+            shows(&mut channel, &begun, there, now);
+            channel.shows(begins()).unwrap();
+            let mut end = json!({ "result": "It holds", "not_checked": "Nothing" });
+            for (name, text) in more.as_object().unwrap() {
+                end[name] = text.clone();
+            }
+            channel.shows(job(end)).unwrap();
+            tells(&mut channel, Tells::Ended("1", true), now);
+            channel.posted(MessageId::new(), Some(order.id), now);
+            // Nobody may tell us of the end.
+            let done = match is_told {
+                true => ends(&mut channel, End::Done, now),
+                false => channel.tick(now + 2 * QUIET),
+            };
+            let says = shows(&mut channel, &done, there, now);
+            assert!(says.starts_with(is), "{says}");
+        }
+    }
+}
+
+/// Whether that came before its result or after, or it gave none.
+#[test]
+fn a_job_whose_steps_were_all_refused_isnt_called_done() {
+    let me = me();
+    let now = Instant::now();
+    for (before, after) in [(true, false), (false, true), (false, false)] {
+        let (mut channel, order) = at_work(&me, now);
+        let there = MessageId::new();
+        let begun = channel.wants_to("1", "Read", now).1;
+        shows(&mut channel, &begun, there, now);
+        channel.shows(begins()).unwrap();
+        if before {
+            channel.shut("Another mode.", now);
+        }
+        if before || after {
+            let end = json!({ "result": "It holds", "not_checked": "Nothing" });
+            channel.shows(job(end)).unwrap();
+        }
+        if !before {
+            channel.shut("Another mode.", now);
+        }
+        tells(&mut channel, Tells::Ended("1", true), now);
+        channel.posted(MessageId::new(), Some(order.id), now);
+        let done = ends(&mut channel, End::Done, now);
+        let says = shows(&mut channel, &done, there, now);
+        assert!(says.starts_with("**Not finished**"), "{says}");
+    }
+}
+
 /// A Stop ends what earlier jobs still had to write too, at the computer as well.
 #[test]
 fn a_stop_calls_off_the_jobs_before_it_too() {

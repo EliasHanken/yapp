@@ -19,6 +19,7 @@ use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 
 /// A custom emoji in the list, with its image if here.
@@ -92,7 +93,7 @@ impl RunPanel {
             Remote::Loading => div().text_color(c.muted).child("Loading…"),
             Remote::Failed(e) => div().child(problem(e.clone(), &t)),
             Remote::Loaded(list) if list.is_empty() => {
-                div().text_color(c.muted).child("No custom emoji yet.")
+                div().child(note("No custom emoji yet.", &t))
             }
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
@@ -153,13 +154,12 @@ impl RunPanel {
                             ),
                     )
                     .child(
-                        div()
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(
-                                "PNG, JPEG, GIF or WebP, up to 256 KB. Leave the name empty to \
-                                 use the file's.",
-                            ),
+                        note(
+                            "PNG, JPEG, GIF or WebP, up to 256 KB. Leave the name empty to \
+                             use the file's.",
+                            &t,
+                        )
+                        .text_size(px(t.size.caption)),
                     )
                 }),
         )

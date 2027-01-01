@@ -82,6 +82,9 @@ async fn you_see_what_they_would_and_nothing_you_do_counts(pool: PgPool) {
     assert!(!alice.is_pinned(general, message) && !alice.is_saved(message));
     assert!(matches!(pins.await, Err(ClientError::Refused(_))));
     assert!(matches!(saves.await, Err(ClientError::Refused(_))));
+    let follows = alice.set_thread_following(general, message, true);
+    assert!(!alice.follows_thread(message));
+    assert!(matches!(follows.await, Err(ClientError::Refused(_))));
     let refused = alice.retry(1).await;
     assert!(
         matches!(refused, Err(ClientError::Refused(_))),

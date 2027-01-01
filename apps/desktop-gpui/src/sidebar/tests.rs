@@ -630,6 +630,7 @@ fn home_tells_of_a_wave_a_reminder_and_replies(cx: &mut TestAppContext) {
             channel_id: general,
             root_id: yapp_domain::MessageId::new(),
             unread: 2,
+            leaving: false,
         }]);
         cx.notify();
     });

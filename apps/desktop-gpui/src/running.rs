@@ -45,6 +45,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::list::FACE;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
@@ -1087,10 +1088,11 @@ impl RunPanel {
                 .child(strip)
                 .child(crate::tone::what_it_does(now, &t))
                 .child(
-                    div()
-                        .text_size(px(t.size.caption))
-                        .text_color(t.colors.muted)
-                        .child("For everyone here who hasn't chosen their own in Settings."),
+                    note(
+                        "For everyone here who hasn't chosen their own in Settings.",
+                        &t,
+                    )
+                    .text_size(px(t.size.caption)),
                 )
                 .into_any_element(),
         )

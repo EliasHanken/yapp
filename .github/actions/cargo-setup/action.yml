@@ -9,8 +9,9 @@
 # Only runs on main save the dependencies (about 1 GB for each system's tests). A pull
 # request restores main's and couldn't share its own with another one anyway, while saving
 # took Windows up to four minutes, and a pair for every pull request filled the
-# repository's 10 GB, which pushes main's out. The vendored crates are about 40 MB, so a
-# pull request that changes them saves them for its next run.
+# repository's 10 GB, which pushes main's out. The vendored crates and what stands on them
+# are about 100 MB, so a pull request that changes them saves them for its next run. Main
+# never reads what a pull request saved.
 name: Cargo setup
 description: The Rust toolchain, and what earlier runs compiled
 inputs:
@@ -42,30 +43,34 @@ runs:
     # compiled again each time: 5 minutes on Windows, with most other crates waiting.
     # The key's first part is all of what they're built from, so a restored build is never
     # an old one; when only other dependencies changed, cargo checks what still fits.
+    #
+    # Others' crates that have one of ours below them are in it too (scripts/above-vendored.py):
+    # rust-cache keeps those, but cargo compiles them again if the one below is new.
     - name: What the vendored crates are built from
       id: vendored
       shell: bash
       env:
         KEY: vendored-${{ inputs.cache }}-${{ hashFiles('third_party/**', 'scripts/libwebrtc.sha256', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml') }}
-      run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      run: |
+        crates="$(python3 scripts/above-vendored.py | tr -d '\r')"
+        {
+          echo "key=$KEY"
+          echo "folders<<END"
+          sed 's|^|target/debug/build/|' <<<"$crates"
+          echo END
+        } | tee -a "$GITHUB_OUTPUT"
     - name: Vendored crates, compiled
       if: inputs.save == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          target/debug/build/webrtc-sys
-          target/debug/build/libwebrtc
-          target/debug/build/deep_filter
+        path: ${{ steps.vendored.outputs.folders }}
         key: ${{ steps.vendored.outputs.key }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: ${{ steps.vendored.outputs.key }}-
     - name: Vendored crates, compiled (another job saves them)
       if: inputs.save != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          target/debug/build/webrtc-sys
-          target/debug/build/libwebrtc
-          target/debug/build/deep_filter
+        path: ${{ steps.vendored.outputs.folders }}
         key: ${{ steps.vendored.outputs.key }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: ${{ steps.vendored.outputs.key }}-
     # Cargo tells whether a crate in the repository changed by its files' times, and a

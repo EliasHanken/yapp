@@ -7,6 +7,7 @@ use gpui::{FocusHandle, actions};
 
 use super::*;
 use crate::keys;
+use crate::shell::CloseTopmost;
 
 actions!(rail, [WhatsThere]);
 
@@ -18,8 +19,8 @@ pub(in crate::rail) struct Keyed {
     pub(super) card: Entity<Card>,
     /// What had the keys before, for Escape.
     back: Option<FocusHandle>,
-    /// A screen reader was told what's on it.
-    said: bool,
+    /// What a screen reader was told is on it.
+    said: Option<String>,
 }
 
 impl Shell {
@@ -50,7 +51,7 @@ impl Shell {
         self.pointed.keyed = Some(Keyed {
             card: card.clone(),
             back,
-            said: false,
+            said: None,
         });
         self.ask_who_is_there(cx);
         card.update(cx, |card, cx| card.open(self, cx));
@@ -67,7 +68,10 @@ impl Shell {
         let Some(keyed) = self.pointed.drop_keyed() else {
             return false;
         };
-        if let Some(back) = &keyed.back {
+        // Gone meanwhile, it would leave them nowhere: they stay on the icon. Escape works from
+        // whatever is drawn.
+        let is_drawn = |back: &&FocusHandle| window.is_action_available_in(&CloseTopmost, back, cx);
+        if let Some(back) = keyed.back.as_ref().filter(is_drawn) {
             window.focus(back, cx);
         }
         cx.notify();
@@ -87,16 +91,33 @@ impl Shell {
 
     /// Have a screen reader say what's on it, once, when all of that is there.
     pub(super) fn say_whats_there(&mut self, cx: &mut Context<Self>) {
-        let Some(keyed) = self.pointed.keyed.as_mut().filter(|keyed| !keyed.said) else {
+        let Some(keyed) = self
+            .pointed
+            .keyed
+            .as_mut()
+            .filter(|keyed| keyed.said.is_none())
+        else {
             return;
         };
         let card = keyed.card.read(cx);
         if card.coming || card.hidden {
             return;
         }
-        keyed.said = true;
         let words = card.words();
+        keyed.said = Some(words.clone());
         self.say(words, Live::Polite, cx);
+    }
+
+    /// Somebody may have been removed: what was said a moment ago goes from there with what's on
+    /// the card.
+    pub(super) fn unsay_whats_there(&mut self, cx: &mut Context<Self>) {
+        let keyed = self.pointed.keyed.as_ref();
+        let Some((said, card)) = keyed.and_then(|k| Some((k.said.clone()?, &k.card))) else {
+            return;
+        };
+        if card.read(cx).words() != said {
+            self.unsay(&said, cx);
+        }
     }
 }
 

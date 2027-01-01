@@ -5,9 +5,9 @@ use std::time::Duration;
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use yapp_domain::{DocId, DocKind};
 
-use super::{Fx, gamers, with_raids};
+use super::{A_MOMENT, Fx, gamers, with_raids};
 use crate::a11y_tree;
-use crate::form::testing::run_jobs_until;
+use crate::form::testing::{run_jobs, run_jobs_until};
 
 /// The page at the end of a long list.
 const LAST: &str = "Page 299";
@@ -64,6 +64,13 @@ impl Fx<'_> {
         panic!("Tab never gets into it: {:#?}", self.named());
     }
 
+    /// Longer than others' changes are waited for, and what's asked then is answered.
+    fn a_moment_passes(&mut self) {
+        run_jobs(&self.o.rt, self.o.cx);
+        self.o.cx.executor().advance_clock(A_MOMENT);
+        run_jobs(&self.o.rt, self.o.cx);
+    }
+
     /// The server's list changed, by `how`, and it has come.
     fn hears(&mut self, how: impl FnOnce(&mut super::Kept)) {
         let asked = {
@@ -71,8 +78,7 @@ impl Fx<'_> {
             how(&mut kept);
             kept.lists_asked
         };
-        let ws = self.ws;
-        self.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+        self.others_changed_the_list();
         self.did(|kept| kept.lists_asked > asked);
         let page = self.shell(|s, _, _| s.docs_page().cloned().unwrap());
         let came = run_jobs_until(&self.o.rt, self.o.cx, |cx| {
@@ -320,6 +326,8 @@ fn in_a_long_list_the_open_page_is_in_sight_and_only_a_few_rows_are_drawn(cx: &m
     }
     f.is_wide(1400.0);
     f.at_docs();
+    // The strip that says there's no connection comes now, and not in between.
+    f.o.cx.executor().advance_clock(Duration::from_secs(5));
     f.keys("end enter");
     f.sees("Paragraph", "Words");
     assert_eq!(f.marked(), [LAST]);
@@ -423,4 +431,92 @@ fn deleting_the_folder_the_open_page_is_in_leads_to_the_list(cx: &mut TestAppCon
     f.keys("enter");
     f.sees("Heading", "Docs");
     assert!(!f.has("Paragraph", "It bites"));
+}
+
+#[gpui::test]
+fn many_changes_close_together_are_asked_for_once(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.is_wide(1400.0);
+    f.reads_in_bosses();
+    run_jobs(&f.o.rt, f.o.cx);
+    let asked = f.kept.lock().unwrap().lists_asked;
+    let ws = f.ws;
+    for n in 0..10 {
+        let mut kept = f.kept.lock().unwrap();
+        called(&mut kept, "The first").version += 1;
+        kept.docs[0][0].summary.title = format!("Rules {n}");
+        drop(kept);
+        f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+        f.o.cx.executor().advance_clock(Duration::from_millis(90));
+        run_jobs(&f.o.rt, f.o.cx);
+    }
+    f.a_moment_passes();
+    assert_eq!(f.kept.lock().unwrap().lists_asked - asked, 1);
+    assert_eq!(f.branches()[0], "Rules 9", "the last of them is there");
+}
+
+/// Else the answer of a slow server would never be waited for.
+#[gpui::test]
+fn what_changes_while_the_list_is_on_its_way_is_asked_for_after_it(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, false);
+    f.is_wide(1400.0);
+    f.reads_in_bosses();
+    run_jobs(&f.o.rt, f.o.cx);
+    let asked = f.kept.lock().unwrap().lists_asked;
+    f.kept.lock().unwrap().slow_lists = Some(Default::default());
+    for n in 0..5 {
+        f.kept.lock().unwrap().docs[0][0].summary.title = format!("Rules {n}");
+        f.others_changed_the_list();
+        f.did(|kept| kept.lists_asked > asked);
+    }
+    f.kept.lock().unwrap().slow_lists = None;
+    f.did(|kept| kept.lists_asked == asked + 2);
+    f.a_moment_passes();
+    assert_eq!(f.kept.lock().unwrap().lists_asked - asked, 2, "once more");
+    assert_eq!(f.branches()[0], "Rules 4");
+}
+
+/// Others' changes may wait a moment, yours don't.
+#[gpui::test]
+fn your_own_change_is_asked_for_at_once(cx: &mut TestAppContext) {
+    let mut f = with_raids(cx, true);
+    f.is_wide(1400.0);
+    f.reads_in_bosses();
+    run_jobs(&f.o.rt, f.o.cx);
+    let asked = f.kept.lock().unwrap().lists_asked;
+    let ws = f.ws;
+    f.shell(|s, _, cx| s.doc_list_changed(ws, cx));
+    f.keys_to_the_tree();
+    f.keys("home f2 cmd-a");
+    f.types("The rules");
+    f.keys("enter");
+    // The clock stands still.
+    run_jobs(&f.o.rt, f.o.cx);
+    assert_eq!(f.branches()[0], "The rules");
+    assert_eq!(f.kept.lock().unwrap().lists_asked - asked, 1);
+    f.a_moment_passes();
+    let asked = f.kept.lock().unwrap().lists_asked - asked;
+    assert_eq!(asked, 1, "what others changed was in it");
+}
+
+/// Not once more for each row in sight: the list may be long, and it's drawn while you type.
+#[gpui::test]
+fn a_draw_doesnt_go_through_the_list_for_each_row(cx: &mut TestAppContext) {
+    const PAGES: usize = 400;
+    let mut f = gamers(cx, true);
+    f.pretend_live();
+    let ws = f.ws;
+    for n in 1..PAGES {
+        (f.kept.lock().unwrap()).add(ws, &format!("Page {n:03}"), "Words");
+    }
+    f.is_wide(1400.0);
+    f.at_docs();
+    let list = f.steps() / PAGES;
+    assert!(list <= 3, "{list} times for the list");
+    f.keys("home enter");
+    f.opened(true, 0, super::RULES);
+    assert_eq!(f.written().as_deref(), Some(super::RULES));
+    assert!(f.has_tree());
+    // The page's own text takes a few steps too.
+    assert_eq!(f.steps() / PAGES, 1, "the tree beside a page");
 }
