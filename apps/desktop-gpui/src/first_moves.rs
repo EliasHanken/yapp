@@ -10,7 +10,7 @@ use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ConnectionState, SendOptions};
 use yapp_domain::{ChannelKind, ChannelMedium, Power, Seq};
 
-use crate::first_day::ways;
+use crate::first_day::{Follows, ways};
 use crate::icons::Icon;
 use crate::running::RunPage;
 use crate::settings::SettingsTab;
@@ -19,7 +19,6 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
-use crate::ui::scrollbar::Scrolls as _;
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -136,24 +135,21 @@ impl Shell {
             true => low_empty_state(title.clone(), Some(hint.clone().into()), &theme),
         };
         // What there's no room for is scrolled to: the composer under it keeps its place.
-        div()
+        let area = div()
             .id("no-messages")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                words
-                    .flex_basis(gpui::auto())
-                    .flex_shrink_0()
-                    .children(buttons)
-                    .children(new_here),
-            )
             .debug_selector(|| "no-messages".into())
             .role(Role::Status)
-            .aria_label(title)
-            .scrolls(&theme)
-            .into_any_element()
+            .aria_label(title);
+        let page = words
+            .flex_basis(gpui::auto())
+            .flex_shrink_0()
+            .children(buttons)
+            .children(new_here);
+        Follows { area, page, theme }.into_any_element()
     }
 
     /// In the first channel of a community that's yours: how to talk there, and how to find your
