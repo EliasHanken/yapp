@@ -35,6 +35,8 @@ impl Team {
     }
 
     pub async fn open(&mut self) {
+        // Only one at a time.
+        self.console = None;
         let home = &self.env.home;
         let out = home.prepare(&self.own);
         assert!(out.status.success(), "{}", words(&out));
@@ -615,13 +617,14 @@ async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
         let said = answer["systemMessage"].as_str().unwrap_or_default();
         assert!(said.contains(part), "{part}: {answer}");
     };
-    // Up to now no command ran, so this is its person's.
     fs::create_dir_all(shop.join("lib")).unwrap();
     let init = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(shop.join("lib"))
         .status();
     assert!(init.unwrap().success());
+    // What's there as it starts is known.
+    team.open().await;
     let order = "@atlas make the docs";
     team.first_order(order).await;
     let docs = shop.join("docs");
@@ -650,19 +653,45 @@ async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
     git(&["commit", "-q", "--allow-empty", "-m", "x"]);
     git(&["branch", "-q", "one"]);
     git(&["checkout", "-q", "--track", "-b", "two", "one"]);
-    let types = |console: &mut Console| {
-        console.tells("UserPromptSubmit", "");
-        let may = console.step("Read", "default");
-        console.tells("Stop", "");
-        may
-    };
-    team.with(move |console| types(console)).await.unwrap();
+    team.with(a_turn).await.unwrap();
 
-    // A command of before could still run, and nobody can tell whose this is.
+    // Nobody can tell whose this is.
     fs::create_dir_all(shop.join("new/.git")).unwrap();
-    let why = team.with(move |console| types(console)).await.unwrap_err();
+    let why = team.with(a_turn).await.unwrap_err();
     assert!(
         why.contains("new/.git is new") && why.contains("If it's yours, start the console again"),
         "{why}"
     );
+    team.open().await;
+    team.with(a_turn).await.unwrap();
+}
+
+/// Its person types, and it reads something.
+fn a_turn(console: &mut Console) -> Result<(), String> {
+    console.tells("UserPromptSubmit", "");
+    let may = console.step("Read", "default");
+    console.tells("Stop", "");
+    may
+}
+
+/// A program that an earlier one left could still run, and no turn since then tells.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_new_git_between_two_turns_stops_a_console_that_was_started_again(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let ran = |console: &mut Console| {
+        console.tells("UserPromptSubmit", "");
+        console.step("Bash", "default").unwrap();
+        console.tells("PostToolUse", "Bash");
+        console.tells("Stop", "");
+    };
+    team.with(ran).await;
+    for (n, whole) in [false, true].into_iter().enumerate() {
+        match whole {
+            true => team.open().await,
+            false => team.again().await,
+        }
+        team.with(a_turn).await.unwrap();
+        fs::create_dir_all(team.env.home.shop().join(format!("new-{n}/.git"))).unwrap();
+        team.with(a_turn).await.unwrap_err();
+    }
 }

@@ -458,7 +458,8 @@ impl Gits {
     }
 
     /// Of what would stop an agent, that which was new in `left` already, as `before` hasn't got it. It goes by
-    /// the path or the number, as something else may be in there by now.
+    /// the path or the number, as something else may be in there by now. So does all that's in one of these: of
+    /// a closed folder nobody saw what it held.
     #[must_use]
     pub fn that_stays(&self, left: &Gits, before: &Gits) -> Gits {
         fn new<'a, T: PartialEq>(left: Option<&'a Vec<T>>, before: Option<&Vec<T>>) -> Vec<&'a T> {
@@ -483,10 +484,15 @@ impl Gits {
         let known: Vec<_> = known
             .chain(closed.iter().map(|closed| &closed.folder))
             .collect();
-        let was = |now: &Known| {
-            let mut known = known.iter();
-            known.any(|left| left.path == now.path || left.on.is_some() && left.on == now.on)
+        let was_in = |now: &Path| {
+            now.ancestors().any(|above| {
+                let on = fs::symlink_metadata(above).ok();
+                let on = on.as_ref().and_then(number);
+                let mut known = known.iter();
+                known.any(|left| left.path == above || left.on.is_some() && left.on == on)
+            })
         };
+        let was = |now: &Known| was_in(&now.path);
         let of = |bares: &Vec<Bare>| {
             bares
                 .iter()
@@ -494,7 +500,8 @@ impl Gits {
                 .cloned()
                 .collect()
         };
-        let link_was = |link: &&Link| links.iter().any(|left| left.is_about(link));
+        let link_was =
+            |link: &&Link| was_in(link.path()) || links.iter().any(|left| left.is_about(link));
         Gits {
             found: self.found.iter().filter(|git| was(git)).cloned().collect(),
             bares: self.bares.as_ref().map(of),

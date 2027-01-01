@@ -272,8 +272,6 @@ fn is_unclear(command: &str, programs: &[String]) -> bool {
     let mut words = raw_words(command).map(|word| in_temp(word).unwrap_or(word));
     let becomes_another = |word: &str| {
         word.starts_with('~')
-            // It leads elsewhere by then.
-            || word == "TMPDIR"
             || word.contains(['$', '*', '?', '[', '{'])
             // A line that goes on in the next is no name.
             || word.contains('\\') && word != "\\"
@@ -281,8 +279,29 @@ fn is_unclear(command: &str, programs: &[String]) -> bool {
     let goes = |name: &str| programs.iter().filter(|program| *program == name).count();
     command.contains('`')
         || words.any(becomes_another)
+        || sets_names(command)
         || goes("cd") + goes("pushd") > 1
         || goes("popd") > 0
+}
+
+/// Whether `command` could give `TMPDIR` or another name a new meaning. We don't try to tell how: that name
+/// may only stand where a path begins with it, and none of the words that set names may be in there.
+fn sets_names(command: &str) -> bool {
+    let plain: String = command.chars().filter(|c| !"'\"\\".contains(*c)).collect();
+    let mut parts = plain.split("TMPDIR").peekable();
+    while let Some(before) = parts.next() {
+        let Some(after) = parts.peek() else { break };
+        let is_a_path = before.ends_with('$') && after.starts_with('/')
+            || before.ends_with("${") && after.starts_with("}/");
+        // In single quotes it's only a name.
+        if !is_a_path || command.contains('\'') {
+            return true;
+        }
+    }
+    let words: Vec<_> = raw_words(&plain).collect();
+    let sets = ["eval", "export", "declare", "typeset", "read"];
+    words.iter().any(|word| sets.contains(word))
+        || words.contains(&"printf") && words.iter().any(|word| word.starts_with("-v"))
 }
 
 /// A mark of all that's in `file`. Nothing if it can't be read, or there's too much.
@@ -448,8 +467,34 @@ mod tests {
                 assert!(!asked.is_still_so(), "{command}");
             }
         }
-        let another = GoesBy::look("TMPDIR=cache sh $TMPDIR/x/go.sh", &writes, None);
-        assert!(another.told().is_unclear);
+        for elsewhere in [
+            "TMPDIR=cache sh $TMPDIR/x/go.sh",
+            "TMPDIR+=/x; sh $TMPDIR/go.sh",
+            "export \"TMP\"DIR=x; sh $TMPDIR/go.sh",
+            "env TM'PD'IR=x sh go.sh",
+            "env TMP\\DIR=x sh go.sh",
+            "unset TMPDIR; sh $TMPDIR/x/go.sh",
+            "for TMPDIR in x; do sh $TMPDIR/go.sh; done",
+            "sh ${TMPDIR:-x}/go.sh",
+            "sh $TMPDIR2/go.sh",
+            // That's a folder of its own called so.
+            "sh '$TMPDIR/x/go.sh'",
+            "eval x; sh $TMPDIR/x/go.sh",
+            "\"export\" x; sh go.sh",
+            "declare x; sh go.sh",
+            "typeset x; sh go.sh",
+            "echo x | read y; sh go.sh",
+            "printf -v x y; sh go.sh",
+            "printf -vx y; sh go.sh",
+        ] {
+            let told = GoesBy::look(elsewhere, &writes, None).told();
+            assert!(told.is_unclear, "{elsewhere}");
+        }
+        assert!(
+            !GoesBy::look("printf x; sh go.sh", &writes, None)
+                .told()
+                .is_unclear
+        );
         let goes_in = format!("cd {} && sh go.sh", temp.join("x").display());
         assert_eq!(named(&goes_in), in_words(&script));
         assert!(named(&format!("sh {}", top.join("mine.sh").display())).is_empty());

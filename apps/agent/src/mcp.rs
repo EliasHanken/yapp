@@ -77,16 +77,11 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         Ok(_) => Ok(folder),
         Err(why) => Err(format!("{why:#}")),
     });
-    // If another `yapp-agent` was in this console before us, a command may have run under that one.
-    let rests = match &gits {
-        Ok(Some(gits)) if !own.read_up_to().exists() => Rests::with(gits),
-        _ => Rests::default(),
-    };
     let guard = Guard {
         builds: false,
         top_git: folder::TopGit::Nothing,
         apart: Apart::default(),
-        rests,
+        rests: Rests::default(),
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -373,8 +368,6 @@ struct Console {
     ready: bool,
     /// Why there's no way to YAPP any more.
     closed: Option<String>,
-    /// What came while it was at rest, for whoever sits there. It's said with the next turn.
-    came: Option<String>,
     said: HashMap<u64, Said>,
     pages: HashMap<u64, Page>,
     /// The AI gave the result of its job, and waits to hear whether that's in the page.
@@ -404,7 +397,6 @@ impl Console {
             channel: None,
             ready: false,
             closed: None,
-            came: None,
             said: HashMap::new(),
             pages: HashMap::new(),
             result: None,
@@ -530,16 +522,10 @@ impl Console {
         let (new_git, came) = match tells {
             Tells::TurnEnded(_) => self.guard.ends(),
             Tells::Ended(..) | Tells::Stopped(_) if runs => (self.guard.new_git(), Vec::new()),
-            Tells::TurnBegan => {
-                self.begins_anew();
-                self.guard.works();
-                (None, Vec::new())
-            }
             _ => (None, Vec::new()),
         };
         // For whoever sits there.
-        let mut shows: Vec<_> = self.came.take().into_iter().collect();
-        shows.extend(new_git.as_ref().map(|(why, _)| why.clone()));
+        let mut shows: Vec<_> = new_git.iter().map(|(why, _)| why.clone()).collect();
         if !came.is_empty() {
             shows.push(folder::came_along(&came, &self.guard.folder));
         }
@@ -606,10 +592,6 @@ impl Console {
         let verdict = self.guard.look(asked);
         if verdict == Verdict::NotTheHook {
             return (verdict, Vec::new());
-        }
-        self.guard.works();
-        if word("tool") == "Bash" {
-            self.guard.runs_a_command();
         }
         match &mut self.channel {
             Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
@@ -975,29 +957,9 @@ impl Console {
     }
 
     /// Whether an order may go in now.
-    fn is_right(&mut self) -> bool {
+    fn is_right(&self) -> bool {
         // Which Claude Code it is comes with its first word.
-        if !self.ready {
-            return true;
-        }
-        match self.guard.is_at_rest() {
-            true => self.begins_anew(),
-            false => self.guard.is_right(),
-        }
-    }
-
-    /// If nothing ran since the last turn, what its person did meanwhile is theirs.
-    fn begins_anew(&mut self) -> bool {
-        if !self.guard.is_at_rest() {
-            return true;
-        }
-        let begun = self.guard.begins();
-        let is_right = begun.is_ok();
-        if let Ok(Some(came)) = begun {
-            let before = self.came.take().map(|before| before + "\n");
-            self.came = Some(before.unwrap_or_default() + &came);
-        }
-        is_right
+        !self.ready || self.guard.is_right()
     }
 
     fn looked(

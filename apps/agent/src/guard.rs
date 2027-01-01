@@ -63,19 +63,12 @@ pub struct Guard {
 /// What was there when the last job was over. What came since is its person's, and what's in here and isn't
 /// in [`Guard::gits`] is the agent's.
 #[derive(Debug, Clone, Default)]
-pub struct Rests {
-    left: Option<Gits>,
-    /// A command ran that nobody ended, and what it started may go on for long.
-    may_go_on: bool,
-}
+pub struct Rests(Option<Gits>);
 
 impl Rests {
     /// Nothing ran yet.
     pub fn with(gits: &Gits) -> Rests {
-        Rests {
-            left: Some(gits.clone()),
-            may_go_on: false,
-        }
+        Rests(Some(gits.clone()))
     }
 }
 
@@ -397,7 +390,7 @@ impl Guard {
     /// A job is over: why nothing runs from now on, if that's so, and what came that only steers other
     /// tools, each once.
     pub fn ends(&mut self) -> (Option<Shut>, Vec<PathBuf>) {
-        self.rests.left = None;
+        self.rests = Rests(None);
         let now = match self.picture(Instant::now() + LOOKS) {
             Ok(Some(now)) => now,
             Ok(None) => return (self.another_top_git(), Vec::new()),
@@ -407,14 +400,16 @@ impl Guard {
         let came = self.gits.as_ref().into_iter();
         let came = came.flat_map(|before| now.came_since(before)).cloned();
         let came = came.collect();
-        self.rests.left = (!self.rests.may_go_on).then(|| now.clone());
+        self.rests = Rests(Some(now.clone()));
         if let Some(before) = &mut self.gits {
             before.knows_what_came(now);
         }
         (shut, came)
     }
 
-    /// An order is about to go in. What came since the last job was over is its person's: it's known from
+    /// An order is about to go in, and all that the one before started was ended. That's never so in a console:
+    /// nobody can tell there whose doing it is what comes between two turns, so it stops for that as well, until
+    /// it's started again. What came since the last job was over is its person's: it's known from
     /// now on, and comes back in words for them. What the agent left stays in its way.
     pub fn begins(&mut self) -> Result<Option<String>, Shut> {
         if let Some(why) = self.wrong_from_the_start() {
@@ -434,7 +429,7 @@ impl Guard {
         let Some(now) = self.picture(Instant::now() + may_take)? else {
             return Ok(None);
         };
-        let Some(left) = &self.rests.left else {
+        let Some(left) = &self.rests.0 else {
             // Nobody knows who did what.
             return self.is_new(&now).map_or(Ok(None), Err);
         };
@@ -445,24 +440,14 @@ impl Guard {
         }
         let came = folder::all_new(&now, left, &self.folder, "order");
         self.apart.below = now.notes();
-        self.rests.left = Some(now.clone());
+        self.rests = Rests(Some(now.clone()));
         self.gits = Some(now);
         Ok(came)
     }
 
     /// Something runs, so from now on what comes may be the agent's.
     pub fn works(&mut self) {
-        self.rests.left = None;
-    }
-
-    /// A command runs, in a console: what it starts can outlive it there, and we end nothing. So from now on
-    /// nobody can tell whose doing it is what comes between two turns.
-    pub fn runs_a_command(&mut self) {
-        self.rests.may_go_on = true;
-    }
-
-    pub fn is_at_rest(&self) -> bool {
-        self.rests.left.is_some()
+        self.rests = Rests(None);
     }
 
     /// Why a Builder does nothing once its project's own `.git` is another one than at the start, or one
@@ -1170,6 +1155,50 @@ mod tests {
             if what != "shut" {
                 assert!(guard.begins().is_ok(), "{what}");
             }
+        }
+    }
+
+    /// Nobody could see into it when the job was over, so all that's in it then is the agent's.
+    #[test]
+    fn what_was_in_a_closed_folder_is_the_agents_once_its_open() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let (home, guard) = guard();
+        let (folder, out) = (guard.folder.clone(), home.path().join("out"));
+        let shut = folder.join("shut");
+        std::fs::create_dir_all(out.join(".git")).unwrap();
+        let may = |place: &Path, mode: u32| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(place, mode).unwrap();
+        };
+        for what in ["git", "bare", "link", "closed"] {
+            let gits = bans_below(&folder, None, true).unwrap();
+            let mut guard = Guard {
+                rests: Rests::with(&gits),
+                gits: Some(gits),
+                ..guard.clone()
+            };
+            guard.works();
+            let deep = shut.join("deep");
+            std::fs::create_dir_all(&deep).unwrap();
+            match what {
+                "git" => std::fs::create_dir(deep.join(".git")).unwrap(),
+                "bare" => {
+                    std::fs::create_dir(deep.join("refs")).unwrap();
+                    std::fs::write(deep.join("HEAD"), "x").unwrap();
+                }
+                "link" => symlink(&out, deep.join("vendor")).unwrap(),
+                _ => may(&deep, 0o000),
+            }
+            may(&shut, 0o000);
+            assert!(guard.ends().0.is_some(), "{what}");
+            may(&shut, 0o700);
+            assert!(guard.begins().is_err(), "{what}");
+            let moved = folder.join("moved");
+            std::fs::rename(&shut, &moved).unwrap();
+            assert!(guard.begins().is_err(), "{what} moved");
+            may(&moved.join("deep"), 0o700);
+            std::fs::remove_dir_all(&moved).unwrap();
+            assert!(guard.begins().is_ok(), "{what} gone");
         }
     }
 

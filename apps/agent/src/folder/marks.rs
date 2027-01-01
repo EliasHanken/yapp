@@ -175,6 +175,10 @@ impl Link {
         Ok(Some(Link { path, to, git }))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The same one, whatever is there by now, or another to the same place.
     pub fn is_about(&self, other: &Link) -> bool {
         self.path == other.path || self.to == other.to

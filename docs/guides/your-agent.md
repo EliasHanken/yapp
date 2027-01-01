@@ -454,7 +454,7 @@ them for you too, and they may start files that the agent wrote.
 **What you do between two orders is yours.** A repo that you clone into the folder while the agent rests, or a branch you make in one
 there, stops nothing: with the next order the agent's computer names what came, for you to see whether it was you. What the
 agent itself left stays in its way until you took it away or start it again. While it works, nobody can tell you two
-apart, so don't clone into its folder then. In a console that's so from its first command on, as what a
+apart, so don't clone into its folder then. In a console that's always so, as what a
 command started may still run there: after you cloned something into the folder, start the console again.
 
 **A very large folder takes long to look through.** The agent does that before each step, and refuses the step after five seconds. It says so,
