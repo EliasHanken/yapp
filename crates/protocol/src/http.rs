@@ -241,7 +241,8 @@ pub struct InviteDto {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
-    /// Who made it; missing for the operator's (CLI) invites or a deleted account.
+    /// Who made it; missing for the operator's (CLI) invites, a deleted account, and one of
+    /// the instance's in a workspace's list, unless you made it or administer the instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<UserDto>,
     /// The channel people who use it open first. Only to apps with `onboarding.v1`.
@@ -350,6 +351,10 @@ pub struct JoinWorkspaceResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListInvitesResponse {
     pub invites: Vec<InviteDto>,
+    /// Of a workspace's: its owner may make sign-up links there, so whoever may not knows to
+    /// ask them. Older servers don't say, and older apps ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_makes_accounts: bool,
 }
 
 /// `POST /v1/accounts`: create an account with an invite. Answered with a
@@ -1625,9 +1630,11 @@ pub enum AuditAction {
 pub struct AuditEntryDto {
     pub id: i64,
     pub action: AuditAction,
-    /// Who did it; missing if their account is gone.
+    /// Who did it; missing if nobody in the workspace did, if their account is gone, and if they
+    /// made one of the instance's invites, or revoked one they had made. Only they and those who
+    /// administer the instance are told of those.
     pub actor: Option<UserDto>,
-    /// Who it was done to, if anyone.
+    /// Who it was done to, if anyone; missing too for the maker of one of the instance's invites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<UserDto>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

@@ -14,6 +14,7 @@ use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
 use crate::calendar;
 use crate::error::AppError;
+use crate::invites;
 use crate::profiles::{self, user_dto};
 use crate::standing::{self, Standing};
 use crate::workspaces;
@@ -539,8 +540,30 @@ pub async fn bans(
         .collect())
 }
 
+/// SQL: the entry `l` is about an invite of the instance's whose maker, in `$maker`, isn't for
+/// `$9`, who reads, to know: they'd learn who runs the server. Not if `$9` is them, or runs it
+/// too (`$13`). An entry doesn't name its invite, but was written in the same transaction, so
+/// it has the time in the invite's `$when`.
+macro_rules! untold_maker {
+    ($action:literal, $maker:literal, $when:literal) => {
+        concat!(
+            "(NOT $13 AND l.action = '",
+            $action,
+            "' AND ",
+            $maker,
+            " <> $9 AND EXISTS (SELECT 1 FROM invites i WHERE i.workspace_id = l.workspace_id \
+               AND i.issued_as = 'instance' AND i.created_by = ",
+            $maker,
+            " AND i.",
+            $when,
+            " = l.created_at))"
+        )
+    };
+}
+
 /// `workspace`'s audit log, newest first, the entries `filter` picks. Those who may
-/// [read it](Power::ReadAudit).
+/// [read it](Power::ReadAudit). Nobody is told of who runs the server by an invite they made,
+/// nor by one they made and revoked, nor by asking for one person's entries.
 pub async fn audit_log(
     pool: &PgPool,
     actor: UserId,
@@ -549,6 +572,7 @@ pub async fn audit_log(
     limit: u16,
 ) -> Result<(Vec<AuditEntryDto>, bool), AppError> {
     let limit = i64::from(limit.clamp(1, MAX_AUDIT_PAGE));
+    let runs_the_server = invites::is_instance_admin(pool, actor).await?;
     let mut conn = pool.acquire().await?;
     let standing = standing::ensure_may_view(&mut conn, actor, workspace, Power::ReadAudit).await?;
     let docs = crate::docs::access::seen_by(&mut conn, actor, workspace).await?;
@@ -573,12 +597,17 @@ pub async fn audit_log(
         "SELECT l.id, l.action, a.id, a.username, a.display_name, a.avatar_id, \
          a.kind = 'bot', t.id, t.username, t.display_name, t.avatar_id, t.kind = 'bot', \
          l.detail, l.created_at \
-         FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id \
-         LEFT JOIN users t ON t.id = l.target_user_id \
-         WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \
-         AND ($4::uuid IS NULL OR l.actor_id = $4) \
+         FROM audit_log l LEFT JOIN users a ON a.id = l.actor_id AND NOT ",
+        untold_maker!("invite_created", "l.actor_id", "created_at"),
+        // Nor whoever revokes one that they made: few others may.
+        " AND NOT ",
+        untold_maker!("invite_revoked", "l.actor_id", "revoked_at"),
+        " LEFT JOIN users t ON t.id = l.target_user_id AND NOT ",
+        untold_maker!("invite_revoked", "l.target_user_id", "revoked_at"),
+        " WHERE l.workspace_id = $1 AND ($2::bigint IS NULL OR l.id < $2) \
+         AND ($4::uuid IS NULL OR (l.actor_id = $4 AND a.id IS NOT NULL)) \
          AND (cardinality($5::text[]) = 0 OR l.action = ANY($5)) \
-         AND ($6::uuid IS NULL OR l.target_user_id = $6) \
+         AND ($6::uuid IS NULL OR (l.target_user_id = $6 AND t.id IS NOT NULL)) \
          AND ($7::timestamptz IS NULL OR l.created_at >= $7) \
          AND ($8::timestamptz IS NULL OR l.created_at <= $8) \
          AND (l.action NOT IN ('channel_ban_added', 'channel_ban_lifted') \
@@ -629,6 +658,7 @@ pub async fn audit_log(
     .bind(standing.who().may(Power::ManageChannels))
     // Whose title an entry about a doc says is for those who see the doc.
     .bind(docs)
+    .bind(runs_the_server)
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;

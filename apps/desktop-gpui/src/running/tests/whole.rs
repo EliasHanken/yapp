@@ -7,7 +7,7 @@ use yapp_domain::{Switch, Switches};
 
 use super::*;
 use crate::a11y_tree::{self, A11yNode};
-use crate::form::testing::{ClosesWindow, offline_client};
+use crate::form::testing::{Asked, ClosesWindow, offline_client};
 use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
@@ -15,6 +15,7 @@ use crate::shell_fixture::{Opened, open, workspace};
 mod half_made;
 mod inside;
 mod keys_in_lists;
+mod links;
 mod lists;
 mod look;
 mod secrets;
@@ -49,13 +50,24 @@ fn page_on(cx: &mut TestAppContext, me: Standing, first: RunPage, has_all: bool)
 /// [`page_on`], over this client.
 fn page_of(
     cx: &mut TestAppContext,
+    served: (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    me: Standing,
+    first: RunPage,
+    has_all: bool,
+) -> Page<'_> {
+    page_in(cx, served, WorkspaceId::new(), me, first, has_all)
+}
+
+/// [`page_of`], of this workspace.
+fn page_in(
+    cx: &mut TestAppContext,
     (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+    workspace: WorkspaceId,
     me: Standing,
     first: RunPage,
     has_all: bool,
 ) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
-    let workspace = WorkspaceId::new();
     if has_all {
         client.pretend_all_to_run(workspace, me);
     }

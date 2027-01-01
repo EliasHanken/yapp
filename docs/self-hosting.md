@@ -457,7 +457,8 @@ sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin create-user --userna
 It reads the password from the first line you type. The password shows on screen as you
 type it, so clear the terminal afterwards. Then sign in from the desktop app with
 `https://chat.example.org`. As an instance admin you invite people under
-Settings → Invites, or from the command line with `yapp-server admin invite`.
+Settings → Invites, under **Invite people** in a community where you may, or from the command
+line with `yapp-server admin invite`.
 
 Workspace owners can't make links that create accounts unless you let them: anyone with
 an account can make a workspace and own it. With `YAPP_WORKSPACE_SIGN_UP=1` set, allow

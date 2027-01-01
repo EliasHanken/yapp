@@ -962,7 +962,12 @@ impl SettingsPanel {
                 .flex_col()
                 .gap(Theme::space(3))
                 .child(note(
-                    format!("People can only join with an invite link.{joins}"),
+                    format!(
+                        "People can only join with an invite link. A link you make here is for 1 \
+                         person who is new to YAPP: they make their account with it, within {} \
+                         days.{joins}",
+                        INVITE_HOURS / 24
+                    ),
                     &t,
                 ))
                 .child(
@@ -1578,7 +1583,10 @@ mod tests {
             (
                 SettingsTab::Invites,
                 |p| p.invites = Some(Remote::Loaded(Vec::new())),
-                &["People can only join with an invite link."],
+                &[
+                    "People can only join with an invite link. A link you make here is for 1 \
+                     person who is new to YAPP: they make their account with it, within 7 days.",
+                ],
             ),
             (
                 SettingsTab::Account,

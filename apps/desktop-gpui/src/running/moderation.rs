@@ -593,6 +593,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MessageDeleted => {
             format!("{actor} deleted a message by {target} in {}", entry.detail)
         }
+        // Their account is gone, or they run the server, which the log doesn't say.
+        AuditAction::InviteCreated if entry.actor.is_none() => "Someone made a join link".into(),
         AuditAction::InviteCreated => format!("{actor} made a join link"),
         AuditAction::EmojiAdded => format!("{actor} added the emoji {}", entry.detail),
         AuditAction::EmojiRemoved => format!("{actor} removed the emoji {}", entry.detail),
@@ -607,6 +609,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             ("removed", _) => {
                 format!("{target}'s join links stopped working when {actor} removed them")
             }
+            // As above: whoever made a link and revoked it isn't named either.
+            (_, None) if entry.actor.is_none() => "Someone revoked a join link".into(),
             (_, None) => format!("{actor} revoked a join link"),
             _ if same => format!("{actor} revoked their join link"),
             _ => format!("{actor} revoked {target}'s join link"),
@@ -924,6 +928,12 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+        // Or whoever runs the server: the log doesn't say that it's them.
+        let mut untold = entry(InviteCreated, None, "");
+        untold.actor = None;
+        assert_eq!(describe(&untold), "Someone made a join link");
+        untold.action = InviteRevoked;
+        assert_eq!(describe(&untold), "Someone revoked a join link");
     }
 
     #[test]
