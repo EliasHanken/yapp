@@ -7,7 +7,8 @@ use yapp_domain::{Power, Standing};
 use crate::icons::Icon;
 use crate::paged::find::Setting;
 use crate::paged::{Tab, TabGroup};
-use crate::running::github::GitHubPage;
+use crate::running::github::ChannelRepositories;
+use crate::running::link_cards::LinkCardsPage;
 
 /// What's on the pages, by the names drawn there.
 pub(super) const PEACE: &str = "Keep the peace";
@@ -35,6 +36,7 @@ pub(crate) enum RunPage {
     Apps,
     Webhooks,
     AiTools,
+    LinkCards,
     GitHub,
     Look,
     Welcome,
@@ -59,6 +61,7 @@ impl RunPage {
             RunPage::Apps,
             RunPage::Webhooks,
             RunPage::AiTools,
+            RunPage::LinkCards,
             RunPage::GitHub,
         ],
         &[
@@ -94,9 +97,8 @@ impl RunPage {
             RunPage::Apps => me.may(Power::ManageApps),
             RunPage::Webhooks => me.may(Power::ManageWebhooks) && client.server_has_webhooks(),
             RunPage::AiTools => settings && client.server_has_ai_tools(),
-            RunPage::GitHub => {
-                GitHubPage::has_cards(me, client) || GitHubPage::has_repositories(me, client)
-            }
+            RunPage::LinkCards => LinkCardsPage::is_for(me, client),
+            RunPage::GitHub => ChannelRepositories::is_for(me, client),
             RunPage::Look => (settings || me.may(Power::ChangeLook)) && client.server_has_looks(),
             RunPage::Welcome => {
                 settings && (client.server_has_welcome() || client.server_has_tones())
@@ -174,6 +176,7 @@ impl Tab for RunPage {
             RunPage::Apps => "Apps",
             RunPage::Webhooks => "Webhooks",
             RunPage::AiTools => "AI tools",
+            RunPage::LinkCards => "Link cards",
             RunPage::GitHub => "GitHub",
             RunPage::Look => "Look",
             RunPage::Welcome => "Welcome",
@@ -195,6 +198,7 @@ impl Tab for RunPage {
             RunPage::Apps => Icon::Apps,
             RunPage::Webhooks => Icon::Link,
             RunPage::AiTools => Icon::Actions,
+            RunPage::LinkCards => Icon::OpenExternally,
             RunPage::GitHub => Icon::PullRequest,
             RunPage::Look => Icon::Appearance,
             RunPage::Welcome => Icon::Info,
@@ -216,7 +220,8 @@ impl Tab for RunPage {
             RunPage::Apps => "The apps in this workspace, and adding new ones.",
             RunPage::Webhooks => "Secret URLs that GitHub, CI or a script post to.",
             RunPage::AiTools => "Whether members' AI tools may read this workspace.",
-            RunPage::GitHub => "Cards for links, and what numbers like #123 lead to.",
+            RunPage::LinkCards => "Which sites' links show a small card here.",
+            RunPage::GitHub => "What numbers like #123 lead to in a channel.",
             RunPage::Look => "How this workspace looks to everyone in it.",
             RunPage::Welcome => "What newcomers read first, and how lively it is here.",
             RunPage::Emoji => "This workspace's own emoji.",
@@ -265,6 +270,7 @@ impl Tab for RunPage {
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
+            | RunPage::LinkCards
             | RunPage::GitHub
             | RunPage::Emoji
             | RunPage::Bans
@@ -283,9 +289,10 @@ impl Tab for RunPage {
             RunPage::Apps => "bots integrations",
             RunPage::Webhooks => "integration github url post",
             RunPage::AiTools => "mcp tokens claude members agent workspace",
-            RunPage::GitHub => {
-                "link cards preview pull request issue pr run commit release repository number"
+            RunPage::LinkCards => {
+                "preview github youtube video pull request issue pr run commit release file"
             }
+            RunPage::GitHub => "repository number issue pull request pr",
             RunPage::Look => "appearance customise customize design brand",
             RunPage::Welcome => "newcomers onboarding first",
             RunPage::Emoji => "custom picture upload add image",

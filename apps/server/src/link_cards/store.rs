@@ -34,11 +34,18 @@ const REFRESHED: i64 = 50;
 
 /// A message as its links are read, in a workspace's channel.
 pub(super) struct Linking {
-    /// The workspace has cards on. Its links are kept up to date either way.
-    pub(super) on: bool,
+    /// The cards the workspace has on. Its links are kept up to date either way.
+    pub(super) on: On,
     pub(super) author: UserId,
     pub(super) workspace: WorkspaceId,
     pub(super) links: Vec<Link>,
+}
+
+/// Which sites' links get cards in a workspace: its switches.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct On {
+    pub(super) github: bool,
+    pub(super) youtube: bool,
 }
 
 /// The ids of what's linked to, by where it's from.
@@ -48,14 +55,39 @@ pub(super) struct Held {
     pub(super) videos: Vec<Uuid>,
 }
 
+impl Held {
+    /// Those from the sites whose cards are `on`.
+    pub(super) fn only(self, on: On) -> Held {
+        Held {
+            items: if on.github { self.items } else { Vec::new() },
+            videos: if on.youtube { self.videos } else { Vec::new() },
+        }
+    }
+}
+
+/// The switches of the workspace `channel` is in; none in a conversation.
+pub(super) async fn on_in(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+) -> Result<Option<On>, sqlx::Error> {
+    let on: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT w.link_cards, w.youtube_cards FROM channels c \
+         JOIN workspaces w ON w.id = c.workspace_id WHERE c.id = $1",
+    )
+    .bind(channel.as_uuid())
+    .fetch_optional(conn)
+    .await?;
+    Ok(on.map(|(github, youtube)| On { github, youtube }))
+}
+
 /// What `message` links to now, if it can have cards: not a bot's or a deleted one, nor
 /// one in a conversation (it has no workspace).
 pub(super) async fn linking(
     conn: &mut PgConnection,
     message: MessageId,
 ) -> Result<Option<Linking>, sqlx::Error> {
-    let row: Option<(Uuid, Uuid, bool, String)> = sqlx::query_as(
-        "SELECT m.author_id, w.id, w.link_cards, m.body FROM messages m \
+    let row: Option<(Uuid, Uuid, bool, bool, String)> = sqlx::query_as(
+        "SELECT m.author_id, w.id, w.link_cards, w.youtube_cards, m.body FROM messages m \
          JOIN users u ON u.id = m.author_id AND u.kind <> 'bot' \
          JOIN channels c ON c.id = m.channel_id \
          JOIN workspaces w ON w.id = c.workspace_id \
@@ -64,12 +96,14 @@ pub(super) async fn linking(
     .bind(message.as_uuid())
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|(author, workspace, on, body)| Linking {
-        on,
-        author: UserId::from_uuid(author),
-        workspace: WorkspaceId::from_uuid(workspace),
-        links: links(&body),
-    }))
+    Ok(
+        row.map(|(author, workspace, github, youtube, body)| Linking {
+            on: On { github, youtube },
+            author: UserId::from_uuid(author),
+            workspace: WorkspaceId::from_uuid(workspace),
+            links: links(&body),
+        }),
+    )
 }
 
 /// Whether `message` is held as linking to anything.
@@ -215,7 +249,8 @@ pub(super) async fn cards(
          JOIN channels c ON c.id = m.channel_id \
          JOIN workspaces w ON w.id = c.workspace_id \
          LEFT JOIN message_links l ON l.message_id = m.id AND NOT l.hidden \
-             AND m.deleted_at IS NULL AND w.link_cards \
+             AND m.deleted_at IS NULL \
+             AND CASE WHEN l.site_item_id IS NULL THEN w.link_cards ELSE w.youtube_cards END \
          LEFT JOIN github_items i ON i.id = l.item_id \
          LEFT JOIN site_items s ON s.id = l.site_item_id \
          WHERE m.id = ANY ($1) ORDER BY m.id, l.position",
@@ -673,7 +708,8 @@ pub(super) async fn shown_on(
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT l.channel_id, l.message_id FROM message_links l \
          JOIN channels c ON c.id = l.channel_id \
-         JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
+         JOIN workspaces w ON w.id = c.workspace_id \
+             AND CASE WHEN l.site_item_id IS NULL THEN w.link_cards ELSE w.youtube_cards END \
          WHERE (l.item_id = $1 OR l.site_item_id = $1) AND NOT l.hidden \
          ORDER BY l.message_id DESC LIMIT $2",
     )

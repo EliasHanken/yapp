@@ -16,6 +16,7 @@ use support::proxy::FaultProxy;
 use support::{Env, back_online, cut_off, eventually, server_config};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use yapp_client_core::cache::MessageView;
+use yapp_client_core::link_cards::Site;
 use yapp_client_core::{ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, Repository};
 use yapp_picture_notes::Kind;
@@ -157,7 +158,7 @@ async fn a_card_comes_live_goes_for_everyone_and_stays_gone(pool: PgPool) {
     alice.send_message(ch, PULL).await.unwrap();
     for c in [&alice, &bob] {
         assert!(shows(c, ch, &[LinkCardState::Open]).await);
-        assert!(c.server_has_link_cards() && c.link_cards_show_in(env.s.ws_a));
+        assert!(c.server_has_link_cards() && c.link_cards_on(env.s.ws_a, Site::GitHub));
     }
     let m = last(&bob, ch).unwrap();
     assert_eq!(m.link_cards[0].title, "Make the login faster");
@@ -216,12 +217,12 @@ async fn a_workspace_that_turns_cards_off_shows_none_until_they_are_on_again(poo
     let (ws, ch) = (env.s.ws_a, env.s.a_general);
     alice.send_message(ch, PULL).await.unwrap();
     assert!(shows(&bob, ch, &[LinkCardState::Open]).await);
-    assert!(bob.set_link_cards(ws, false).await.is_err());
-    alice.set_link_cards(ws, false).await.unwrap();
-    assert!(!alice.link_cards_show_in(ws));
-    assert!(eventually(PATIENCE, || async { !bob.link_cards_show_in(ws) }).await);
-    alice.set_link_cards(ws, true).await.unwrap();
-    assert!(eventually(PATIENCE, || async { bob.link_cards_show_in(ws) }).await);
+    assert!(bob.set_link_cards(ws, Site::GitHub, false).await.is_err());
+    alice.set_link_cards(ws, Site::GitHub, false).await.unwrap();
+    assert!(!alice.link_cards_on(ws, Site::GitHub));
+    assert!(eventually(PATIENCE, || async { !bob.link_cards_on(ws, Site::GitHub) }).await);
+    alice.set_link_cards(ws, Site::GitHub, true).await.unwrap();
+    assert!(eventually(PATIENCE, || async { bob.link_cards_on(ws, Site::GitHub) }).await);
     assert!(shows(&bob, ch, &[LinkCardState::Open]).await);
 }
 
@@ -232,7 +233,7 @@ async fn a_server_without_link_cards_offers_none(pool: PgPool) {
     online(&alice).await;
     let (ws, ch) = (env.s.ws_a, env.s.a_general);
     assert!(!alice.server_has_link_cards());
-    assert!(!alice.link_cards_show_in(ws));
+    assert!(!alice.link_cards_on(ws, Site::GitHub));
     alice.look_again_at_links(ws, ch).await.unwrap();
 }
 
@@ -283,6 +284,29 @@ async fn a_videos_picture_comes_from_the_server_and_is_kept_here(pool: PgPool) {
     let picture = card.picture.unwrap();
     let file = bob.link_picture_file(ch, message, picture).await.unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), plain(Kind::Jpeg));
+
+    // The switches: the workspace's for everyone, yours for this device.
+    let (alice, ws) = (env.client("alice").await, env.s.ws_a);
+    online(&alice).await;
+    assert!(alice.server_has_youtube_cards() && bob.link_card_shows(ws, LinkCardKind::YouTube));
+    alice
+        .set_link_cards(ws, Site::YouTube, false)
+        .await
+        .unwrap();
+    let off = || async { !bob.link_card_shows(ws, LinkCardKind::YouTube) };
+    assert!(eventually(PATIENCE, off).await);
+    assert!(
+        bob.link_card_shows(ws, LinkCardKind::Issue),
+        "GitHub's has its own"
+    );
+    alice.set_link_cards(ws, Site::YouTube, true).await.unwrap();
+    let on = || async { bob.link_card_shows(ws, LinkCardKind::YouTube) };
+    assert!(eventually(PATIENCE, on).await);
+    assert!(shows(&bob, ch, &[LinkCardState::Plain]).await);
+    bob.set_shows_link_cards(false).unwrap();
+    assert!(!bob.link_card_shows(ws, LinkCardKind::YouTube));
+    assert!(!bob.link_card_shows(ws, LinkCardKind::Issue));
+    assert!(bob.link_cards_on(ws, Site::YouTube) && alice.shows_link_cards());
 
     // Kept: it's there without the server's leave to show it again.
     bob.hide_link_cards(ch, message).await.unwrap();

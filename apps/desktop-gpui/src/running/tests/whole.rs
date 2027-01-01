@@ -250,7 +250,7 @@ fn each_switch_opens_its_pages_and_no_others() {
             Switch::ManageApps => &[People, Apps, Webhooks, GitHub],
             Switch::ChangeLook => &[People, Look],
             Switch::ManageWorkspace => &[
-                Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
+                Held, People, Channels, AiTools, LinkCards, Look, Welcome, Sounds,
             ],
             Switch::ManageRoles => &[People, Roles],
             // On People, from someone's menu or in Keep the peace, or not here at all.
@@ -307,7 +307,12 @@ fn all_that_is_on_the_pages_is_found(cx: &mut TestAppContext) {
         // The page's own things: these are all it is for.
         let itself = matches!(
             tab,
-            RunPage::Invites | RunPage::Log | RunPage::Webhooks | RunPage::GitHub | RunPage::Roles
+            RunPage::Invites
+                | RunPage::Log
+                | RunPage::Webhooks
+                | RunPage::LinkCards
+                | RunPage::GitHub
+                | RunPage::Roles
         );
         let tree = a11y_tree::tree(p.cx);
         if !itself {
@@ -406,15 +411,21 @@ fn the_ai_tools_page_says_what_it_allows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_github_page_says_who_asks_github_and_turns_its_cards_off(cx: &mut TestAppContext) {
-    let p = page(cx, Standing::built_in(Role::Owner), RunPage::GitHub);
+fn the_link_cards_page_says_who_asks_and_has_a_switch_for_each_site(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::LinkCards);
     let tree = a11y_tree::tree(p.cx);
-    for said in [github::WHAT_IT_DOES, github::THE_LIMIT] {
+    for said in [
+        link_cards::WHO_ASKS,
+        link_cards::GITHUB,
+        link_cards::YOUTUBE,
+    ] {
         let says = |n: &A11yNode| n.label.as_deref() == Some(said);
         assert!(tree.nodes.iter().any(says), "{said}");
     }
-    let switch = tree.labelled("Show cards for GitHub links in Gamers");
-    assert!(switch.accepts("Click"));
+    for site in ["GitHub", "YouTube"] {
+        let switch = tree.labelled(&format!("Show cards for {site} links in Gamers"));
+        assert!(switch.accepts("Click"));
+    }
 }
 
 /// The shell in a workspace of yours whose server has everything.

@@ -61,6 +61,7 @@ mod event_settings;
 mod game_settings;
 mod github;
 mod invite_form;
+mod link_cards;
 mod listed;
 pub(crate) mod look;
 mod moderation;
@@ -1203,6 +1204,7 @@ impl RunPanel {
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
+            | RunPage::LinkCards
             | RunPage::GitHub
             | RunPage::Sounds => vec![self.setup_page(page)],
         };

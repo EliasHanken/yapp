@@ -95,7 +95,7 @@ pub struct MessageView {
     /// `ClientHandle::play_card_now`, which knows who sits there.
     pub play: Option<yapp_protocol::play_cards::PlayCardDto>,
     /// The cards of its links, in their order, where the server has them and the
-    /// workspace lets them show (`ClientHandle::link_cards_show_in`).
+    /// workspace lets them show (`ClientHandle::link_card_shows`).
     pub link_cards: Vec<yapp_protocol::link_cards::LinkCardDto>,
     /// Sent without notifying (#165): don't ping or count it as a mention.
     pub silent: bool,

@@ -1,5 +1,5 @@
 //! What people do about link cards: show only the links on a message, look again on
-//! opening a channel, and a workspace's switch.
+//! opening a channel, and a workspace's switches.
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -76,15 +76,8 @@ pub async fn refresh(
     if !authz::can_read(&mut conn, reader, channel).await? {
         return Err(AppError::NotFound);
     }
-    let on: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM channels c \
-             JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards WHERE c.id = $1)",
-    )
-    .bind(channel.as_uuid())
-    .fetch_one(&mut *conn)
-    .await?;
-    if on {
-        let held = store::linked_in(&mut conn, channel).await?;
+    if let Some(on) = store::on_in(&mut conn, channel).await? {
+        let held = store::linked_in(&mut conn, channel).await?.only(on);
         let due = super::due(&mut conn, &held).await?;
         drop(conn);
         super::ask_for(&state, reader, Cause::Visit, &due).await?;
@@ -92,41 +85,97 @@ pub async fn refresh(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /v1/workspaces/{id}/link-cards`: the workspace's switch, for its owner and admins.
-/// Everyone in it is told to read their workspaces again. Turned on once more after an
-/// answer that failed, it finishes what was left.
+/// A site with a switch of its own.
+#[derive(Debug, Clone, Copy)]
+enum Site {
+    GitHub,
+    YouTube,
+}
+
+impl Site {
+    /// Turns its cards on or off, if they aren't already.
+    fn flip(self) -> &'static str {
+        match self {
+            Site::GitHub => {
+                "UPDATE workspaces SET link_cards = $2, link_cards_behind = link_cards_behind OR $2 \
+                 WHERE id = $1 AND link_cards <> $2"
+            }
+            Site::YouTube => {
+                "UPDATE workspaces SET youtube_cards = $2, \
+                 link_cards_behind = link_cards_behind OR $2 \
+                 WHERE id = $1 AND youtube_cards <> $2"
+            }
+        }
+    }
+
+    fn action(self, on: bool) -> AuditAction {
+        match (self, on) {
+            (Site::GitHub, true) => AuditAction::LinkCardsEnabled,
+            (Site::GitHub, false) => AuditAction::LinkCardsDisabled,
+            (Site::YouTube, true) => AuditAction::YouTubeCardsEnabled,
+            (Site::YouTube, false) => AuditAction::YouTubeCardsDisabled,
+        }
+    }
+}
+
+/// `PUT /v1/workspaces/{id}/link-cards`: the workspace's switch for GitHub's cards.
 pub async fn set_enabled(
     State(state): State<AppState>,
     session: AuthedSession,
     Path(workspace): Path<String>,
     body: Result<Json<SetLinkCardsRequest>, JsonRejection>,
 ) -> Result<Json<SetLinkCardsRequest>, AppError> {
-    let workspace = parse_id::<WorkspaceId>(&workspace)?;
     let Json(req) = body.map_err(json_error)?;
-    let actor = session.user.id;
+    switch(&state, session.user.id, &workspace, Site::GitHub, req).await
+}
+
+/// `PUT /v1/workspaces/{id}/link-cards/youtube`: its switch for YouTube's. There's none on a
+/// server without link cards.
+pub async fn set_youtube_enabled(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(workspace): Path<String>,
+    body: Result<Json<SetLinkCardsRequest>, JsonRejection>,
+) -> Result<Json<SetLinkCardsRequest>, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    switch(&state, session.user.id, &workspace, Site::YouTube, req).await
+}
+
+/// Turn `site`'s cards in `workspace` on or off, for its owner and admins. Everyone in it is
+/// told to read their workspaces again. Turned on once more after an answer that failed, it
+/// finishes what was left.
+async fn switch(
+    state: &AppState,
+    actor: UserId,
+    workspace: &str,
+    site: Site,
+    req: SetLinkCardsRequest,
+) -> Result<Json<SetLinkCardsRequest>, AppError> {
+    let workspace = parse_id::<WorkspaceId>(workspace)?;
     state.limit_change(actor)?;
     let mut tx = state.pool.begin().await?;
     standing::ensure_may(&mut tx, actor, workspace, Power::ManageSettings).await?;
-    let changed = sqlx::query(
-        "UPDATE workspaces SET link_cards = $2, link_cards_behind = $2 \
-         WHERE id = $1 AND link_cards <> $2",
-    )
-    .bind(workspace.as_uuid())
-    .bind(req.enabled)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
+    let changed = sqlx::query(site.flip())
+        .bind(workspace.as_uuid())
+        .bind(req.enabled)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
         == 1;
     let behind: bool = sqlx::query_scalar("SELECT link_cards_behind FROM workspaces WHERE id = $1")
         .bind(workspace.as_uuid())
         .fetch_one(&mut *tx)
         .await?;
     if changed {
-        let action = match req.enabled {
-            true => AuditAction::LinkCardsEnabled,
-            false => AuditAction::LinkCardsDisabled,
-        };
-        moderation::record(&mut tx, workspace, actor, action, None, "").await?;
+        moderation::record(
+            &mut tx,
+            workspace,
+            actor,
+            site.action(req.enabled),
+            None,
+            "",
+        )
+        .await?;
     }
     tx.commit().await?;
     if changed {
@@ -141,7 +190,7 @@ pub async fn set_enabled(
     if req.enabled && behind {
         store::renew_all_in(&state.pool, workspace).await?;
         for (channel, message) in store::shown_in(&state.pool, workspace).await? {
-            super::tell(&state, channel, message).await?;
+            super::tell(state, channel, message).await?;
         }
     }
     Ok(Json(req))

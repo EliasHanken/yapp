@@ -441,7 +441,7 @@ async fn only_the_link_and_cards_off_leave_no_card(pool: PgPool) {
         StatusCode::OK
     );
     assert_eq!(changed(&mut ws).await.cards, []);
-    let switch = format!("/v1/workspaces/{}/link-cards", c.s.ws_a);
+    let switch = format!("/v1/workspaces/{}/link-cards/youtube", c.s.ws_a);
     let set = async |on: bool| {
         let r = c.put(&alice, &switch, json!({ "enabled": on })).await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -454,6 +454,100 @@ async fn only_the_link_and_cards_off_leave_no_card(pool: PgPool) {
     let back = changed(&mut ws).await;
     assert_eq!(back.message_id, kept);
     only(&back.cards);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn each_site_has_a_switch_of_its_own_for_those_who_run_the_place(pool: PgPool) {
+    let c = linked(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    let mut live = c.gateway(&alice).await;
+    let github = format!("/v1/workspaces/{ws}/link-cards");
+    let youtube = format!("{github}/youtube");
+    let off = async |token: &str| {
+        let r = c.http.get(c.url("/v1/workspaces")).bearer_auth(token);
+        let all: Value = r.send().await.unwrap().json().await.unwrap();
+        let here = (all["workspaces"].as_array().unwrap().iter())
+            .find(|w| w["id"] == ws.to_string())
+            .unwrap()
+            .clone();
+        ["link_cards_off", "youtube_cards_off"].map(|k| here[k] == true)
+    };
+    assert_eq!(off(&bob).await, [false, false]);
+    let r = c.put(&bob, &youtube, json!({ "enabled": false })).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c
+        .put(&bob, &youtube, json!({ "enabled": false, "x": 1 }))
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // GitHub's off says nothing about YouTube's.
+    c.put(&alice, &github, json!({ "enabled": false })).await;
+    assert_eq!(off(&bob).await, [true, false]);
+    c.say(&alice, ch, VIDEO).await;
+    only(&changed(&mut live).await.cards);
+    c.put(&alice, &youtube, json!({ "enabled": false })).await;
+    assert_eq!(off(&bob).await, [true, true]);
+    c.put(&alice, &github, json!({ "enabled": true })).await;
+    assert_eq!(off(&bob).await, [false, true]);
+    c.days_pass(8).await;
+    c.refresh(&alice, ch).await;
+    c.say(&alice, ch, "https://youtu.be/aaaaaaaaaaa").await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        c.youtube.asked(),
+        [asks(ID)],
+        "nothing is asked while it's off"
+    );
+
+    let log: Vec<String> =
+        sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE '%cards%' ORDER BY id")
+            .fetch_all(&c.pool)
+            .await
+            .unwrap();
+    let said = [
+        "link_cards_disabled",
+        "youtube_cards_disabled",
+        "link_cards_enabled",
+    ];
+    assert_eq!(log, said);
+}
+
+/// The switch's migration adds its two words to those the audit log takes by then, so it drops
+/// none that another branch's migration added before it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_switch_leaves_the_audit_log_what_others_added(pool: PgPool) {
+    sqlx::raw_sql(
+        "ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check, \
+         ADD CONSTRAINT audit_log_action_check CHECK (action IN ('link_cards_enabled', 'newer'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let migration = include_str!("../migrations/0126_youtube_cards_switch.sql");
+    let (_, adds) = migration
+        .split_once("\nDO $$")
+        .expect("it adds to the list");
+    let adds = format!("DO $${adds}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(adds))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let now: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+         WHERE conname = 'audit_log_action_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for word in [
+        "link_cards_enabled",
+        "newer",
+        "youtube_cards_enabled",
+        "youtube_cards_disabled",
+    ] {
+        assert!(now.contains(&format!("'{word}'")), "{word}: {now}");
+    }
 }
 
 // ---- its picture -----------------------------------------------------------------------
@@ -543,7 +637,7 @@ async fn its_picture_goes_with_the_card(pool: PgPool) {
     let url = c.url(&format!("/v1/channels/{ch}/messages/{}", said[2].0.1));
     c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
     gone(said[2]).await;
-    let switch = format!("/v1/workspaces/{}/link-cards", c.s.ws_a);
+    let switch = format!("/v1/workspaces/{}/link-cards/youtube", c.s.ws_a);
     c.put(&alice, &switch, json!({ "enabled": false })).await;
     gone(said[3]).await;
     c.put(&alice, &switch, json!({ "enabled": true })).await;

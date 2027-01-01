@@ -239,17 +239,18 @@ fn draw(
 }
 
 impl Shell {
-    /// The cards that show on `row`: none on a server without them, or where the open
-    /// channel's workspace turned them off.
-    pub(crate) fn shown_link_cards<'a>(&self, row: &'a MessageView) -> &'a [LinkCardDto] {
-        let shown = !row.link_cards.is_empty()
-            && (self.channel)
-                .and_then(|channel| self.workspace_of(channel))
-                .is_some_and(|ws| self.client.link_cards_show_in(ws));
-        match shown {
-            true => &row.link_cards,
-            false => &[],
+    /// The cards that show on `row`: none on a server without them, where the open channel's
+    /// workspace turned that site's off, or if you want only links.
+    pub(crate) fn shown_link_cards<'a>(&self, row: &'a MessageView) -> Vec<&'a LinkCardDto> {
+        if row.link_cards.is_empty() {
+            return Vec::new();
         }
+        let Some(workspace) = self.channel.and_then(|channel| self.workspace_of(channel)) else {
+            return Vec::new();
+        };
+        let shown = (row.link_cards.iter())
+            .filter(|card| self.client.link_card_shows(workspace, card.kind));
+        shown.collect()
     }
 
     /// The cards of `row`'s links, one under the other.
@@ -259,7 +260,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let now = jiff::Timestamp::now().as_millisecond();
-        let cards: Vec<_> = (self.shown_link_cards(row).iter().enumerate())
+        let cards: Vec<_> = (self.shown_link_cards(row).into_iter().enumerate())
             .filter_map(|(ix, card)| {
                 let id = SharedString::from(format!("link-card-{}-{ix}", row.local_id));
                 let (url, kind) = (card.url.clone(), card.kind);

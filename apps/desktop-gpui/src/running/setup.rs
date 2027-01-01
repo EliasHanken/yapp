@@ -1,5 +1,5 @@
 //! The pages of a workspace that are views of their own: its roles, look, apps, webhooks, AI
-//! tools, GitHub cards and sounds. Each is there while it's yours to manage.
+//! tools, link cards, GitHub and sounds. Each is there while it's yours to manage.
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
 
@@ -8,7 +8,8 @@ use yapp_domain::{ChannelId, InstallationId, Power};
 use yapp_protocol::http::MemberDto;
 
 use super::apps::{AppsEvent, AppsPage};
-use super::github::GitHubPage;
+use super::github::ChannelRepositories;
+use super::link_cards::LinkCardsPage;
 use super::look::LookPage;
 use super::pages::RunPage;
 use super::roles::{RolesEvent, RolesPage};
@@ -29,7 +30,8 @@ pub(super) struct Setup {
     /// In the list once the server has something to show
     /// ([`WorkspaceAiToolsPage::offered`]).
     pub(super) ai_tools: Option<Entity<WorkspaceAiToolsPage>>,
-    pub(super) github: Option<Entity<GitHubPage>>,
+    pub(super) link_cards: Option<Entity<LinkCardsPage>>,
+    pub(super) github: Option<Entity<ChannelRepositories>>,
     pub(super) sounds: Option<Entity<SoundsPage>>,
 }
 
@@ -128,11 +130,13 @@ impl RunPanel {
             page.update(cx, |p, cx| p.reload(cx));
         }
         keep(&mut self.setup.github, is_yours(RunPage::GitHub), || {
-            cx.new(|cx| GitHubPage::new(rt.clone(), client.clone(), theme, ws.clone(), me, cx))
+            cx.new(|cx| ChannelRepositories::new(rt.clone(), client.clone(), theme, ws.0, cx))
         });
-        if let Some(page) = &self.setup.github {
-            page.update(cx, |page, cx| page.set_standing(me, cx));
-        }
+        keep(
+            &mut self.setup.link_cards,
+            is_yours(RunPage::LinkCards),
+            || cx.new(|_| LinkCardsPage::new(rt.clone(), client.clone(), theme, ws.clone())),
+        );
         keep(&mut self.setup.sounds, is_yours(RunPage::Sounds), || {
             let page = cx.new(|cx| SoundsPage::new(rt, client.clone(), theme, ws, me, cx));
             // The header follows the page open inside it.
@@ -285,6 +289,7 @@ impl RunPanel {
             RunPage::Apps => setup.apps.clone().map(|p| p.into_any_element()),
             RunPage::Webhooks => setup.webhooks.clone().map(|p| p.into_any_element()),
             RunPage::AiTools => setup.ai_tools.clone().map(|p| p.into_any_element()),
+            RunPage::LinkCards => setup.link_cards.clone().map(|p| p.into_any_element()),
             RunPage::GitHub => setup.github.clone().map(|p| p.into_any_element()),
             RunPage::Sounds => setup.sounds.clone().map(|p| p.into_any_element()),
             _ => None,
@@ -337,6 +342,7 @@ impl RunPanel {
         (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.link_cards.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.github.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
     }

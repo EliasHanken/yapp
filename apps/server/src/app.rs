@@ -1500,6 +1500,10 @@ pub fn router(state: AppState) -> Router {
             put(crate::link_cards::set_enabled),
         )
         .route(
+            "/v1/workspaces/{id}/link-cards/youtube",
+            put(crate::link_cards::set_youtube_enabled),
+        )
+        .route(
             "/v1/channels/{id}/scheduled",
             post(crate::scheduled::schedule_message),
         )

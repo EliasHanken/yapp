@@ -230,7 +230,8 @@ pub const LINK_CARDS: &str = "link_cards.v1";
 /// them and keeps what YouTube said no longer than it may
 /// ([`YOUTUBE_KEPT_DAYS`](crate::link_cards::YOUTUBE_KEPT_DAYS)); any other gets the message
 /// without them, so nothing of YouTube's stays in an app that doesn't know it has to go.
-/// Listed only along with [`LINK_CARDS`].
+/// They have a switch of their own in each workspace: `youtube_cards_off` on `WorkspaceDto`
+/// and `PUT /v1/workspaces/{id}/link-cards/youtube`. Listed only along with [`LINK_CARDS`].
 pub const YOUTUBE_CARDS: &str = "link_cards.youtube.v1";
 
 /// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,

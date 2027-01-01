@@ -458,6 +458,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         // Link cards: the detail of one taken off is where the message is.
         AuditAction::LinkCardsEnabled => format!("{actor} turned GitHub cards on"),
         AuditAction::LinkCardsDisabled => format!("{actor} turned GitHub cards off"),
+        AuditAction::YouTubeCardsEnabled => format!("{actor} turned YouTube cards on"),
+        AuditAction::YouTubeCardsDisabled => format!("{actor} turned YouTube cards off"),
         AuditAction::LinkCardsHidden => format!(
             "{actor} took the card off a message by {target} in {}",
             entry.detail

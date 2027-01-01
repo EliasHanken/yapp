@@ -26,7 +26,7 @@ use yapp_protocol::version::{
     PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
     TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
     VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS,
-    WELCOME, WELCOME_TO_DO,
+    WELCOME, WELCOME_TO_DO, YOUTUBE_CARDS,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -732,7 +732,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             );
             crate::reports::reconnected(sh);
             let link_cards = ready.features.iter().any(|f| f == LINK_CARDS);
-            sh.link_cards.connected(link_cards);
+            let youtube = ready.features.iter().any(|f| f == YOUTUBE_CARDS);
+            sh.link_cards.connected(link_cards, youtube);
             let repositories = ready.features.iter().any(|f| f == CHANNEL_REPOSITORY);
             sh.repositories.connected(repositories);
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);

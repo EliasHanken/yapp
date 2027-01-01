@@ -44,7 +44,7 @@ use yapp_protocol::http::MessageDto;
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardsChange};
 
 pub use github::API_URL;
-pub use http::{hide, refresh, set_enabled};
+pub use http::{hide, refresh, set_enabled, set_youtube_enabled};
 pub use repository::{choose as choose_repository, number};
 pub use youtube::{YouTubeConfig, picture};
 
@@ -419,8 +419,8 @@ async fn read_links(state: &AppState, noticed: Noticed) -> Result<(), AppError> 
     if changed {
         tell(state, channel, message).await?;
     }
-    if let Some(linking) = linking.filter(|l| l.on) {
-        ask_for(state, linking.author, Cause::Link, &due).await?;
+    if let Some(linking) = linking {
+        ask_for(state, linking.author, Cause::Link, &due.only(linking.on)).await?;
     }
     Ok(())
 }

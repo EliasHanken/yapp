@@ -180,7 +180,7 @@ impl SettingsTab {
                 "Bots you make: their secrets, where they run, and what they got."
             }
             SettingsTab::Appearance => "How YAPP looks on this device.",
-            SettingsTab::Messages => "How your messages go from this device.",
+            SettingsTab::Messages => "How messages go and look on this device.",
             SettingsTab::Voice => "Your microphone and speakers, and how you talk in calls.",
             SettingsTab::Video => "Your camera, what's behind you, and others' cameras.",
             SettingsTab::Sharing => "What sharing your screen can do on this device.",
@@ -1679,6 +1679,22 @@ mod tests {
             let tile = tree.labelled(theme);
             assert_eq!(tile.role, "RadioButton", "{theme}");
             assert!(tile.accepts("Click"), "{theme}");
+        }
+    }
+
+    #[gpui::test]
+    fn cards_under_links_can_be_turned_off_here(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Messages);
+        assert!(client.shows_link_cards(), "on by default");
+        for shows in [false, true] {
+            cx.update(|_, cx| view.update(cx, |s, cx| s.show_cards(shows, cx)));
+            cx.run_until_parked();
+            assert_eq!(client.shows_link_cards(), shows);
+            let tree = a11y_tree::tree(cx);
+            let row = tree.nodes.iter().find(|n| {
+                (n.label.as_deref()).is_some_and(|l| l.starts_with("Show cards under links"))
+            });
+            assert!(row.expect("the switch").accepts("Click"));
         }
     }
 

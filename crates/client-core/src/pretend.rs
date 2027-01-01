@@ -28,7 +28,7 @@ impl ClientHandle {
         ] {
             has.store(true, Ordering::Relaxed);
         }
-        shared.link_cards.connected(true);
+        shared.link_cards.connected(true, true);
         shared.repositories.connected(true);
         shared.looks.connected(true);
         self.pretend_hosting(workspace, me, false);

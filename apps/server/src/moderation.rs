@@ -79,6 +79,8 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsEnabled => "link_cards_enabled",
         AuditAction::LinkCardsDisabled => "link_cards_disabled",
         AuditAction::LinkCardsHidden => "link_cards_hidden",
+        AuditAction::YouTubeCardsEnabled => "youtube_cards_enabled",
+        AuditAction::YouTubeCardsDisabled => "youtube_cards_disabled",
         AuditAction::ChannelRepositoryChanged => "channel_repository_changed",
         AuditAction::ChannelBanAdded => "channel_ban_added",
         AuditAction::ChannelBanLifted => "channel_ban_lifted",

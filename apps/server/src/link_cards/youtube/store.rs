@@ -129,7 +129,7 @@ pub(super) async fn next_wanted(pool: &PgPool) -> Result<Option<Wanted>, sqlx::E
          WHERE i.wanted_at <= now() AND EXISTS (SELECT 1 FROM message_links l \
              JOIN messages m ON m.id = l.message_id AND m.deleted_at IS NULL \
              JOIN channels c ON c.id = l.channel_id \
-             JOIN workspaces w ON w.id = c.workspace_id AND w.link_cards \
+             JOIN workspaces w ON w.id = c.workspace_id AND w.youtube_cards \
              WHERE l.site_item_id = i.id AND NOT l.hidden) \
          ORDER BY (i.wanted_for = 'link' AND i.looked_at IS NULL) DESC, \
              i.wanted_for = 'link' DESC, i.wanted_at, i.id LIMIT 1",

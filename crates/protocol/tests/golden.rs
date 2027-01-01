@@ -188,6 +188,7 @@ fn golden_workspaces() {
                 everyone_starts_rooms: false,
                 everyone_makes_events: false,
                 link_cards_off: false,
+                youtube_cards_off: false,
                 games_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -879,6 +880,7 @@ fn workspace_management_types() {
                 everyone_starts_rooms: false,
                 everyone_makes_events: false,
                 link_cards_off: false,
+                youtube_cards_off: false,
                 games_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
@@ -907,6 +909,7 @@ fn workspace_management_types() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            youtube_cards_off: false,
             games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -3224,6 +3227,7 @@ fn keep_the_peace_types() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            youtube_cards_off: false,
             games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -3467,6 +3471,7 @@ fn golden_welcome() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            youtube_cards_off: false,
             games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
@@ -5099,6 +5104,8 @@ fn golden_link_cards() {
         (AuditAction::LinkCardsEnabled, "link_cards_enabled"),
         (AuditAction::LinkCardsDisabled, "link_cards_disabled"),
         (AuditAction::LinkCardsHidden, "link_cards_hidden"),
+        (AuditAction::YouTubeCardsEnabled, "youtube_cards_enabled"),
+        (AuditAction::YouTubeCardsDisabled, "youtube_cards_disabled"),
     ] {
         assert_eq!(serde_json::to_value(action).unwrap(), name);
     }

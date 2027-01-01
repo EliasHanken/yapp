@@ -1,185 +1,320 @@
-//! The GitHub page: for those who manage the workspace, whether links to GitHub get cards
-//! here, and in plain words what that means for whom; for those who manage webhooks, which
-//! repository `#123` means in a channel ([`ChannelRepositories`]). Which channels hear of a
+//! The GitHub page: which repository `#123` means in a channel, for those who manage
+//! webhooks: a channel and a repository to set, and the channels that have one, each to
+//! take away again. The server checks every step again. Which channels hear of a
 //! repository's news will be here too, once the server can connect to one.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 use yapp_client_core::ClientHandle;
-use yapp_domain::{Power, Standing, WorkspaceId};
+use yapp_domain::{ChannelId, Power, Repository, Standing, WorkspaceId};
 
+use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
+use crate::form;
+use crate::icons::Icon;
+use crate::running::webhooks::channel_choices;
 use crate::settings::ai_tools::notice_line;
 use crate::settings::helper_text;
+use crate::shell::input_colors;
+use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
-use crate::ui::check_box::check_row;
+use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::empty_state::empty_state;
+use crate::ui::section_label::section_label;
 
-mod repositories;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use repositories::ChannelRepositories;
+/// What a repository does for a channel, and who sees what of it.
+pub const WHAT_IT_DOES: &str = "Set a repository for a channel, and a number like #123 in its \
+    messages becomes a link to that issue or pull request. Everyone who can read the channel \
+    sees the repository's name. Titles show only for public repositories.";
 
-/// What the switch does, said once on the page.
-pub const WHAT_IT_DOES: &str = "A link to a public pull request, issue, workflow run, \
-    commit, release or to lines of a file on GitHub shows a small card with what it is. This \
-    server asks GitHub for it: your members' devices don't, and GitHub isn't told who asks \
-    or where the link was.";
+/// What to write for a repository.
+const HOW: &str = "Write it as owner/name, or paste the address of its page on GitHub.";
 
-/// What happens past GitHub's limit.
-pub const THE_LIMIT: &str = "GitHub answers this server about 60 times an hour. After that, \
-    new links stay plain links until the next hour, and cards keep the time they're from.";
-
-pub struct GitHubPage {
+pub struct ChannelRepositories {
     theme: Theme,
     rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
-    workspace_name: String,
-    me: Standing,
-    repositories: Entity<ChannelRepositories>,
-    /// Why the last change failed.
-    failed: Option<String>,
+    /// The text channels you can read here.
+    channels: Vec<(ChannelId, String)>,
+    channel_picker: Entity<Dropdown>,
+    channel: Option<ChannelId>,
+    repository: Entity<TextInput>,
+    /// How the last change went.
+    notice: Option<Result<String, String>>,
     /// A change is under way: another waits for it.
     busy: bool,
+    _subs: Vec<Subscription>,
 }
 
-impl GitHubPage {
+impl ChannelRepositories {
     pub fn new(
         rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
-        (workspace, workspace_name): (WorkspaceId, String),
-        me: Standing,
+        workspace: WorkspaceId,
         cx: &mut Context<Self>,
     ) -> Self {
-        let repositories =
-            cx.new(|cx| ChannelRepositories::new(rt.clone(), client.clone(), theme, workspace, cx));
-        GitHubPage {
+        let repository = cx.new(|cx| TextInput::new("owner/name", input_colors(&theme), cx));
+        let channel_picker = cx.new(|cx| Dropdown::new("repository-channel", "Channel", theme, cx));
+        let subs = vec![
+            cx.subscribe(&repository, |this, _, _: &Submit, cx| this.set(cx)),
+            cx.subscribe(&repository, |this, _, _: &Changed, cx| {
+                if matches!(this.notice, Some(Err(_))) {
+                    this.notice = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&channel_picker, |this, _, Picked(i): &Picked, cx| {
+                this.channel = this.channels.get(*i).map(|(id, _)| *id);
+                cx.notify();
+            }),
+        ];
+        ChannelRepositories {
             theme,
             rt,
             client,
             workspace,
-            workspace_name,
-            me,
-            repositories,
-            failed: None,
+            channels: Vec::new(),
+            channel_picker,
+            channel: None,
+            repository,
+            notice: None,
             busy: false,
+            _subs: subs,
         }
+    }
+
+    /// Whether someone who stands at `me` chooses the channels' repositories, on this server.
+    pub(super) fn is_for(me: Standing, client: &ClientHandle) -> bool {
+        me.may(Power::ManageWebhooks) && client.server_has_repositories()
     }
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        self.repositories.update(cx, |r, cx| r.set_theme(theme, cx));
+        let colors = input_colors(&theme);
+        self.repository.update(cx, |i, cx| i.set_colors(colors, cx));
+        self.channel_picker
+            .update(cx, |d, cx| d.set_theme(theme, cx));
         cx.notify();
     }
 
-    /// Where you stand changed, and with it which parts are yours.
-    pub fn set_standing(&mut self, me: Standing, cx: &mut Context<Self>) {
-        if self.me != me {
-            self.me = me;
-            cx.notify();
+    /// Read the channels again; the pick stays if it's still there, else the first.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let workspaces = self.client.workspaces().unwrap_or_default();
+        let here = workspaces.into_iter().find(|w| w.id == self.workspace);
+        let channels = here.map(|w| channel_choices(&w.channels));
+        self.set_channels(channels.unwrap_or_default(), cx);
+    }
+
+    fn set_channels(&mut self, channels: Vec<(ChannelId, String)>, cx: &mut Context<Self>) {
+        let at = (self.channel)
+            .and_then(|c| channels.iter().position(|(id, _)| *id == c))
+            .or((!channels.is_empty()).then_some(0));
+        self.channel = at.map(|i| channels[i].0);
+        self.channels = channels;
+        let options = (self.channels.iter())
+            .map(|(_, name)| DropdownOption::new(format!("#{name}")))
+            .collect();
+        self.channel_picker
+            .update(cx, |d, cx| d.set_options(options, at, cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_channels(
+        &mut self,
+        channels: Vec<(ChannelId, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_channels(channels, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_written(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.repository.update(cx, |i, cx| i.set_text(text, cx));
+    }
+
+    /// Set what's written for the picked channel.
+    pub(super) fn set(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel else {
+            return;
+        };
+        match Repository::parse(self.repository.read(cx).text()) {
+            Some(repository) => self.change(channel, Some(repository), cx),
+            None => {
+                self.notice = Some(Err(format!("That isn't a repository on GitHub. {HOW}")));
+                cx.notify();
+            }
         }
     }
 
-    /// Read the channels again.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.repositories.update(cx, |r, cx| r.reload(cx));
-    }
-
-    /// Whether someone who stands at `me` turns the cards on and off, on this server.
-    pub(super) fn has_cards(me: Standing, client: &ClientHandle) -> bool {
-        me.may(Power::ManageSettings) && client.server_has_link_cards()
-    }
-
-    /// Whether they choose the channels' repositories, on this server.
-    pub(super) fn has_repositories(me: Standing, client: &ClientHandle) -> bool {
-        me.may(Power::ManageWebhooks) && client.server_has_repositories()
-    }
-
-    fn flip(&mut self, cx: &mut Context<Self>) {
+    fn change(
+        &mut self,
+        channel: ChannelId,
+        repository: Option<Repository>,
+        cx: &mut Context<Self>,
+    ) {
         if std::mem::replace(&mut self.busy, true) {
             return;
         }
-        self.failed = None;
-        let (client, workspace) = (self.client.clone(), self.workspace);
-        let on = !client.link_cards_show_in(workspace);
-        let job = self
-            .rt
-            .spawn(async move { client.set_link_cards(workspace, on).await });
+        self.notice = None;
+        let named = self.channels.iter().find(|(id, _)| *id == channel);
+        let name = named.map_or_else(|| "The channel".to_owned(), |(_, name)| format!("#{name}"));
+        let done = match &repository {
+            Some(repository) => format!("Numbers in {name} now lead to {repository}."),
+            None => format!("Numbers in {name} are plain text again."),
+        };
+        let was_set = repository.is_some();
+        let client = self.client.clone();
+        let job = (self.rt)
+            .spawn(async move { client.choose_repository(channel, repository.as_ref()).await });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.failed = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(errors::user_message(&e, "the server")),
-                    Err(e) => Some(e.to_string()),
-                };
+                this.notice = Some(match result {
+                    Ok(Ok(())) => Ok(done),
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                if was_set && matches!(this.notice, Some(Ok(_))) {
+                    this.repository.update(cx, |i, cx| i.set_text("", cx));
+                }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
     }
-}
 
-impl GitHubPage {
-    fn render_cards(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_new(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let on = self.client.link_cards_show_in(self.workspace);
-        let label = format!("Show cards for GitHub links in {}", self.workspace_name);
-        let state = match on {
-            true => "On. Whoever posted a link can still show only the link.",
-            false => "Off: links stay links, and GitHub isn't asked about them.",
-        };
-        let note = |id: &'static str, text: &'static str| {
-            div()
-                .id(id)
-                .role(Role::Note)
-                .aria_label(text)
-                .text_color(t.colors.muted)
-                .child(text)
+        if self.channels.is_empty() {
+            return helper_text("There's no text channel here yet.", &t).into_any_element();
+        }
+        let label = match self.busy {
+            true => "Working…",
+            false => "Set repository",
         };
         div()
             .flex()
             .flex_col()
-            .gap(Theme::space(5))
-            .text_size(px(t.size.small))
-            .child(note("github-what", WHAT_IT_DOES))
+            .gap(Theme::space(2))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(Theme::space(1))
-                    .child(
-                        check_row("github-cards-switch", label, on, &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
-                    )
-                    .child(helper_text(state, &t)),
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Channel"))
+                    .child(self.channel_picker.clone()),
             )
-            .children(notice_line(
-                "github-notice",
-                self.failed.clone().map(Err),
-                &t,
-            ))
-            .child(note("github-limit", THE_LIMIT))
+            .child(form::field("Repository", &self.repository, &t, window, cx))
+            .child(helper_text(HOW, &t))
+            .child(
+                div().flex().child(
+                    primary_button("repository-set", label, !self.busy, &t)
+                        .on_click(cx.listener(|this, _, _, cx| this.set(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let rows: Vec<_> = (self.channels.iter())
+            .filter_map(|(id, name)| {
+                Some((*id, name.clone(), self.client.channel_repository(*id)?))
+            })
+            .enumerate()
+            .map(|(ix, (id, name, repository))| self.render_row(ix, id, &name, &repository, cx))
+            .collect();
+        if rows.is_empty() {
+            return empty_state(Icon::Link, "No channel has a repository yet", None, &t)
+                .into_any_element();
+        }
+        div()
+            .id("repositories-list")
+            .role(Role::List)
+            .aria_label("Channels with a repository")
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_row(
+        &self,
+        ix: usize,
+        channel: ChannelId,
+        name: &str,
+        repository: &Repository,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id(("repository-row", ix))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(format!("#{name}: {repository}")))
+            .flex()
+            .items_center()
+            .gap(Theme::space(3))
+            .py(Theme::space(2))
+            .border_b_1()
+            .border_color(t.colors.line)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("#{name}")),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.colors.muted)
+                            .child(repository.to_string()),
+                    ),
+            )
+            .child(
+                secondary_button(("repository-remove", ix), "Remove", &t)
+                    .aria_label(SharedString::from(format!(
+                        "Remove {repository} from #{name}"
+                    )))
+                    .on_click(cx.listener(move |this, _, _, cx| this.change(channel, None, cx))),
+            )
             .into_any_element()
     }
 }
 
-impl Render for GitHubPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards = Self::has_cards(self.me, &self.client).then(|| self.render_cards(cx));
-        let repositories = Self::has_repositories(self.me, &self.client);
+impl Render for ChannelRepositories {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
         div()
             .flex()
             .flex_col()
-            .gap(Theme::space(6))
-            .children(cards)
-            .children(repositories.then(|| self.repositories.clone()))
+            .gap(Theme::space(3))
+            .text_size(px(t.size.small))
+            .child(section_label("Numbers like #123", &t))
+            .child(
+                div()
+                    .id("repositories-what")
+                    .role(Role::Note)
+                    .aria_label(WHAT_IT_DOES)
+                    .text_color(t.colors.muted)
+                    .child(WHAT_IT_DOES),
+            )
+            .child(self.render_new(window, cx))
+            .children(notice_line("repositories-notice", self.notice.clone(), &t))
+            .child(self.render_list(cx))
     }
 }
