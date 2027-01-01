@@ -221,7 +221,7 @@ impl Shell {
         let placed = canvas(
             move |window_is, window, cx| {
                 if comes {
-                    window.request_animation_frame();
+                    crate::wake::again(window);
                 }
                 let placed = room.0.borrow();
                 let page = placed.page.filter(|_| !over_settings);

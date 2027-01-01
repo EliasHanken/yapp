@@ -1442,7 +1442,7 @@ impl Element for TextElement {
         let comes = (input.placeholder_seen).is_some_and(|seen| seen.moves(now));
         if comes && input.content.is_empty() {
             color = color.opacity(input.placeholder_at(now));
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let short_hint = is_short_hint(input);
         if short_hint {

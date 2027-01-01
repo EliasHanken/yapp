@@ -5,6 +5,7 @@ use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, Role};
 use yapp_protocol::http::UserDto;
 
+use crate::at_rest;
 use crate::composer::ComposeTarget;
 use crate::motion::frames::frame;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -179,6 +180,25 @@ fn with_less_motion_its_there(cx: &mut TestAppContext) {
     for _ in 0..10 {
         frame(o.cx);
         assert_eq!(there, words(&mut o, row));
+    }
+}
+
+/// Once it has landed nothing is drawn for it any more, nor for the empty field and the note.
+#[gpui::test]
+fn what_you_sent_rests(cx: &mut TestAppContext) {
+    let (mut o, ..) = chat(cx, 40);
+    at_rest::watch(&o.shell, o.cx);
+    for less in [false, true] {
+        o.cx.update(|_, cx| cx.set_reduce_motion(less));
+        rests(&mut o);
+        let before = rows(&mut o);
+        o.cx.simulate_input("On my way");
+        frame(o.cx);
+        o.press("enter");
+        o.run_jobs();
+        assert_eq!(rows(&mut o), before + 1, "the row is there");
+        let place = format!("the chat after a message of yours, less motion: {less}");
+        at_rest::is_still(o.cx, &place, &[]);
     }
 }
 

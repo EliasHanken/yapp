@@ -295,7 +295,7 @@ pub(crate) fn coming_in(row: AnyElement, landing: &Landing, now: Instant) -> Any
                             height,
                             ..shared.get()
                         });
-                        window.request_animation_frame();
+                        crate::wake::again(window);
                     },
                     |_, _, _, _| {},
                 )
