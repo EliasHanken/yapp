@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, IntoElement as _, ParentElement as _, Pixels, Styled as _, canvas, div, px,
 };
 
-use crate::motion::{self, Moving};
+use crate::motion::{self, Movement, Moving};
 use crate::small_moves::{MOST_SETTLING, time};
 
 #[cfg(test)]
@@ -30,6 +30,13 @@ const HIGH: f32 = 200.0;
 /// What's drawn of a row may differ by this from one frame to the next without being higher.
 const SAME: f32 = 0.5;
 
+/// A way from 0 to 1.
+pub(crate) fn goes(by: Movement, at: Instant) -> Moving {
+    let mut way = Moving::share(0.0, at);
+    way.go(1.0, by, at);
+    way
+}
+
 /// The room a row makes for itself.
 #[derive(Clone)]
 pub(crate) struct Room {
@@ -42,17 +49,17 @@ pub(crate) struct Room {
 impl Room {
     /// Opens from `began` on; what's in it begins to show at `shows`.
     pub(crate) fn opens(began: Instant, shows: Instant) -> Self {
-        let mut shown = Moving::share(0.0, shows);
-        shown.go(1.0, motion::LET_GO, shows);
         Room {
             began,
-            shows: shown,
+            shows: goes(motion::LET_GO, shows),
             grows: Rc::default(),
         }
     }
 
     pub(crate) fn moves(&self, now: Instant) -> bool {
-        self.shows.moves(now) || self.grows.get().is_none_or(|grows| grows.moves(now))
+        // A row that's never drawn has no height, but its time passes too.
+        let grows = (self.grows.get()).unwrap_or_else(|| goes(motion::ROOM, self.began));
+        self.shows.moves(now) || grows.moves(now)
     }
 
     fn high(&self, now: Instant) -> Pixels {

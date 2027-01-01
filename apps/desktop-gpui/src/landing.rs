@@ -24,10 +24,10 @@ use gpui::{
 use yapp_client_core::cache::{MessageView, Timeline};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{self, Movement, Moving, between};
+use crate::motion::{self, Moving, between};
 use crate::reply_place::Goes;
 use crate::shell::Shell;
-use crate::small_moves::arriving::Room;
+use crate::small_moves::arriving::{Room, goes};
 
 mod flight;
 mod note;
@@ -176,13 +176,6 @@ struct Shared {
     lead_wide: Pixels,
     /// How wide the words are, unless they're many.
     words_wide: Option<Pixels>,
-}
-
-/// A way from 0 to 1.
-fn goes(by: Movement, at: Instant) -> Moving {
-    let mut way = Moving::share(0.0, at);
-    way.go(1.0, by, at);
-    way
 }
 
 impl Landing {
