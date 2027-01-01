@@ -51,6 +51,7 @@ impl Work {
     }
 
     /// Forge as a Builder, with its walls tried.
+    #[cfg(target_os = "macos")]
     pub async fn of_a_builder(pool: &PgPool) -> Work {
         Work::with(pool, true).await
     }
@@ -176,6 +177,7 @@ impl Work {
     }
 
     /// Yes to the question that `says` ends with, with the number that it wants.
+    #[cfg(target_os = "macos")]
     pub fn types_its_yes(&mut self, says: &str) {
         let (_, number) = says.rsplit_once("For yes type: y ").unwrap();
         let number = number.split_whitespace().next().unwrap();

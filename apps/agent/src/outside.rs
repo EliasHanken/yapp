@@ -335,6 +335,8 @@ pub fn is_several(command: &str) -> bool {
         || within.into_iter().any(|one| command.contains(one))
 }
 
+// A shell's line with a Mac's paths in it. No agent runs commands on Windows itself.
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -391,17 +393,13 @@ mod tests {
         assert!(!asked.is_still_so());
         let asked = look();
         fs::rename(&script, folder.join("other.sh")).unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("other.sh", &script).unwrap();
-            assert!(!asked.is_still_so());
-        }
+        std::os::unix::fs::symlink("other.sh", &script).unwrap();
+        assert!(!asked.is_still_so());
         // One that names none has nothing to change.
         assert!(GoesBy::look("git push", &only(&folder), None).is_still_so());
     }
 
     /// What's asked about is the whole: by which name, to which file, and that no other goes before it.
-    #[cfg(unix)]
     #[test]
     fn a_link_that_turned_or_a_file_that_came_is_seen() {
         let dir = tempfile::tempdir().unwrap();

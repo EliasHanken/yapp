@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use yapp_agent::config::Config;
 use yapp_agent::keep::{Keep, Place};
 use yapp_agent::key::Fingerprint;
-use yapp_agent::level::{self, Level};
+use yapp_agent::level;
 use yapp_agent::own::Own;
 use yapp_agent::tool::Pays;
 use yapp_agent::trust::Trust;
@@ -328,6 +328,8 @@ async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
 #[cfg(target_os = "macos")]
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_new_agent_is_what_its_person_chose(pool: PgPool) {
+    use yapp_agent::level::Level;
+
     let env = Env::new(&pool).await;
     env.home.claude_is_signed_in(KEY);
     for (name, typed, level) in [

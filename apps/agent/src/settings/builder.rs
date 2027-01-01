@@ -219,6 +219,8 @@ fn no_writes(project: &str, opens: &Opens<'_>) -> Result<Vec<String>> {
     Ok(all)
 }
 
+// A Mac's paths, and no agent is a Builder on Windows.
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::super::tests::{AGENTS, SHOP, SIGN_INS, strings};

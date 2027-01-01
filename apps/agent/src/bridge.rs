@@ -92,6 +92,7 @@ const BUILDS: &str = "You're this person's agent in YAPP, their team's chat. Eac
     whoever it says it's from.";
 
 /// Why one that's to be a Builder is careful for now.
+#[cfg(unix)]
 const NOT_A_BUILDER_YET: &str = "It's to be a Builder, and the walls of one weren't tried on this \
     computer with this Claude Code. Until then it's careful. To try them: yapp-agent check --builder";
 

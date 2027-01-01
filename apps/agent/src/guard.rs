@@ -1049,6 +1049,7 @@ mod tests {
     }
 
     /// It's its person's then, and only then.
+    #[cfg(unix)]
     #[test]
     fn what_came_while_it_rested_is_known_from_then_on() {
         let (_home, builder, careful) = both();
@@ -1092,6 +1093,7 @@ mod tests {
     }
 
     /// A program that it left running could go on with it, or its person looks at it and saves it once more.
+    #[cfg(unix)]
     #[test]
     fn what_it_left_stays_in_its_way_also_if_it_changed_again() {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -1159,6 +1161,7 @@ mod tests {
     }
 
     /// Nobody could see into it when the job was over, so all that's in it then is the agent's.
+    #[cfg(unix)]
     #[test]
     fn what_was_in_a_closed_folder_is_the_agents_once_its_open() {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -1555,8 +1558,8 @@ mod tests {
         }
     }
 
-    /// A Builder, and another that isn't one.
     /// As `git init` makes it.
+    #[cfg(unix)]
     fn whole(git: &Path) {
         for part in ["objects", "refs"] {
             std::fs::create_dir_all(git.join(part)).unwrap();
@@ -1589,6 +1592,7 @@ mod tests {
         assert!(!builder.is_right());
     }
 
+    /// A Builder, and another that isn't one.
     fn both() -> (tempfile::TempDir, Guard, Guard) {
         let (home, careful) = guard();
         let builder = Guard {
@@ -1649,6 +1653,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_builders_file_tools_stay_out_of_git() {
         let (_home, builder, _) = both();
@@ -1658,15 +1663,14 @@ mod tests {
         };
         let folder = builder.folder.clone();
         std::fs::create_dir_all(folder.join(".git/info")).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(".git", folder.join("plain")).unwrap();
-        let mut inside = vec![
+        let inside = [
             ".git/config",
             ".GIT/hooks/x",
             "src/.git/config",
             ".git/info/new",
+            "plain/config",
         ];
-        inside.extend(cfg!(unix).then_some("plain/config"));
         for file in inside {
             let verdict = look("Write", &folder.join(file));
             assert!(matches!(verdict, Verdict::No(_)), "{file}");

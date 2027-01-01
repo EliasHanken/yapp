@@ -655,6 +655,7 @@ mod tests {
     use super::*;
 
     /// What lies in the project can be written by an agent, and the person's git starts it.
+    #[cfg(unix)]
     #[test]
     fn what_the_projects_own_git_goes_by_is_named() {
         let dir = tempfile::tempdir().unwrap();
@@ -703,6 +704,7 @@ mod tests {
     }
 
     /// Git reads a file with settings from each file that names it, counted from there.
+    #[cfg(unix)]
     #[test]
     fn what_an_included_file_names_counts_too() {
         let dir = tempfile::tempdir().unwrap();

@@ -1293,6 +1293,11 @@ mod tests {
         }
     }
 
+    /// Many a Linux counts the times of its files in steps of a few milliseconds.
+    fn a_moment_later() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
     /// One that was there is known, until what it starts is another.
     #[test]
     fn a_known_one_is_new_once_what_it_starts_changed() {
@@ -1312,6 +1317,7 @@ mod tests {
         assert_eq!(look().new_since(&before), None);
         for file in ["config", "hooks/post-checkout", "hooks/post-merge"] {
             let before = look();
+            a_moment_later();
             fs::write(bare.join(file), "y").unwrap();
             assert_eq!(
                 look().new_since(&before),
@@ -1408,6 +1414,7 @@ mod tests {
             put("shop/lib/.git/modules/x/y/modules/z/refs/x", "x");
             let before = look();
             assert_eq!(look().new_since(&before), None, "{file}");
+            a_moment_later();
             put(file, "gitdir: ../../real\n");
             let new = Some(New::Bare(folder.join(git)));
             assert_eq!(look().new_since(&before), new, "{file}");

@@ -102,6 +102,8 @@ pub fn as_if_a_builders_were_tried(home: &Home) {
     untried(home, "checked-builder.json", &json!([]));
 }
 
+/// Only a Mac has one.
+#[cfg(target_os = "macos")]
 pub fn as_if_the_keychain_wasnt_tried(home: &Home) {
     untried(home, "checked-builder.json", &json!(["keychain"]));
 }
