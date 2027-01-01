@@ -615,7 +615,7 @@ impl Render for InviteOffer {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.trust(window, cx))),
                 )
-                .child(cancel(&t, cx))
+                .child(leave("Cancel", &t, cx))
                 .into_any_element(),
             Stage::Ask { .. } | Stage::Acting => div()
                 .flex()
@@ -624,7 +624,7 @@ impl Render for InviteOffer {
                     button::primary_button("invite-offer-act", offer.action(), offer.may_act(), &t)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx))),
                 )
-                .child(cancel(&t, cx))
+                .child(leave("Cancel", &t, cx))
                 .into_any_element(),
             Stage::NeedsAccount => div()
                 .flex()
@@ -633,14 +633,12 @@ impl Render for InviteOffer {
                     button::primary_button("invite-offer-copy", "Copy this message", true, &t)
                         .on_click(cx.listener(|this, _, _, cx| this.copy_message(cx))),
                 )
-                .child(
-                    button::secondary_button("invite-offer-close", "Close", &t)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OfferEvent::Dismiss))),
-                )
+                .child(leave("Close", &t, cx))
                 .into_any_element(),
-            Stage::Checking | Stage::Failed(_) | Stage::Elsewhere { .. } => {
-                div().flex().child(cancel(&t, cx)).into_any_element()
-            }
+            Stage::Checking | Stage::Failed(_) | Stage::Elsewhere { .. } => div()
+                .flex()
+                .child(leave("Cancel", &t, cx))
+                .into_any_element(),
         };
         let label = |text: &'static str| {
             div()
@@ -741,8 +739,14 @@ impl Render for InviteOffer {
 const SERVER: &str = "Invite link for the server";
 const WORKSPACE: &str = "Workspace, as that server names it";
 
-fn cancel(t: &Theme, cx: &mut Context<InviteOffer>) -> impl IntoElement + use<> {
-    button::secondary_button("invite-offer-cancel", "Cancel", t)
+/// The button that closes the card. It's the same one whatever it's called, so who is on it
+/// as the server answers still has the keys.
+fn leave(
+    label: &'static str,
+    t: &Theme,
+    cx: &mut Context<InviteOffer>,
+) -> impl IntoElement + use<> {
+    button::secondary_button("invite-offer-leave", label, t)
         .on_click(cx.listener(|_, _, _, cx| cx.emit(OfferEvent::Dismiss)))
 }
 
@@ -1171,6 +1175,57 @@ mod tests {
         cx.simulate_keystrokes("tab");
         crate::reach_tests::press(cx, "enter");
         assert!(card.read_with(cx, |card, _| card.copied), "Tab gets there");
+    }
+
+    /// On Cancel as the answer comes: Close is there then, and has the keys.
+    #[gpui::test]
+    fn the_keys_on_cancel_are_on_close_after_the_answer(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        cx.update(crate::keys::bind_keys);
+        let mut closed = Vec::new();
+        for key in ["enter", "escape"] {
+            let (rt, _client, dir) = crate::form::testing::offline_client();
+            let servers = Servers::new(None, dir.path().into());
+            let handle = crate::job::Jobs::on(rt.handle());
+            let offer = Offer::new(invite(), out(false));
+            let (card, cx) = cx.add_window_view(|window, cx| {
+                let card = InviteOffer::new(offer, handle, servers, cx);
+                window.focus(&card.focus, cx);
+                card
+            });
+            let times = Rc::new(Cell::new(0));
+            let heard = times.clone();
+            cx.update(|_, cx| {
+                let count = move |_, e: &OfferEvent, _: &mut App| {
+                    if matches!(e, OfferEvent::Dismiss) {
+                        heard.set(heard.get() + 1);
+                    }
+                };
+                cx.subscribe(&card, count).detach();
+            });
+            let has_the_keys = |cx: &mut gpui::VisualTestContext| {
+                let tree = crate::a11y_tree::tree(cx);
+                let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+                on.and_then(|n| n.label.clone())
+            };
+            card.update(cx, |card, cx| {
+                card.offer.trust();
+                cx.notify();
+            });
+            cx.simulate_keystrokes("tab");
+            assert_eq!(has_the_keys(cx).as_deref(), Some("Cancel"));
+            card.update(cx, |card, cx| {
+                card.offer.previewed(said("Lobby", false));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let on = has_the_keys(cx);
+            crate::reach_tests::press(cx, key);
+            closed.push((key, on, times.get()));
+        }
+        let close = || Some("Close".to_owned());
+        assert_eq!(closed, [("enter", close(), 1), ("escape", close(), 1)]);
     }
 
     #[gpui::test]
