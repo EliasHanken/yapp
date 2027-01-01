@@ -230,7 +230,7 @@ mod tests {
             );
         }
         // And twice within a few seconds.
-        assert!(stays_sharp(|at| !(at % 3.0 < 1.0)));
+        assert!(stays_sharp(|at| at % 3.0 >= 1.0));
         // While pictures that don't go out though somebody has it do count.
         let mut nth = 0;
         let mut looks = Looks::default();
