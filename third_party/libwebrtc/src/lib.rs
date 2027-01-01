@@ -69,6 +69,8 @@ pub mod video_track;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native {
+    #[cfg(target_os = "windows")]
+    pub use webrtc_sys::own_h264; // YAPP
     pub use webrtc_sys::webrtc::ffi::create_random_uuid;
 
     pub use crate::imp::{

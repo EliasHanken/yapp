@@ -50,6 +50,10 @@
 #include "livekit/android.h"
 #endif
 
+#if defined(_WIN32)
+#include "livekit/own_h264.h"  // YAPP
+#endif
+
 #if defined(USE_NVIDIA_VIDEO_CODEC)
 #include "nvidia/nvidia_encoder_factory.h"
 #endif
@@ -661,7 +665,13 @@ VideoEncoderFactory::InternalFactory::Create(
                                        stripped_format);
 
   if (original_format) {
+#if defined(_WIN32)
+    // YAPP: the application's own encoder first, where it has one.
+    return WithOwnH264(env, *original_format,
+                       Factory().Create(env, *original_format));
+#else
     return Factory().Create(env, *original_format);
+#endif
   }
 
   RTC_LOG(LS_ERROR) << "No VideoEncoder found for " << stripped_format.name;

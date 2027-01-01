@@ -1,0 +1,172 @@
+//! Fewer pictures on a slow line (#1023). A chip can't make a picture as small as the processor
+//! can: GeForce needs about 30 kbit for a fast one of 1080p, so 60 a second never take less than
+//! 1.8 Mbit/s. What's too much would wait on this computer, and everybody would see it late.
+//!
+//! - **Fewer, before they get too coarse**: a picture is to have [`BITS_A_DOT`] at least, so below
+//!   3.7 Mbit/s a 1080p share has fewer than 60 a second, and each gets what the others leave.
+//! - **None while too much is on its way**: where the chip makes them larger all the same, the
+//!   next waits until no more than [`MAY_OWE`] of the line's time is owed.
+//!
+//! The size stays, as text has to ([`super::super::encoding`]).
+
+use std::time::Duration;
+
+/// The fewest bits for each dot of a picture, on average.
+const BITS_A_DOT: f64 = 0.03;
+/// What's owed is paid off at the rate allowed. So a key frame, which is large, may hold up the
+/// pictures after it, and nothing else does on a line that's fast enough.
+const MAY_OWE: Duration = Duration::from_millis(200);
+/// A picture gets so many times its share at most, however few there are: one alone after a rest
+/// would else be as large as a second of them.
+const MOST_SHARES: f64 = 4.0;
+
+#[derive(Debug)]
+pub(super) struct Pace {
+    /// Of a picture.
+    dots: f64,
+    /// Pictures a second the chip shares its bits over.
+    opened_for: f64,
+    /// The bits a second allowed, and the pictures a second that come in.
+    allowed: f64,
+    come: f64,
+    /// Bits that went out and weren't allowed yet.
+    owed: f64,
+    /// When that was worked out.
+    at: Duration,
+    /// When the next picture is due.
+    due: Duration,
+}
+
+impl Pace {
+    pub(super) fn new((width, height): (u32, u32), fps: u32, bps: u32) -> Self {
+        Pace {
+            dots: f64::from(width) * f64::from(height),
+            opened_for: f64::from(fps.max(1)),
+            allowed: f64::from(bps),
+            come: f64::from(fps.max(1)),
+            owed: 0.0,
+            at: Duration::ZERO,
+            due: Duration::ZERO,
+        }
+    }
+
+    /// So many bits a second are allowed from now on, and `fps` pictures come in (0: not known).
+    /// Returns the rate to tell the chip, which shares it over as many pictures as it was opened
+    /// for, come they or not.
+    pub(super) fn allow(&mut self, bps: u32, fps: f64) -> u32 {
+        self.allowed = f64::from(bps);
+        self.come = match fps >= 1.0 {
+            true => fps.min(self.opened_for),
+            false => self.opened_for,
+        };
+        let shares = self.opened_for / self.come.min(self.wanted());
+        (self.allowed * shares.clamp(1.0, MOST_SHARES)) as u32
+    }
+
+    /// How many pictures a second are to go out at most.
+    fn wanted(&self) -> f64 {
+        let enough = self.allowed / (self.dots * BITS_A_DOT);
+        enough.clamp(self.opened_for / MOST_SHARES, self.opened_for)
+    }
+
+    /// Whether the picture that is there `at` is to be encoded. `needed`: in any case.
+    pub(super) fn takes(&mut self, at: Duration, needed: bool) -> bool {
+        let passed = at.saturating_sub(self.at).as_secs_f64();
+        self.owed = (self.owed - passed * self.allowed).max(0.0);
+        self.at = at;
+        let owes_much = self.owed > self.allowed * MAY_OWE.as_secs_f64();
+        let apart = Duration::from_secs_f64(1.0 / self.wanted());
+        // Pictures never come evenly: one a little early is taken too.
+        let early = self.due > at + apart / 4;
+        let every_one = self.wanted() >= self.opened_for;
+        if !needed && (owes_much || (early && !every_one)) {
+            return false;
+        }
+        // From when it was due, so that the average is right; anew after a pause.
+        self.due = self.due.max(at.saturating_sub(apart)) + apart;
+        true
+    }
+
+    /// The picture taken came out with so many bytes.
+    pub(super) fn went(&mut self, bytes: usize) {
+        self.owed += bytes as f64 * 8.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_HD: (u32, u32) = (1920, 1080);
+
+    /// What went out in the last five of ten seconds of 60 pictures each, from a chip that makes
+    /// none smaller than `least` bits: pictures a second, and Mbit/s.
+    fn sent(bps: u32, least: f64) -> (f64, f64) {
+        let mut pace = Pace::new(FULL_HD, 60, 10_000_000);
+        let told = f64::from(pace.allow(bps, 60.0));
+        let each = (told / 60.0).max(least);
+        let (mut pictures, mut bits) = (0.0, 0.0);
+        for n in 0..600 {
+            // As uneven as they come.
+            let at = Duration::from_micros(n * 16_667 + (n % 3) * 2_000);
+            if pace.takes(at, n == 0) {
+                pace.went((each / 8.0) as usize);
+                if n >= 300 {
+                    pictures += 0.2;
+                    bits += each * 0.2;
+                }
+            }
+        }
+        (pictures, bits / 1e6)
+    }
+
+    #[test]
+    fn a_line_that_is_fast_enough_gets_every_picture() {
+        for bps in [4_000_000, 6_000_000, 10_000_000] {
+            let (pictures, mbit) = sent(bps, 30_000.0);
+            assert_eq!(pictures.round(), 60.0, "{bps}");
+            assert!((mbit * 1e6 / f64::from(bps) - 1.0).abs() < 0.02, "{mbit}");
+        }
+    }
+
+    #[test]
+    fn a_slow_line_gets_fewer_pictures_with_more_in_each() {
+        let (pictures, mbit) = sent(2_000_000, 30_000.0);
+        assert!((30.0..35.0).contains(&pictures), "{pictures}");
+        assert!((1.9..2.1).contains(&mbit), "{mbit}");
+        let (fewer, _) = sent(1_200_000, 30_000.0);
+        assert!((17.0..21.0).contains(&fewer), "{fewer}");
+    }
+
+    #[test]
+    fn a_chip_that_makes_them_too_large_never_sends_more_than_allowed() {
+        // The AMD chip in the processor: 5 Mbit/s for 60.
+        for bps in [500_000, 1_000_000, 2_000_000] {
+            let (pictures, mbit) = sent(bps, 83_000.0);
+            let most = f64::from(bps) / 1e6;
+            assert!(mbit <= most * 1.03 && mbit > most * 0.9, "{mbit} of {most}");
+            assert!(pictures >= 5.0, "{pictures}");
+        }
+    }
+
+    #[test]
+    fn after_a_large_picture_the_next_waits_and_a_key_frame_never_does() {
+        let mut pace = Pace::new(FULL_HD, 60, 2_000_000);
+        let ms = Duration::from_millis;
+        assert!(pace.takes(ms(0), true));
+        pace.went(150_000);
+        assert!(!pace.takes(ms(100), false));
+        assert!(pace.takes(ms(200), true), "somebody began to watch");
+        assert!(!pace.takes(ms(300), false));
+        assert!(pace.takes(ms(450), false), "400 kbit are left");
+    }
+
+    #[test]
+    fn a_picture_alone_gets_more_but_not_a_whole_second() {
+        let mut pace = Pace::new(FULL_HD, 60, 6_000_000);
+        assert_eq!(pace.allow(6_000_000, 60.0), 6_000_000);
+        assert_eq!(pace.allow(6_000_000, 30.0), 12_000_000);
+        assert_eq!(pace.allow(6_000_000, 1.0), 24_000_000);
+        assert_eq!(pace.allow(6_000_000, 0.0), 6_000_000, "not known yet");
+    }
+}

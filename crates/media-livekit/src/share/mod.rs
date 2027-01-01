@@ -5,6 +5,8 @@
 //!
 //! How a share is encoded, and why: [`encoding`].
 
+#[cfg(target_os = "windows")]
+pub(crate) mod chip;
 mod encoding;
 pub(crate) mod open_shares;
 mod own_sound;
@@ -569,6 +571,8 @@ async fn publish(
 ) -> Result<(Published, ShareStarted, Option<Arc<dyn SoundSource>>), CallError> {
     // Nobody watches yet.
     let (slot, sends) = (most.slot, most.up_to(ShareSize::Smooth));
+    #[cfg(target_os = "windows")]
+    chip::offer();
     let opened = open(screens, target, hide_app, Arc::new(wanted.clone())).await?;
     let (started, sound) = started(&*opened, sent);
     let encoding = encoding_of(sends, &*opened);

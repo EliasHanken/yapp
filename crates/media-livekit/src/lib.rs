@@ -130,6 +130,15 @@ use yapp_protocol::http::MediaEngine;
 pub use headless::{Headless, Hear, Pace, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
 pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 pub use share::ShareSize;
+
+/// On Windows the graphics chip encodes what you share, where it's good at it (`share::chip`).
+/// With `false` it never does. Goes for the whole app, and at once. Elsewhere nothing changes.
+pub fn encode_shares_on_chip(on: bool) {
+    #[cfg(target_os = "windows")]
+    share::chip::use_chip(on);
+    #[cfg(not(target_os = "windows"))]
+    let _ = on;
+}
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
 #[cfg(feature = "testing")]
