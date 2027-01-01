@@ -111,7 +111,9 @@ fn source() -> Result<Source, String> {
         .keeping_sessions_in(TokenStore::File)
         .calling_with(Arc::new(engine));
     let servers = crate::bridge::as_tried(servers, |name| std::env::var(name).ok())?;
-    Ok(Source::Live { servers })
+    Ok(Source::Live {
+        servers: Box::new(servers),
+    })
 }
 
 struct Looking<'a> {

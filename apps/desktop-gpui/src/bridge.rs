@@ -23,7 +23,7 @@ use crate::servers::Servers;
 
 pub enum Source {
     Fixture { path: PathBuf, user: UserId },
-    Live { servers: Servers },
+    Live { servers: Box<Servers> },
 }
 
 pub enum Opened {
@@ -61,7 +61,9 @@ pub fn source_from_env() -> Result<Source, String> {
         .calling_with(Arc::new(engine))
         .hearing_with(speech);
     let servers = as_tried(servers, |name| std::env::var(name).ok())?;
-    Ok(Source::Live { servers })
+    Ok(Source::Live {
+        servers: Box::new(servers),
+    })
 }
 
 /// `servers`, with what a dev build is asked by `var` to try: shorter times alone in a call
@@ -243,7 +245,9 @@ mod tests {
             std::fs::write(&file, saved).unwrap();
             std::fs::write(folder.join("session.token"), session).unwrap();
             let servers = Servers::new(Some(server.clone()), dir.path().into());
-            rt.block_on(open(Source::Live { servers }))
+            rt.block_on(open(Source::Live {
+                servers: Box::new(servers),
+            }))
         };
         assert!(matches!(opens(&session, 99), Ok(Opened::TooOld)));
         let damaged = opens(&session, -3).err();

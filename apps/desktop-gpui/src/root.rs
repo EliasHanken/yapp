@@ -93,7 +93,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let servers = match &source {
-            Source::Live { servers } => Some(servers.clone()),
+            Source::Live { servers } => Some(Servers::clone(servers)),
             Source::Fixture { .. } => None,
         };
         let opening = rt.spawn(bridge::open(source));
