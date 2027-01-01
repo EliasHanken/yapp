@@ -161,8 +161,10 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{Render, TestAppContext};
+    use gpui::{Asset as _, ImageAssetLoader, Render, Resource, TestAppContext};
     use time::macros::datetime;
+    use yapp_picture_notes::Kind;
+    use yapp_picture_notes::samples::{cut_off, plain, progressive, two_sizes};
     use yapp_protocol::link_cards::{LinkCardKind, LinkCardState};
 
     use super::*;
@@ -232,6 +234,50 @@ mod tests {
         });
         cx.run_until_parked();
         a11y_tree::tree(cx).labelled("Video on YouTube: Fold a boat.");
+    }
+
+    struct Pictured(PathBuf);
+
+    impl Render for Pictured {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.0)).child(draw(
+                &video("Fold a boat", None),
+                "card".into(),
+                Picture::Here(self.0.clone()),
+                &Theme::load(true),
+                |_, _, _| {},
+            ))
+        }
+    }
+
+    /// Our server keeps no picture that says a second size, but another could send one, and
+    /// one cut off comes from ours too.
+    #[gpui::test]
+    async fn a_picture_cut_off_or_of_two_sizes_is_small_or_none(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let small = plain(Kind::Jpeg);
+        for (name, bytes) in [
+            ("two sizes", two_sizes(small)),
+            ("two sizes, in parts", two_sizes(progressive())),
+            ("cut off", cut_off(Kind::Jpeg)),
+            ("cut off, in parts", progressive()[..500].to_vec()),
+        ] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, bytes).unwrap();
+            {
+                let (_, cx) = cx.add_window_view(|_, _| Pictured(file.clone()));
+                cx.run_until_parked();
+                let card = cx.debug_bounds("video-card").expect("the card shows");
+                assert!(card.size.height < px(130.0), "{name}: {card:?}");
+            }
+            let source = Resource::Path(file.as_path().into());
+            let loaded = cx.update(|cx| ImageAssetLoader::load(source, cx)).await;
+            if let Ok(picture) = loaded {
+                let size = picture.size(0);
+                let (width, height) = (size.width.0, size.height.0);
+                assert!(width <= 24 && height <= 16, "{name}: {width} by {height}");
+            }
+        }
     }
 
     #[gpui::test]
