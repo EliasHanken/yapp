@@ -13,11 +13,12 @@ use gpui::{
 
 use super::card::{CARD, Card};
 use super::sheet::{BODY, HEAD, LABEL, LABEL_BOLD, Line, Out, R, SMALL, mix, part, r, tall, wide};
-use super::springs::{Moment, Roll, Sp, Swap, all};
+use super::springs::{Moment, Roll, Sp, all};
 use super::{Ball, Is, OnPress, Press, Question, Says, Stands, Step};
 use crate::ball::{State, ball};
 use crate::icons::Icon;
 use crate::motion::{lively, mix as blend, plain};
+use crate::small_moves::turning::Turns;
 use crate::ui::focus::reachable;
 
 /// How high the head of the helpers' lane is.
@@ -57,7 +58,7 @@ struct Row {
     by: Option<u32>,
     /// The failed row that it goes past.
     round: Option<String>,
-    name: Swap,
+    name: Turns,
     title: String,
     count: Option<(Roll, Option<u32>)>,
     /// From the ball to its place.
@@ -304,7 +305,7 @@ impl Work {
             row.after = from;
         }
         row.title.clone_from(&step.name);
-        row.name.set(&step.name, 8.0, at);
+        row.name.say(&step.name, at.now);
         match (step.count, &mut row.count) {
             (Some((n, of)), Some((roll, all))) => {
                 roll.set(n, at);
@@ -335,7 +336,7 @@ impl Work {
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.kind == Kind::Asking) {
             row.title.clone_from(&question.asks);
-            row.name.set(&question.asks, 8.0, at);
+            row.name.say(&question.asks, at.now);
         }
     }
 
@@ -346,7 +347,7 @@ impl Work {
             kind,
             by,
             round: None,
-            name: Swap::default(),
+            name: Turns::default(),
             title: String::new(),
             count: None,
             born: Sp::part(0.0, at),
@@ -515,7 +516,10 @@ impl Work {
                 &mut row.check,
                 &mut row.bad,
             ];
-            moves |= all(springs, at) | row.name.tick(at);
+            if at.less {
+                row.name.stand(at.now);
+            }
+            moves |= all(springs, at) | row.name.goes_on(at.now);
             if let Some((roll, _)) = &mut row.count {
                 moves |= roll.tick(at);
             }
@@ -811,7 +815,10 @@ impl Work {
             out.text([end, top + 1.0], 58.0, who, SMALL, dim);
         }
         let most = end - 12.0 - left;
-        out.swap([left, top], most, &row.name, BODY, color.opacity(words));
+        for (name, seen, down) in row.name.seen(self.at.now) {
+            let color = color.opacity(words * seen);
+            out.text([left, top + down], most, name, BODY, color);
+        }
         let place = self
             .says
             .question

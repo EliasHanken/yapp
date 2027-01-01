@@ -3,28 +3,27 @@
 //! does, and one at work on a job with a tab has a way there.
 //!
 //! **Only what's known is said.** What an agent does is what the server tells live. Whether it's
-//! ready is only as new as the last answer, so that's asked for again each minute while the panel
-//! shows, and nothing is said of it without a connection. Until it's known who is an agent, the
+//! ready is only as new as the last answer ([`crate::agents_here`]), and nothing is said of it without
+//! a connection. Until it's known who is an agent, the
 //! bots here are listed as neither agents nor apps, so that none changes its place.
 
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     AnimationExt as _, AnyElement, Context, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
 };
 use yapp_client_core::agent_doing::AgentDoing;
 use yapp_client_core::panels::PanelKey;
-use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, UserId, WorkspaceId};
+use yapp_client_core::{ConnectionState, cards};
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::agent_doing::{AgentDoingKind, MOST_HELPERS};
 use yapp_protocol::agents::AgentDto;
 use yapp_protocol::http::UserDto;
 
 use super::listed;
+use crate::agent_word::{self, Whose};
 use crate::ball::{Pattern, State, ball};
 use crate::icons::Icon;
 use crate::motion::{LEAVING, SMALL};
@@ -36,21 +35,13 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::list::{AFTER_LEAD_AIRY, AIRY, Asked, Doing, PeopleKey, Person};
 use crate::ui::section_label::section_label;
 
-/// So often it's asked again whether they're connected. The server takes two minutes to tell.
-const ASKED_AGAIN: Duration = Duration::from_secs(60);
-
 /// The same for all of them here, where their names tell them apart: at rest they look at rest, and
 /// whoever works stands out.
 const PATTERN: Pattern = Pattern::Even;
 
-/// The agents of each workspace, as far as they're known, and how those here came and went.
+/// How the agents here came and went.
 #[derive(Default)]
 pub struct AgentsBeside {
-    known: HashMap<WorkspaceId, Vec<AgentDto>>,
-    /// The workspace they were asked for last, unless they may have changed since.
-    asked: Option<WorkspaceId>,
-    /// Waits for the answer, and then until it's time to ask again. A new ask stops it.
-    asking: Option<Task<()>>,
     /// Those that were listed last, and where.
     listed: Option<(ChannelId, Vec<UserDto>)>,
     came: JustNow<UserId>,
@@ -59,11 +50,6 @@ pub struct AgentsBeside {
 }
 
 impl AgentsBeside {
-    /// They, or whether they're connected, may have changed.
-    pub fn may_be_old(&mut self) {
-        self.asked = None;
-    }
-
     /// `agents` are in `channel` now. Those that were there when it opened didn't come.
     fn follow(&mut self, channel: ChannelId, agents: &[UserDto]) {
         if let Some((_, before)) = self.listed.take_if(|(was, _)| *was == channel) {
@@ -84,45 +70,28 @@ impl AgentsBeside {
     }
 }
 
-/// What the ball does, and the word, for a kind of work.
-fn at_work(doing: &AgentDoing, yours: bool) -> (State, Doing) {
+/// What it does, in a word or two at the end of its line.
+fn at_work(doing: &AgentDoing, whose: Whose<'_>) -> Doing {
     use AgentDoingKind as Kind;
-    let same = |state, word: &'static str| (state, word.into(), word.into());
-    let (state, word, said): (_, SharedString, SharedString) = match doing.kind {
-        Kind::Reading => same(State::Reading, "Reading"),
-        Kind::Editing => same(State::Editing, "Editing"),
-        Kind::Running => (State::Using, "Running".into(), "Running a command".into()),
-        Kind::Searching => same(State::Searching, "Searching"),
-        Kind::LookingUp => {
-            let said = "Looking something up";
-            (State::Lighthouse, "Looking up".into(), said.into())
-        }
-        Kind::Thinking => same(State::Reasoning, "Thinking"),
-        Kind::Compacting => {
-            let said = "Making room in its memory";
-            (State::Compacting, "Making room".into(), said.into())
-        }
-        Kind::Helpers => {
-            let word = match doing.helpers {
-                None => "Helpers".to_owned(),
-                Some(1) => "1 helper".to_owned(),
-                Some(n) if n >= MOST_HELPERS => format!("{n}+ helpers"),
-                Some(n) => format!("{n} helpers"),
-            };
-            let said = format!("{word} at work");
-            (State::Helpers, word.into(), said.into())
-        }
-        Kind::WaitingForYes if yours => {
-            let said = "Waits for your yes";
-            (State::YourYes, "Waits".into(), said.into())
-        }
-        Kind::WaitingForYes => {
-            let said = "Waits for its owner's yes";
-            (State::Waiting, "Waits".into(), said.into())
-        }
-        Kind::Working => same(State::Working, "Working"),
+    let said = agent_word::word(doing, whose);
+    let word = match doing.kind {
+        Kind::Running => "Running".to_owned(),
+        Kind::LookingUp => "Looking up".to_owned(),
+        Kind::Compacting => "Making room".to_owned(),
+        Kind::WaitingForYes => "Waits".to_owned(),
+        Kind::Helpers => match doing.helpers {
+            None => "Helpers".to_owned(),
+            Some(1) => "1 helper".to_owned(),
+            Some(n) if n >= MOST_HELPERS => format!("{MOST_HELPERS}+ helpers"),
+            Some(n) => format!("{n} helpers"),
+        },
+        // The others are one word as they are.
+        _ => said.clone(),
     };
-    (state, Doing { word, said })
+    Doing {
+        word: word.into(),
+        said: said.into(),
+    }
 }
 
 /// The word for one that does nothing here.
@@ -148,74 +117,29 @@ impl Shell {
         let Some(workspace) = self.open_channel_workspace().filter(|_| !bots.is_empty()) else {
             return Some((Vec::new(), bots));
         };
-        if self.client.server_has_agents() && self.agents_beside.asked != Some(workspace) {
-            self.ask_for_agents_beside(workspace, cx);
-        }
-        match self.agents_beside.known.get(&workspace) {
+        self.agents_are_drawn(workspace, cx);
+        match self.agents_here.of(workspace) {
             Some(known) => {
                 let is_agent = |one: &UserDto| known.iter().any(|agent| agent.bot.id == one.id);
                 Some(bots.into_iter().partition(is_agent))
             }
-            None if self.agents_beside.asking.is_some() => None,
+            None if self.agents_here.waits() => None,
             None => Some((Vec::new(), bots)),
-        }
-    }
-
-    fn ask_for_agents_beside(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.agents(workspace).await });
-        self.agents_beside.asked = Some(workspace);
-        self.agents_beside.asking = Some(cx.spawn(async move |this, cx| {
-            let answer = job.await.unwrap_or(Err(ClientError::Closed));
-            let _ = this.update(cx, |this, cx| this.agents_beside_are(workspace, answer, cx));
-            cx.background_executor().timer(ASKED_AGAIN).await;
-            let _ = this.update(cx, |this, cx| {
-                let shows = this.left_at.details_open && this.room_for_details();
-                let here = this.open_channel_workspace() == Some(workspace);
-                match shows && here && this.connection == ConnectionState::Online {
-                    true => this.ask_for_agents_beside(workspace, cx),
-                    // Asked for when it shows again.
-                    false => this.agents_beside.may_be_old(),
-                }
-            });
-        }));
-    }
-
-    /// Draws only what changed: an answer that's the same as before is most of them.
-    fn agents_beside_are(
-        &mut self,
-        workspace: WorkspaceId,
-        answer: Result<Vec<AgentDto>, ClientError>,
-        cx: &mut Context<Self>,
-    ) {
-        let known = &mut self.agents_beside.known;
-        let agents = match answer {
-            Ok(mut agents) => {
-                // That's new each time, and not shown.
-                agents.iter_mut().for_each(|agent| agent.heard_at = None);
-                agents
-            }
-            Err(e) => {
-                log::info!("looking for the agents here: {e}");
-                // Without any answer yet the bots are listed as they were before there were agents.
-                known.get(&workspace).cloned().unwrap_or_default()
-            }
-        };
-        if known.get(&workspace) != Some(&agents) {
-            known.insert(workspace, agents);
-            cx.notify();
         }
     }
 
     /// What `agent` does in `channel`, as its ball shows it and in words, if that's known.
     fn does_beside(&self, channel: ChannelId, agent: UserId) -> (State, Option<Doing>) {
         let known = self.open_channel_workspace();
-        let known = known.and_then(|workspace| self.agents_beside.known.get(&workspace));
-        let known = known.and_then(|all| all.iter().find(|one| one.bot.id == agent));
-        let yours = known.is_some_and(|agent| agent.owner.id == self.client.user_id());
+        let known = known.and_then(|workspace| self.agents_here.one(workspace, agent));
+        let me = self.client.user_id();
+        let whose = match known {
+            Some(agent) if agent.owner.id == me => Whose::Yours,
+            known => Whose::Of(known.map(|agent| cards::name(&agent.owner))),
+        };
         if let Some(doing) = self.client.agent_doing(channel, agent).first() {
-            let (state, doing) = at_work(doing, yours);
-            return (state, Some(doing));
+            let state = agent_word::state(doing, whose);
+            return (state, Some(at_work(doing, whose)));
         }
         // One that says nothing of its work shows itself as typing until it answers.
         if self.client.typing_in(channel).contains(&agent) {
@@ -371,7 +295,7 @@ impl Shell {
             asks,
             ..Default::default()
         };
-        self.agents_beside_are(workspace, Ok(agents), cx);
+        self.agents_are(workspace, Ok(agents), cx);
         cx.notify();
     }
 }

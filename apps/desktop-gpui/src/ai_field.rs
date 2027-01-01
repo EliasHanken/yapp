@@ -25,11 +25,9 @@ mod stop;
 #[cfg(test)]
 mod tests;
 mod whom;
-mod words;
 
 pub(crate) use layout::PILLS;
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{
@@ -37,11 +35,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::agent_doing::AgentDoing;
-use yapp_domain::{ChannelId, UserId, WorkspaceId, mentions_bot};
-use yapp_protocol::agent_doing::{AgentDoingKind, MOST_HELPERS};
+use yapp_domain::{ChannelId, UserId, mentions_bot};
 use yapp_protocol::agents::AgentDto;
 
+use crate::agent_word::{self, Whose};
 use crate::ball::{Pattern, State, ball};
 use crate::blocking::shown_name;
 use crate::composer::ComposeTarget;
@@ -58,10 +55,6 @@ const BALL: f32 = 20.0;
 pub(crate) struct AiField {
     /// Whom each channel's field asks.
     whom: whom::Whom,
-    /// Your agents in each workspace, as last fetched, those that are switched off too.
-    yours: HashMap<WorkspaceId, Vec<AgentDto>>,
-    /// Counts the times they were asked for: an older answer doesn't win.
-    looks: u64,
     /// Whom to ask.
     menu: ContextMenu<()>,
     /// The round button is held down, since this press.
@@ -81,8 +74,6 @@ impl AiField {
     pub(crate) fn new(cx: &mut App) -> Self {
         AiField {
             whom: whom::Whom::default(),
-            yours: HashMap::new(),
-            looks: 0,
             menu: ContextMenu::new(cx),
             held: Default::default(),
             turned: None,
@@ -114,42 +105,18 @@ fn written<'a>(username: &str, order: &'a str) -> &'a str {
     text.unwrap_or(order)
 }
 
-/// A kind of work as the ball does it, and in words.
-fn shown(doing: &AgentDoing) -> (State, SharedString) {
-    use AgentDoingKind as Kind;
-    let (state, words) = match doing.kind {
-        Kind::Reading => (State::Reading, "Reading"),
-        Kind::Editing => (State::Editing, "Editing"),
-        Kind::Running => (State::Using, "Running a command"),
-        Kind::Searching => (State::Searching, "Searching"),
-        Kind::LookingUp => (State::Lighthouse, "Looking something up"),
-        Kind::Thinking => (State::Reasoning, "Thinking"),
-        Kind::Compacting => (State::Compacting, "Making room in its memory"),
-        Kind::Helpers => {
-            let words = match doing.helpers {
-                Some(1) => "1 helper at work".into(),
-                Some(n) if n >= MOST_HELPERS => format!("{n} or more helpers at work").into(),
-                Some(n) => format!("{n} helpers at work").into(),
-                None => "Helpers at work".into(),
-            };
-            return (State::Helpers, words);
-        }
-        Kind::WaitingForYes => (State::YourYes, "Waiting for your yes"),
-        Kind::Working => (State::Working, "Working"),
-    };
-    (state, words.into())
-}
-
 impl Shell {
     /// Your agents that read the open channel, those that are connected first.
     fn agents_to_ask(&self) -> Vec<&AgentDto> {
         let found = || {
             let channel = self.channel.filter(|_| self.forum.is_none())?;
             let readers = self.channel_people.get(&channel)?;
-            let yours = self.ai_field.yours.get(&self.workspace_of(channel)?)?;
+            let all = self.agents_here.of(self.workspace_of(channel)?)?;
+            let me = self.client.user_id();
+            let yours = all.iter().filter(|agent| agent.owner.id == me);
             let reads =
                 |agent: &&AgentDto| !agent.off && readers.iter().any(|one| one.id == agent.bot.id);
-            Some(yours.iter().filter(reads).collect::<Vec<_>>())
+            Some(yours.filter(reads).collect::<Vec<_>>())
         };
         let mut agents = found().unwrap_or_default();
         agents.sort_by_key(|agent| !agent.connected);
@@ -234,7 +201,7 @@ impl Shell {
         let Some(channel) = self.channel else {
             return;
         };
-        self.look_at_your_agents(cx);
+        self.look_at_agents(cx);
         if ai && let Some(why) = self.why_no_ai() {
             return self.show_toast(why, None, cx);
         }
@@ -288,47 +255,7 @@ impl Shell {
         if let Some(channel) = self.channel {
             self.ai_field.whom.recall(channel, &self.client);
         }
-        self.look_at_your_agents(cx);
-    }
-
-    /// Ask the server for your agents where you are: who they are, and whether they're connected.
-    pub(crate) fn look_at_your_agents(&mut self, cx: &mut Context<Self>) {
-        let workspace = self.channel.and_then(|channel| self.workspace_of(channel));
-        let Some(workspace) = workspace.filter(|_| self.client.server_has_agents()) else {
-            return;
-        };
-        self.ai_field.looks += 1;
-        let look = self.ai_field.looks;
-        let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.agents(workspace).await });
-        cx.spawn(async move |this, cx| {
-            let agents = match job.await {
-                Ok(Ok(agents)) => agents,
-                Ok(Err(e)) => return log::info!("looking for your agents: {e}"),
-                Err(e) => return log::warn!("looking for your agents: {e}"),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.ai_field.looks == look {
-                    this.your_agents_are(workspace, agents, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// `agents` are all there are in `workspace`.
-    pub(crate) fn your_agents_are(
-        &mut self,
-        workspace: WorkspaceId,
-        mut agents: Vec<AgentDto>,
-        cx: &mut Context<Self>,
-    ) {
-        let me = self.client.user_id();
-        agents.retain(|agent| agent.owner.id == me);
-        if self.ai_field.yours.get(&workspace) != Some(&agents) {
-            self.ai_field.yours.insert(workspace, agents);
-            cx.notify();
-        }
+        self.look_at_agents(cx);
     }
 
     /// Before each draw: a closed menu gives the keys back, and the empty field says whom it's
@@ -442,7 +369,10 @@ impl Shell {
         }
         let channel = self.channel?;
         match self.client.agent_doing(channel, agent).first() {
-            Some(doing) => Some(shown(doing)),
+            Some(doing) => {
+                let word = agent_word::word(doing, Whose::Yours);
+                Some((agent_word::state(doing, Whose::Yours), word.into()))
+            }
             None => (self.client.typing_in(channel).contains(&agent))
                 .then(|| (State::Working, "Working".into())),
         }

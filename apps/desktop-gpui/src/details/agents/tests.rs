@@ -13,6 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::AgentsBeside;
 use crate::a11y_tree;
+use crate::agents_here::{ASKED_AGAIN, AgentsHere};
 use crate::ai_field::made_up::agent;
 use crate::motion::frames::a_second;
 use crate::shell_fixture::{Opened, open, person, workspace};
@@ -105,8 +106,8 @@ fn each_agent_says_in_a_word_what_it_does(cx: &mut TestAppContext) {
         (Kind::Running, None, "Running a command"),
         (Kind::LookingUp, None, "Looking something up"),
         (Kind::Helpers, Some(3), "3 helpers at work"),
-        (Kind::Helpers, Some(9), "9+ helpers at work"),
-        (Kind::WaitingForYes, None, "Waits for your yes"),
+        (Kind::Helpers, Some(9), "9 or more helpers at work"),
+        (Kind::WaitingForYes, None, "Needs your yes"),
     ] {
         says(&mut o, general, agents[0].bot.id, Some((kind, helpers)));
         assert_eq!(
@@ -120,7 +121,7 @@ fn each_agent_says_in_a_word_what_it_does(cx: &mut TestAppContext) {
         agents[1].bot.id,
         Some((Kind::WaitingForYes, None)),
     );
-    assert!(lines(&mut o, "Agents")[1].ends_with(", Waits for its owner's yes"));
+    assert!(lines(&mut o, "Agents")[1].ends_with(", Waits for Ida"));
     says(&mut o, general, agents[0].bot.id, None);
     assert!(lines(&mut o, "Agents")[0].ends_with(", Ready"));
 }
@@ -172,7 +173,7 @@ fn bots_wait_until_its_known_which_are_agents(cx: &mut TestAppContext) {
     let agents = [agent("Atlas", UserId::new(), true)];
     o.shell(|s, _, cx| {
         s.client.pretend_server_has_agents(true);
-        s.agents_beside = AgentsBeside::default();
+        s.agents_here = AgentsHere::default();
         s.channel_members.members = crate::remote::Known::Here(readers(&agents));
         cx.notify();
     });
@@ -182,11 +183,11 @@ fn bots_wait_until_its_known_which_are_agents(cx: &mut TestAppContext) {
     o.run_jobs();
     assert_eq!(lines(&mut o, "Apps").len(), 2);
     let home = o.shell(|s, _, _| s.workspaces[0].id);
-    o.shell(|s, _, cx| s.agents_beside_are(home, Ok(agents.to_vec()), cx));
+    o.shell(|s, _, cx| s.agents_are(home, Ok(agents.to_vec()), cx));
     assert_eq!(lines(&mut o, "Apps"), ["Poll (bot) (@poll)"]);
     assert_eq!(lines(&mut o, "Agents").len(), 1);
     // Later it can't be asked again: who they are is still known.
-    o.shell(|s, _, cx| s.agents_beside_are(home, Err(ClientError::Closed), cx));
+    o.shell(|s, _, cx| s.agents_are(home, Err(ClientError::Closed), cx));
     assert_eq!(lines(&mut o, "Agents").len(), 1);
 }
 
@@ -204,13 +205,13 @@ fn the_same_answer_draws_nothing(cx: &mut TestAppContext) {
         heard_at: Some(time::OffsetDateTime::now_utc()),
         ..agents[0].clone()
     };
-    o.shell(|s, _, cx| s.agents_beside_are(home, Ok(vec![heard.clone()]), cx));
+    o.shell(|s, _, cx| s.agents_are(home, Ok(vec![heard.clone()]), cx));
     assert_eq!(drawn.get(), 0);
     let gone = AgentDto {
         connected: false,
         ..heard
     };
-    o.shell(|s, _, cx| s.agents_beside_are(home, Ok(vec![gone]), cx));
+    o.shell(|s, _, cx| s.agents_are(home, Ok(vec![gone]), cx));
     assert_eq!(drawn.get(), 1);
     assert!(lines(&mut o, "Agents")[0].ends_with("Not connected"));
 }
@@ -350,4 +351,40 @@ fn a_long_status_never_pushes_the_name_away(cx: &mut TestAppContext) {
     // A name that's longer than the line leaves the words a little.
     let (_, end) = name(&mut o, &"Kimberley ".repeat(8), long);
     assert!(end.size.width >= px(64.0) && end.right() == short.right());
+}
+
+/// Once a minute, and only while the panel is drawn: not with it closed, or with a thread in its
+/// place.
+#[gpui::test]
+fn its_asked_again_only_while_the_panel_is_drawn(cx: &mut TestAppContext) {
+    let agents = [agent("Atlas", UserId::new(), true)];
+    let (mut o, _) = with(cx, &agents);
+    o.shell(|s, _, cx| {
+        s.client.pretend_server_has_agents(true);
+        s.agents_here.may_be_old();
+        cx.notify();
+    });
+    let asks = |o: &mut Opened<'_>| {
+        o.run_jobs();
+        o.shell(|s, _, _| s.agents_here.asks)
+    };
+    let a_minute = |o: &mut Opened<'_>| {
+        o.cx.executor().advance_clock(ASKED_AGAIN);
+        asks(o)
+    };
+    let first = asks(&mut o);
+    assert_eq!(a_minute(&mut o), first + 1);
+    assert_eq!(a_minute(&mut o), first + 2);
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = false;
+        cx.notify();
+    });
+    assert_eq!(a_minute(&mut o), first + 2);
+    assert_eq!(a_minute(&mut o), first + 2);
+    // It's drawn again, with what was asked too long ago.
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = true;
+        cx.notify();
+    });
+    assert_eq!(asks(&mut o), first + 3);
 }

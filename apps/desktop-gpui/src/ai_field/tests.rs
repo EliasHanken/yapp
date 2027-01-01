@@ -398,7 +398,7 @@ fn it_says_what_an_agent_does(cx: &mut TestAppContext) {
         (Kind::Helpers, Some(1), "1 helper at work", true),
         (Kind::Helpers, Some(3), "3 helpers at work", true),
         (Kind::Helpers, Some(9), "9 or more helpers at work", true),
-        (Kind::WaitingForYes, None, "Waiting for your yes", false),
+        (Kind::WaitingForYes, None, "Needs your yes", false),
         (Kind::Working, None, "Working", true),
     ] {
         assert_eq!(

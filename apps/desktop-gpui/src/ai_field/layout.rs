@@ -9,11 +9,11 @@ use gpui::{
 };
 use yapp_protocol::http::UserDto;
 
-use super::words::soft_words;
 use crate::ball::State;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
+use crate::small_moves::turning::turning;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::tooltip::{Tips as _, Tooltip};
@@ -85,11 +85,7 @@ impl Shell {
         let ball = self.agents_ball("asked", agent.id, BALL);
         let chip = pill("ask-agent", &t)
             .child(div().flex_none().child(ball))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(soft_words("asked-name", name.clone())),
-            );
+            .child(div().min_w_0().child(turning("asked-name", name.clone())));
         let others = self.agents_to_ask().into_iter();
         let others = others.filter(|other| other.bot.id != agent.id).count();
         // In words what its ball shows.
@@ -110,7 +106,7 @@ impl Shell {
                 .child(icon(Icon::Unfold, 14.0, c.soft))
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.ai_field.menu.button_clicked((), click, window, cx);
-                    this.look_at_your_agents(cx);
+                    this.look_at_agents(cx);
                     cx.notify();
                 })),
         };
@@ -167,7 +163,7 @@ impl Shell {
                     .min_w_0()
                     .text_color(color)
                     .tip(Tooltip::builder(says.clone(), t))
-                    .child(soft_words("how-it-goes-words", says))
+                    .child(turning("how-it-goes-words", says))
                     .into_any_element()
             }),
         };
