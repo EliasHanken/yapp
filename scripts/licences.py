@@ -386,6 +386,7 @@ def crate_rows(by_hand, old, texts):
         files = licence_files(source)
         entry_key = next((key for key in (f"{name} {version}", name) if key in extra), None)
         entry = extra.get(entry_key, {})
+        address = address or entry.get("source", "")
         for path in files:
             text = tidy((source / path).read_bytes())
             if text.strip():

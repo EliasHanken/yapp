@@ -796,7 +796,7 @@ zmij | 1.0.23 | David Tolnay | MIT | agent-linux agent-macos agent-windows app-l
 zocket | 0.3.0 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zocket | | b4c00db7dba80e6f
 zruntime | 0.3.1 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zruntime | | 37b53ea2c31ebb1b
 zune-core | 0.5.4 | etemesi254 | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows server-linux | https://github.com/etemesi254/zune-image | | c71d239df91726fc d30047bca3b51663 d201d14804d3bcd3
-zune-inflate | 0.2.54 | | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows | | | crates/licences/by-hand/zune-inflate-Zlib.txt crates/licences/by-hand/zune-inflate-LICENSE.txt
+zune-inflate | 0.2.54 | etemesi254 | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows | https://github.com/etemesi254/zune-image | | crates/licences/by-hand/zune-inflate-Zlib.txt crates/licences/by-hand/zune-inflate-LICENSE.txt
 zune-jpeg | 0.5.15 | caleb | MIT OR Apache-2.0 OR Zlib | app-linux app-macos app-windows server-linux | https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg | | c71d239df91726fc d30047bca3b51663 d201d14804d3bcd3
 zvariant | 5.15.2 | Zeeshan Ali Khan | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | 260e4ff3fc493695
 zvariant_utils | 4.2.1 | Zeeshan Ali Khan, turbocooler | MIT | app-linux | https://github.com/z-galaxy/zbus/ | | 23f18e03dc49df91

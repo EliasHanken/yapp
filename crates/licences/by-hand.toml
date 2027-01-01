@@ -179,6 +179,7 @@ texts = ["crates/licences/by-hand/xim-MIT.txt"]
 
 [[crate]]
 names = ["zune-inflate"]
+source = "https://github.com/etemesi254/zune-image"
 texts = [
     "crates/licences/by-hand/zune-inflate-Zlib.txt",
     "crates/licences/by-hand/zune-inflate-LICENSE.txt",
