@@ -63,7 +63,14 @@ pub async fn changed(state: &AppState, whose: panels::Whose) {
     })
     .await;
     panels::tell_of(state, whose).await;
-    if let Err(e) = asks::ends::tell(state).await {
+    // Only its own asks: the upkeep tells of the others.
+    let whose = match whose {
+        panels::Whose::App(app) => asks::ends::Whose::App(app),
+        panels::Whose::Installation(id) => asks::ends::Whose::Installation(id),
+        // No ask ends by that.
+        panels::Whose::Keeper(..) => return,
+    };
+    if let Err(e) = asks::ends::tell(state, Some(whose)).await {
         tracing::warn!(error = %e, "telling of asks that a change to an app ended");
     }
 }

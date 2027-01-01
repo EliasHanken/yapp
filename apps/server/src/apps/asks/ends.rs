@@ -17,12 +17,25 @@ use crate::error::AppError;
 /// How often [`tell`] looks.
 const EVERY: Duration = Duration::from_secs(10);
 
+/// How many asks [`tell`] looks up at a time.
+const AT_A_TIME: usize = 500;
+
 /// Whose asks end.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::apps) enum Whose {
     /// Of an app, wherever it's installed.
     App(AppId),
     Installation(InstallationId),
+}
+
+impl Whose {
+    /// The app, or the installation.
+    fn ids(self) -> (Option<Uuid>, Option<Uuid>) {
+        match self {
+            Whose::App(app) => (Some(app.as_uuid()), None),
+            Whose::Installation(id) => (None, Some(id.as_uuid())),
+        }
+    }
 }
 
 /// End the open asks and the yeses not taken of `whose` bot, in the transaction that stops it: it's
@@ -39,10 +52,7 @@ pub(in crate::apps) async fn stop_all_but(
     whose: Whose,
     kept: &[(String, String)],
 ) -> Result<(), AppError> {
-    let (app, installation) = match whose {
-        Whose::App(app) => (Some(app.as_uuid()), None),
-        Whose::Installation(id) => (None, Some(id.as_uuid())),
-    };
+    let (app, installation) = whose.ids();
     let (ids, titles): (Vec<&str>, Vec<&str>) = kept
         .iter()
         .map(|(id, title)| (id.as_str(), title.as_str()))
@@ -65,23 +75,38 @@ pub(in crate::apps) async fn stop_all_but(
 }
 
 /// Write down what the clock ended, and tell people and the bot of that and of what was
-/// [stopped](stop).
-pub(in crate::apps) async fn tell(state: &AppState) -> Result<(), AppError> {
-    let over: Vec<Uuid> = sqlx::query_scalar(concat!(
-        "SELECT k.id FROM app_asks k WHERE k.untold OR (k.state IN ('open', 'yes') AND ",
-        state_now!(),
-        " <> k.state) LIMIT 500"
-    ))
-    .fetch_all(&state.pool)
-    .await?;
-    for ask in over {
-        match tell_of(state, AskId::from_uuid(ask)).await {
-            // Deleted meanwhile, or its channel was.
-            Ok(()) | Err(AppError::NotFound) => {}
-            Err(e) => tracing::warn!(%ask, error = %e, "nobody was told that an ask is over"),
+/// [stopped](stop): for the asks of `whose` bot, or for all there are. Oldest first. One that
+/// fails is tried again at the next look, and keeps none behind it waiting.
+pub(in crate::apps) async fn tell(state: &AppState, whose: Option<Whose>) -> Result<(), AppError> {
+    let (app, installation) = whose.map_or((None, None), Whose::ids);
+    let mut last = Uuid::nil();
+    loop {
+        let over: Vec<Uuid> = sqlx::query_scalar(concat!(
+            "SELECT k.id FROM app_asks k WHERE k.id > $1 \
+             AND ($2::uuid IS NULL OR k.app_id = $2) \
+             AND ($3::uuid IS NULL OR k.installation_id = $3) \
+             AND (k.untold OR (k.state IN ('open', 'yes') AND ",
+            state_now!(),
+            " <> k.state)) ORDER BY k.id LIMIT $4"
+        ))
+        .bind(last)
+        .bind(app)
+        .bind(installation)
+        .bind(AT_A_TIME as i64)
+        .fetch_all(&state.pool)
+        .await?;
+        for ask in &over {
+            match tell_of(state, AskId::from_uuid(*ask)).await {
+                // Deleted meanwhile, or its channel was.
+                Ok(()) | Err(AppError::NotFound) => {}
+                Err(e) => tracing::warn!(%ask, error = %e, "nobody was told that an ask is over"),
+            }
+        }
+        match over.last() {
+            Some(id) if over.len() == AT_A_TIME => last = *id,
+            _ => return Ok(()),
         }
     }
-    Ok(())
 }
 
 async fn tell_of(state: &AppState, ask: AskId) -> Result<(), AppError> {
@@ -118,7 +143,7 @@ pub(crate) fn spawn(state: AppState) {
                 () = stop.cancelled() => return,
                 _ = each.tick() => {}
             }
-            if let Err(e) = tell(&state).await {
+            if let Err(e) = tell(&state, None).await {
                 tracing::warn!(error = %e, "looking for asks that are over");
             }
         }

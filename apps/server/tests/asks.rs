@@ -11,6 +11,8 @@ mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::time::Duration;
+
 use apps::manifest_for;
 use asking::{APP, MORE, SCOPES, SECRET, Shop, asked};
 use reqwest::StatusCode;
@@ -508,4 +510,51 @@ async fn deleting_an_ask_never_keeps_its_app_from_a_new_version(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn deleting_an_ask_never_keeps_its_app_from_being_uninstalled(pool: PgPool) {
     deleted_just_before(pool, async |s| s.uninstalls().await).await;
+}
+
+/// More than are looked at in one go, each older than the one that can be told.
+#[sqlx::test(migrations = "./migrations")]
+async fn asks_that_nobody_can_be_told_of_keep_no_other_waiting(pool: PgPool) {
+    let s = Shop::new(pool).await;
+    let ask = s.asks().await;
+    for sql in [
+        "INSERT INTO messages (id, channel_id, seq, author_id, client_message_id, body) \
+         SELECT ('00000000-0000-7000-8000-' || lpad(n::text, 12, '0'))::uuid, m.channel_id, \
+         100000 + n, m.author_id, gen_random_uuid(), m.body \
+         FROM messages m JOIN app_asks k ON k.message_id = m.id, generate_series(1, 500) n",
+        "INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, installation_id, \
+         client_ask_id, action, action_title, asked, card, fingerprint, created_at, until) \
+         SELECT m.id, m.id, k.channel_id, k.workspace_id, k.app_id, k.installation_id, \
+         gen_random_uuid(), k.action, k.action_title, k.asked, k.card, k.fingerprint, \
+         '1999-01-01', '1999-01-02' \
+         FROM app_asks k JOIN messages m ON m.channel_id = k.channel_id AND m.seq > 100000",
+        "CREATE FUNCTION fails() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'not this one'; END $$",
+        "CREATE TRIGGER fails BEFORE UPDATE ON app_asks FOR EACH ROW \
+         WHEN (OLD.created_at < '2000-01-01') EXECUTE FUNCTION fails()",
+        "UPDATE app_asks SET until = now() WHERE created_at > '2000-01-01'",
+    ] {
+        sqlx::query(sql).execute(&s.c.pool).await.unwrap();
+    }
+    let r = s.c.act(&s.alice, s.app.installation.id, "token").await;
+    assert!(r.status().is_success());
+    assert_eq!(s.written(&ask).await, "ran_out");
+}
+
+/// What ended elsewhere is the upkeep's: an admin's request doesn't wait for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_stops_a_bot_waits_for_its_own_asks_alone(pool: PgPool) {
+    let s = Shop::new(pool).await;
+    let other =
+        s.c.bot_app(&s.alice, "com.example.other", &SCOPES, MORE)
+            .await;
+    let id: Uuid = s.asks().await.id.parse().unwrap();
+    s.sql("UPDATE app_asks SET until = now() WHERE id = $1", id)
+        .await;
+    let held = s.c.hold(ONE_ASK, &[id]).await;
+    let stop = s.c.act(&s.alice, other.installation.id, "token");
+    let stopped = tokio::time::timeout(Duration::from_secs(10), stop).await;
+    let stopped = stopped.expect("it waits for another app's ask");
+    assert!(stopped.status().is_success());
+    held.commit().await.unwrap();
 }
