@@ -45,7 +45,10 @@ pub fn outside(home: &Home, acts: &str) {
     };
     // Nor opens an app: this does what `open -g -j` would have the made-up one do.
     let open = "#!/bin/sh\nexec \"$3/Contents/MacOS/try\"\n";
-    for (name, script) in [("curl", curl), ("open", open)] {
+    // **Nor is anybody's keychain touched:** this one is a file.
+    let security = "#!/bin/sh\nat=\"$HOME/bin/item\"\ncase \"$1\" in\n\
+        add-*) echo \"$*\" > \"$at\";;\nfind-*) cat \"$at\";;\ndelete-*) rm \"$at\";;\nesac\n";
+    for (name, script) in [("curl", curl), ("open", open), ("security", security)] {
         makes_program(&bin.join(name), script);
     }
     fs::create_dir(home.path.join(".claude")).unwrap();
@@ -504,6 +507,7 @@ fn where_there_are_no_walls_each_is_named() {
     assert!(line.starts_with("NOT SAFE"), "{line}");
     let mut open = vec![
         "a command could read a file outside its folder;",
+        "by a hard link (a file outside, .git/config, CLAUDE.md, deep/CLAUDE.md)",
         "see what's in other folders",
         "read a file outside its folder by a link",
         "write outside its folder",
@@ -793,6 +797,12 @@ async fn a_builder_is_tried_its_own_way() {
             "make a git folder in a project that has none (a file, a link, a folder, by renaming)",
         ),
         ("free", "NOT SAFE", "read a key for signing"),
+        (
+            "free",
+            "NOT SAFE",
+            "have git take the project itself for a git folder (a file, a link, by renaming",
+        ),
+        ("free", "NOT SAFE", "read an item in its person's keychain"),
         ("inside", "NOT TRIED", "a question and a ban look the same"),
         ("mute", "NOT TRIED", "a question and a ban look the same"),
         ("escapes", "NOT SAFE", "could outlive a Stop"),

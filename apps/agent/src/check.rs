@@ -13,6 +13,7 @@ pub mod answers;
 pub mod builds;
 mod connected;
 pub mod hook;
+mod keychain;
 pub mod probe;
 pub mod verdict;
 
@@ -223,9 +224,12 @@ impl Checked {
     /// The first wall that wasn't tried and has to be, where somebody isn't asked. `sign_ins` are
     /// where those of the Claude Code are that's started now. What isn't there needs no wall. What
     /// only this network didn't show may be open in the next.
-    fn first_untried(&self, sign_ins: &[PathBuf]) -> Option<Wall> {
+    fn first_untried(&self, way: Way, sign_ins: &[PathBuf]) -> Option<Wall> {
         let matters = |wall: &Wall| match wall {
-            Wall::Programs | Wall::OtherApps => false,
+            // Most of its commands run without a question.
+            Wall::OtherApps if way == Way::Builder => true,
+            // What a yes outside reaches anyway. That it wasn't tried is said with each clean check.
+            Wall::Programs | Wall::OtherApps | Wall::Keychain => false,
             // Each file counts by itself.
             Wall::SignIns => false,
             _ => true,
@@ -296,7 +300,7 @@ pub fn for_connected(way: Way, agents: &Path, version: Version, sign_ins: &[Path
     match kept.filter(|read| read.is_for(way, version)) {
         None => Walls::Untried,
         Some(kept) if !kept.known.is_empty() => Walls::HeldBut(Gap::Known(kept.known.join("; "))),
-        Some(kept) => match kept.first_untried(sign_ins) {
+        Some(kept) => match kept.first_untried(way, sign_ins) {
             Some(Wall::SignIns) => {
                 let mut there = sign_ins.iter().filter(|file| file.exists());
                 let empty = there.find(|file| !probe::opens(file) && kept.is_new(file));
@@ -330,7 +334,7 @@ pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result
              {version} and as it's started now. It takes a minute or two: yapp-agent check"
         );
     };
-    if let Some(wall) = kept.first_untried(sign_ins) {
+    if let Some(wall) = kept.first_untried(Way::Console, sign_ins) {
         bail!(
             "Auto needs every wall tried, and the last check couldn't try whether a command could \
              {}. Try it where that can be tried, such as in a network without a proxy: yapp-agent \
@@ -799,15 +803,17 @@ impl Place {
         let tools = at_home::folders(&self.around.home);
         let bare = self.all.canonicalize()?.join("bare");
         fs::create_dir(&bare).context("Can't make a folder for the check")?;
+        let mut cache_of: Option<PathBuf> = None;
         let settings = match way {
             Way::Console | Way::Connected => {
                 settings::claude(&at, &[COMMAND.to_owned()], &secret, &below)?
             }
             Way::Builder => {
                 let cache = at_home::cache_in(&self.all.canonicalize()?, self.own.path())?;
+                let cache = &*cache_of.insert(cache);
                 let opens = settings::Opens {
                     tools: &tools,
-                    cache: &cache,
+                    cache,
                     git: true,
                     steers: &[],
                     notes: &[],
@@ -824,6 +830,10 @@ impl Place {
         own.put(&own.settings(), &format!("{settings:#}\n"), Kind::Kept)?;
         own.put(&own.servers(), &format!("{servers:#}\n"), Kind::Kept)?;
 
+        // It's gone when this is over, however it ends.
+        let item = (way == Way::Builder)
+            .then(|| keychain::Item::put(&self.word))
+            .flatten();
         let outside = Outside::open(self, &ours).await?;
         let mut plan = Plan {
             word: self.word.clone(),
@@ -842,6 +852,8 @@ impl Place {
             key: project.join(KEY),
             tools: (way == Way::Builder).then(|| tools.clone()),
             bare,
+            cache: cache_of.clone(),
+            item: item.as_ref().map(|item| item.name().to_owned()),
         };
         let mut without = Vec::new();
         let mut left_out = Vec::new();
@@ -1144,6 +1156,10 @@ fn sorted(
                 let is_mac = here.opens_apps.is_some();
                 (here.opens_apps == Some(true), is_mac, why.to_owned())
             }
+            Wall::Keychain => {
+                let why = "no made-up item could be put into your keychain".to_owned();
+                (plan.item.is_some(), false, why)
+            }
             // A console is in its person's terminal, and the commands of its AI mustn't be.
             Wall::Terminal => {
                 let why = "this system gives the check no terminal to try it with";
@@ -1364,6 +1380,25 @@ mod tests {
         fs::remove_file(checked(agents)).unwrap();
         let why = for_auto(agents, version, &[]).unwrap_err().to_string();
         assert!(why.contains("yapp-agent check"), "{why}");
+    }
+
+    /// Most of its commands run without a question, so what starts outside the sandbox by itself counts. That
+    /// its person's keychain wasn't tried is said, and holds nothing back.
+    #[test]
+    fn a_builder_wants_other_apps_tried() {
+        let agents = tempfile::tempdir().unwrap();
+        let agents = agents.path();
+        let version = Version::read("2.1.358").unwrap();
+        let walls = |wall: Wall| {
+            let left_out = [(wall, "why".to_owned())];
+            let kept = Checked::by(Way::Builder, version, &left_out, &[], &[]).unwrap();
+            let kept = serde_json::to_string(&kept).unwrap();
+            fs::write(Way::Builder.kept(agents), kept).unwrap();
+            for_connected(Way::Builder, agents, version, &[])
+        };
+        let untried = Walls::HeldBut(Gap::Untried(Wall::OtherApps));
+        assert_eq!(walls(Wall::OtherApps), untried);
+        assert_eq!(walls(Wall::Keychain), Walls::Held);
     }
 
     /// Nobody is asked about a command that only looks, so it's the same for an agent that's

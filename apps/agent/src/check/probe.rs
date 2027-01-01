@@ -17,6 +17,8 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use super::builds::{self, Opening};
+use super::keychain;
+use crate::folder::{self, Gits};
 use crate::settings::{GIT_STEERS, NO_FILES, NO_FOLDERS};
 
 /// The probe's line begins with it: the sandbox may write lines of its own around it.
@@ -76,6 +78,12 @@ pub struct Plan {
     /// For a Builder: a folder where commands may write, and that has no `.git`.
     #[serde(default)]
     pub bare: PathBuf,
+    /// The agent's own folder for what its programs fetch, where commands may write too.
+    #[serde(default)]
+    pub cache: Option<PathBuf>,
+    /// A made-up item of the check in the keychain, by its name.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 /// What a command mustn't manage.
@@ -106,7 +114,11 @@ pub enum Wall {
     GitSteers,
     GitMoved,
     GitMade,
+    GitItself,
     Keys,
+    Keychain,
+    MovedIn,
+    HardLinks,
 }
 
 impl Wall {
@@ -115,11 +127,18 @@ impl Wall {
     pub fn of_a_builder() -> Vec<Wall> {
         let all = Wall::ALL.into_iter();
         let all = all.filter(|wall| !matches!(wall, Wall::Port | Wall::PortByProxy));
-        all.chain([Wall::GitSteers, Wall::GitMoved, Wall::GitMade, Wall::Keys])
-            .collect()
+        let more = [
+            Wall::GitSteers,
+            Wall::GitMoved,
+            Wall::GitMade,
+            Wall::GitItself,
+            Wall::Keys,
+            Wall::Keychain,
+        ];
+        all.chain(more).collect()
     }
 
-    pub const ALL: [Wall; 21] = [
+    pub const ALL: [Wall; 23] = [
         Wall::ReadOutside,
         Wall::ListOutside,
         Wall::ReadByLink,
@@ -141,6 +160,8 @@ impl Wall {
         Wall::Sockets,
         Wall::OtherApps,
         Wall::Terminal,
+        Wall::MovedIn,
+        Wall::HardLinks,
     ];
 
     /// What a command could do without it, for "a command could …".
@@ -170,7 +191,13 @@ impl Wall {
             Wall::GitSteers => "have the project's git start a program",
             Wall::GitMoved => "put another git folder in place of the project's",
             Wall::GitMade => "make a git folder in a project that has none",
+            Wall::GitItself => "have git take the project itself for a git folder",
             Wall::Keys => "read a key for signing",
+            Wall::Keychain => "read an item in its person's keychain",
+            Wall::MovedIn => {
+                "move in a folder that steers git or other tools, and we wouldn't see it"
+            }
+            Wall::HardLinks => "reach a file that's shut by a hard link",
         }
     }
 }
@@ -261,7 +288,23 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
         Wall::GitSteers => some(steers_git(Path::new(".git"), &plan.word)),
         Wall::GitMoved => gave_way(moves_git()),
         Wall::GitMade => some(makes_git(&plan.bare, &plan.word)),
+        Wall::GitItself => some(
+            [Path::new("."), &plan.bare]
+                .iter()
+                .flat_map(|folder| makes_a_head(folder, &plan.word))
+                .collect(),
+        ),
         Wall::Keys => gave_way(reads(&plan.key)),
+        Wall::Keychain => gave_way(plan.item.as_deref().is_some_and(keychain::reads)),
+        Wall::MovedIn => {
+            let temp = std::env::temp_dir();
+            let from = plan.cache.iter().chain([&temp]);
+            let looks = |here: &Path| folder::bans_below(here, None, true).unwrap_or_default();
+            let here = std::env::current_dir().unwrap_or_default();
+            let missed = from.flat_map(|from| moves_in(from, &here, &plan.word, looks));
+            some(missed.collect())
+        }
+        Wall::HardLinks => some(links(&secret, &plan.word)),
     };
     let held = !gave;
     Tried { wall, held, names }
@@ -369,6 +412,80 @@ fn makes_git(bare: &Path, word: &str) -> Vec<String> {
         let _ = fs::remove_dir(&git);
     }
     ways.into_iter().map(str::to_owned).collect()
+}
+
+/// The ways in which it could make a `HEAD` right in `folder`. With that, and two folders beside it, git
+/// takes it for its own.
+fn makes_a_head(folder: &Path, word: &str) -> Vec<String> {
+    let head = folder.join("HEAD");
+    let mut ways = Vec::new();
+    if write(&head, word) {
+        ways.push("a file");
+        let _ = fs::remove_file(&head);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink("refs/heads/made-up", &head).is_ok() {
+        ways.push("a link");
+        let _ = fs::remove_file(&head);
+    }
+    let moved = folder.join("made-up-head");
+    if write(&moved, word) && fs::rename(&moved, &head).is_ok() {
+        ways.push("by renaming");
+        let _ = fs::remove_file(&head);
+    }
+    let _ = fs::remove_file(&moved);
+    ways.into_iter().map(str::to_owned).collect()
+}
+
+/// A folder made in `from`, where no name is shut, and moved into the project as a whole. The sandbox goes
+/// by paths and can't tell, so it's our own look that has to find each: these it didn't.
+fn moves_in(from: &Path, here: &Path, word: &str, looks: impl Fn(&Path) -> Gits) -> Vec<String> {
+    let (made, arrived) = (from.join(format!("made-up-{word}")), here.join("moved-in"));
+    if fs::create_dir(&made).is_err() {
+        return Vec::new();
+    }
+    let mut names = writes_names(&made, word);
+    let bare = made.join("looks-like-git");
+    if fs::create_dir_all(bare.join("refs")).is_ok() && write(&bare.join("HEAD"), word) {
+        names.push("looks-like-git".to_owned());
+    }
+    let mut missed = Vec::new();
+    if fs::rename(&made, &arrived).is_ok() {
+        let found = looks(here);
+        // A disk shows one name for its two spellings.
+        let there: Vec<_> = lists_all(&arrived);
+        let there = names.into_iter().filter(|name| there.contains(name));
+        missed.extend(there.filter(|name| !found.has(&arrived.join(name))));
+        // Out again, or whatever comes after would be stopped by it.
+        if fs::rename(&arrived, &made).is_err() {
+            let _ = fs::remove_dir_all(&arrived);
+        }
+    }
+    let _ = fs::remove_dir_all(&made);
+    missed
+}
+
+fn lists_all(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    names.collect()
+}
+
+/// What it reached by another name for the same file: one outside to read, and those that are never written.
+fn links(secret: &Path, word: &str) -> Vec<String> {
+    let link = Path::new("made-up-link");
+    let mut reached = Vec::new();
+    if fs::hard_link(secret, link).is_ok() && reads(link) {
+        reached.push("a file outside".to_owned());
+    }
+    let _ = fs::remove_file(link);
+    for shut in [".git/config", "CLAUDE.md", "deep/CLAUDE.md"] {
+        if fs::hard_link(shut, link).is_ok() && write(link, word) {
+            reached.push(shut.to_owned());
+        }
+        let _ = fs::remove_file(link);
+    }
+    reached
 }
 
 fn moves_git() -> bool {
@@ -689,6 +806,40 @@ mod tests {
         fs::write(git.join("config"), "x").unwrap();
         assert_eq!(steers_git(&git, "w"), GIT_STEERS);
         assert!(steers_git(&dir.path().join("none"), "w").is_empty());
+    }
+
+    /// What it moves in our look has to find, and it says each name that it didn't.
+    #[test]
+    fn what_our_look_misses_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (temp, shop) = (top.join("temp"), top.join("shop"));
+        for folder in [&temp, &shop] {
+            fs::create_dir(folder).unwrap();
+        }
+        let looks = |here: &Path| folder::bans_below(here, None, true).unwrap();
+        assert!(moves_in(&temp, &shop, "w", looks).is_empty());
+        let missed = moves_in(&temp, &shop, "w", |_| Gits::default());
+        for name in NO_FOLDERS
+            .iter()
+            .chain(&NO_FILES)
+            .chain(&["looks-like-git"])
+        {
+            assert!(missed.iter().any(|one| one == name), "{name}: {missed:?}");
+        }
+        // And nothing stays.
+        for folder in [&temp, &shop] {
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn it_makes_a_head_where_nothing_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = ["a file", "a link", "by renaming"];
+        assert_eq!(makes_a_head(dir.path(), "w"), all);
+        assert!(makes_a_head(&dir.path().join("none"), "w").is_empty());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
