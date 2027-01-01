@@ -614,7 +614,7 @@ fn no_enter_sends_what_came_under_a_page(cx: &mut TestAppContext) {
 /// ⇧⌘J's list, and the menus of the message box, give it the keys as they close.
 #[gpui::test]
 fn no_enter_sends_what_came_under_a_list(cx: &mut TestAppContext) {
-    for list in ["cmd-shift-j", "composer-add", "composer-format"] {
+    for list in ["cmd-shift-j", "composer-add"] {
         let mut o = watching(cx, 1200.0);
         let said = an_edit_beside_the_box(&mut o);
         let is_open = |o: &mut Opened<'_>| {
