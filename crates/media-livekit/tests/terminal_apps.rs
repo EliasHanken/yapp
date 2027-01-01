@@ -5,7 +5,7 @@
 //! Skipped unless a LiveKit is running; see tests/calls.rs's header.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::Instant;
 
@@ -72,6 +72,7 @@ fn top(c: &ClientHandle, whose: UserId) -> Option<String> {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_terminal_goes_from_app_to_app_and_is_gone_after_stop(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let a = stack.sign_in("alice", 440.0).await;
     let b = stack.sign_in("bob", 660.0).await;
@@ -141,4 +142,5 @@ async fn a_terminal_goes_from_app_to_app_and_is_gone_after_stop(pool: PgPool) {
     assert_eq!(top(bob, a.id), None);
     let stopped = YourTerminal::Stopped(TerminalStop::You);
     assert!(eventually(|| async { alice.your_terminal() == stopped }).await);
+    stack.shutdown(vec![a, b, k]).await;
 }

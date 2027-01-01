@@ -9,7 +9,7 @@
 //! seat with it, the other test's people too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
@@ -27,8 +27,6 @@ use yapp_client_core::call::{
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::{MediaBackend, Pass};
-
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const TILE: TileSize = TileSize {
     width: 320,
@@ -61,7 +59,7 @@ async fn a_frame_this_wide(c: &ClientHandle, user: UserId, width: u32) -> bool {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(pool: PgPool) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let (alice, bob) = (
         stack.sign_in("alice", 440.0).await,
@@ -126,7 +124,7 @@ async fn a_camera_reaches_others_at_the_size_they_draw_and_costs_nothing_paused(
 #[tokio::test]
 async fn livekit_carries_a_camera_only_with_a_pass_that_allows_it() {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let media =
         yapp_server::media::livekit::LiveKit::new(yapp_server::media::livekit::LiveKitConfig {
             public_url: lk.url.clone(),

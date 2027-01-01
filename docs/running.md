@@ -237,7 +237,8 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 The long parts are built once and run on two to four machines (`linux-tests.yml`,
 `windows-tests.yml`). `scripts/test-shares.py` shares the tests out by the time they take, and
 its last job, "Every test ran once", holds what ran against what the build has. A machine
-that failed can be started again by itself for a day.
+that failed can be started again by itself for a day. To find a red test, open the red
+"Tests" job: it ends with the programs that failed, and "FAILED" is in its log beside the test.
 
 `scripts/affected-tests.sh` says which tests are in which part, and leaves out those a pull
 request can't break. The call engine's run on main after every merge in any case

@@ -15,12 +15,12 @@
 //!   -v "$PWD/crates/media-livekit/tests/livekit.yaml:/livekit.yaml:ro" \
 //!   livekit/livekit-server:v1.14.0 --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --config /livekit.yaml
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
-//!   YAPP_TEST_LIVEKIT_SECRET=secret cargo test -p yapp-media-livekit --test calls
+//!   YAPP_TEST_LIVEKIT_SECRET=secret cargo test -p yapp-media-livekit --test media_livekit
 //! docker rm -f yapp-livekit-test
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use yapp_server::media::{MediaBackend, Occupant};
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn two_people_hear_each_other_and_mute_deafen_leave_and_drops_act_on_it(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let (s, media) = (stack.s, stack.media.clone());
     let a = stack.sign_in("alice", 440.0).await;
