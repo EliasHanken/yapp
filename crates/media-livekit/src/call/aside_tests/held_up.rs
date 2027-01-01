@@ -11,6 +11,10 @@ use super::*;
 const HELD_UP: Duration = Duration::from_millis(500);
 
 /// From here on nothing handed to `track` is encoded, until it's released.
+///
+/// Whoever asks libwebrtc for something meanwhile waits, and a thread with them. With four
+/// threads all of them may wait, the one that would release it too: then it goes on only when
+/// the hold ends by itself, after 20 seconds. So tests where much is asked meanwhile have 16.
 async fn hold_up(track: &LocalAudioTrack) -> EncoderHold {
     let (_, sender) = track.rtc_sender().expect("it's published");
     hold_up_sender(&sender).await
@@ -86,7 +90,7 @@ async fn what_you_say_aside_never_waits_to_go_to_the_room() {
     scene.ends().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
 #[ignore = "run by what_waits_for_the_encoder_goes_only_to_whom_it_was_for"]
 async fn whoever_is_let_in_gets_nothing_that_still_waited_for_those_before() {
     let Some(mut scene) = Scene::begins(None).await else {
@@ -166,7 +170,7 @@ async fn while_it_isnt_sure_that_the_room_gets_nothing_nobody_does() {
 }
 
 /// Pressed and let go before the room's sender is stopped, again and again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
 #[ignore = "run by what_waits_for_the_encoder_goes_only_to_whom_it_was_for"]
 async fn however_fast_the_key_goes_down_and_up_each_word_goes_where_it_was_meant_to() {
     let Some(mut scene) = Scene::begins(None).await else {
@@ -555,7 +559,7 @@ async fn what_you_say_while_muted_never_goes_out_when_you_unmute() {
     scene.ends().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
 #[ignore = "run by what_waits_for_the_encoder_goes_only_to_whom_it_was_for"]
 async fn what_you_say_while_you_may_not_speak_never_goes_out_once_you_may() {
     let Some(scene) = Scene::begins(None).await else {
@@ -626,7 +630,7 @@ async fn what_you_say_to_a_bot_here_never_goes_directly_either() {
 }
 
 /// A room beside the big one is a call of its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
 #[ignore = "run by what_waits_for_the_encoder_goes_only_to_whom_it_was_for"]
 async fn what_you_say_in_a_side_room_never_goes_to_the_big_one() {
     let _turn = turn().await;
