@@ -1531,6 +1531,7 @@ impl Worker {
         now.seen = Instant::now();
         let answers = now.order.id();
         self.tabs.hears_why(&call.with);
+        let mut hears = vec![shown::SEEN.to_owned()];
         let said = match call.tool.as_str() {
             BEGIN => now.job.begins(&call.with, secrets).map(|changed| {
                 let tells = changed && now.changes < CHANGES;
@@ -1539,7 +1540,11 @@ impl Worker {
             }),
             NOW => {
                 let helped = !now.helpers.is_empty();
-                now.job.is_at(&call.with, helped).map(|()| None)
+                let told = now.job.is_at(&call.with, helped, secrets);
+                told.map(|told| {
+                    hears.extend(told);
+                    None
+                })
             }
             ADD_TO_ANSWER => {
                 let added = match &self.me {
@@ -1576,7 +1581,7 @@ impl Worker {
         });
         match told {
             Ok(()) if call.tool == FINISH => self.finishes(call),
-            told => call.say(told.map(|()| shown::SEEN.to_owned())),
+            told => call.say(told.map(|()| hears.join(" "))),
         }
     }
 

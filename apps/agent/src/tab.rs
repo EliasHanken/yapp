@@ -300,7 +300,11 @@ fn page(how: JobHow) -> JobPage {
 fn as_before(page: &mut JobPage) {
     page.made.clear();
     for step in &mut page.steps {
-        step.by = None;
+        // It would say that this one is done.
+        if step.failed {
+            step.how = StepHow::Open;
+        }
+        (step.by, step.failed, step.instead) = (None, false, None);
     }
 }
 
@@ -322,15 +326,18 @@ impl Says {
         let sentence = sentence.map(|text| fit(text, SENTENCE_CHARS));
         let not_checked = result.and_then(|outcome| outcome.not_checked.as_ref());
         let step = |step: &crate::job::Step| JobStep {
-            title: fit(step.title.as_str(), NAME_CHARS),
+            title: Some(fit(step.title.as_str(), NAME_CHARS))
+                .filter(|title| !title.is_empty())
+                // Left out, it would change the numbers of the others.
+                .unwrap_or_else(|| "…".to_owned()),
             how: match step.how {
                 How::Past => StepHow::Past,
                 How::Now => StepHow::Now,
                 How::Open => StepHow::Open,
             },
             by: step.by,
-            failed: false,
-            instead: None,
+            failed: step.failed,
+            instead: step.instead.and_then(|number| u32::try_from(number).ok()),
             count: None,
         };
         let steps = job.steps.iter().map(step);
@@ -339,7 +346,7 @@ impl Says {
             page: JobPage {
                 sentence: sentence.filter(|text| !text.is_empty()),
                 not_checked: not_checked.map(|text| fit(text.as_str(), SENTENCE_CHARS)),
-                steps: steps.filter(|step| !step.title.is_empty()).collect(),
+                steps: steps.collect(),
                 ..page
             },
             whys: whys.clone(),

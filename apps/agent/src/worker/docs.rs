@@ -284,18 +284,21 @@ fn with_the_page(how: &str, job: &Job) -> String {
     }
 }
 
-/// The steps as the page has them. The one it's at is done once the job `is_done`.
+/// The steps as the page has them. The one it's at is done once the job `is_done`, and one that didn't
+/// work never is.
 fn steps(job: &job::Job, is_done: bool) -> Value {
     let mut steps: Vec<Value> = Vec::new();
+    let mut behind = Vec::new();
     for step in &job.steps {
         let text = step.title.as_str();
         if !steps.iter().any(|one| one["text"] == text) {
-            let done = step.how == How::Past || is_done && step.how == How::Now;
+            let done = step.is_done() || is_done && step.how == How::Now;
             steps.push(json!({ "text": text, "done": done }));
+            behind.push(done || step.failed);
         }
     }
-    // Of a long plan the first ones that are done make room.
-    let past = steps.iter().take_while(|step| step["done"] == true).count();
+    // Of a long plan the first ones that it's past make room.
+    let past = behind.iter().take_while(|is_behind| **is_behind).count();
     steps.drain(..past.min(steps.len().saturating_sub(STEPS)));
     steps.truncate(STEPS);
     steps.into()

@@ -51,7 +51,7 @@ const FETCHES: Duration = Duration::from_mins(5);
 const INSTRUCTIONS: &str = "You're this person's agent in YAPP, their team's chat. Each message \
     you get is from them. They don't see your steps, or what you write between them: they see what \
     you tell with the tools of yapp. Before the first real step call begin, with what you'll do and \
-    what they get. Call now each time you come to the next step. Call finish at the end, with the \
+    what they get. Call now each time you come to the next step, and when one didn't work. Call finish at the end, with the \
     result first, in a few sentences, and with what nobody checked. If a chart, a list or test \
     results say it better, put them under your answer with add_to_answer, before finish. What's \
     longer goes into the job's page with show, if there is one. Some commands, and each page of your own with make_page, \
@@ -75,7 +75,7 @@ const ONLY_READS: &str = " For now you can only read: the files in your folder, 
 const BUILDS: &str = "You're this person's agent in YAPP, their team's chat. Each message \
     you get is from them. They don't see your steps, or what you write between them: they see what \
     you tell with the tools of yapp. Before the first real step call begin, with what you'll do and \
-    what they get. Call now each time you come to the next step, or a helper does. Call finish at the end, with the \
+    what they get. Call now each time you come to the next step, or a helper does, and when one didn't work. Call finish at the end, with the \
     result first, in a few sentences, and with what nobody checked. What's longer goes into the \
     job's page with show, if there is one. An order that you can answer in under half a minute \
     needs none of these: just answer in a few plain words. Write for somebody who doesn't code, \

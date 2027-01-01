@@ -255,6 +255,8 @@ fn tools() -> [Value; 12] {
                     "description": "Its number, by the steps you gave with begin" },
                 "helper": { "type": "integer", "minimum": 1, "maximum": MOST_HELPERS,
                     "description": "If a helper does it: which one, by a number you give it" },
+                "instead": text("Only if that step didn't work: what you do in its place, in a few \
+                    plain words, or “nothing”. It becomes the next step, and you hear the new numbers"),
                 "files": why_files(),
             }),
             &["step"],

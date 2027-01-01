@@ -76,6 +76,7 @@ fn steps(job: &Job) -> Vec<String> {
     let line = |step: &super::Step| {
         let title = step.title.as_str();
         match step.how {
+            _ if step.failed => format!("✗ {title} (didn't work)"),
             How::Past => format!("✓ {title}"),
             How::Now => format!("**… {title}**"),
             How::Open => format!("○ {title}"),
@@ -89,7 +90,7 @@ fn steps(job: &Job) -> Vec<String> {
 }
 
 fn foot(job: &Job, took: Duration, beside: Beside) -> String {
-    let past = job.steps.iter().filter(|step| step.how == How::Past);
+    let past = job.steps.iter().filter(|step| step.is_done());
     let mut parts = Vec::new();
     if !job.steps.is_empty() {
         parts.push(format!("{} of {}", past.count(), job.steps.len()));
@@ -673,15 +674,22 @@ pub fn how_it_is(job: Option<&Job>, took: Duration, beside: Beside, silent: Dura
         return "Nothing runs. Write to me what you'd like.".to_owned();
     };
     let of = |how: How| job.steps.iter().filter(move |step| step.how == how);
-    let past: Vec<_> = of(How::Past).map(|step| step.title.as_str()).collect();
+    let (failed, past): (Vec<_>, Vec<_>) = of(How::Past).partition(|step| step.failed);
+    let titles = |steps: &[&super::Step]| {
+        let titles = steps.iter().map(|step| step.title.as_str());
+        titles.collect::<Vec<_>>().join(", ")
+    };
     let mut lines = vec![promise(job)];
     if !past.is_empty() {
-        lines.push(format!("Behind me: {}", past.join(", ")));
+        lines.push(format!("Behind me: {}", titles(&past)));
+    }
+    if !failed.is_empty() {
+        lines.push(format!("Didn't work: {}", titles(&failed)));
     }
     // With helpers there can be several.
-    let now: Vec<_> = of(How::Now).map(|step| step.title.as_str()).collect();
+    let now: Vec<_> = of(How::Now).collect();
     if !now.is_empty() {
-        lines.push(format!("Now: {}", now.join(", ")));
+        lines.push(format!("Now: {}", titles(&now)));
     }
     if let Some(ready) = &job.ready {
         lines.push(format!("Ready to look at: {}", ready.as_str()));
@@ -743,7 +751,7 @@ mod tests {
     #[test]
     fn the_work_is_a_promise_and_a_plan() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 3 }), false).unwrap();
+        job.is_at(&json!({ "step": 3 }), false, &[]).unwrap();
         let beside = Beside {
             helpers: 2,
             ..Beside::default()
@@ -772,7 +780,7 @@ mod tests {
         let titles: Vec<_> = (1..=11).map(|n| format!("Part {n}")).collect();
         job.plans(titles.iter().map(|title| (title.as_str(), How::Open)), &[]);
         for (at, first, last) in [(1, 1, 6), (5, 4, 9), (11, 6, 11)] {
-            job.is_at(&json!({ "step": at }), false).unwrap();
+            job.is_at(&json!({ "step": at }), false, &[]).unwrap();
             let lines = steps(&job);
             assert_eq!(lines.len(), STEPS + 1);
             assert!(lines[0].contains(&format!("Part {first}")), "{lines:?}");
@@ -780,7 +788,7 @@ mod tests {
             assert_eq!(lines[6], "and 5 more");
         }
         for not in [json!({}), json!({ "step": 0 }), json!({ "step": 12 })] {
-            job.is_at(&not, false).unwrap_err();
+            job.is_at(&not, false, &[]).unwrap_err();
         }
     }
 
@@ -827,7 +835,7 @@ mod tests {
     #[test]
     fn a_step_that_wasnt_allowed_gets_no_tick() {
         let mut job = trip();
-        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step }), false).unwrap();
+        let at = |job: &mut Job, step: u8| job.is_at(&json!({ "step": step }), false, &[]).unwrap();
         at(&mut job, 2);
         job.is_refused();
         at(&mut job, 3);
@@ -849,6 +857,26 @@ mod tests {
         at(&mut job, 2);
         at(&mut job, 3);
         assert_eq!(steps(&job)[1], "✓ Which days fit everybody");
+    }
+
+    #[test]
+    fn a_step_that_didnt_work_isnt_shown_as_done() {
+        let mut job = trip();
+        let with = json!({ "step": 2, "instead": "✓ Ask everybody" });
+        job.is_at(&with, false, &[]).unwrap();
+        let is = [
+            "✓ The trains",
+            "✗ Which days fit everybody (didn't work)",
+            "**… Ask everybody**",
+            "○ Places to stay",
+            "○ What it costs",
+        ];
+        assert_eq!(steps(&job), is);
+        let says = work(&job, MINUTES, Beside::default());
+        assert!(says.ends_with("\n1 of 5 · 6 minutes"), "{says}");
+        let says = how_it_is(Some(&job), MINUTES, Beside::default(), Duration::ZERO);
+        let is = "Behind me: The trains\nDidn't work: Which days fit everybody\nNow: Ask everybody";
+        assert!(says.contains(is), "{says}");
     }
 
     #[test]
@@ -1100,7 +1128,7 @@ mod tests {
     #[test]
     fn how_we_are_doing_is_known_here() {
         let mut job = trip();
-        job.is_at(&json!({ "step": 2 }), false).unwrap();
+        job.is_at(&json!({ "step": 2 }), false, &[]).unwrap();
         let beside = Beside {
             asks: true,
             ..Beside::default()
