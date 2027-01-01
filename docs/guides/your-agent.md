@@ -393,6 +393,41 @@ it read already and you change to "stop" later, it doesn't see. For two agents a
 - In another mode than the one it was started in or the one that asks, in another folder, or when `yapp-agent` doesn't answer,
   every step is refused.
 
+## Careful or Builder
+
+This is for an agent that `yapp-agent` starts itself (`connect` and `run`), which is **in no release yet**. One with a
+console, as above, has no level.
+
+When you connect a new agent on a Mac, you're asked how much it may do there:
+
+- **Build things.** It works in its folder without asking: commands, packages, the web, a dev server, commits. It asks you at
+  that computer before anything outside, and waits for your answer, however long that takes.
+- **Be careful.** Its folder alone, and no internet. Choose this if others may ask it too. Every agent from before is careful.
+
+To change it later, end the agent and type `yapp-agent level forge-bot --builder`, or `--careful`. Then try its walls once, with
+`yapp-agent check --builder`. Until that's clean, it works as a careful one.
+
+**What a Builder can cost you:**
+
+- **What's in the project can get out**, its `.env` too. Packages and the web go both ways, and a bad package needs no question.
+  Use test keys with a limit there.
+- **It can talk to programs on your computer that listen on a port**, such as a database without a password. What it starts can
+  be reached from your network too, if it listens to more than this computer.
+- **A yes to a command outside the sandbox is a big one.** It can do what you can. The question shows all of the command and
+  the files of the project that we know it goes by. But a script, a build file or a git hook can have it do more, and can change
+  right after your yes. If you don't know what it starts, say no and ask the agent.
+- **A yes to a site counts until the job is over**, for all its commands.
+
+**What stays shut:** your other files, other sessions of Claude Code, your own skills, hooks and connectors, and keys for signing.
+`git rebase` and changes to git's settings or hooks
+need your yes. An agent never makes a git folder: if the project has none, run `git init` there yourself and start the
+agent again. If that folder is replaced while the agent runs, it stops and says so.
+
+**Stop ends its dev server too**, and so does the end of the job. It looks twice a second at what runs. One that hides
+faster than that, or that Docker runs for it, you have to end yourself.
+
+If somebody else ever gets to order it, it becomes careful before their first order is begun.
+
 ## Read this before you run something in its folder
 
 The walls are around the agent. **Your own terminal has none.** So first, from anywhere:

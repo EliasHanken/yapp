@@ -209,7 +209,7 @@ its few places, ended by one press.
   the sandbox, is refused.
 - **It starts clean** in the second form: none of the person's settings, notes, plugins, hooks and sign-ins of the AI tool, and none of the project's. In the first the sign-in is the person's, and the project's `CLAUDE.md` is read.
   The person's own settings, notes, plugins and other MCP servers stay out.
-- **Never, not even with a yes:** writing outside the folder, leaving the sandbox, changing the list, merging, forcing a push.
+- **Never, not even with a yes:** writing outside the folder, leaving the sandbox, changing the list, merging, forcing a push. This holds for a careful agent and for a console. A Builder may leave the sandbox after a yes for that one command (point 16).
 - **Each job has a session of its own.** Nothing of one job is in the memory of the next. In a console the person sees to that with `/clear`, and a job with another owner's agent isn't begun without it. That empties the talk; the files
   and the project's `CLAUDE.md` stay.
 - **After a crash, a sleep or a lost connection nothing starts again by itself.** Its owner sees "was interrupted" and one button.
@@ -300,6 +300,23 @@ An agent that works in a channel can have a tab there for its job: how it stands
   AI sent it, before a long name is cut, and as it's shown. One that's found holds back all of that call.
 - **It's the agent's word.** "All 41 tests passed" with a tick says what the agent says, as its answer
   does. YAPP didn't see the tests run.
+
+### 16. Two levels: Careful and Builder (2027-01-01)
+
+An agent that can neither fetch a package nor commit can't build software, and people would go back to the plain AI tool. So an agent that `yapp-agent` starts itself (point 13) has a level. The word is ours and holds for every AI tool: what it comes to for one is in that tool's settings.
+
+- **Careful** is what point 13 describes. It's for agents that others may ask, and each one from before stays so. `yapp-agent` tells its owner once how to change it.
+- **Builder** is the suggestion for a new agent, as only its owner can order it. It works freely in its folder within the same sandbox: commands of any length, packages and the web, a dev server, commits, helpers, the project's `CLAUDE.md` and its `.env`, and the programs in the home folder, to read. Only on a Mac so far.
+- **Raised only at its computer,** in the terminal, by `connect` or `yapp-agent level`, which take no answer from YAPP. An agent can't run under a change.
+- **It sinks by itself.** Whoever isn't the owner that the computer knows makes the agent careful before anything of their order is begun, and that's kept first. If it can't be kept, the order isn't taken. Their words never go into a job that a Builder is at, and the talk of a Builder isn't gone on with by a careful one.
+- **A yes at the computer, each time,** for: a command outside the sandbox, a new site, a page on the web, and a change to `CLAUDE.md`, `AGENTS.md` and the like. The question is shown whole or it's a no: for a command also where it runs and for how long, and for a change what goes away and whether that's everywhere in the file. A question with a part that we don't know gets no yes. These wait however long it takes, one behind the other. A site's yes counts until the job is over, as the AI tool remembers it for its session.
+- **A yes for a command outside is for that command.** Our hook, the AI tool's question and what's shown have to be the same words. If either the hook or the question says "outside", it's asked as that. The project's files that it names, or that its program goes by, are told, and have to be the same when the yes comes.
+- **That isn't a wall around what the command starts.** A project's scripts, build files, git hooks and `.envrc` can have it do more than it says, they can change between the yes and the run, and not all can be found. The question says so. Outside the sandbox a command can do what its person can, also read the agent's token. That our guard refuses one that names `yapp-agent` is a brake and no wall.
+- **In `.git` only what steers git is shut** for commands: hooks, settings, further git folders and steps of a rebase. The file tools write nowhere in it. So a rebase and git's settings need a yes. **Where the project has no `.git`, none can be made,** not as a folder, a file or a link: its person runs `git init` and starts the agent again. And once the one at the top comes, goes or is replaced while the agent runs, whoever did it, the agent does nothing more there and says so. That's looked at before each step, and again when a yes for a command outside comes.
+- **Shut at every level:** other files from inside the sandbox, the agent's token and YAPP's settings, other sessions of the AI tool, the person's own skills, hooks and connectors, keys for signing, and the mode that skips all questions.
+- **A Stop ends what was left running.** `yapp-agent` looks twice a second at what the AI tool started, so that one without a parent is still known. What leaves its group and loses its parent between two looks isn't found. What a command outside handed to another program of the computer, such as Docker, isn't ours to end.
+- **It has to have been tried:** `yapp-agent check --builder` tries the walls and the openings with the real AI tool. Until it's clean on that computer, with that version, the agent is a careful one.
+- **A tool that nobody decided on is off.** One table (`abilities.rs`) has each tool of Claude Code with its reason, and a weekly job compares it with Claude Code's own list and goes red at a new one.
 
 ## Alternatives considered
 

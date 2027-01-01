@@ -16,8 +16,8 @@ use yapp_agent::trust::Trust;
 use yapp_domain::ClientMessageId;
 
 use crate::check::{
-    PROXY, as_if_all_were_tried, as_if_the_shell_was_lost, as_if_with_a_gap, check_connected,
-    outside,
+    PROXY, as_if_a_builders_were_tried, as_if_all_were_tried, as_if_the_shell_was_lost,
+    as_if_with_a_gap, check_builder, check_connected, outside,
 };
 use crate::connect::KEY;
 use crate::made_up_ai::MadeUp;
@@ -47,18 +47,37 @@ impl Drop for Work {
 
 impl Work {
     pub async fn new(pool: &PgPool) -> Work {
+        Work::with(pool, false).await
+    }
+
+    /// Forge as a Builder, with its walls tried.
+    pub async fn of_a_builder(pool: &PgPool) -> Work {
+        Work::with(pool, true).await
+    }
+
+    async fn with(pool: &PgPool, builds: bool) -> Work {
         let env = Env::new(pool).await;
         env.home.claude_is_signed_in(KEY);
         let line = env.new_agent("Forge").await;
-        let (well, said) = env.connect(&line, &env.home.shop(), "y\n").await;
+        let shop = env.home.shop();
+        let (well, said) = match builds {
+            true => env.connect_as(&line, &shop, "1\ny\n").await,
+            false => env.connect(&line, &shop, "y\n").await,
+        };
         assert!(well, "{said}");
         let ai = MadeUp::new(&env.home.path.join("ai"));
         // Only a check lets it do more than read.
         outside(&env.home, "walled");
         ai.plays(&[json!([{ "walls": "walled" }])]);
-        let checked = check_connected(&env.home);
+        let checked = match builds {
+            true => check_builder(&env.home),
+            false => check_connected(&env.home),
+        };
         assert!(checked.status.success(), "{}", words(&checked));
-        as_if_all_were_tried(&env.home);
+        match builds {
+            true => as_if_a_builders_were_tried(&env.home),
+            false => as_if_all_were_tried(&env.home),
+        }
         ai.forgets();
         let mut work = Work {
             own: env.own_of("forge-bot"),

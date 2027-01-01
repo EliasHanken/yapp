@@ -95,6 +95,10 @@ pub fn as_if_all_were_tried(home: &Home) {
     all_were_tried(home, "checked-connected.json");
 }
 
+pub fn as_if_a_builders_were_tried(home: &Home) {
+    all_were_tried(home, "checked-builder.json");
+}
+
 fn all_were_tried(home: &Home, kept: &str) {
     let kept = home.agents().join(kept);
     let mut checked = read(&kept);

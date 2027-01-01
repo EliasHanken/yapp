@@ -311,7 +311,7 @@ pub fn asks(owner: &str) -> String {
     )
 }
 
-/// The question itself, at the computer: what it `does` as far as we know it, what the AI says that
+/// The question itself, at the computer, of a command that can reach what `reaches` says: what it `does` as far as we know it, what the AI says that
 /// it's for, and what it can reach. Then `command` as it would run. If all that it does is told, that
 /// comes beside the question instead, for those who want to see it.
 pub fn asks_here(
@@ -319,6 +319,7 @@ pub fn asks_here(
     does: &Does,
     what_for: Option<&str>,
     command: &Marked,
+    reaches: &str,
 ) -> (String, Option<String>) {
     let name = quoted(name);
     let (wants, is_all) = wants(does);
@@ -329,15 +330,8 @@ pub fn asks_here(
             in_its_words(what_for)
         );
     }
-    said += REACHES;
-    let lines = match command.lines {
-        1 => "1 line".to_owned(),
-        lines => format!("{lines} lines"),
-    };
-    let rows = format!(
-        "The command has {lines}. Each begins with | here, and goes on with +:\n\n{}",
-        command.rows.join("\n")
-    );
+    said += reaches;
+    let rows = command.told();
     match is_all {
         true => (said, Some(rows)),
         false => (format!("{said}\n{rows}\n"), None),
@@ -346,7 +340,7 @@ pub fn asks_here(
 
 /// What holds for every command, whatever it says of itself. None is asked about before each of these
 /// walls was tried on this computer, and held.
-const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
+pub const REACHES: &str = "It can change only its folder and temporary files, and that can't be undone \
     from here. It has no internet, and can't read your other files in your home folder.";
 
 /// What it does, after "wants to", and whether that's all of it.
@@ -469,7 +463,7 @@ fn used_to(to: &Use) -> String {
 }
 
 /// The first few of `all`, and whether nothing of them is left out.
-fn names(all: &[String]) -> (String, bool) {
+pub(super) fn names(all: &[String]) -> (String, bool) {
     const SHOWN: usize = 4;
     let first: Vec<_> = all.iter().take(SHOWN).map(|name| quoted(name)).collect();
     let first = first.join(", ");
@@ -527,7 +521,7 @@ pub fn titled(title: &str) -> String {
 
 /// What it says of something of its own, on one line of its own words. Not in rows like a command's or a
 /// title's: it could be taken for more of that.
-fn in_its_words(text: &str) -> String {
+pub(super) fn in_its_words(text: &str) -> String {
     let rows = titled(text);
     let rows = rows.lines().filter_map(|row| row.get(2..));
     rows.map(|row| format!("> {row}"))
@@ -630,6 +624,22 @@ impl Marked {
             }
         }
         Some(Marked { rows, lines })
+    }
+
+    pub(super) fn rows(&self) -> String {
+        self.rows.join("\n")
+    }
+
+    /// The rows, and how many lines they are.
+    pub(super) fn told(&self) -> String {
+        let lines = match self.lines {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        };
+        format!(
+            "The command has {lines}. Each begins with | here, and goes on with +:\n\n{}",
+            self.rows()
+        )
     }
 }
 
@@ -834,7 +844,7 @@ mod tests {
     fn nothing_of_a_command_hides_in_its_question() {
         let asked = |command: &str| {
             let command = Marked::new(command)?;
-            Some(asks_here("Atlas", &Does::Unclear, None, &command).0)
+            Some(asks_here("Atlas", &Does::Unclear, None, &command, REACHES).0)
         };
         let one = asked("make it").unwrap();
         assert!(one.contains("The command has 1 line."), "{one}");
@@ -891,7 +901,7 @@ mod tests {
     #[test]
     fn a_question_says_in_plain_words_what_it_does() {
         let command = Marked::new("the command").unwrap();
-        let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command);
+        let asks = |does: &Does, what_for| asks_here("Skipper", does, what_for, &command, REACHES);
         let files =
             |names: &[&str]| -> Vec<String> { names.iter().map(|one| (*one).to_owned()).collect() };
         let partly = |changes: &[&str], programs: &[&str], unclear: &[&str]| Does::Partly {
