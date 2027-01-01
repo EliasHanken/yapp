@@ -221,7 +221,8 @@ is over, or after a minute if your computer can't be reached any more.
 ## A tab for each job
 
 An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the
-plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Whoever manages
+plan with ticks, and the names of the files it changed, with how many lines are new and gone and why. Pages in Docs that
+the job made, or put a picture into, are there too, with their titles only for those who may open them. Whoever manages
 the channel says yes once: open the channel's **Details**, and under **Tabs from agents** turn yours on. It
 counts from the next job on, so one that's under way gets no tab. It ends when the agent is taken out of the channel.
 

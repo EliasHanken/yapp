@@ -20,6 +20,7 @@ use crate::mcp::{
     the_hooks_tool, told,
 };
 use crate::own::Own;
+use crate::results::MOST;
 use crate::settings::{BEGIN, FINISH, NOW, READY, SERVER, SHOW};
 
 const LINE_BYTES: usize = 1024 * 1024;
@@ -203,6 +204,19 @@ fn why_files() -> Value {
         }, "required": ["file", "why"], "additionalProperties": false } })
 }
 
+/// Which pages there are we see ourselves, too.
+fn made() -> Value {
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    json!({ "type": "array", "maxItems": MOST,
+        "description": "Which pages and pictures people see as what came of it, the best first. Only \
+            those you made in this job. Without this they see the newest",
+        "items": { "type": "object", "properties": {
+            "page": text("Its id. Leave it out for the job's page"),
+            "picture": text("The id of a picture on it, if you mean another than the newest"),
+            "says": text("What one sees there, in a few plain words"),
+        }, "additionalProperties": false } })
+}
+
 fn tools() -> [Value; 12] {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| {
@@ -263,6 +277,7 @@ fn tools() -> [Value; 12] {
                 "where": text("Where it is, such as a page's title"),
                 "decided_for_you": texts("What you decided without asking, each with why"),
                 "files": why_files(),
+                "made": made(),
                 "not_checked": text("What nobody tried or checked, honestly. If there's nothing: \
                     “nothing I know of”"),
             }),

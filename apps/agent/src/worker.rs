@@ -816,7 +816,7 @@ impl Worker {
             Heard::Looked(id, looked) => self.has_looked(id, &looked),
             Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
             Heard::Page(..) | Heard::Wrote(..) => {
-                if let Some(wanted) = self.docs.has_come(heard) {
+                if let Some(wanted) = self.docs.has_come(heard, &self.setup.secrets) {
                     self.asks_for_a_page(wanted);
                 }
             }
@@ -1468,7 +1468,8 @@ impl Worker {
                 why => (shown::why(why), Card::new()),
             }),
         };
-        self.tabs.ends(&now.job, ended, now.no, took);
+        self.tabs
+            .ends(&now.job, &self.docs.results, ended, now.no, took);
         self.doings.ends();
         now.steps.all_over();
         self.steps = now.steps.shown();
@@ -1774,7 +1775,7 @@ impl Worker {
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
-                self.tabs.says(&now.job, beside.asks);
+                self.tabs.says(&now.job, &self.docs.results, beside.asks);
                 let text = match self.tabs.title() {
                     Some(tab) => shown::on_a_tab(&now.job, took, beside, &tab),
                     None => shown::work(&now.job, took, beside),
@@ -1876,7 +1877,9 @@ impl Worker {
                 match heard {
                     Heard::Posted(post, posted) => self.is_posted(post, posted.ok()),
                     // Nobody is asked any more.
-                    Heard::Page(..) | Heard::Wrote(..) => drop(self.docs.has_come(heard)),
+                    Heard::Page(..) | Heard::Wrote(..) => {
+                        drop(self.docs.has_come(heard, &self.setup.secrets));
+                    }
                     _ => continue,
                 }
                 self.shows();

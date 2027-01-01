@@ -9,6 +9,7 @@
 //! server that knows no tabs, or nobody's yes, and all goes as without. The agent's owner hears of
 //! that yes, and may say no at their own computer ([`yes`]).
 
+mod made;
 mod yes;
 
 use std::collections::{BTreeMap, HashSet};
@@ -31,8 +32,11 @@ use yapp_domain::{MessageId, has_hidden_characters, without_hidden_characters};
 
 use crate::changed::{Changed, First, Found, Is, Look, Looker, Most};
 use crate::job::{Ended, How, Job, Theirs, shown};
+use crate::results::Results;
 use crate::tokens;
 use crate::yapp::passes;
+use made::Names;
+use yes::Takes;
 pub use yes::{Yes, may};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -108,6 +112,7 @@ struct Says {
     page: JobPage,
     /// By the file, from the agent's folder.
     whys: BTreeMap<String, String>,
+    results: Results,
 }
 
 impl Tabs {
@@ -141,6 +146,7 @@ impl Tabs {
             title: None,
             page: page(JobHow::Working),
             whys: BTreeMap::new(),
+            results: Results::default(),
         });
         let called = Called::default();
         let (looker, first) = Looker::at(self.folder.clone(), self.home.clone(), Most::default());
@@ -153,6 +159,7 @@ impl Tabs {
             called: called.clone(),
             files: Files::new(looker, was_in_time),
             named: HashSet::new(),
+            made: Names::new(self.client.clone()),
         };
         self.now = Some(One {
             says,
@@ -164,18 +171,21 @@ impl Tabs {
     }
 
     /// How the job stands now.
-    pub fn says(&self, job: &Job, asks: bool) {
+    pub fn says(&self, job: &Job, results: &Results, asks: bool) {
         let how = if asks {
             JobHow::Waiting
         } else {
             JobHow::Working
         };
-        self.tell(job, page(how));
+        self.tell(job, results, page(how));
     }
 
-    fn tell(&self, job: &Job, page: JobPage) {
+    fn tell(&self, job: &Job, results: &Results, page: JobPage) {
         let Some(one) = &self.now else { return };
-        let says = Says::of(job, page, &one.whys);
+        let says = Says {
+            results: results.clone(),
+            ..Says::of(job, page, &one.whys)
+        };
         one.says.send_if_modified(|was| {
             let is_new = *was != says;
             *was = says;
@@ -211,7 +221,14 @@ impl Tabs {
 
     /// The job is over, `ended` after `took`. The tab says so by itself. `no` is as in
     /// [`shown::begins_with`].
-    pub fn ends(&mut self, job: &Job, ended: Ended, no: Option<&str>, took: Duration) {
+    pub fn ends(
+        &mut self,
+        job: &Job,
+        results: &Results,
+        ended: Ended,
+        no: Option<&str>,
+        took: Duration,
+    ) {
         let mut page = page(match ended {
             Ended::Done => JobHow::Done,
             Ended::NeedsYou | Ended::NotFinished => JobHow::Unfinished,
@@ -220,7 +237,7 @@ impl Tabs {
         });
         page.sentence = whats_open(job, page.how, no);
         page.took_s = u32::try_from(took.as_secs()).ok();
-        self.tell(job, page);
+        self.tell(job, results, page);
         if let Some(one) = self.now.take() {
             self.over.push(one.keeps);
         }
@@ -318,6 +335,7 @@ impl Says {
                 ..page
             },
             whys: whys.clone(),
+            results: Results::default(),
         }
     }
 }
@@ -345,6 +363,7 @@ struct Keeper {
     called: Called,
     files: Files,
     named: HashSet<String>,
+    made: Names,
 }
 
 /// What came of saying something.
@@ -352,14 +371,16 @@ enum Came {
     Said,
     /// Try again in a while.
     Later(Duration),
+    /// It doesn't take this word.
+    Refused(Error),
     Over,
 }
 
 impl Keeper {
     async fn keeps(mut self, heard: watch::Receiver<Says>) {
-        if !self.may_have_one().await {
+        let Some(takes) = self.may_have_one().await else {
             return;
-        }
+        };
         let began = Instant::now();
         let mut clock = interval(TICK);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -396,15 +417,18 @@ impl Keeper {
             if Instant::now() < not_before {
                 continue;
             }
-            let page = JobPage {
+            let mut page = JobPage {
                 files: self.files.shown(&says.whys, &mut self.named, &self.secrets),
                 ..says.page.clone()
             };
+            if takes == Takes::More {
+                page.made = self.made.now(&says.results, is_over).await;
+            }
             let same = said.as_ref().filter(|(was, _)| *was == page);
             if same.is_some_and(|(_, at)| at.elapsed() < SIGN_OF_LIFE) {
                 continue;
             }
-            match self.say(title, &page, said.is_none(), is_over).await {
+            match self.says(title, &mut page, said.is_none(), is_over).await {
                 Came::Said if is_over => return,
                 Came::Said => {
                     failed = 0;
@@ -418,21 +442,45 @@ impl Keeper {
                     }
                     not_before = Instant::now() + wait;
                 }
-                Came::Over => return,
+                Came::Refused(_) | Came::Over => return,
             }
         }
     }
 
-    /// Whether somebody allowed it. Its owner knows then, before anything is said.
-    async fn may_have_one(&self) -> bool {
+    /// What came of the job never keeps the rest from being said: if the server doesn't take it, it's
+    /// left out of the `page`.
+    async fn says(&mut self, title: &str, page: &mut JobPage, is_new: bool, is_over: bool) -> Came {
+        loop {
+            match self.say(title, page, is_new, is_over).await {
+                Came::Refused(_) if !page.made.is_empty() => {
+                    page.made = self.made.instead_of(std::mem::take(&mut page.made));
+                }
+                Came::Refused(why) => {
+                    self.called.set(None);
+                    let why = terminal_safe(&format!("The job's tab isn't kept any more: {why}"));
+                    let _ = writeln!(std::io::stderr(), "{why}");
+                    return Came::Over;
+                }
+                came => {
+                    if matches!(came, Came::Said) {
+                        self.made.took(&page.made);
+                    }
+                    return came;
+                }
+            }
+        }
+    }
+
+    /// What the server takes of it, if somebody allowed it. Its owner knows then, before anything is said.
+    async fn may_have_one(&self) -> Option<Takes> {
         for _ in 0..TRIES {
             match self.yes.is_there().await {
                 Ok(is_there) => return is_there,
                 Err(e) if passes(&e) => sleep(wait(&e)).await,
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
-        false
+        None
     }
 
     async fn say(&self, title: &str, page: &JobPage, is_new: bool, is_over: bool) -> Came {
@@ -475,12 +523,7 @@ impl Keeper {
                 self.called.set(None);
                 Came::Over
             }
-            _ => {
-                self.called.set(None);
-                let why = terminal_safe(&format!("The job's tab isn't kept any more: {why}"));
-                let _ = writeln!(std::io::stderr(), "{why}");
-                Came::Over
-            }
+            _ => Came::Refused(why),
         }
     }
 }
@@ -701,12 +744,13 @@ mod tests {
         let (looker, _) = Looker::at("/nowhere".into(), "/nowhere".into(), Most::default());
         let keeper = Keeper {
             yes: Yes::made_up(client.clone()),
-            client,
+            client: client.clone(),
             order: MessageId::new(),
             secrets: Vec::new(),
             called: Called::default(),
             files: Files::new(looker, oneshot::channel().1),
             named: HashSet::new(),
+            made: Names::new(client.clone()),
         };
         let came = keeper
             .say("Dark theme", &page(JobHow::Working), false, false)

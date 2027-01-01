@@ -22,6 +22,7 @@ use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{Asked, AtWork, Job, Made, Not, REST, Show};
 use crate::own::Own;
 use crate::pages::{Ask, Got, NewPage, Off, What};
+use crate::results::Results;
 use crate::tools::Call;
 use crate::yapp::Heard;
 
@@ -48,6 +49,10 @@ const STEPS: usize = 8;
 struct Page {
     call: Call,
     off: Off,
+    /// If it changes what this one says, or puts a picture there.
+    at: Option<DocId>,
+    /// What the picture shows.
+    shows: Option<Checked>,
     /// If it's a picture for the page of the job: which, and what it shows.
     picture: Option<(DocId, Checked)>,
     /// If it was only looked at where this one goes: its person is asked about it next.
@@ -77,8 +82,8 @@ pub(super) struct Docs {
     pages: HashMap<u64, Page>,
     /// What's on its way into the pages of jobs, by their ids.
     writes: HashMap<u64, (DocEditId, Off)>,
-    /// The AI gave the result, and waits to hear whether that's in the page.
-    result: Option<(Call, Instant)>,
+    /// The AI gave the result, and waits to hear whether that's in the page, and this.
+    result: Option<(Call, Instant, String)>,
     late: Vec<Late>,
     /// How the job was made, for the page beside it.
     how: Option<String>,
@@ -86,23 +91,36 @@ pub(super) struct Docs {
     at_work: Vec<AtWork>,
     /// The pages that jobs made, as they're kept there too.
     made: Made,
+    /// What came of the job it's on.
+    pub(super) results: Results,
 }
 
 impl Docs {
     /// What its person has to be asked about now, if that came of it.
-    pub(super) fn has_come(&mut self, heard: Heard) -> Option<Wanted> {
+    pub(super) fn has_come(&mut self, heard: Heard, secrets: &[String]) -> Option<Wanted> {
         let now = Instant::now();
         match heard {
             Heard::Page(id, came, again) => {
                 self.jobs.sent_again(&again, now);
                 if let Some(page) = self.pages.remove(&id) {
-                    return self.answers(page, came);
+                    return self.answers(page, came, secrets);
                 }
             }
             Heard::Wrote(id, came, again) => {
                 self.jobs.sent_again(&again, now);
                 if let Some((job, _)) = self.writes.remove(&id) {
+                    let went_in = came.is_ok();
                     self.jobs.wrote(job, came, now);
+                    // One of a job before says nothing of this one.
+                    let its = self
+                        .jobs
+                        .now
+                        .as_ref()
+                        .filter(|one| went_in && one.id == job);
+                    if let Some(page) = its.and_then(Job::made) {
+                        self.results.is_made(page);
+                        self.results.is_written(page);
+                    }
                 }
             }
             _ => {}
@@ -110,7 +128,25 @@ impl Docs {
         None
     }
 
-    fn answers(&mut self, page: Page, came: Result<Got, String>) -> Option<Wanted> {
+    fn answers(
+        &mut self,
+        page: Page,
+        came: Result<Got, String>,
+        secrets: &[String],
+    ) -> Option<Wanted> {
+        if let Ok(got) = &came {
+            got.made
+                .into_iter()
+                .for_each(|page| self.results.is_made(page));
+            match (page.at, got.picture) {
+                (Some(at), Some(picture)) => {
+                    let shows = page.shows.as_deref().unwrap_or_default();
+                    self.results.has_picture(at, picture, shows, secrets);
+                }
+                (Some(at), None) => self.results.is_written(at),
+                (None, _) => {}
+            }
+        }
         if let (Ok(got), Some(new)) = (&came, page.then)
             && let Some(inside) = got.inside.clone()
         {
@@ -167,6 +203,7 @@ impl Docs {
         result: bool,
     ) -> String {
         self.how = None;
+        self.results = Results::default();
         let why = match result {
             true => REST.to_owned(),
             false => shown::on_a_page_without_a_result(ended),
@@ -307,8 +344,16 @@ impl Worker {
     /// The AI gave its result. If that goes into a page, the answer to its `call` waits for that.
     pub(super) fn finishes(&mut self, call: Call) {
         let Some(now) = &self.now else { return };
+        let its_own = self.docs.jobs.now.as_ref().and_then(Job::made);
+        let made = &call.with["made"];
+        let left_out = self
+            .docs
+            .results
+            .chooses(made, its_own, &self.setup.secrets);
+        let hears = [Some(shown::SEEN), left_out];
+        let hears = hears.into_iter().flatten().collect::<Vec<_>>().join(" ");
         let Some(job) = self.docs.jobs.now.as_mut().filter(|job| job.has_page()) else {
-            return call.say(Ok(shown::SEEN.to_owned()));
+            return call.say(Ok(hears));
         };
         // What the channel leaves out, as there are no words in it, isn't open here either.
         let outcome = now.job.result.as_ref();
@@ -324,7 +369,7 @@ impl Worker {
         }
         let shows = Show::read(&show, &self.setup.secrets);
         match shows.and_then(|show| job.shows(show.after_a_no(now.no))) {
-            Ok(_) => self.docs.result = Some((call, Instant::now() + RESULT_WAITS)),
+            Ok(_) => self.docs.result = Some((call, Instant::now() + RESULT_WAITS, hears)),
             Err(why) => call.say(Err(why)),
         }
     }
@@ -445,6 +490,11 @@ impl Worker {
         }
         self.number += 1;
         let (id, off) = (self.number, Off::default());
+        let (at, shows) = match &what {
+            What::Change(page, _) => (Some(*page), None),
+            What::Picture(picture) => (picture.page, Some(picture.shows.clone())),
+            _ => (None, None),
+        };
         let ask = Ask {
             id,
             off: off.clone(),
@@ -456,6 +506,8 @@ impl Worker {
                 let page = Page {
                     call,
                     off,
+                    at,
+                    shows,
                     picture,
                     then,
                 };
@@ -499,9 +551,9 @@ impl Worker {
         let settled = self.docs.jobs.now.as_ref().map(Job::settled);
         // Nothing of the AI's waits for a page that takes no more: its person has the result.
         let is_known = !matches!(settled, Some(None));
-        let is_late = |(_, until): &mut (Call, Instant)| is_known || now >= *until;
-        if let Some((call, _)) = self.docs.result.take_if(is_late) {
-            call.say(Ok(shown::SEEN.to_owned()));
+        let is_late = |(_, until, _): &mut (Call, Instant, String)| is_known || now >= *until;
+        if let Some((call, _, hears)) = self.docs.result.take_if(is_late) {
+            call.say(Ok(hears));
         }
         let at_work = self.docs.jobs.at_work();
         if at_work != self.docs.at_work {
