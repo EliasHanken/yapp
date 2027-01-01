@@ -175,6 +175,9 @@ fn an_events_message_is_its_card(cx: &mut TestAppContext) {
         (n.label.as_deref()).is_some_and(|l| l.starts_with("Event: Board games, "))
     };
     assert_eq!(cards.iter().filter(card).count(), 1);
+    let said = cards.iter().find(|n| card(n)).and_then(|n| n.label.clone());
+    let said = said.expect("its name");
+    assert!(said.contains("Nobody has said they’re going yet"), "{said}");
     assert!(tree.has("Button", "Going, Board games"));
     assert!(tree.has("Button", "Interested, Board games"));
     // Someone else's, and you're not coming: there's nothing to choose.

@@ -33,7 +33,7 @@ use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::note::note;
-use crate::ui::problem::problem;
+use crate::ui::problem::not_yet;
 use crate::ui::row::Row;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -1220,7 +1220,8 @@ impl Render for SearchOverlay {
                     .children(nothing)
                     .when_some(hint, |d, h| {
                         let line = match failed {
-                            true => problem(h, &t).text_color(c.muted),
+                            // It may come again after each pause in your typing.
+                            true => not_yet(h, &t).text_color(c.muted),
                             false => note(h, &t),
                         };
                         d.child(

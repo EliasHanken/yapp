@@ -308,8 +308,9 @@ fn enter_never_runs_what_took_the_place_of_your_choice(cx: &mut TestAppContext) 
     assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Camera)));
 }
 
+/// It may fail after each pause in your typing.
 #[gpui::test]
-fn that_the_server_couldnt_search_is_said_at_once(cx: &mut TestAppContext) {
+fn that_the_server_couldnt_search_is_said_when_theres_time(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx);
     o.cx.simulate_keystrokes("cmd-k");
     o.cx.simulate_input("dark");
@@ -322,9 +323,5 @@ fn that_the_server_couldnt_search_is_said_at_once(cx: &mut TestAppContext) {
     });
     let tree = a11y_tree::tree(o.cx);
     let why = "Server search failed: too slow";
-    assert!(
-        tree.said().contains(&("Assertive", why)),
-        "{:?}",
-        tree.said()
-    );
+    assert!(tree.said().contains(&("Polite", why)), "{:?}", tree.said());
 }

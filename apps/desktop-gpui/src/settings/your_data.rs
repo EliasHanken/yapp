@@ -266,9 +266,8 @@ impl SettingsPanel {
         };
         let line = match &state.export {
             Remote::Loading => div().text_color(c.muted).child(line).into_any_element(),
-            Remote::Failed(_) | Remote::Loaded(Some(ExportDto::Failed { .. })) => {
-                problem(line, &t).text_color(c.muted).into_any_element()
-            }
+            Remote::Failed(_) => problem(line, &t).text_color(c.muted).into_any_element(),
+            // Also one that failed, as it did so earlier.
             Remote::Loaded(_) => note(line, &t).into_any_element(),
         };
         let problem = state
@@ -344,7 +343,7 @@ mod tests {
     use time::macros::datetime;
 
     #[gpui::test]
-    fn how_the_export_stands_is_read_and_that_it_failed_said_at_once(
+    fn how_the_export_stands_is_read_and_only_not_knowing_it_said_at_once(
         cx: &mut gpui::TestAppContext,
     ) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Account);
@@ -364,18 +363,20 @@ mod tests {
             });
             (a11y_tree::tree(cx), line)
         };
-        let (tree, line) = shown(Remote::Loaded(None));
-        tree.explains(&[&line]);
+        // One that failed earlier is no news each time you open the page.
         let failed = ExportDto::Failed {
             requested_at: datetime!(2026-12-18 10:00:00 UTC),
         };
-        let unread = Remote::Failed("Can't reach the server.".into());
-        for export in [Remote::Loaded(Some(failed)), unread] {
-            let (tree, line) = shown(export);
+        for export in [None, Some(failed)] {
+            let (tree, line) = shown(Remote::Loaded(export));
+            tree.explains(&[&line]);
             let said = tree.said();
-            assert!(said.contains(&("Assertive", &line)), "{line}: {said:?}");
-            assert_eq!(tree.times_said(&line), 1);
+            assert!(said.iter().all(|(_, words)| *words != line), "{said:?}");
         }
+        let (tree, line) = shown(Remote::Failed("Can't reach the server.".into()));
+        let said = tree.said();
+        assert!(said.contains(&("Assertive", &line)), "{said:?}");
+        assert_eq!(tree.times_said(&line), 1);
     }
 
     #[test]
