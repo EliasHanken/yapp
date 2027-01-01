@@ -523,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_TAB),
+        Some(&yapp_protocol::version::ACCOUNT_COMMENTS),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -566,6 +566,10 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS_PAGES, "agents.pages.v1");
     assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
     assert_eq!(yapp_protocol::version::AGENTS_TAB, "agents.tab.v1");
+    assert_eq!(
+        yapp_protocol::version::ACCOUNT_COMMENTS,
+        "account.comments.v1"
+    );
 }
 
 #[test]
