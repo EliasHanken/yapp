@@ -154,6 +154,13 @@ impl Work {
         assert!(ended.await.unwrap().unwrap().success());
     }
 
+    /// It ends by itself. Whether as it should.
+    pub async fn ended_well(&mut self) -> bool {
+        let mut worker = self.worker.take().unwrap();
+        let ended = tokio::task::spawn_blocking(move || worker.wait());
+        ended.await.unwrap().unwrap().success()
+    }
+
     pub async fn says_here(&self, part: &str) -> String {
         let begun = Instant::now();
         loop {

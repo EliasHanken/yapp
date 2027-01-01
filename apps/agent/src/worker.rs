@@ -34,6 +34,7 @@ use crate::claude::Version;
 use crate::command::{self, Does};
 use crate::config::{self, Config};
 use crate::connect::{ASKS, BUILDS, READS};
+use crate::doing::{AtWork, Doings};
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around, TopGit};
@@ -133,6 +134,8 @@ struct Now {
     seen: Instant,
     typed: Option<Instant>,
     steps: Steps,
+    /// For what's said live of it, and nothing else.
+    at_work: AtWork,
     helpers: HashSet<String>,
     question: Option<Open>,
     /// A Builder's questions that come after that one.
@@ -375,6 +378,7 @@ struct Worker {
     posts: HashMap<u64, Option<MessageId>>,
     docs: Docs,
     tabs: Tabs,
+    doings: Doings,
     number: u64,
     /// The steps of the last job.
     steps: String,
@@ -420,6 +424,7 @@ pub async fn run(own: &Own) -> Result<()> {
         tell(&word);
     }
     let tabs = Tabs::new(client.clone(), yes, folder, home, &secrets);
+    let doings = Doings::new(client.clone(), config.channel);
     let (to_us, heard) = mpsc::channel(AT_ONCE);
     let (wishes, channel) = mpsc::channel(AT_ONCE);
     let (asks, pages) = mpsc::channel(AT_ONCE);
@@ -447,6 +452,7 @@ pub async fn run(own: &Own) -> Result<()> {
         posts: HashMap::new(),
         docs: Docs::default(),
         tabs,
+        doings,
         number: 0,
         steps: String::new(),
         told_strangers: None,
@@ -761,6 +767,9 @@ impl Worker {
                 // No Stop could come through any more either.
                 Err(why) => {
                     self.ends_the_ai().await;
+                    // Or people would see it at work for another minute.
+                    self.doings.ends();
+                    let _ = timeout(LAST_POSTS, self.doings.settle()).await;
                     return Err(why);
                 }
             }
@@ -1011,6 +1020,7 @@ impl Worker {
                 return self.says(order.id(), shown::cant_go_on(shown::WONT_START));
             }
         }
+        self.doings.begins(order.id());
         let now = Instant::now();
         let job = Job::new(order.id(), OffsetDateTime::now_utc());
         self.now = Some(Now {
@@ -1021,6 +1031,7 @@ impl Worker {
             seen: now,
             typed: None,
             steps: Steps::default(),
+            at_work: AtWork::default(),
             helpers: HashSet::new(),
             question: None,
             in_line: VecDeque::new(),
@@ -1082,6 +1093,9 @@ impl Worker {
         let secrets = &self.setup.secrets;
         let Some(now) = &mut self.now else { return };
         now.seen = Instant::now();
+        if let Ok(told) = &told {
+            now.at_work.hears(told, now.seen);
+        }
         match told {
             Err(why) => {
                 tell(&format!("{why:#}"));
@@ -1160,7 +1174,7 @@ impl Worker {
                 let given = now.given.take().filter(|_| is_in);
                 self.waiting.retain(|order| Some(order.id()) != given);
             }
-            Ok(Tells::Own { .. }) => {}
+            Ok(Tells::Thinks | Tells::Own { .. }) => {}
         }
     }
 
@@ -1455,6 +1469,7 @@ impl Worker {
             }),
         };
         self.tabs.ends(&now.job, ended, now.no, took);
+        self.doings.ends();
         now.steps.all_over();
         self.steps = now.steps.shown();
         let no = now.no.filter(|_| now.job.result.is_none());
@@ -1752,6 +1767,10 @@ impl Worker {
         let beside = self.now.as_ref().map(|now| self.beside(now));
         let mut shows = Vec::new();
         if let (Some(now), Some(beside)) = (&mut self.now, beside) {
+            if now.stops.is_none() {
+                let word = now.at_work.word(beside.asks, beside.helpers, instant);
+                self.doings.says(word);
+            }
             let took = now.began.elapsed();
             let said = now.job.promise.is_some() || beside.asks || took >= QUICK;
             if said && now.stops.is_none() {
@@ -1864,7 +1883,8 @@ impl Worker {
             }
         };
         let _ = timeout(LAST_POSTS, last).await;
-        let _ = timeout(LAST_POSTS, self.tabs.settle()).await;
+        let both = async { tokio::join!(self.tabs.settle(), self.doings.settle()) };
+        let _ = timeout(LAST_POSTS, both).await;
     }
 }
 
