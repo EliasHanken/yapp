@@ -50,9 +50,9 @@ SECONDS = {
     "yapp-lab/test/seed": (87, 85),
     "yapp-app-content/test/sdk": (55, 50),
     "yapp-panel/lib": (36, 1),
+    "yapp-media-livekit/test/media_livekit": (130, 25),
     "yapp-media-livekit/test/direct": (50, 1),
     "yapp-media-livekit/test/side_talk": (42, 1),
-    "yapp-media-livekit/test/sharing": (42, 1),
     "yapp-media-livekit/test/restart": (35, 1),
     "yapp-media-livekit/test/listen_together": (30, 1),
 }

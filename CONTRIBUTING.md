@@ -154,11 +154,12 @@ Wrap at 72 columns.
 - **No sleeps.** Wait for a condition with the `eventually` helper; a fixed sleep is slow on
   fast machines and flaky on slow ones.
 - **Where they live:** unit tests in the module (`#[cfg(test)] mod tests`), integration tests
-  in the crate's `tests/` folder, one file per feature. The server's and client-core's are
-  one program each, as linking one per file took CI minutes: list a new file in the
-  crate's `tests/all.rs` (a test fails if it's missing there), and run one file's tests
-  with `cargo test -p yapp-server --test server gateway::`, or
-  `-p yapp-client-core --test client_core <file>::`. While you work on one file,
+  in the crate's `tests/` folder, one file per feature. The server's, client-core's and
+  most of the call engine's are one program each, as linking one per file took CI
+  minutes: list a new file in the crate's `tests/all.rs` (a test fails if it's missing
+  there), and run one file's tests with `cargo test -p yapp-server --test server gateway::`,
+  `-p yapp-client-core --test client_core <file>::` or
+  `-p yapp-media-livekit --test media_livekit <file>::`. While you work on one file,
   `scripts/one-test.sh server gateway` answers much sooner.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a

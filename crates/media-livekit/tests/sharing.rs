@@ -15,7 +15,7 @@
 //! share's encoding doesn't slow another's frames.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,9 +29,6 @@ use yapp_client_core::call::{
 use yapp_domain::{ChannelId, UserId};
 use yapp_media_livekit::capture::{FrameSize, TestPattern};
 use yapp_protocol::share::ShareKind;
-
-/// One test at a time (see the header).
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const fn size(width: u32, height: u32) -> FrameSize {
     FrameSize { width, height }
@@ -84,7 +81,7 @@ async fn frames_over(c: &ClientHandle, user: UserId, wait: Duration) -> u32 {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_reaches_only_those_who_watch_it_and_ends_when_its_window_closes(pool: PgPool) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let pattern = TestPattern::new(size(1280, 720), 30);
     let a = stack
@@ -218,7 +215,7 @@ async fn a_share_arrives_at_its_size_and_rate_and_follows_its_window_as_it_is_re
     pool: PgPool,
 ) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let pattern = TestPattern::new(size(1280, 720), 30);
     let a = stack
@@ -276,7 +273,7 @@ async fn a_share_arrives_at_its_size_and_rate_and_follows_its_window_as_it_is_re
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn starting_and_stopping_a_share_ten_times_leaves_nothing_behind(pool: PgPool) {
     let Some(lk) = livekit() else { return };
-    let _one = ONE_AT_A_TIME.lock().await;
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let pattern = TestPattern::new(size(640, 360), 15);
     let a = stack
