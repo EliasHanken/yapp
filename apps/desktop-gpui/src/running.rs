@@ -49,8 +49,6 @@ use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
 
-use invite_form::NewPeople;
-
 /// Said when the channel a link was to open in is gone.
 const LANDING_GONE: &str =
     "The channel the link was to open in is gone. Pick another, or leave the app's default.";
@@ -565,7 +563,6 @@ impl RunPanel {
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
         );
-        let owner = self.target.standing.level() == Level::Owner;
         if invites {
             self.refresh_landing_choices(cx);
         }
@@ -589,15 +586,7 @@ impl RunPanel {
                 true => Some(emoji::load(&client, workspace).await),
                 false => None,
             };
-            let new_people = match &invites {
-                Some(listed) => {
-                    let owner_may = listed.as_ref().ok().map(|l| l.owner_makes_accounts);
-                    Some(NewPeople::ask(&client, workspace, owner, owner_may).await)
-                }
-                None => None,
-            };
-            let invites = invites.map(|listed| listed.map(|l| l.invites));
-            (members, roles, in_channel, invites, emoji, new_people)
+            (members, roles, in_channel, invites, emoji)
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -606,16 +595,19 @@ impl RunPanel {
                     return;
                 }
                 match result {
-                    Ok((members, roles, in_channel, invites, emoji, new_people)) => {
+                    Ok((members, roles, in_channel, invites, emoji)) => {
                         if people_ask == this.people_asks {
                             this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         }
                         if channel_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }
-                        if let Some(said) = new_people {
-                            this.invite_form.set_new_people(said);
+                        if let Some(listed) = &invites {
+                            let owner_may = listed.as_ref().ok().map(|l| l.owner_makes_accounts);
+                            this.invite_form.listed(owner_may);
+                            this.ask_who_may(cx);
                         }
+                        let invites = invites.map(|listed| listed.map(|l| l.invites));
                         standing::fill(&mut this.invites, invites);
                         standing::fill(&mut this.emoji, emoji);
                     }
@@ -1221,6 +1213,9 @@ impl Paged for RunPanel {
         if left != tab {
             self.frame.turn_to(tab);
             self.error = None;
+            if self.invite_form.new_people().is_none() {
+                self.ask_who_may(cx);
+            }
         }
         self.setup_turned(left, tab, cx);
         cx.notify();

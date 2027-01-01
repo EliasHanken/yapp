@@ -8,8 +8,8 @@ use gpui::{
 };
 use yapp_domain::Level;
 
-use super::RunPanel;
 use super::invite_form::{LINK_HOURS, Link, NewPeople, SERVER_INVITE_USES, Who};
+use super::{RunPage, RunPanel};
 use crate::blocking::shown_name;
 use crate::errors;
 use crate::form::{choice_card, choice_card_off};
@@ -27,6 +27,31 @@ const HAS_ACCOUNT: &str = "People who already have an account here";
 const QUESTION: &str = "Who is the link for?";
 
 impl RunPanel {
+    /// Ask the server what you may here, once its page is open and the list of links has
+    /// come. The other pages don't need it.
+    pub(super) fn ask_who_may(&mut self, cx: &mut Context<Self>) {
+        let Some(owner_may) =
+            (self.invite_form.owner_may()).filter(|_| self.frame.tab == RunPage::Invites)
+        else {
+            return;
+        };
+        let (client, this_load) = (self.client.clone(), self.loads);
+        let workspace = self.target.workspace;
+        let owner = self.target.standing.level() == Level::Owner;
+        let job = (self.rt)
+            .spawn(async move { NewPeople::ask(&client, workspace, owner, owner_may).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let said = job.await.unwrap_or(NewPeople::NotSaid);
+            let _ = this.update(cx, |this, cx| {
+                // After a later load it's asked again.
+                if this_load == this.loads {
+                    this.invite_form.set_new_people(said);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn render_making_a_link(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;

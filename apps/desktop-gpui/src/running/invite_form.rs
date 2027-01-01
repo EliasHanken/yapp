@@ -59,6 +59,9 @@ impl NewPeople {
         owner: bool,
         owner_may: Option<bool>,
     ) -> NewPeople {
+        if owner && owner_may == Some(true) {
+            return NewPeople::AsOwner;
+        }
         let as_owner = match owner {
             true => (client.may_make_sign_up_links(workspace).await)
                 .inspect_err(|e| log::warn!("asking about sign-up links: {e}"))
@@ -139,7 +142,10 @@ impl Link {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct InviteForm {
     level: Level,
-    /// `None` until the server is asked, which it is as the page opens.
+    /// Whether the workspace's owner may make links for someone new, as the list of its links
+    /// said; `Some(None)` if that couldn't be asked, and `None` before.
+    owner_may: Option<Option<bool>>,
+    /// `None` until the server is asked, which it is once the page is open.
     new_people: Option<NewPeople>,
     /// What you chose, if you did.
     picked: Option<Who>,
@@ -150,6 +156,7 @@ impl InviteForm {
     pub(super) fn new(level: Level) -> InviteForm {
         InviteForm {
             level,
+            owner_may: None,
             new_people: None,
             picked: None,
             landing: None,
@@ -161,6 +168,15 @@ impl InviteForm {
         if std::mem::replace(&mut self.level, level) != level {
             self.new_people = None;
         }
+    }
+
+    /// The list of links came, or couldn't.
+    pub(super) fn listed(&mut self, owner_may: Option<bool>) {
+        self.owner_may = Some(owner_may);
+    }
+
+    pub(super) fn owner_may(&self) -> Option<Option<bool>> {
+        self.owner_may
     }
 
     /// What the server said. When it couldn't be asked, what it said before still holds: it
