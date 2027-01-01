@@ -338,7 +338,7 @@ impl Shell {
         if asked.is_none() {
             self.ai_field.menu.dismiss();
         }
-        self.settle_stops(cx);
+        self.settle_stops();
         self.ai_field.menu.settle(window, cx);
         let now = (self.channel, asked);
         if self.ai_field.said != now && !self.has_form(ComposeTarget::Channel) {

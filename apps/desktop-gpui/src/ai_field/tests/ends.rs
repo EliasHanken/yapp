@@ -2,7 +2,7 @@
 
 use gpui::{MouseButton, TestAppContext, point};
 use time::OffsetDateTime;
-use yapp_domain::{ClientMessageId, MessageId, ScheduledMessageId};
+use yapp_domain::{ClientMessageId, MessageId, ScheduledMessageId, Tone};
 use yapp_protocol::agent_doing::{AgentDoing, AgentDoingDto, AgentDoingKind};
 use yapp_protocol::scheduled::ScheduledMessageDto;
 
@@ -231,4 +231,94 @@ fn with_some_lines_it_is_one_shape_too(cx: &mut TestAppContext) {
     }
     let jumps = all.windows(2).any(|two| (two[1] - two[0]).abs() >= 14.0);
     assert!(!jumps, "{all:?}");
+}
+
+/// A Stop that's meant at once stops, or it's said that it didn't.
+#[gpui::test]
+fn a_stop_right_after_turning_to_ai_isnt_lost(cx: &mut TestAppContext) {
+    let (mut o, [channel, _]) = with_agents(cx, &["Atlas"]);
+    o.press(AI);
+    let atlas = o.shell(|s, _, _| s.asks_agent().expect("asked").id);
+    o.press(AI);
+    settles(&mut o);
+    works_as(&mut o, channel, atlas, AgentDoingKind::Working);
+    settles(&mut o);
+    // It worked long before; the field turns to it, and 0.4 s later one presses Stop.
+    o.press(AI);
+    for _ in 0..25 {
+        frame(o.cx);
+    }
+    assert!(a11y_tree::tree(o.cx).has("Button", "Stop Atlas"));
+    click(&mut o, "send");
+    settles(&mut o);
+    let said = a11y_tree::tree(o.cx).times_said("Not stopped") > 0;
+    let sent = sent(&mut o);
+    assert!(
+        said || sent.as_deref() == Some("@atlas-bot stop"),
+        "{sent:?}"
+    );
+}
+
+/// Everything in it fits, empty, with the microphone, in Play, as it asks and in a thread.
+#[gpui::test]
+fn all_of_it_fits_however_narrow(cx: &mut TestAppContext) {
+    let (mut o, _) = with_agents(cx, &["Atlas"]);
+    o.shell(|s, window, cx| {
+        s.client.pretend_server_has_voice_messages(true);
+        let home = s.workspaces[0].id;
+        s.client.pretend_tone(home, Tone::Play);
+        s.focus_composer(window, cx);
+        cx.notify();
+    });
+    let mut wrong = Vec::new();
+    for how in ["chat", "AI"] {
+        if how == "AI" {
+            o.press(AI);
+        }
+        for window in (348..=1300).step_by(28) {
+            o.cx.simulate_resize(size(px(window as f32), px(800.0)));
+            settles(&mut o);
+            let Some(field) = o.cx.debug_bounds("composer-box") else {
+                continue;
+            };
+            let mut left = field.left();
+            for part in [
+                "composer-add",
+                "composer-voice",
+                "composer-emoji",
+                "field-chat",
+                "field-ai",
+                "send",
+            ] {
+                let Some(at) = o.cx.debug_bounds(part) else {
+                    continue;
+                };
+                if at.left() < left || at.right() > field.right() {
+                    wrong.push(format!("{how}: {part} at {window}: {at:?} in {field:?}"));
+                }
+                left = at.right();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The ways to send are open, and the arrow is pressed again: it sends, once, and they close.
+#[gpui::test]
+fn the_arrow_sends_while_its_menu_is_open(cx: &mut TestAppContext) {
+    let (mut o, _) = with_agents(cx, &["Atlas"]);
+    o.cx.simulate_input("hello");
+    settles(&mut o);
+    let at = o.cx.debug_bounds("send").expect("drawn").center();
+    let none = Modifiers::default();
+    o.cx.simulate_mouse_down(at, MouseButton::Left, none);
+    o.cx.executor().advance_clock(Duration::from_millis(600));
+    o.cx.run_until_parked();
+    o.cx.simulate_mouse_up(at, MouseButton::Left, none);
+    assert!(o.shell(|s, _, _| s.send_menu.is_open()));
+    assert!(bodies(&mut o).is_empty(), "it was held");
+    o.cx.simulate_click(at, none);
+    settles(&mut o);
+    assert_eq!(bodies(&mut o), ["hello"]);
+    assert!(!o.shell(|s, _, _| s.send_menu.is_open()));
 }

@@ -22,6 +22,7 @@ use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
 use crate::ui::keycap::keycap;
+use crate::ui::tooltip::Tooltip;
 
 impl Shell {
     /// The command `target`'s draft uses, if its chip's command is still offered here.
@@ -248,7 +249,7 @@ impl Shell {
             (Some(_), None) => " answers here".to_owned(),
             (None, _) => format!("/{} is built in", picked.name),
         };
-        let spoken = format!("{}{line}", who.clone().unwrap_or_default());
+        let spoken = SharedString::from(format!("{}{line}", who.clone().unwrap_or_default()));
         let who = who.map(|who| {
             let who = div().min_w_0().truncate().text_color(c.soft).child(who);
             who.font_weight(FontWeight::MEDIUM)
@@ -257,7 +258,8 @@ impl Shell {
             div()
                 .id("command-answers")
                 .role(Role::Status)
-                .aria_label(SharedString::from(spoken))
+                .aria_label(spoken.clone())
+                .tooltip(Tooltip::builder(spoken, t))
                 .min_w_0()
                 .flex()
                 .items_center()

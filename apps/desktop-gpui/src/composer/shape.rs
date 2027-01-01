@@ -215,7 +215,7 @@ impl Shell {
             .items_center()
             .gap(px(8.0))
             .child(measured.absolute().top_0().left_0().size_full())
-            .children(tools.into_iter().flatten())
+            .children(tools.flatten())
             .children(scheduled.flatten())
             .children(offers_ai.then(|| self.render_chat_or_ai(cx)))
             .child(
@@ -257,10 +257,12 @@ impl Shell {
     /// The tools used all the time, which are in the + menu too: GIFs and stickers in Play, the
     /// microphone, which can be held, while nothing is written, and emoji. And in a code block,
     /// where Enter is a new line, the key that sends.
-    fn render_quick_tools(&self, target: ComposeTarget, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(composer) = self.composer(target) else {
-            return Vec::new();
-        };
+    fn render_quick_tools(
+        &self,
+        target: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let composer = self.composer(target)?;
         let t = self.theme;
         let mut tools = Vec::new();
         let is_wide = !composer.drawn.is_narrower(WIDE);
@@ -305,6 +307,25 @@ impl Shell {
         if !composer.drawn.is_crowded(offers_ai) {
             tools.push(self.render_emoji_button(target, cx));
         }
-        tools
+        if tools.is_empty() {
+            return None;
+        }
+        let tools = div()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .children(tools);
+        // They come as the field is pressed, so the second press of a double click there isn't
+        // for the one that came under the pointer: a microphone would open by accident. And the
+        // text under them doesn't take the keys from what a press on one opens.
+        let tools = tools
+            .capture_any_mouse_down(|press, _, cx| {
+                if press.click_count > 1 {
+                    cx.stop_propagation();
+                }
+            })
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
+        Some(tools.into_any_element())
     }
 }

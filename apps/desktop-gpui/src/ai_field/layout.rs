@@ -122,8 +122,10 @@ impl Shell {
     /// Where it's sent: the open channel.
     pub(crate) fn render_sent_to(&self) -> AnyElement {
         let t = self.theme;
-        let name = self.current_title();
+        let name = SharedString::from(self.current_title());
         let place = div()
+            .id("sent-to")
+            .tooltip(Tooltip::builder(name.clone(), t))
             .h(px(PILL))
             .min_w_0()
             .px(px(10.0))

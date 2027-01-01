@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use gpui::Keystroke;
 use yapp_client_core::Appearance;
 
 use super::ball::{an_hour, save, with_pictures};
@@ -99,6 +100,19 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         })?;
         goes_on(&mut chat, 600)?;
         picture(&mut chat, "3-written")?;
+        // Past +, Chat and AI to the round button.
+        for _ in 0..4 {
+            let tab = Keystroke::parse("tab").map_err(|e| e.to_string())?;
+            let pressed = (chat.cx).update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(tab, cx)
+            });
+            pressed.map_err(|e| e.to_string())?;
+        }
+        goes_on(&mut chat, 600)?;
+        picture(&mut chat, "3-keys")?;
+        chat.frames(1, |_, shell, window, cx| {
+            shell.focus_composer_of(ComposeTarget::Channel, window, cx)
+        })?;
         chat.frames(1, |_, shell, _, cx| {
             let input = shell.composer.input.clone();
             input.update(cx, |input, cx| input.set_text("", cx));

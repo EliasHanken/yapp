@@ -29,17 +29,17 @@ use crate::ui::tooltip::Tooltip;
 /// An agent that hasn't stopped by then can be told again.
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
 
-/// The button that was just for asking stops nothing yet: the second press of a double click was
-/// for that.
+/// The button that was just pressed to send stops nothing yet: the second press of a double
+/// click was for that.
 const COUNTS_AFTER: Duration = Duration::from_millis(500);
 
 /// An agent where it works.
 type Job = (ChannelId, UserId);
 
-/// Since when the button stops what it stops now, and whom you told to, and when.
+/// When the button was pressed to send, and whom you told to stop, and when.
 #[derive(Default)]
 pub(super) struct Stops {
-    since: Option<(Job, Instant)>,
+    sent: Option<Instant>,
     told: HashMap<Job, Instant>,
 }
 
@@ -93,15 +93,9 @@ impl Shell {
         told.is_some_and(|told| now.saturating_duration_since(*told) < AGAIN_AFTER)
     }
 
-    /// Before each draw: since when the button stops something, and an agent that stopped can be
-    /// told again when it works the next time.
-    pub(super) fn settle_stops(&mut self, cx: &App) {
+    /// Before each draw: an agent that stopped can be told again when it works the next time.
+    pub(super) fn settle_stops(&mut self) {
         let open = self.channel;
-        let stops = open.zip(self.to_stop(cx));
-        if self.ai_field.stops.since.map(|(job, _)| job) != stops {
-            let now = cx.background_executor().now();
-            self.ai_field.stops.since = stops.map(|job| (job, now));
-        }
         let told = std::mem::take(&mut self.ai_field.stops.told).into_iter();
         let told = told.filter(|((channel, agent), _)| {
             open != Some(*channel) || self.agent_does(*agent).is_some()
@@ -179,7 +173,10 @@ impl Shell {
                 match stop {
                     _ if std::mem::take(&mut this.ai_field.held.opened) => {}
                     Some(agent) => this.stop_agent(agent, cx),
-                    None => this.submit_in(target, false, window, cx),
+                    None => {
+                        this.ai_field.stops.sent = Some(cx.background_executor().now());
+                        this.submit_in(target, false, window, cx)
+                    }
                 }
             }))
             .with_spring("send-can", motion::COLOUR.to(can), move |button, can| {
@@ -223,9 +220,9 @@ impl Shell {
             return;
         };
         let job = (channel, agent);
-        let counts = (self.ai_field.stops.since)
-            .is_some_and(|(of, at)| of == job && now.saturating_duration_since(at) >= COUNTS_AFTER);
-        if !counts || self.is_stopping(agent, now) {
+        let just_sent = (self.ai_field.stops.sent)
+            .is_some_and(|sent| now.saturating_duration_since(sent) < COUNTS_AFTER);
+        if just_sent || self.is_stopping(agent, now) {
             return;
         }
         let cant = if self.trying_out.is_some() {
