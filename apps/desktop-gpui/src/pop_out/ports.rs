@@ -64,7 +64,8 @@ pub(crate) struct Ports {
     /// is let go, without giving it the keyboard. None: it has none, and YAPP carries the
     /// tile there step by step ([`Floating::carry`]).
     pub drag: Option<fn(&Window)>,
-    /// Whether the mouse's main button is held down, in any app.
+    /// Whether the mouse's main button is held down: in any app on a Mac, on a tile on
+    /// Windows.
     pub held: fn() -> bool,
     /// Whether the pointer is on the window, where GPUI knows that and draws the window
     /// again when it changes, but sends no `MouseExitEvent` (Windows). None: it sends one.

@@ -69,8 +69,8 @@ thread_local! {
 }
 
 /// Windows' ports. None where it can't leave a window out of recordings and pictures of the
-/// screen (before Windows 10 version 2004): who watches one made by another program would see
-/// the people in your call, so nothing pops out there.
+/// screen: who watches one made by another program would see the people in your call, or an
+/// empty box (before Windows 10 version 2004). So nothing pops out there.
 pub(crate) fn ports() -> Option<Ports> {
     ports_if(build(), keep_out_of_captures)
 }
