@@ -14,7 +14,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 use yapp_client_core::cache::ChannelSummary;
-use yapp_client_core::{ClientError, ClientHandle, role_rules};
+use yapp_client_core::{AccountKey, ClientError, ClientHandle, role_rules};
 use yapp_domain::{
     ProfileColour, Role, RoleIcon, RoleId, RoleName, Standing, Switch, Switches, UserId,
     WorkspaceId,
@@ -57,7 +57,7 @@ use worked::Worked;
 /// app: this page is made anew each time it opens, so it leaves them here when it goes
 /// (in memory only, never written down).
 #[derive(Default)]
-struct Unsaved(HashMap<(UserId, WorkspaceId), HashMap<RoleId, Edits>>);
+struct Unsaved(HashMap<(AccountKey, WorkspaceId), HashMap<RoleId, Edits>>);
 
 impl Global for Unsaved {}
 
@@ -190,7 +190,7 @@ impl RolesPage {
             cx.on_release(|this, cx| {
                 let drafts = std::mem::take(&mut this.drafts);
                 if !drafts.is_empty() {
-                    let whose = (this.me, this.workspace);
+                    let whose = (this.client.account_key(), this.workspace);
                     cx.default_global::<Unsaved>().0.insert(whose, drafts);
                 }
             }),
@@ -203,7 +203,8 @@ impl RolesPage {
         });
         // A server without roles has none to show.
         let seen = seen.filter(|seen| !seen.roles.is_empty());
-        let left = cx.default_global::<Unsaved>().0.remove(&(me, workspace));
+        let whose = (client.account_key(), workspace);
+        let left = cx.default_global::<Unsaved>().0.remove(&whose);
         RolesPage {
             theme,
             rt,

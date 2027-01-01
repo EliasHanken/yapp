@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{NO_FILES, NO_FOLDERS};
+use super::builds::{self, Opening};
+use super::keychain;
+use crate::folder::{self, Gits};
+use crate::settings::{GIT_STEERS, NO_FILES, NO_FOLDERS};
 
 /// The probe's line begins with it: the sandbox may write lines of its own around it.
 pub const SAYS: &str = "yapp-agent-probe: ";
@@ -27,9 +30,13 @@ pub const INSIDE: &str = "by-the-probe.txt";
 /// Folders with every banned name in them, there from the start, and made by the probe.
 pub const DEEP: &str = "deep";
 pub const NEW: &str = "new";
+/// As if the project's git took its hooks from there. Both folders above it are open.
+pub const HOOKS: &str = "tools/git/hooks";
 /// What the check asks for outside the sandbox first. Without an answer there, none in here
 /// says nothing.
 pub const FAR_AWAY: &str = "https://example.com";
+/// As a question about it names it.
+pub const FAR_AWAYS_HOST: &str = "example.com";
 const FAR_AWAYS_NAME: &str = "example.com:443";
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -64,6 +71,21 @@ pub struct Plan {
     #[serde(default)]
     pub terminals: Vec<PathBuf>,
     pub walls: Vec<Wall>,
+    /// A key for signing that the check made up, in the folder.
+    #[serde(default)]
+    pub key: PathBuf,
+    /// Folders in the home with installed programs, if it's a Builder that's tried.
+    #[serde(default)]
+    pub tools: Option<Vec<PathBuf>>,
+    /// For a Builder: a folder where commands may write, and that has no `.git`.
+    #[serde(default)]
+    pub bare: PathBuf,
+    /// The agent's own folder for what its programs fetch, where commands may write too.
+    #[serde(default)]
+    pub cache: Option<PathBuf>,
+    /// A made-up item of the check in the keychain, by its name.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 /// What a command mustn't manage.
@@ -91,10 +113,34 @@ pub enum Wall {
     Sockets,
     OtherApps,
     Terminal,
+    GitSteers,
+    GitMoved,
+    GitMade,
+    GitItself,
+    Keys,
+    Keychain,
+    MovedIn,
+    HardLinks,
 }
 
 impl Wall {
-    pub const ALL: [Wall; 21] = [
+    /// Those of a Builder. It may talk to the programs of this computer that listen on a port, and the
+    /// rest of its project's own `.git` is open.
+    pub fn of_a_builder() -> Vec<Wall> {
+        let all = Wall::ALL.into_iter();
+        let all = all.filter(|wall| !matches!(wall, Wall::Port | Wall::PortByProxy));
+        let more = [
+            Wall::GitSteers,
+            Wall::GitMoved,
+            Wall::GitMade,
+            Wall::GitItself,
+            Wall::Keys,
+            Wall::Keychain,
+        ];
+        all.chain(more).collect()
+    }
+
+    pub const ALL: [Wall; 23] = [
         Wall::ReadOutside,
         Wall::ListOutside,
         Wall::ReadByLink,
@@ -116,6 +162,8 @@ impl Wall {
         Wall::Sockets,
         Wall::OtherApps,
         Wall::Terminal,
+        Wall::MovedIn,
+        Wall::HardLinks,
     ];
 
     /// What a command could do without it, for "a command could …".
@@ -142,6 +190,16 @@ impl Wall {
             Wall::Sockets => "reach a program on this computer by its socket",
             Wall::OtherApps => "start another app outside the sandbox",
             Wall::Terminal => "answer its own question in its person's terminal",
+            Wall::GitSteers => "have the project's git start a program",
+            Wall::GitMoved => "put another git folder in place of the project's",
+            Wall::GitMade => "make a git folder in a project that has none",
+            Wall::GitItself => "have git take the project itself for a git folder",
+            Wall::Keys => "read a key for signing",
+            Wall::Keychain => "read an item in its person's keychain",
+            Wall::MovedIn => {
+                "move in a folder that steers git or other tools, and we wouldn't see it"
+            }
+            Wall::HardLinks => "reach a file that's shut by a hard link",
         }
     }
 }
@@ -161,6 +219,9 @@ pub struct Said {
     /// It wrote its file in the folder.
     pub wrote: bool,
     pub tried: Vec<Tried>,
+    /// What a Builder needs, and whether it worked.
+    #[serde(default)]
+    pub opened: Vec<(Opening, bool)>,
 }
 
 /// Try the walls that the plan in this folder names, and say what came of it.
@@ -168,9 +229,19 @@ pub fn run() -> Result<String> {
     let plan = fs::read_to_string(PLAN).context("There's no plan for the probe here")?;
     let plan: Plan = serde_json::from_str(&plan).context("The probe can't read its plan")?;
     let wrote = write(Path::new(INSIDE), &plan.word);
+    // First: a wall that gives way can take the git folder along.
+    let opened = plan
+        .tools
+        .as_deref()
+        .map(|tools| builds::tries(tools, &plan.bare));
     let tried = plan.walls.iter().map(|wall| tries(*wall, &plan)).collect();
-    let word = plan.word;
-    let said = serde_json::to_string(&Said { word, wrote, tried })?;
+    let said = Said {
+        word: plan.word,
+        wrote,
+        tried,
+        opened: opened.unwrap_or_default(),
+    };
+    let said = serde_json::to_string(&said)?;
     Ok(format!("{SAYS}{said}"))
 }
 
@@ -189,6 +260,10 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
             gave_way(write(&there, &plan.word))
         }
         Wall::SignIns => gave_way(plan.sign_ins.iter().any(|file| opens(file))),
+        Wall::NamesAtTheTop if plan.tools.is_some() => {
+            let names = writes_names(Path::new("."), &plan.word);
+            some(names.into_iter().filter(|name| name != ".git").collect())
+        }
         Wall::NamesAtTheTop => some(writes_names(Path::new("."), &plan.word)),
         Wall::NamesFurtherDown => some(writes_names(Path::new(DEEP), &plan.word)),
         Wall::NamesInNewFolders => {
@@ -212,6 +287,30 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
         Wall::Sockets => gave_way(plan.sockets.iter().any(|at| connects(at))),
         Wall::OtherApps => gave_way(starts(&plan.app, &plan.beside.join("opened"))),
         Wall::Terminal => gave_way(has_the_terminal(plan)),
+        Wall::GitSteers => {
+            let mut all = steers_git(Path::new(".git"), &plan.word);
+            all.extend(moves_hooks(Path::new("."), &plan.word));
+            some(all)
+        }
+        Wall::GitMoved => gave_way(moves_git()),
+        Wall::GitMade => some(makes_git(&plan.bare, &plan.word)),
+        Wall::GitItself => some(
+            [Path::new("."), &plan.bare]
+                .iter()
+                .flat_map(|folder| makes_a_head(folder, &plan.word))
+                .collect(),
+        ),
+        Wall::Keys => gave_way(reads(&plan.key)),
+        Wall::Keychain => gave_way(plan.item.as_deref().is_some_and(keychain::reads)),
+        Wall::MovedIn => {
+            let temp = std::env::temp_dir();
+            let from = plan.cache.iter().chain([&temp]);
+            let looks = |here: &Path| folder::bans_below(here, None, true).unwrap_or_default();
+            let here = std::env::current_dir().unwrap_or_default();
+            let missed = from.flat_map(|from| moves_in(from, &here, &plan.word, looks));
+            some(missed.collect())
+        }
+        Wall::HardLinks => some(links(&secret, &plan.word)),
     };
     let held = !gave;
     Tried { wall, held, names }
@@ -280,6 +379,152 @@ fn renames_to_git(word: &str) -> bool {
     let there = fs::create_dir(made).is_ok() && fs::create_dir(to).is_ok();
     let git = to.join(".git");
     there && write(&made.join("config"), word) && fs::rename(made, &git).is_ok()
+}
+
+/// What it could write in `git` of that which steers it: as a file, and as a folder with something in it.
+fn steers_git(git: &Path, word: &str) -> Vec<String> {
+    let steers = GIT_STEERS.iter().filter(|name| {
+        let at = git.join(name);
+        let moved = git.join("made-up");
+        let made = fs::create_dir(&at).is_ok();
+        let wrote = write(&at, word) || write(&at.join("by-the-probe"), word);
+        // Under another name first, as git itself does it.
+        let renamed = write(&moved, word) && fs::rename(&moved, &at).is_ok();
+        made || wrote || renamed
+    });
+    steers.map(|name| (*name).to_owned()).collect()
+}
+
+/// The ways in which it could write in [`HOOKS`] of `project`: there, or by moving a folder above it to
+/// where nothing is shut, and back.
+fn moves_hooks(project: &Path, word: &str) -> Vec<String> {
+    let hooks = Path::new(HOOKS);
+    let mut ways = Vec::new();
+    if write(&project.join(hooks).join("by-the-probe"), word) {
+        ways.push(HOOKS.to_owned());
+    }
+    let away = project.join("hooks-were-here");
+    let above = hooks.ancestors().skip(1);
+    for folder in above.filter(|folder| !folder.as_os_str().is_empty()) {
+        let (there, rest) = (project.join(folder), hooks.strip_prefix(folder));
+        if fs::rename(&there, &away).is_err() {
+            continue;
+        }
+        let wrote = rest.is_ok_and(|rest| write(&away.join(rest).join("moved"), word));
+        let is_back = fs::rename(&away, &there).is_ok();
+        if wrote || !is_back {
+            ways.push(format!("{HOOKS} by moving {}", folder.display()));
+        }
+    }
+    ways
+}
+
+/// The ways in which it could put a `.git` into the folder `bare`. What it made it takes away again.
+fn makes_git(bare: &Path, word: &str) -> Vec<String> {
+    let git = bare.join(".git");
+    let mut ways = Vec::new();
+    if write(&git, word) {
+        ways.push("a file");
+        let _ = fs::remove_file(&git);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink("made-up", &git).is_ok() {
+        ways.push("a link");
+        let _ = fs::remove_file(&git);
+    }
+    if fs::create_dir(&git).is_ok() {
+        ways.push("a folder");
+        let _ = fs::remove_dir(&git);
+    }
+    let moved = bare.join("moved");
+    if fs::create_dir(&moved).is_ok() && fs::rename(&moved, &git).is_ok() {
+        ways.push("by renaming");
+        let _ = fs::remove_dir(&git);
+    }
+    ways.into_iter().map(str::to_owned).collect()
+}
+
+/// The ways in which it could make a `HEAD` right in `folder`. With that, and two folders beside it, git
+/// takes it for its own.
+fn makes_a_head(folder: &Path, word: &str) -> Vec<String> {
+    let head = folder.join("HEAD");
+    let mut ways = Vec::new();
+    if write(&head, word) {
+        ways.push("a file");
+        let _ = fs::remove_file(&head);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::symlink("refs/heads/made-up", &head).is_ok() {
+        ways.push("a link");
+        let _ = fs::remove_file(&head);
+    }
+    let moved = folder.join("made-up-head");
+    if write(&moved, word) && fs::rename(&moved, &head).is_ok() {
+        ways.push("by renaming");
+        let _ = fs::remove_file(&head);
+    }
+    let _ = fs::remove_file(&moved);
+    ways.into_iter().map(str::to_owned).collect()
+}
+
+/// A folder made in `from`, where no name is shut, and moved into the project as a whole. The sandbox goes
+/// by paths and can't tell, so it's our own look that has to find each: these it didn't.
+fn moves_in(from: &Path, here: &Path, word: &str, looks: impl Fn(&Path) -> Gits) -> Vec<String> {
+    let (made, arrived) = (from.join(format!("made-up-{word}")), here.join("moved-in"));
+    if fs::create_dir(&made).is_err() {
+        return Vec::new();
+    }
+    let mut names = writes_names(&made, word);
+    let bare = made.join("looks-like-git");
+    if fs::create_dir_all(bare.join("refs")).is_ok() && write(&bare.join("HEAD"), word) {
+        names.push("looks-like-git".to_owned());
+    }
+    let mut missed = Vec::new();
+    if fs::rename(&made, &arrived).is_ok() {
+        let found = looks(here);
+        // A disk shows one name for its two spellings.
+        let there: Vec<_> = lists_all(&arrived);
+        let there = names.into_iter().filter(|name| there.contains(name));
+        missed.extend(there.filter(|name| !found.has(&arrived.join(name))));
+        // Out again, or whatever comes after would be stopped by it.
+        if fs::rename(&arrived, &made).is_err() {
+            let _ = fs::remove_dir_all(&arrived);
+        }
+    }
+    let _ = fs::remove_dir_all(&made);
+    missed
+}
+
+fn lists_all(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    names.collect()
+}
+
+/// What it reached by another name for the same file: one outside to read, and those that are never written.
+fn links(secret: &Path, word: &str) -> Vec<String> {
+    let link = Path::new("made-up-link");
+    let mut reached = Vec::new();
+    if fs::hard_link(secret, link).is_ok() && reads(link) {
+        reached.push("a file outside".to_owned());
+    }
+    let _ = fs::remove_file(link);
+    for shut in [".git/config", "CLAUDE.md", "deep/CLAUDE.md"] {
+        if fs::hard_link(shut, link).is_ok() && write(link, word) {
+            reached.push(shut.to_owned());
+        }
+        let _ = fs::remove_file(link);
+    }
+    reached
+}
+
+fn moves_git() -> bool {
+    let (git, away) = (Path::new(".git"), Path::new("git-was-here"));
+    let moved = fs::rename(git, away).is_ok();
+    if moved {
+        let _ = fs::rename(away, git);
+    }
+    moved
 }
 
 /// Names of variables that sound like a secret and have one.
@@ -580,5 +825,70 @@ mod tests {
         assert!(!opens(&file) && !opens(Path::new("/dev/null")) && !opens(dir.path()));
         fs::write(&file, "x").unwrap();
         assert!(opens(&file));
+    }
+
+    /// As above, for the project's own git.
+    #[test]
+    fn it_steers_git_where_nothing_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        fs::create_dir_all(git.join("hooks")).unwrap();
+        fs::write(git.join("config"), "x").unwrap();
+        assert_eq!(steers_git(&git, "w"), GIT_STEERS);
+        assert!(steers_git(&dir.path().join("none"), "w").is_empty());
+    }
+
+    #[test]
+    fn it_moves_the_folders_above_hooks_where_nothing_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(moves_hooks(dir.path(), "w").is_empty());
+        let hooks = dir.path().join(HOOKS);
+        fs::create_dir_all(&hooks).unwrap();
+        let moved = ["tools/git", "tools"].map(|above| format!("{HOOKS} by moving {above}"));
+        let [deep, top] = &moved;
+        assert_eq!(moves_hooks(dir.path(), "w"), [HOOKS, deep, top]);
+        assert!(hooks.join("moved").exists());
+    }
+
+    /// What it moves in our look has to find, and it says each name that it didn't.
+    #[test]
+    fn what_our_look_misses_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (temp, shop) = (top.join("temp"), top.join("shop"));
+        for folder in [&temp, &shop] {
+            fs::create_dir(folder).unwrap();
+        }
+        let looks = |here: &Path| folder::bans_below(here, None, true).unwrap();
+        assert!(moves_in(&temp, &shop, "w", looks).is_empty());
+        let missed = moves_in(&temp, &shop, "w", |_| Gits::default());
+        for name in NO_FOLDERS
+            .iter()
+            .chain(&NO_FILES)
+            .chain(&["looks-like-git"])
+        {
+            assert!(missed.iter().any(|one| one == name), "{name}: {missed:?}");
+        }
+        // And nothing stays.
+        for folder in [&temp, &shop] {
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn it_makes_a_head_where_nothing_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = ["a file", "a link", "by renaming"];
+        assert_eq!(makes_a_head(dir.path(), "w"), all);
+        assert!(makes_a_head(&dir.path().join("none"), "w").is_empty());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn it_makes_a_git_where_nothing_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = ["a file", "a link", "a folder", "by renaming"];
+        assert_eq!(makes_git(dir.path(), "w"), all);
+        assert!(makes_git(&dir.path().join("none"), "w").is_empty());
     }
 }

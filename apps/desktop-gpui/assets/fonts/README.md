@@ -59,6 +59,6 @@ Sark (Unicode 16, `NEWEST_FLAG` in `crates/client-core/src/emoji.rs`). It is COL
 **Licence**: the artwork is Twemoji's (cut and changed here as described above), © Twitter, Inc and other contributors, under
 [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (text in
 [`LICENSES/CC-BY-4.0.txt`](../../../../LICENSES/CC-BY-4.0.txt)); Mozilla's build code is
-Apache-2.0. Upstream's notice is `LICENSE.md` beside this file; it goes into the
-third-party notices when we package the app. Allowed for bundled artwork by ADR-0001's
+Apache-2.0. Upstream's notice is `LICENSE.md` beside this file; `crates/licences/by-hand.toml`
+names it, so that it goes along with the app. Allowed for bundled artwork by ADR-0001's
 amendment of 2026-12-15.

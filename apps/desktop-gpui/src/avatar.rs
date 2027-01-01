@@ -351,11 +351,12 @@ impl ProfileImages {
         if let Some(made) = self.pictures.get(&key) {
             return made.shown();
         }
-        if let Some(made) = shared::made(key) {
+        let shared_key = (client.account_key(), key.0, key.1);
+        if let Some(made) = shared::made(shared_key) {
             self.pictures.insert(key, Made::Ready(made.clone()));
             return Some(made);
         }
-        let stand_in = shared::stand_in(key);
+        let stand_in = shared::stand_in(shared_key);
         self.pictures.insert(key, Made::Loading(stand_in.clone()));
         let job = rt.spawn(make_picture(client.clone(), key.0, key.1));
         cx.spawn(async move |this, cx| {
@@ -367,7 +368,7 @@ impl ProfileImages {
                 let state = match image {
                     Some(image) => {
                         let image = Arc::new(image);
-                        shared::keep(key, &image);
+                        shared::keep(shared_key, &image);
                         Made::Ready(image)
                     }
                     None => Made::Failed(cx.background_executor().now()),

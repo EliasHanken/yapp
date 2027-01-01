@@ -1,9 +1,9 @@
 //! Six small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
-//! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). Words that change
-//! have a way too ([`turning`]). They move as the rest of the app does
-//! ([`crate::motion`]), and not at all where the system asks for less motion.
+//! its place, a reaction comes or goes and its number rolls to the next ([`reacted`]),
+//! someone joining a call steps in, faces in a row make room for one that comes, a panel at
+//! the side slides from its edge, and a row that changed places glides to its new one
+//! ([`glide`]). Words that change have a way too ([`turning`]). They move as the rest of the
+//! app does ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
@@ -19,15 +19,17 @@ use gpui::{
     ParentElement as _, Pixels, Styled as _, Window, div, px,
 };
 use yapp_client_core::cache::MessageView;
-use yapp_domain::{ChannelId, ReactionEmoji, UserId};
+use yapp_domain::{ChannelId, UserId};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{LEAVING, NUMBER, SMALL};
+use crate::landing::coming_in;
+use crate::motion::{LEAVING, SMALL};
 use crate::shell::Shell;
 
 mod found;
 pub(crate) use self::found::Found;
 pub(crate) mod glide;
+pub(crate) mod reacted;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turning;
@@ -90,10 +92,7 @@ impl<K: Eq + Hash> JustNow<K> {
 pub(crate) struct RowMoves {
     /// Messages that just came at its end, by their local id.
     settling: JustNow<i64>,
-    /// The reactions as they were last read, to tell a number that changed.
-    numbers: HashMap<(i64, ReactionEmoji), u32>,
-    /// The numbers that just changed, and what they were.
-    rolling: HashMap<(i64, ReactionEmoji), (u32, Instant)>,
+    pub(crate) reactions: reacted::Reactions,
 }
 
 impl RowMoves {
@@ -118,34 +117,19 @@ impl RowMoves {
         }
     }
 
-    /// `rows` were read again: note the numbers that changed since they were last.
+    /// `rows` were read again: note what changed since they were last.
     pub(crate) fn read(&mut self, rows: &[MessageView]) {
-        let now = time();
-        (self.rolling).retain(|_, (_, at)| now.saturating_duration_since(*at) < JUST_NOW);
-        for row in rows {
-            for reaction in &row.reactions {
-                let which = (row.local_id, reaction.emoji.clone());
-                let was = self.numbers.insert(which.clone(), reaction.count);
-                if let Some(was) = was.filter(|was| *was != reaction.count) {
-                    self.rolling.insert(which, (was, now));
-                }
-            }
-        }
+        let rows = rows.iter().map(|row| (row.local_id, &row.reactions[..]));
+        self.reactions.read(rows, time());
     }
 
     /// The rows read so far were let go of: what they were like no longer counts.
     pub(crate) fn forget(&mut self) {
-        self.numbers.clear();
+        self.reactions.forget();
     }
 
     pub(crate) fn settles(&self, row: i64) -> bool {
         self.settling.has(&row, time())
-    }
-
-    /// What the number of `emoji` on `row` was until just now, if it changed.
-    pub(crate) fn rolled_from(&self, row: i64, emoji: &ReactionEmoji) -> Option<u32> {
-        let (was, at) = self.rolling.get(&(row, emoji.clone()))?;
-        (time().saturating_duration_since(*at) < JUST_NOW).then_some(*was)
     }
 }
 
@@ -219,6 +203,12 @@ impl SidePanel {
         self.last = now;
     }
 
+    /// What's open in `channel` came its own way (`beside_chat.rs`).
+    pub(crate) fn is_there(&mut self, channel: Option<ChannelId>) {
+        self.last = channel.map(|channel| (channel, true));
+        self.opened = None;
+    }
+
     pub(crate) fn just_opened(&self) -> bool {
         self.opened.is_some_and(just_now)
     }
@@ -252,11 +242,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.render_row(pane, ix, window, cx);
-        let id = self.list_of(pane).and_then(|list| list.row(ix));
-        match id.map(|row| row.local_id) {
-            Some(id) if self.moves_in(pane).is_some_and(|m| m.settles(id)) => settling(row, id),
-            _ => row,
+        let drawn = self.render_row(pane, ix, window, cx);
+        let Some(row) = self.list_of(pane).and_then(|list| list.row(ix)) else {
+            return drawn;
+        };
+        let id = row.local_id;
+        if let Some(landing) = self.landing(pane, &row, cx) {
+            return coming_in(drawn, &landing, cx.background_executor().now());
+        }
+        // What landed is in its place.
+        let settles = !self.has_landed(pane, id);
+        match self.moves_in(pane).is_some_and(|m| m.settles(id)) && settles {
+            true => settling(drawn, id),
+            false => drawn,
         }
     }
 }
@@ -351,30 +349,4 @@ pub(crate) fn sliding_over(sidebar: Div, just_opened: bool) -> AnyElement {
             .into_any_element(),
         false => sidebar.id(id).into_any_element(),
     }
-}
-
-/// A number that was `was` until just now: the old one rolls out as the new comes in,
-/// upward when it grew. `line` is a line's height.
-pub(crate) fn rolling(was: u32, number: u32, line: Pixels) -> AnyElement {
-    let from = match number > was {
-        true => line,
-        false => -line,
-    };
-    let id = |which: &str| ElementId::Name(format!("{which}-{was}-{number}").into());
-    let old: Div = div().absolute().left_0().child(was.to_string());
-    div()
-        .relative()
-        .h(line)
-        .overflow_hidden()
-        .child(
-            old.with_spring(id("rolls-out"), NUMBER.once(), move |n, at| {
-                n.top(-from * at.0).opacity(1.0 - at.0)
-            }),
-        )
-        .child(div().relative().child(number.to_string()).with_spring(
-            id("rolls-in"),
-            NUMBER.once(),
-            move |n, at| n.top(from * (1.0 - at.0)).opacity(at.0),
-        ))
-        .into_any_element()
 }

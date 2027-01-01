@@ -31,7 +31,7 @@ use crate::ui::avatar::{AvatarSize, with_status};
 use crate::ui::grid::{self, Grid, GridKey, Step};
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill::{bot_tag, spoken};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// A person's picture in a list.
 pub(crate) const FACE: AvatarSize = AvatarSize::List;
@@ -535,7 +535,7 @@ impl<'a> Person<'a> {
             let shows = role_look::fitting(roles, ROLES_SHOWN, width, window, t);
             role_look::tags(id, roles, shows, t).map(|tags| {
                 let all = role_look::said(roles);
-                tags.tooltip(Tooltip::builder(all, *t)).into_any_element()
+                tags.tip(Tooltip::builder(all, *t)).into_any_element()
             })
         });
         let row =

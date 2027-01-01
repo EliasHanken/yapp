@@ -32,7 +32,7 @@ use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::danger_icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 const CELL: f32 = 76.0;
 
@@ -489,7 +489,7 @@ impl StickerShelves {
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover))
-                    .tooltip(Tooltip::builder(sticker.name.to_string(), t))
+                    .tip(Tooltip::builder(sticker.name.to_string(), t))
                     .child(face)
                     .when(!removable, |d| {
                         d.on_click(cx.listener(move |_, _, _, cx| {
