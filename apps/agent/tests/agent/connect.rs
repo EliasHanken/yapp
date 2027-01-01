@@ -305,7 +305,7 @@ async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
     for (run, question, yes) in [
         (env.to_set_up(&shop), "Type yes to set it up:", "yes\n"),
         match level::IS_HERE {
-            true => (connects, "1 or 2? [1]", "2\ny\n"),
+            true => (connects, "1 or 2? [2]", "2\ny\n"),
             false => (connects, "Go on? [y/N, m for more]", "y\n"),
         },
     ] {
@@ -324,14 +324,14 @@ async fn a_no_to_its_tabs_counts_while_it_asks(pool: PgPool) {
     }
 }
 
-/// A new agent is a Builder unless its person says otherwise, and hears before that what it can cost.
+/// Enter alone gives a careful one, and its person hears before that what the other can cost.
 #[cfg(target_os = "macos")]
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_new_agent_is_what_its_person_chose(pool: PgPool) {
     let env = Env::new(&pool).await;
     env.home.claude_is_signed_in(KEY);
     for (name, typed, level) in [
-        ("Forge", "\ny\n", Level::Builder),
+        ("Forge", "\ny\n", Level::Careful),
         ("Vega", "1\ny\n", Level::Builder),
         ("Rigel", "2\ny\n", Level::Careful),
     ] {

@@ -71,6 +71,9 @@ pub fn becomes_careful(name: &str) -> String {
     )
 }
 
+/// What Enter alone gives. The Builder, once its person has tried it.
+const ENTER: Level = Level::Careful;
+
 /// The question for a new agent, called `name`, that works in `folder`. Anything but the one or the
 /// other is no answer.
 pub fn ask(name: &str, folder: &Path, talk: &mut Talk<impl BufRead, impl Write>) -> Result<Level> {
@@ -83,8 +86,13 @@ pub fn ask(name: &str, folder: &Path, talk: &mut Talk<impl BufRead, impl Write>)
          {WHAT_IT_COSTS}"
     ))?;
     setup::forget_what_was_typed();
-    match talk.ask("1 or 2? [1]")?.trim() {
-        "" | "1" => Ok(Level::Builder),
+    let enter = match ENTER {
+        Level::Builder => "1",
+        Level::Careful => "2",
+    };
+    match talk.ask(&format!("1 or 2? [{enter}]"))?.trim() {
+        "" => Ok(ENTER),
+        "1" => Ok(Level::Builder),
         "2" => Ok(Level::Careful),
         _ => bail!("That's neither of the two. Nothing was set up."),
     }

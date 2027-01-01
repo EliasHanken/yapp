@@ -11,9 +11,11 @@ use crate::settings::NOTES;
 const STEPS: usize = 5;
 const MOST_READ: u64 = 1024 * 1024;
 
-/// Those in `folder`, a real path, that its own notes name, and the ones that these name. By a link too.
-pub fn taken_in(folder: &Path) -> Vec<PathBuf> {
+/// Those in `folder`, a real path, that its own notes and the ones `below` name, and the ones that these
+/// name. By a link too.
+pub fn taken_in(folder: &Path, below: &[PathBuf]) -> Vec<PathBuf> {
     let mut from: Vec<_> = NOTES.map(|name| folder.join(name)).into();
+    from.extend_from_slice(below);
     // One of them can be a link, and then it's the file there that's read.
     let links = from
         .iter()
@@ -85,7 +87,11 @@ mod tests {
         std::os::unix::fs::symlink("real", folder.join("docs/linked.md")).unwrap();
         put("docs/for-others", "");
         std::os::unix::fs::symlink("docs/for-others", folder.join("AGENTS.md")).unwrap();
-        let mut named = taken_in(&folder);
+        put("docs/AGENTS.md", "@deep.md");
+        let deep = folder.join("docs/deep.md");
+        assert!(!taken_in(&folder, &[]).contains(&deep));
+        assert!(taken_in(&folder, &[folder.join("docs/AGENTS.md")]).contains(&deep));
+        let mut named = taken_in(&folder, &[]);
         named.sort();
         let like_this = [
             "README",

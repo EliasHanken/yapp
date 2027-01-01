@@ -12,7 +12,7 @@ use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::claude::Version;
 use crate::folder::{self, Around};
-use crate::guard::{Apart, Guard, Verdict};
+use crate::guard::{Apart, Guard, Rests, Verdict};
 use crate::mcp::{REVISION, answer, error, told};
 use crate::own::Own;
 use crate::settings::{FILE, HOOK, SERVER};
@@ -32,6 +32,7 @@ pub async fn run(own: &Own, builds: bool) -> Result<()> {
             builds,
             top_git: folder::top_git(&folder),
             apart: Apart::default(),
+            rests: Rests::default(),
             secret: std::fs::read_to_string(own.secret())?,
             folder,
             home: around.home,

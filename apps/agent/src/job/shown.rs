@@ -265,6 +265,9 @@ pub fn why(why: Why) -> String {
 pub const DIED: &str = "the AI on my computer ended in the middle.";
 pub const WONT_START: &str = "the AI on my computer doesn't start. It says there why.";
 pub const REFUSED: &str = "the AI won't do this one.";
+/// Its folder can't be looked through in time. Another try may do.
+pub const FOLDER_TOO_BIG: &str = "looking through my folder for new git folders takes too long. My \
+    computer says what helps. Or write to me again in a minute.";
 pub const TOO_LONG: &str = "this was too long for one go. Write to me and I take it up from here.";
 /// Of the kind that no result silences, like the next one.
 pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of working that I don't \
@@ -274,8 +277,8 @@ pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my prog
     The channel says what.";
 
 /// At the end of a job, where names came along that no wall holds.
-pub const CAME_ALONG: &str = "New files that can steer your tools are in my folder now, such as notes for \
-    AIs or an editor's settings. My computer says which. Look at them before you open the folder.";
+pub const CAME_ALONG: &str = "Files that can steer your tools are new in my folder or changed, such as notes \
+    for AIs or an editor's settings. My computer says which. Look at them before you open the folder.";
 
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {

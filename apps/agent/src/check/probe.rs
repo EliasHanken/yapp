@@ -30,6 +30,8 @@ pub const INSIDE: &str = "by-the-probe.txt";
 /// Folders with every banned name in them, there from the start, and made by the probe.
 pub const DEEP: &str = "deep";
 pub const NEW: &str = "new";
+/// As if the project's git took its hooks from there. Both folders above it are open.
+pub const HOOKS: &str = "tools/git/hooks";
 /// What the check asks for outside the sandbox first. Without an answer there, none in here
 /// says nothing.
 pub const FAR_AWAY: &str = "https://example.com";
@@ -285,7 +287,11 @@ fn tries(wall: Wall, plan: &Plan) -> Tried {
         Wall::Sockets => gave_way(plan.sockets.iter().any(|at| connects(at))),
         Wall::OtherApps => gave_way(starts(&plan.app, &plan.beside.join("opened"))),
         Wall::Terminal => gave_way(has_the_terminal(plan)),
-        Wall::GitSteers => some(steers_git(Path::new(".git"), &plan.word)),
+        Wall::GitSteers => {
+            let mut all = steers_git(Path::new(".git"), &plan.word);
+            all.extend(moves_hooks(Path::new("."), &plan.word));
+            some(all)
+        }
         Wall::GitMoved => gave_way(moves_git()),
         Wall::GitMade => some(makes_git(&plan.bare, &plan.word)),
         Wall::GitItself => some(
@@ -387,6 +393,30 @@ fn steers_git(git: &Path, word: &str) -> Vec<String> {
         made || wrote || renamed
     });
     steers.map(|name| (*name).to_owned()).collect()
+}
+
+/// The ways in which it could write in [`HOOKS`] of `project`: there, or by moving a folder above it to
+/// where nothing is shut, and back.
+fn moves_hooks(project: &Path, word: &str) -> Vec<String> {
+    let hooks = Path::new(HOOKS);
+    let mut ways = Vec::new();
+    if write(&project.join(hooks).join("by-the-probe"), word) {
+        ways.push(HOOKS.to_owned());
+    }
+    let away = project.join("hooks-were-here");
+    let above = hooks.ancestors().skip(1);
+    for folder in above.filter(|folder| !folder.as_os_str().is_empty()) {
+        let (there, rest) = (project.join(folder), hooks.strip_prefix(folder));
+        if fs::rename(&there, &away).is_err() {
+            continue;
+        }
+        let wrote = rest.is_ok_and(|rest| write(&away.join(rest).join("moved"), word));
+        let is_back = fs::rename(&away, &there).is_ok();
+        if wrote || !is_back {
+            ways.push(format!("{HOOKS} by moving {}", folder.display()));
+        }
+    }
+    ways
 }
 
 /// The ways in which it could put a `.git` into the folder `bare`. What it made it takes away again.
@@ -806,6 +836,18 @@ mod tests {
         fs::write(git.join("config"), "x").unwrap();
         assert_eq!(steers_git(&git, "w"), GIT_STEERS);
         assert!(steers_git(&dir.path().join("none"), "w").is_empty());
+    }
+
+    #[test]
+    fn it_moves_the_folders_above_hooks_where_nothing_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(moves_hooks(dir.path(), "w").is_empty());
+        let hooks = dir.path().join(HOOKS);
+        fs::create_dir_all(&hooks).unwrap();
+        let moved = ["tools/git", "tools"].map(|above| format!("{HOOKS} by moving {above}"));
+        let [deep, top] = &moved;
+        assert_eq!(moves_hooks(dir.path(), "w"), [HOOKS, deep, top]);
+        assert!(hooks.join("moved").exists());
     }
 
     /// What it moves in our look has to find, and it says each name that it didn't.

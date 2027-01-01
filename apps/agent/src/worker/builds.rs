@@ -151,6 +151,9 @@ fn a_command(question: &Question, command: &str, runs: Runs, now: &Now, setup: &
         return Becomes::No(Some(shown::TOO_LONG_TO_ASK));
     };
     let goes_by = GoesBy::look(command, &setup.writes, heard.at.as_deref());
+    if goes_by.is_too_much() {
+        return Becomes::No(Some(asks::TOO_MANY));
+    }
     let several = outside::is_several(command);
     Becomes::Asks {
         here: asks::outside(name, what_for, &shown, &how, several, &goes_by.told()),

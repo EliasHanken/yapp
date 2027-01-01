@@ -82,6 +82,22 @@ const GO_BY_ELSEWHERE: [(&[&str], &[&str]); 2] = [
 const FILES: usize = 24;
 const BYTES: u64 = 64 << 20;
 
+/// These find a file by less than its whole name.
+const FINDERS: [&str; 6] = ["node", "bun", "deno", "tsx", "ts-node", "nodemon"];
+const ENDINGS: [&str; 11] = [
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".mts",
+    ".cts",
+    ".tsx",
+    ".json",
+    ".node",
+    "/index.js",
+    "/index.ts",
+];
+
 /// Where the agent can write, by real paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Writes {
@@ -97,8 +113,9 @@ pub struct GoesBy {
     at: Option<PathBuf>,
     writes: Writes,
     files: Vec<Named>,
-    /// How many there were, also past [`FILES`].
-    found: usize,
+    /// There are more files, or folders it could go into, than [`FILES`].
+    is_too_much: bool,
+    is_unclear: bool,
 }
 
 /// What its person is told of it.
@@ -106,7 +123,8 @@ pub struct GoesBy {
 pub struct Told {
     pub inside: Vec<String>,
     pub elsewhere: Vec<String>,
-    pub more: usize,
+    /// It goes by files that we can't name.
+    pub is_unclear: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,11 +165,10 @@ impl GoesBy {
         let further = words
             .iter()
             .filter_map(|word| folder.join(word).canonicalize().ok());
-        from.extend(
-            further
-                .filter(|place| place.is_dir() && may_be_its(place))
-                .take(FILES),
-        );
+        let further = further.filter(|place| place.is_dir() && may_be_its(place));
+        let further: BTreeSet<_> = further.collect();
+        let too_many_folders = further.len() > FILES;
+        from.extend(further.into_iter().take(FILES));
         let here = words.iter().copied().chain(more);
         let mut all: Vec<_> = here
             .flat_map(|word| from.iter().map(move |from| from.join(word)))
@@ -164,6 +181,17 @@ impl GoesBy {
         all.extend(
             elsewhere.flat_map(|file| writes.others.iter().map(move |place| place.join(file))),
         );
+        let mut is_unclear = is_unclear(command, &programs);
+        if starts(&FINDERS) {
+            let whole = words.iter().flat_map(|word| {
+                let word = word.trim_end_matches('/');
+                ENDINGS.map(|ending| format!("{word}{ending}"))
+            });
+            let whole = whole.flat_map(|name| from.iter().map(move |from| from.join(&name)));
+            let whole: Vec<_> = whole.filter(|file| file.is_file()).collect();
+            is_unclear |= !whole.is_empty();
+            all.extend(whole);
+        }
         let (mut files, mut found) = (Vec::<Named>::new(), BTreeSet::new());
         for by in all {
             let Some(real) = by.canonicalize().ok().filter(|real| may_be_its(real)) else {
@@ -178,8 +206,9 @@ impl GoesBy {
             command: command.to_owned(),
             at: at.map(Path::to_owned),
             writes: writes.clone(),
+            is_too_much: too_many_folders || found.len() > files.len(),
             files,
-            found: found.len(),
+            is_unclear,
         }
     }
 
@@ -188,7 +217,7 @@ impl GoesBy {
         Told {
             inside: self.names(),
             elsewhere: self.elsewhere(),
-            more: self.more(),
+            is_unclear: self.is_unclear,
         }
     }
 
@@ -206,9 +235,9 @@ impl GoesBy {
         others.map(|file| file.display().to_string()).collect()
     }
 
-    /// How many more there are than we look at.
-    fn more(&self) -> usize {
-        self.found - self.files.len()
+    /// Whether it names more than we look at. Nobody would read a question with all of that.
+    pub fn is_too_much(&self) -> bool {
+        self.is_too_much
     }
 
     /// Whether all of it is what it was: the same files by the same names, no more and no fewer, each with
@@ -217,6 +246,29 @@ impl GoesBy {
         self.files.iter().all(|file| file.was.is_some())
             && GoesBy::look(&self.command, &self.writes, self.at.as_deref()) == *self
     }
+}
+
+/// Whether the shell makes other names of what stands in `command`, or is in a folder by then that we don't
+/// follow it to. `programs` are its words without their folders.
+fn is_unclear(command: &str, programs: &[String]) -> bool {
+    let ends = |c: char| c.is_whitespace() || "'\"`;|&()<>=,".contains(c);
+    let mut words = command.split(ends).map(|word| {
+        // This one we know.
+        let temp = ["$TMPDIR/", "${TMPDIR}/"];
+        let rest = temp.iter().find_map(|temp| word.strip_prefix(temp));
+        rest.unwrap_or(word)
+    });
+    let becomes_another = |word: &str| {
+        word.starts_with('~')
+            || word.contains(['$', '*', '?', '[', '{'])
+            // A line that goes on in the next is no name.
+            || word.contains('\\') && word != "\\"
+    };
+    let goes = |name: &str| programs.iter().filter(|program| *program == name).count();
+    command.contains('`')
+        || words.any(becomes_another)
+        || goes("cd") + goes("pushd") > 1
+        || goes("popd") > 0
 }
 
 /// A mark of all that's in `file`. Nothing if it can't be read, or there's too much.
@@ -377,16 +429,67 @@ mod tests {
     }
 
     #[test]
-    fn more_files_than_we_look_at_are_counted() {
+    fn more_than_we_look_at_is_too_much() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
-        let all: Vec<_> = (0..FILES + 3).map(|n| format!("f{n}")).collect();
-        for file in &all {
-            fs::write(folder.join(file), "").unwrap();
+        for n in 0..=FILES {
+            fs::write(folder.join(format!("f{n}")), "").unwrap();
+            fs::create_dir(folder.join(format!("d{n}"))).unwrap();
         }
-        let asked = GoesBy::look(&format!("cat {}", all.join(" ")), &only(&folder), None);
-        assert_eq!((asked.names().len(), asked.more()), (FILES, 3));
-        assert!(asked.is_still_so());
+        for kind in ["f", "d"] {
+            let names: Vec<_> = (0..=FILES).map(|n| format!("{kind}{n}")).collect();
+            let look = |names: &[String]| {
+                GoesBy::look(&format!("cat {}", names.join(" ")), &only(&folder), None)
+            };
+            assert!(look(&names).is_too_much(), "{kind}");
+            let fits = look(&names[1..]);
+            assert!(!fits.is_too_much() && fits.is_still_so(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn what_it_finds_by_less_than_a_name_is_unclear() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(folder.join("tools/all")).unwrap();
+        for file in ["tools/deploy.js", "tools/go.sh", "tools/all/index.js"] {
+            fs::write(folder.join(file), "x").unwrap();
+        }
+        let told = |command: &str| GoesBy::look(command, &only(&folder), None).told();
+        for (command, file) in [
+            ("node tools/deploy", "tools/deploy.js"),
+            ("node tools/all", "tools/all/index.js"),
+            ("node tools/all/", "tools/all/index.js"),
+        ] {
+            let told = told(command);
+            assert!(told.is_unclear && told.inside == [file], "{told:?}");
+        }
+        for unclear in [
+            "sh $X",
+            "sh ${X}/go.sh",
+            "sh tools/*.sh",
+            "sh tools/g?.sh",
+            "sh tools/[g]o.sh",
+            "sh ~/go.sh",
+            "X=~/go.sh",
+            "sh tools/{go,no}.sh",
+            "sh `which go`",
+            "sh tools/g\\o.sh",
+            "cd a && cd b && make",
+            "pushd a; popd; make",
+        ] {
+            assert!(told(unclear).is_unclear, "{unclear}");
+        }
+        for clear in [
+            "node tools/deploy.js",
+            "sh tools/go.sh",
+            "cd tools && sh go.sh",
+            "sh \"$TMPDIR/go.sh\"",
+            "git push \\\n origin main",
+            "git reset HEAD~1",
+        ] {
+            assert!(!told(clear).is_unclear, "{clear}");
+        }
     }
 
     #[test]

@@ -299,6 +299,37 @@ fn programs(git: &Path) -> String {
     }
 }
 
+/// The hooks in the project's own git that it starts by itself, for whoever works there, if it has some.
+pub fn hooks_on(folder: &Path) -> Option<String> {
+    let hooks = fs::read_dir(folder.join(".git/hooks"))
+        .into_iter()
+        .flatten();
+    let hooks = hooks.flatten().filter(|hook| {
+        let name = hook.file_name();
+        !name.to_string_lossy().ends_with(".sample") && runs(&hook.path())
+    });
+    let hooks = hooks.map(|hook| folder::in_a_line(&hook.file_name().to_string_lossy()));
+    let hooks: BTreeSet<_> = hooks.collect();
+    (!hooks.is_empty()).then(|| {
+        let hooks = hooks.into_iter().collect::<Vec<_>>().join(", ");
+        format!(
+            "These hooks in .git/hooks are on, so git starts them for you and for the agent: {hooks}. It can't \
+             change them, but they may start files of the project that it can."
+        )
+    })
+}
+
+#[cfg(unix)]
+fn runs(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(file).is_ok_and(|there| there.is_file() && there.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runs(file: &Path) -> bool {
+    file.is_file()
+}
+
 /// What the project's own git starts or reads by its settings.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GoesBy {

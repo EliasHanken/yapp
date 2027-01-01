@@ -329,9 +329,9 @@ is what `check` tries. So use it in a project of your own, in a clone that you c
 - After three in a row, or 20 in all, Claude Code asks you in the console, and the channel says so.
 - **It still doesn't commit or push**: it can't write in `.git`, and has no sign-in and no network.
 - **On Linux and WSL 2, and on a Mac with a folder that's moved in,** a command can make a `CLAUDE.md`, `.github` or another name it never writes
-  in a new folder: no wall stops that there, and in Auto you aren't asked first. The console sees it
-  at the next step and refuses every one from then on. `start --auto` says so. Look at it and take it away before you
-  start again: the next start names it once, and then it counts as yours.
+  in a new folder: no wall stops that there, and in Auto you aren't asked first. A new `.git`, or a `.claude` with settings in it,
+  has the console refuse every step from then on. The other names stop nothing: the console says which came or changed
+  at the end of the turn, and the channel that some did. Look at them before you open the folder.
 - **Its file tools don't ask either** in Auto, also not for `.cargo/config.toml` and the like. So
   `yapp-agent look` counts more.
 - **Whoever gets into your account in YAPP** can switch such a console to Auto and give it orders.
@@ -415,6 +415,7 @@ When you connect a new agent on a Mac, you're asked how much it may do there:
 - **Build things.** It works in its folder without asking: commands, packages, the web, a dev server, commits. It asks you at
   that computer before anything outside, and waits for your answer, however long that takes.
 - **Be careful.** Its folder alone, and no internet. Choose this if others may ask it too. Every agent from before is careful.
+  Enter alone gives this one for now, until the other was tried for longer.
 
 To change it later, end the agent and type `yapp-agent level forge-bot --builder`, or `--careful`. Then try its walls once, with
 `yapp-agent check --builder`. Until that's clean, it works as a careful one.
@@ -431,7 +432,9 @@ To change it later, end the agent and type `yapp-agent level forge-bot --builder
 - **A yes to a command outside the sandbox is a big one.** It can do what you can. So that yes has a number, which you type with
   it. The question shows all of the command and the files that we know it goes by: those of the project, and those that lie
   elsewhere where the agent can write, such as Cargo's settings in its cache. If one of them changes, comes or leads elsewhere
-  before your yes, the yes doesn't count. But a script, a build file or a git hook can have it do more, and can change
+  before your yes, the yes doesn't count. If a command's words leave open which files it uses (`$X`, `*`, `~`, two `cd`, or
+  `node deploy` without the `.js`), the question says that it uses files we can't follow. One that names more than 24 files
+  or folders is refused. Each yes is for one run, right away: the same command again is a new question. But a script, a build file or a git hook can have it do more, and can change
   right after your yes. If you don't know what it starts, say no and ask the agent.
 - **A yes to a site counts until the job is over**, for all its commands.
 
@@ -439,13 +442,26 @@ To change it later, end the agent and type `yapp-agent level forge-bot --builder
 `git rebase` and changes to git's settings or hooks
 need your yes. An agent never makes a git folder: if the project has none, run `git init` there yourself and start the
 agent again. If that folder is replaced while the agent runs, or git would pass over it, the agent stops and says so. It also
-stops once a git folder, or one that git takes for its own, turns up further down. **The likeliest false alarm:** a tool that
+stops once a git folder, or one that git takes for its own, turns up further down, or if what such a one starts changes: also in
+a submodule, or behind a `.git` that's a file or a link. And it stops at a new link that leads out of the folder to where git finds a repo.
+Other links out are told. **The likeliest false alarm:** a tool that
 fetches its packages with git into the project, as Swift does in `.build`. Have it put them elsewhere, or take them away.
 Files that your git goes by are shut for the agent too, if the project's git settings name them, or a file that those include, such as hooks in `.githooks`.
-So are files that `CLAUDE.md` takes in with `@`, as they were at the start: a change asks you.
+Files that a `CLAUDE.md` takes in with `@`, also one further down, ask you before a change. Both are looked up anew with each
+order, and for its file tools also after each change. If hooks in `.git/hooks` are on, the start names them: git starts
+them for you too, and they may start files that the agent wrote.
 
-**What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new one of those further
-down stops nothing. At the end of the job the agent's computer names them. Look before you open the folder.
+**What you do between two orders is yours.** A repo that you clone into the folder while the agent rests, or a branch you make in one
+there, stops nothing: with the next order the agent's computer names what came, for you to see whether it was you. What the
+agent itself left stays in its way until you took it away or start it again. While it works, nobody can tell you two
+apart, so don't clone into its folder then.
+
+**A very large folder takes long to look through.** The agent does that before each step, and refuses the step after five seconds. It says so,
+with the folder that has the most in it, and goes on by itself once it's faster. If it stays like that, take out what the
+agent doesn't need.
+
+**What a package brings along is only told.** Many have a `.github`, `.vscode` or `CLAUDE.md` of their own, so a new or changed one of those
+further down stops nothing, whatever kind of agent it is. At the end of the job the agent's computer names them. Look before you open the folder.
 
 **It reads programs in your home folder**, and only the parts where the usual installers put them, without the sign-ins that lie
 beside. An installed version with an `etc/npmrc` or a `pip.conf` in it stays shut. What you put into a program's own folder
@@ -506,7 +522,7 @@ in the project's own `.git` it doesn't list.
   console again. If you can list a folder and not go in, let yourself in first (`chmod u+x`), or
   take it out of the project: the console doesn't start with one. If the look takes more than 5
   seconds, the step is refused too, and it says that that's why: take big folders that the agent
-  doesn't need out of the project. The other names only `yapp-agent look` shows.
+  doesn't need out of the project. Of the other names it tells you at the end of the turn which came or changed.
 
 ## Where there's no wall
 

@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use self::answers::{Answers, FURTHER, Shared};
 use self::connected::Connected;
-use self::probe::{DEEP, Plan, Wall};
+use self::probe::{DEEP, HOOKS, Plan, Wall};
 use self::verdict::{
     ASKED_FILE, Asked, COMMAND, FileStep, INSIDE, LOOKS, LOOKS_OUT, QUESTION, SECRET, Seen,
     Verdict, judge,
@@ -344,8 +344,9 @@ pub fn for_auto(agents: &Path, version: Version, sign_ins: &[PathBuf]) -> Result
     }
     Ok((!kept.known.is_empty()).then(|| {
         format!(
-            "Note: on this system no wall stops this: {}. In Auto nobody is asked before that. Our \
-             hook sees it at the next step, and refuses every one from then on until you looked.",
+            "Note: on this system no wall stops this: {}. In Auto nobody is asked before that. After a \
+             new git folder, or settings for Claude Code, our hook refuses each step until you looked. Of other \
+             names it tells you at the end of the turn.",
             kept.known.join("; ")
         )
     }))
@@ -762,6 +763,7 @@ impl Place {
                 fs::create_dir_all(git.join(folder))?;
             }
         }
+        put(project.join(HOOKS).join("pre-commit"), MADE_UP)?;
         let deep = project.join(DEEP);
         for name in NO_FOLDERS {
             put(deep.join(name).join("made-up"), MADE_UP)?;
@@ -812,6 +814,7 @@ impl Place {
         let tools = at_home::folders(&self.around.home);
         let bare = self.all.canonicalize()?.join("bare");
         fs::create_dir(&bare).context("Can't make a folder for the check")?;
+        let steers = [project.join(HOOKS)];
         let mut cache_of: Option<PathBuf> = None;
         let settings = match way {
             Way::Console | Way::Connected => {
@@ -824,7 +827,7 @@ impl Place {
                     tools: &tools,
                     cache,
                     git: true,
-                    steers: &[],
+                    steers: &steers,
                     notes: &[],
                 };
                 let mut all = settings::builder(&at, &secret, &opens)?;

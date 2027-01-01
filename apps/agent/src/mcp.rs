@@ -28,8 +28,9 @@ use crate::checked::Checked;
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
-use crate::guard::{Apart, Auto, Guard, Verdict};
+use crate::guard::{Apart, Auto, Guard, Rests, Verdict};
 use crate::in_answer;
+use crate::job::shown;
 use crate::job_page::{self, AtWork, Made, Not};
 use crate::own::{Kind, Own};
 use crate::pace::Request;
@@ -80,6 +81,11 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         builds: false,
         top_git: folder::TopGit::Nothing,
         apart: Apart::default(),
+        rests: gits
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or_else(Rests::default, Rests::with),
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -366,6 +372,8 @@ struct Console {
     ready: bool,
     /// Why there's no way to YAPP any more.
     closed: Option<String>,
+    /// What came while it was at rest, for whoever sits there. It's said with the next turn.
+    came: Option<String>,
     said: HashMap<u64, Said>,
     pages: HashMap<u64, Page>,
     /// The AI gave the result of its job, and waits to hear whether that's in the page.
@@ -395,6 +403,7 @@ impl Console {
             channel: None,
             ready: false,
             closed: None,
+            came: None,
             said: HashMap::new(),
             pages: HashMap::new(),
             result: None,
@@ -506,7 +515,6 @@ impl Console {
             let not_the_hook = verdict == Verdict::NotTheHook;
             return (told(&verdict.answer().to_string(), not_the_hook), then);
         };
-        let nothing = || told("{}", false);
         if word("event") == FILE {
             let verdict = self.guard.look_at_file(asked, self.asks());
             let told = told(&verdict.answer().to_string(), false);
@@ -516,27 +524,46 @@ impl Console {
                 .map(|channel| channel.told(tells, now).1);
             return (told, then.unwrap_or_default());
         }
-        let Some(channel) = &mut self.channel else {
-            return (nothing(), Vec::new());
-        };
+        let runs = self.channel.as_ref().is_some_and(Channel::runs_a_command);
         // A command may have made one, and after the last one no step comes that would look.
-        let looks = match tells {
-            Tells::Ended(..) | Tells::Stopped(_) => channel.runs_a_command(),
-            Tells::TurnEnded(_) => true,
-            _ => false,
+        let (new_git, came) = match tells {
+            Tells::TurnEnded(_) => self.guard.ends(),
+            Tells::Ended(..) | Tells::Stopped(_) if runs => (self.guard.new_git(), Vec::new()),
+            Tells::TurnBegan => {
+                self.begins_anew();
+                self.guard.works();
+                (None, Vec::new())
+            }
+            _ => (None, Vec::new()),
         };
-        let new_git = looks.then(|| self.guard.new_git()).flatten();
+        // For whoever sits there.
+        let mut shows: Vec<_> = self.came.take().into_iter().collect();
+        shows.extend(new_git.as_ref().map(|(why, _)| why.clone()));
+        if !came.is_empty() {
+            shows.push(folder::came_along(&came, &self.guard.folder));
+        }
+        let shows = match shows.is_empty() {
+            true => told("{}", false),
+            false => told(
+                &json!({ "systemMessage": shows.join("\n") }).to_string(),
+                false,
+            ),
+        };
+        let Some(channel) = &mut self.channel else {
+            return (shows, Vec::new());
+        };
         let mut said = Vec::new();
         if let Some((_, why)) = &new_git {
             said = channel.is_shut(why, now);
+        }
+        if !came.is_empty() {
+            said.extend(channel.tells(shown::CAME_ALONG));
         }
         let (ends, then) = channel.told(tells, now);
         said.extend(then);
         let then = said;
         if !ends {
-            // For whoever sits there.
-            let shows = new_git.map(|(why, _)| json!({ "systemMessage": why }).to_string());
-            return (told(shows.as_deref().unwrap_or("{}"), false), then);
+            return (shows, then);
         }
         let why = channel.stopped();
         let mut end = json!({ "continue": false, "stopReason": why });
@@ -579,6 +606,7 @@ impl Console {
         if verdict == Verdict::NotTheHook {
             return (verdict, Vec::new());
         }
+        self.guard.works();
         match &mut self.channel {
             Some(channel) if verdict == Verdict::GoesOn || channel.is_stopped() => {
                 let (may, then) = channel.wants_to(word("id"), word("tool"), now);
@@ -943,9 +971,29 @@ impl Console {
     }
 
     /// Whether an order may go in now.
-    fn is_right(&self) -> bool {
+    fn is_right(&mut self) -> bool {
         // Which Claude Code it is comes with its first word.
-        !self.ready || self.guard.is_right()
+        if !self.ready {
+            return true;
+        }
+        match self.guard.is_at_rest() {
+            true => self.begins_anew(),
+            false => self.guard.is_right(),
+        }
+    }
+
+    /// If nothing ran since the last turn, what its person did meanwhile is theirs.
+    fn begins_anew(&mut self) -> bool {
+        if !self.guard.is_at_rest() {
+            return true;
+        }
+        let begun = self.guard.begins();
+        let is_right = begun.is_ok();
+        if let Ok(Some(came)) = begun {
+            let before = self.came.take().map(|before| before + "\n");
+            self.came = Some(before.unwrap_or_default() + &came);
+        }
+        is_right
     }
 
     fn looked(
@@ -1359,6 +1407,7 @@ mod tests {
             builds: false,
             top_git: folder::TopGit::Nothing,
             apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1417,6 +1466,7 @@ mod tests {
             builds: false,
             top_git: folder::TopGit::Nothing,
             apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: home.path().to_owned(),
@@ -1494,6 +1544,7 @@ mod tests {
             builds: false,
             top_git: folder::TopGit::Nothing,
             apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1634,6 +1685,7 @@ mod tests {
                 builds: false,
                 top_git: folder::TopGit::Nothing,
                 apart: Apart::default(),
+                rests: Rests::default(),
                 more: &[],
                 secret: "s3cret".into(),
                 home: folder.parent().unwrap().to_owned(),

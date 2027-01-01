@@ -37,7 +37,7 @@ use crate::connect::{ASKS, BUILDS, READS};
 use crate::empty::Empty;
 use crate::ends::Ends;
 use crate::folder::{self, Around, TopGit};
-use crate::guard::{Apart, Guard, Verdict, is_set};
+use crate::guard::{Apart, Guard, Rests, TOO_LONG, Verdict, is_set};
 use crate::in_answer::{InAnswer, KEPT, TOO_OLD};
 use crate::job::asks;
 use crate::job::shown::{self, Beside, Marked};
@@ -59,7 +59,7 @@ use crate::tools::{Call, Desk};
 use crate::wants::Wants;
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
-use crate::{at_home, look, notes, own_git, place, settings, setup, start, tool};
+use crate::{at_home, look, own_git, place, settings, setup, start, tool};
 use builds::Becomes;
 use docs::Docs;
 
@@ -108,6 +108,8 @@ struct Begun {
     today: (May, Option<String>),
     /// [`May::follows_its_shell`].
     follows: bool,
+    /// What it's kept from as it began.
+    apart: Apart,
 }
 
 /// Where its AI is.
@@ -273,8 +275,6 @@ struct Setup {
     /// By its person's word. What comes of it today is in `today`.
     level: Level,
     walls: Value,
-    /// Those of a Builder, if it's to be one.
-    builders: Option<Value>,
     /// Where it can write, as far as a command outside could go by what's there.
     writes: Writes,
     /// Folders with programs that a Builder may read.
@@ -286,6 +286,40 @@ struct Setup {
     guard: Guard,
     /// Never part of a message.
     secrets: Vec<String>,
+}
+
+/// What a Builder's walls are made from, at each start of its AI: git's settings and the notes can be others
+/// by then.
+struct Builds {
+    folder: PathBuf,
+    around: Around,
+    secret: String,
+    programs: Vec<PathBuf>,
+    cache: PathBuf,
+    has_git: bool,
+    /// Those further down that are known.
+    notes: Vec<PathBuf>,
+}
+
+impl Builds {
+    fn walls(&self) -> Result<(Apart, Value)> {
+        let apart = Apart::of(&self.folder, self.notes.clone());
+        let sign_ins = self.around.sign_ins();
+        let places = Places {
+            project: &self.folder,
+            agents: &self.around.agents,
+            sign_ins: &sign_ins,
+        };
+        let opens = Opens {
+            tools: &self.programs,
+            cache: &self.cache,
+            git: self.has_git,
+            steers: &apart.steers,
+            notes: &apart.notes,
+        };
+        let walls = settings::builder(&places, &self.secret, &opens)?;
+        Ok((apart, walls))
+    }
 }
 
 struct Worker {
@@ -450,8 +484,7 @@ impl Setup {
         if level == Level::Builder && top_git == TopGit::Nothing {
             tell(NO_GIT);
         }
-        let (mut builders, mut programs) = (None, Vec::new());
-        let mut apart = Apart::default();
+        let mut programs = Vec::new();
         let temp = [std::env::temp_dir(), PathBuf::from("/tmp")];
         let temp = temp.iter().filter_map(|temp| temp.canonicalize().ok());
         let mut writes = Writes {
@@ -461,22 +494,11 @@ impl Setup {
         if level == Level::Builder {
             programs = at_home::folders(&around.home);
             let cache = at_home::cache_in(&at_home::caches(&around.home), own.path())?;
-            let git = look::goes_by(&folder);
-            for word in [git.word(&folder), own_git::word()].into_iter().flatten() {
+            let git = look::goes_by(&folder).word(&folder);
+            let words = [git, look::hooks_on(&folder), own_git::word()];
+            for word in words.into_iter().flatten() {
                 tell(&word);
             }
-            apart = Apart {
-                steers: git.places,
-                notes: notes::taken_in(&folder),
-            };
-            let opens = Opens {
-                tools: &programs,
-                cache: &cache,
-                git: matches!(top_git, TopGit::Folder(_)),
-                steers: &apart.steers,
-                notes: &apart.notes,
-            };
-            builders = Some(settings::builder(&places, &secret, &opens)?);
             writes.others.insert(0, cache);
         }
         let today = May::today(level, &around, version);
@@ -490,7 +512,11 @@ impl Setup {
         let guard = Guard {
             builds: today.0 == May::Build,
             top_git,
-            apart,
+            apart: Apart {
+                below: gits.notes(),
+                ..Apart::default()
+            },
+            rests: Rests::with(&gits),
             secret: secret.clone(),
             folder: folder.clone(),
             home: around.home.clone(),
@@ -501,7 +527,7 @@ impl Setup {
             connected: true,
             auto: None,
         };
-        Ok(Setup {
+        let mut setup = Setup {
             own: own.clone(),
             owner,
             name,
@@ -512,7 +538,6 @@ impl Setup {
             empty,
             level,
             walls,
-            builders,
             writes,
             programs,
             follows: today.0.follows_its_shell(&around, version),
@@ -520,6 +545,26 @@ impl Setup {
             around,
             guard,
             secrets: vec![secret, token],
+        };
+        // Before anybody waits for it.
+        if let Some(builds) = setup.builds() {
+            setup.guard.apart = builds.walls()?.0;
+        }
+        Ok(setup)
+    }
+
+    /// What the walls of a Builder are made from, if it's to be one.
+    fn builds(&self) -> Option<Builds> {
+        // Its cache is the first place besides its folder where it can write.
+        let cache = self.writes.others.first()?;
+        (self.level == Level::Builder).then(|| Builds {
+            folder: self.folder.clone(),
+            around: self.around.clone(),
+            secret: self.guard.secret.clone(),
+            programs: self.programs.clone(),
+            cache: cache.clone(),
+            has_git: matches!(self.guard.top_git, TopGit::Folder(_)),
+            notes: self.guard.apart.below.clone(),
         })
     }
 
@@ -580,16 +625,16 @@ impl Setup {
         let tool = tool::by_id(&self.config.tool)?;
         let (folder, ours) = (self.folder.clone(), self.ours.clone());
         let (own, level) = (self.own.clone(), self.level);
-        let (walls, builders) = (self.walls.clone(), self.builders.clone());
+        let (walls, builds) = (self.walls.clone(), self.builds());
         let around = self.around.clone();
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let version = tool::version(tool, &program, &empty).await?;
             let today = May::today(level, &around, version);
             let follows = today.0.follows_its_shell(&around, version);
-            let walls = match today.0 {
-                May::Build => builders.context("The walls of a Builder aren't made")?,
-                May::LookOnly | May::WorkInItsFolder => walls,
+            let (apart, walls) = match today.0 {
+                May::Build => builds.context("It isn't to be a Builder")?.walls()?,
+                May::LookOnly | May::WorkInItsFolder => (Apart::default(), walls),
             };
             let kept = std::fs::read_to_string(session_file(&own, today.0)).ok();
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
@@ -602,6 +647,7 @@ impl Setup {
                 version,
                 today,
                 follows,
+                apart,
             })
         }))
     }
@@ -889,16 +935,20 @@ impl Worker {
     }
 
     fn begins(&mut self, order: Order) {
-        if !self.setup.guard.is_right() {
-            if let Some((why, _)) = self.setup.guard.another_top_git() {
-                tell(&why);
+        match self.setup.guard.begins() {
+            Ok(Some(came)) => {
+                tell(&came);
+                self.keeps_gits();
             }
-            let why = "something turned up in my folder that could steer the tools there.";
-            tell(
-                "Settings of its own, a new git folder or a name that steers other tools turned \
-                 up in the agent's folder. Look what's in there.",
-            );
-            return self.says(order.id(), shown::cant_go_on(why));
+            Ok(None) => {}
+            Err((why, told)) => {
+                tell(&why);
+                let why = match told {
+                    TOO_LONG => shown::FOLDER_TOO_BIG,
+                    _ => "something turned up in my folder that could steer the tools there.",
+                };
+                return self.says(order.id(), shown::cant_go_on(why));
+            }
         }
         // First of all: nothing of this order may be done by what it was before.
         match level::for_an_order(&self.setup.own, order.by()) {
@@ -920,6 +970,7 @@ impl Worker {
             Ok(starting) => {
                 let both = async move { tokio::join!(looked, starting).1 };
                 self.at = At::Starting(Box::pin(both));
+                self.setup.guard.works();
             }
             Err(why) => {
                 tell(&format!("{why:#}"));
@@ -962,6 +1013,7 @@ impl Worker {
             self.setup.follows = begun.follows;
             self.setup.guard.version = Some(begun.version);
             self.setup.guard.builds = self.setup.today.0 == May::Build;
+            self.setup.guard.apart = begun.apart;
             if was != self.setup.today {
                 tell(&self.setup.at_the_start());
             }
@@ -1278,10 +1330,12 @@ impl Worker {
                 return None;
             }
             // For a command outside: git may have another folder by now, too, and it can start git.
-            let is_so = open
-                .goes_by
-                .as_ref()
-                .is_none_or(|files| files.is_still_so() && self.setup.guard.new_git().is_none());
+            let goes_by = open.goes_by.as_ref().filter(|_| yes);
+            let shut = goes_by.and_then(|_| self.setup.guard.new_git());
+            if let Some((why, _)) = &shut {
+                tell(why);
+            }
+            let is_so = shut.is_none() && goes_by.is_none_or(GoesBy::is_still_so);
             if yes && !is_so {
                 now.no.get_or_insert(asks::NOT_THE_SAME);
                 now.job.is_refused();
@@ -1335,8 +1389,7 @@ impl Worker {
     /// what it left running.
     async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
-        self.looks_what_came();
-        self.tells_new_names();
+        self.looks_what_stays();
         self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
@@ -1404,6 +1457,9 @@ impl Worker {
             self.hears_of_a_command(&call.with);
             if self.is_after_a_command(&call.with) {
                 self.looks_what_came();
+            }
+            if call.with["event"] == FILE {
+                self.setup.guard.looks_what_they_name(&call.with);
             }
             let verdict = self.may_step(&call.with);
             self.is_refused(&call.with, &verdict);
@@ -1577,28 +1633,34 @@ impl Worker {
     /// What a command left that could start a program for its person. After the last one no step comes
     /// that would look.
     fn looks_what_came(&mut self) {
-        if let Some((why, told)) = self.setup.guard.new_git() {
+        if let Some((why, told)) = self.setup.guard.after_a_command() {
             self.is_shut(&why, told);
         }
     }
 
-    /// What came into a Builder's folder in this job and can steer other tools: each once, and by name only
-    /// at its computer.
-    fn tells_new_names(&mut self) {
-        let Some(now) = &self.now else { return };
-        let new = self.setup.guard.names_that_came();
-        if new.is_empty() {
+    /// The same once the job is over. What can only steer other tools stops nothing: it's told, each once,
+    /// and by name only at its computer.
+    fn looks_what_stays(&mut self) {
+        let Some(answers) = self.now.as_ref().map(|now| now.order.id()) else {
             return;
+        };
+        let (shut, came) = self.setup.guard.ends();
+        if let Some((why, told)) = shut {
+            self.is_shut(&why, told);
         }
-        tell(&folder::came_along(&new, &self.setup.folder));
-        self.says(now.order.id(), shown::CAME_ALONG.to_owned());
+        if !came.is_empty() {
+            tell(&folder::came_along(&came, &self.setup.folder));
+            self.says(answers, shown::CAME_ALONG.to_owned());
+            self.keeps_gits();
+        }
+    }
+
+    /// For the next start: what's known by now.
+    fn keeps_gits(&self) {
+        let own = &self.setup.own;
         let kept = serde_json::to_string(&self.setup.guard.gits);
         let kept = kept.map_err(anyhow::Error::from);
-        let kept = kept.and_then(|kept| {
-            self.setup
-                .own
-                .put(&self.setup.own.gits(), &kept, own::Kind::Kept)
-        });
+        let kept = kept.and_then(|kept| own.put(&own.gits(), &kept, own::Kind::Kept));
         if let Err(why) = kept {
             tell(&format!("{why:#}"));
         }

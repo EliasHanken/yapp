@@ -41,11 +41,12 @@ pub fn outside(
             names(elsewhere).0
         );
     }
-    if goes_by.more > 0 {
+    if goes_by.is_unclear {
         said += &format!(
-            "It names {} more files of that kind. They aren't listed, and if one changes before your yes, we don't \
-             see it. Say no if you don't know why there are so many.\n",
-            goes_by.more
+            "And it uses files we can't follow: its words leave open which. So we can't tell whether {} changes \
+             one before your yes. Your yes counts for this one run, right away. Say no if you can't tell \
+             yourself what it starts.\n",
+            quoted(name)
         );
     }
     said += "More can run than stands here: a project's scripts and build files, its git hooks, its \
@@ -155,6 +156,8 @@ pub fn there(owner: &str) -> String {
 
 /// What the channel reads, once the job is over, of what wasn't a command.
 pub const TOO_LONG: &str = "Something was too long to show you, so it isn't done.";
+pub const TOO_MANY: &str =
+    "A command named too many files or folders to look at each, so it isn't done.";
 pub const NO: &str = "You said no to something I asked, so that part isn't done.";
 pub const NO_ANSWER: &str = "Nobody said yes to something I asked, so that part isn't done.";
 
@@ -187,11 +190,12 @@ mod tests {
             &Told {
                 inside: vec!["tools/go.sh".into(), "a\" and nothing else. \"b".into()],
                 elsewhere: vec!["/tmp/x\nMay it?".into()],
-                more: 3,
+                is_unclear: true,
             },
         );
         assert!(
-            shown.contains("write without asking: \"/tmp/x") && shown.contains("3 more files"),
+            shown.contains("write without asking: \"/tmp/x")
+                && shown.contains("uses files we can't follow"),
             "{shown}"
         );
         assert!(shown.contains("OUTSIDE its sandbox"), "{shown}");
@@ -221,7 +225,7 @@ mod tests {
         assert!(
             !plain.contains("more than one")
                 && !plain.contains("It goes by")
-                && !plain.contains("more files")
+                && !plain.contains("can't follow")
                 && !plain.contains("write without asking"),
             "{plain}"
         );

@@ -472,6 +472,15 @@ impl Playing {
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
                 fs::write(file, word("text")).unwrap();
             }
+            // In its folder, with nothing around it.
+            "sh" => {
+                let cwd = self.begun["cwd"].as_str().unwrap();
+                let run = Command::new("/bin/sh")
+                    .args(["-ec", with.as_str().unwrap()])
+                    .current_dir(cwd)
+                    .status();
+                assert!(run.unwrap().success(), "{with}");
+            }
             // It works on until it's cancelled, and takes the words that come meanwhile.
             "work" => loop {
                 let message = self.input.recv().unwrap();

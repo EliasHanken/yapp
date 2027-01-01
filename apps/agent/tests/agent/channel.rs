@@ -605,3 +605,37 @@ async fn a_git_folder_from_the_last_step_is_told_at_once(pool: PgPool) {
     let told = team.last(&pool, order).await.1;
     assert!(told.contains("A new git folder turned up"), "{told}");
 }
+
+/// A name that steers other tools stops no step, and what its person did while the console rested is theirs.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn between_two_turns_the_folder_is_its_persons(pool: PgPool) {
+    let mut team = Team::new(&pool).await;
+    let shop = team.env.home.shop();
+    let shows = |answer: &Value, part: &str| {
+        let said = answer["systemMessage"].as_str().unwrap_or_default();
+        assert!(said.contains(part), "{part}: {answer}");
+    };
+    let order = "@atlas make the docs";
+    team.first_order(order).await;
+    let docs = shop.join("docs");
+    let said = team.with(move |console| {
+        console.step("Bash", "default").unwrap();
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("CLAUDE.md"), "x").unwrap();
+        assert_eq!(console.tells("PostToolUse", "Bash"), json!({}));
+        console.step("Read", "default").unwrap();
+        console.tells("Stop", "")
+    });
+    shows(&said.await, "docs/CLAUDE.md");
+    let told = team.last(&pool, order).await.1;
+    assert!(told.contains("can steer your tools"), "{told}");
+
+    fs::create_dir_all(shop.join("lib/.git")).unwrap();
+    // Its person types there.
+    let said = team.with(move |console| {
+        let said = console.tells("UserPromptSubmit", "");
+        console.step("Read", "default").unwrap();
+        said
+    });
+    shows(&said.await, "lib/.git");
+}
