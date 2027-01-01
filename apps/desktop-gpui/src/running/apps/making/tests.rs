@@ -224,6 +224,7 @@ impl Opened<'_> {
 
     /// Until something is called just that. "Start" is in other words on the page too, while its
     /// button is still "Stop".
+    #[cfg(unix)]
     fn comes_to_offer(&mut self, name: &str) {
         self.comes_to(name, |label| label == name);
     }
