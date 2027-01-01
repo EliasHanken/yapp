@@ -2,8 +2,7 @@
 //! docs/plans/2026-12-22-channel-sections.md): against the real server, and in the cache
 //! what's only this device's, folding and Quiet.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::path::Path;
 

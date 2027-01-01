@@ -1,8 +1,7 @@
 //! What you picked lately in the composer's lists, kept on this device.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::Env;

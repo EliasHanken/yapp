@@ -2,8 +2,7 @@
 //! allows: people with whatever roles come up try things, and each time the app's answer,
 //! from what the server told that person, is compared with the server's.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

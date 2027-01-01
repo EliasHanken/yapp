@@ -1,8 +1,7 @@
 //! Docs in the app's core (`docs.v1`, `docs.tree.v1`, docs/plans/2026-12-27-docs.md), against
 //! the real server.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use sqlx::PgPool;
 use support::{Env, eventually};

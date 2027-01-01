@@ -1,8 +1,11 @@
 //! The client's tests, one module a file, in one binary (see apps/server/tests/all.rs).
 //! Run one file's with `cargo test -p yapp-client-core --test client_core friends::`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+// Two have a copy of the server's helpers.
 #![allow(clippy::duplicate_mod)]
+
+// The one copy of the helpers: one in each file was compiled 87 times.
+mod support;
 
 mod account;
 mod agents;

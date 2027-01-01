@@ -2,8 +2,7 @@
 //! docs/plans/2026-12-22-roles-and-permissions.md), against the real server: making and
 //! giving one, and the app of whoever gets it knowing at once what it may do.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

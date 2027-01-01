@@ -1,8 +1,7 @@
 //! Focus, Mixed or Play from the client: the workspace's, and your own before it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

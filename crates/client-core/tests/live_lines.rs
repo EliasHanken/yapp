@@ -2,8 +2,7 @@
 //! sheet is followed, those who watch see each other, and whoever loses it has nothing left.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

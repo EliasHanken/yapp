@@ -2,8 +2,7 @@
 //! others as what they are. The recording here only looks like Opus: nothing decodes it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

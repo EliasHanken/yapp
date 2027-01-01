@@ -3,8 +3,7 @@
 //! times are short, and what matters is what stops it, what starts it and what follows.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

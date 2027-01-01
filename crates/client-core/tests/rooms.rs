@@ -3,8 +3,7 @@
 //! and joins it, everyone's list has it and loses it, and only its maker's app knows it
 //! as theirs.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::time::Duration;
 
