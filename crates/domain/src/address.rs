@@ -14,7 +14,8 @@ use crate::text::is_hidden_char;
 const WEB: [&str; 2] = ["https://", "http://"];
 const WWW: &str = "www.";
 
-/// What the sentence puts after an address, and the quotes around one.
+/// What the sentence puts after an address, and the quotes around one. A `_` is the address's
+/// own unless it closes italics ([`Italics`]).
 const MARKS: &str = ".,;:!?'*_~…’‘”“»«›‹";
 
 /// Each address in `text`: its byte range, without the sentence's own marks after it. Not
@@ -22,6 +23,7 @@ const MARKS: &str = ".,;:!?'*_~…’‘”“»«›‹";
 /// know.
 pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
     let closed = LazyCell::new(|| closed_brackets(text));
+    let mut italics = Italics::default();
     let mut from = 0;
     text.match_indices(['h', 'w', '@'])
         .filter_map(move |(at, first)| {
@@ -36,12 +38,45 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
             let begins = starts_web(text, at)?;
             // What was looked at isn't looked at again, also when it's no address: a text full
             // of beginnings costs no more than a plain one.
-            let span = at..web_end(text, at, begins, &closed);
+            let open = italics.open_at(text, at);
+            let span = at..web_end(text, at, begins, &closed, open);
+            italics.read = span.end;
             from = span.end.max(at + begins.len());
             let address = &text[span.clone()];
             let whole = address.len() > begins.len() && (begins != WWW || has_a_site(address));
             whole.then_some(span)
         })
+}
+
+/// The `_` that opened italics on a line, as far as it's been read.
+#[derive(Default)]
+struct Italics {
+    read: usize,
+    open: usize,
+}
+
+impl Italics {
+    /// How many `_` are open before `at`: as many close them. Each part of the text is read
+    /// once, and what's in an address isn't.
+    fn open_at(&mut self, text: &str, at: usize) -> usize {
+        while let Some(next) = text[self.read..at].find(['_', '\n']) {
+            let start = self.read + next;
+            let rest = &text[start..];
+            let many = rest.len() - rest.trim_start_matches('_').len();
+            self.read = start + many.max(1);
+            let before = text[..start].chars().next_back();
+            let after = text[self.read..].chars().next();
+            let in_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let at_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+            if many == 0 || (self.open > 0 && !at_space(before) && !in_word(after)) {
+                self.open = 0;
+            } else if self.open == 0 && !in_word(before) && !at_space(after) {
+                self.open = many;
+            }
+        }
+        self.read = self.read.max(at);
+        self.open
+    }
 }
 
 /// What `text` begins with, if that's a web address.
@@ -68,8 +103,14 @@ fn has_a_site(address: &str) -> bool {
 /// Where the web address at `at`, which starts with `begins`, ends: before a space or a sign no
 /// address has, before a bracket that isn't closed or opened in it (`…/Rust_(language)` is
 /// whole, in brackets of the sentence's too), at a comma before the next address, and before
-/// the marks of the sentence.
-fn web_end(text: &str, at: usize, begins: &str, closed: &HashMap<usize, usize>) -> usize {
+/// the marks of the sentence, with the `_` that close the `open` ones.
+fn web_end(
+    text: &str,
+    at: usize,
+    begins: &str,
+    closed: &HashMap<usize, usize>,
+    open: usize,
+) -> usize {
     let mut end = at + begins.len();
     let mut in_host = true;
     while let Some(c) = text[end..].chars().next() {
@@ -86,7 +127,14 @@ fn web_end(text: &str, at: usize, begins: &str, closed: &HashMap<usize, usize>) 
             _ => end + c.len_utf8(),
         };
     }
-    at + text[at..end].trim_end_matches(|c| MARKS.contains(c)).len()
+    let kept = at + text[at..end].trim_end_matches(|c| MARKS.contains(c)).len();
+    let marks = &text[kept..end];
+    let low_lines = marks.len() - marks.trim_start_matches('_').len();
+    // No host ends in one.
+    match in_host {
+        true => kept,
+        false => kept + low_lines.saturating_sub(open),
+    }
 }
 
 fn ends_an_address(c: char) -> bool {
@@ -236,6 +284,39 @@ mod tests {
         }
     }
 
+    /// One in 64 YouTube links ends so.
+    #[test]
+    fn a_low_line_at_the_end_is_the_addresss_unless_it_closes_italics() {
+        for address in [
+            "https://youtu.be/dQw4w9WgXc_",
+            "https://youtu.be/dQw4w9WgX__",
+            "www.a.example/watch?v=a_b_",
+            "https://a.example/#_",
+        ] {
+            for (before, after) in [
+                ("", ""),
+                ("see ", "."),
+                ("(", ")"),
+                ("**", "**"),
+                ("_", "_"),
+                ("_see ", "_, yes"),
+                ("**_", "_**"),
+                ("__", "__"),
+                ("_so_ ", ""),
+                ("_so\n", ""),
+                ("snake_case _ a_ ", ""),
+                ("_https://b.example/_x_ ", ""),
+                ("_https://b.example/_x and ", "_"),
+                ("https://b.example/_x ", ""),
+            ] {
+                let text = format!("{before}{address}{after}");
+                assert_eq!(found(&text).last(), Some(&address), "{text}");
+            }
+        }
+        let host = "https://a.example";
+        assert_eq!(found("https://a.example_"), [host], "no host ends so");
+    }
+
     #[test]
     fn brackets_that_belong_to_the_address_stay() {
         let page = "https://a.example/Rust_(language)";
@@ -378,6 +459,7 @@ mod tests {
             "https://a.b/(",
             "(https://a.b)",
             "_",
+            "_a https://a.b/_ ",
         ] {
             let text = piece.repeat(400_000 / piece.len());
             let began = Instant::now();

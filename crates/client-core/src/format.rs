@@ -1186,6 +1186,23 @@ mod tests {
     }
 
     #[test]
+    fn a_low_line_at_an_addresss_end_is_read_as_its_own_or_as_italics() {
+        let address = "https://youtu.be/dQw4w9WgXc_";
+        assert_eq!(looks(address), [(address, "l".into())]);
+        for text in [format!("_{address}_"), "_https://a.example/x_".to_owned()] {
+            let inside = &text[1..text.len() - 1];
+            assert_eq!(
+                looks(&text),
+                [
+                    ("_", "im".into()),
+                    (inside, "il".into()),
+                    ("_", "im".into())
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn an_address_in_code_or_in_a_link_is_no_link_of_its_own() {
         for text in [
             "`https://a.example`",
