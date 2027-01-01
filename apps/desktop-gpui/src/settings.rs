@@ -1582,7 +1582,10 @@ mod tests {
             (
                 SettingsTab::Invites,
                 |p| p.invites = Some(Remote::Loaded(Vec::new())),
-                &["People can only join with an invite link."],
+                &[
+                    "People can only join with an invite link. Each one is for 1 person who is \
+                     new to YAPP: they make their account with it, within 7 days.",
+                ],
             ),
             (
                 SettingsTab::Account,
