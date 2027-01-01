@@ -25,6 +25,15 @@ struct Says {
 
 /// The page Invites over such a server, and what it was asked to make.
 fn links(cx: &mut TestAppContext, me: Role, says: Says) -> (Page<'_>, Arc<Mutex<Vec<Asked>>>) {
+    links_from(cx, me, says, RunPage::Invites)
+}
+
+fn links_from(
+    cx: &mut TestAppContext,
+    me: Role,
+    says: Says,
+    first: RunPage,
+) -> (Page<'_>, Arc<Mutex<Vec<Asked>>>) {
     let made = Arc::new(Mutex::new(Vec::new()));
     let (heard, id) = (made.clone(), WorkspaceId::new());
     let mut mona = member(Role::Owner);
@@ -60,14 +69,7 @@ fn links(cx: &mut TestAppContext, me: Role, says: Says) -> (Page<'_>, Arc<Mutex<
         };
         std::future::ready((200, answer.to_string()))
     });
-    let page = page_in(
-        cx,
-        served,
-        id,
-        Standing::built_in(me),
-        RunPage::Invites,
-        true,
-    );
+    let page = page_in(cx, served, id, Standing::built_in(me), first, true);
     (page, made)
 }
 
@@ -236,6 +238,27 @@ fn who_may_not_reads_whom_to_ask(cx: &mut TestAppContext) {
         let (_, body) = p.the_link(&made);
         assert_ne!(body["creates_accounts"], json!(true), "{case}");
     }
+}
+
+/// Only the page Invites asks what you may, also when you come to it from another.
+#[gpui::test]
+fn coming_from_another_page_its_asked_then(cx: &mut TestAppContext) {
+    let says = Says {
+        owner_may: Some(false),
+        administers: true,
+        as_owner: false,
+    };
+    let (mut p, _) = links_from(cx, Role::Admin, says, RunPage::People);
+    p.all_answered();
+    assert!(p.until(|p, _| p.invite_form.owner_may().is_some()));
+    assert_eq!(
+        p.view.read_with(p.cx, |p, _| p.invite_form.new_people()),
+        None
+    );
+    p.view
+        .update(p.cx, |p, cx| p.select_tab(RunPage::Invites, cx));
+    p.asked_who_may();
+    assert_eq!(p.choices(), [is(NEW, true, true), is(HAS, false, true)]);
 }
 
 /// Nothing is chosen for you while it's asked, so nothing changes under your hand.
