@@ -395,7 +395,6 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM channel_mutes WHERE user_id = $1",
         "DELETE FROM thread_follows WHERE user_id = $1",
         "DELETE FROM app_interactions WHERE user_id = $1",
-        "UPDATE app_asks SET answer_says = NULL WHERE answered_by = $1",
         "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
         "DELETE FROM held_messages WHERE author_id = $1",
         "DELETE FROM member_timeouts WHERE user_id = $1",
@@ -418,6 +417,12 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
     crate::games::players::forget(&mut *tx, user, None).await?;
     let exports = super::export::remove_for(&mut *tx, user).await?;
     let friends = crate::friends::forget(&mut *tx, user).await?;
+    // Last: whoever stops an app, or writes down that an ask is over, holds the channel, the app
+    // and where it's installed before the ask, and some of the above needs those.
+    sqlx::query("UPDATE app_asks SET answer_says = NULL WHERE answered_by = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     Ok(Purged {
         sharers,
         objects,
