@@ -1,9 +1,18 @@
 //! Draws a view again at a moment it waits for, and not at every refresh of the screen until
 //! then: what moves a few times a second has the whole window drawn only as often.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Task, Window};
+
+/// The next moment after `now` that's a whole number of `every`, so that all that moves by itself
+/// is drawn in the same frames, and not each in its own.
+pub(crate) fn in_step(now: Instant, every: Duration) -> Instant {
+    thread_local!(static BEGAN: Instant = Instant::now());
+    let gone = now.saturating_duration_since(BEGAN.with(|began| *began));
+    let into = gone.as_nanos() % every.as_nanos();
+    now + every - Duration::from_nanos(into as u64)
+}
 
 /// When the view is drawn next. Dropped, it isn't.
 #[derive(Default)]

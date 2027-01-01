@@ -230,6 +230,27 @@ fn it_stops_where_it_is_while_nobody_sees_it() {
     assert_eq!(course.much(State::YourYes), 1.0);
 }
 
+/// Halfway between two shapes it would be neither.
+#[test]
+fn a_change_comes_to_its_end_where_nobody_sees_it() {
+    let mut now = Instant::now();
+    let mut course = Course::new(Some(State::Idle), now);
+    let mut go_on = |course: &mut Course, frames, pace| {
+        let mut due = None;
+        for _ in 0..frames {
+            now += FRAME;
+            due = course.go_on(Some(State::Working), now, pace);
+        }
+        due
+    };
+    go_on(&mut course, 3, Pace::Moves);
+    assert!(course.much(State::Working) < 1.0);
+    assert!(go_on(&mut course, 1, Pace::Stops).is_some(), "it goes on");
+    assert_eq!(go_on(&mut course, 60, Pace::Stops), None);
+    let much = [State::Working, State::Idle].map(|state| course.much(state));
+    assert_eq!(much, [1.0, 0.0]);
+}
+
 /// Everybody sees an agent in the same pattern, also in a later version: it's how it's known.
 #[test]
 fn an_agent_keeps_its_pattern() {

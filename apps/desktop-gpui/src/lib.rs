@@ -11,6 +11,7 @@
 mod a11y_tree;
 mod activity;
 mod ahead;
+mod ai_field;
 mod alone;
 mod app_card;
 mod app_commands;

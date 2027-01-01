@@ -77,7 +77,9 @@ actions!(
     yapp,
     [
         ToggleSearch,
-        /// ⌘J: the composer's actions palette.
+        /// ⌘J: the message field asks an agent, or is for the chat again.
+        ToggleAi,
+        /// ⇧⌘J: the composer's actions palette.
         ToggleActions,
         /// ⌘U: pick files to send with the message.
         AttachFiles,
@@ -335,6 +337,7 @@ pub struct Shell {
     pub(crate) aside: crate::aside::Asides,
     /// Asking a bot aloud there (`ask.rs`).
     pub(crate) ask: crate::ask::Asks,
+    pub(crate) ai_field: crate::ai_field::AiField,
     /// The modifiers last heard of while a key to talk was held.
     pub(crate) modifiers_heard: gpui::Modifiers,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
@@ -426,7 +429,7 @@ pub struct Shell {
     /// Whether the window has focus: reading only counts while it does.
     pub(crate) window_active: bool,
     /// Files picked or dropped to go with the next message.
-    /// The ⌘J palette, while it's open (#165).
+    /// The ⇧⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
     /// The press that closed the palette, and whose it was.
     pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
@@ -860,6 +863,7 @@ impl Shell {
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
             ask: crate::ask::Asks::new(window, cx),
+            ai_field: crate::ai_field::AiField::new(cx),
             modifiers_heard: Default::default(),
             stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -1333,8 +1337,12 @@ impl Shell {
             Some(ClientEvent::Waved { from, answers }) => self.waved(from, answers, cx),
             // Not drawn yet (docs/plans/2026-12-30-playing.md, slice 2).
             Some(ClientEvent::DoingChanged) => {}
-            // Nor what agents do (#1233).
-            Some(ClientEvent::AgentDoingChanged { .. }) => {}
+            // What your agents do is read while rendering (`ai_field.rs`).
+            Some(ClientEvent::AgentDoingChanged { channel_id }) => {
+                if self.channel == Some(channel_id) {
+                    cx.notify();
+                }
+            }
             // Settings › Account follows the list itself, while it's open; a new one is
             // asked about after any event (`passkey_added.rs`).
             Some(ClientEvent::PasskeysChanged) => {}
@@ -1543,6 +1551,7 @@ impl Shell {
                 self.ahead.changed(None);
                 self.who_is_there_changed(cx);
                 self.look_for_the_first_to_ask(cx);
+                self.look_at_your_agents(cx);
                 if ev.is_none() {
                     self.follow_connection(cx);
                     self.follows_changed(None, cx);
@@ -1737,16 +1746,17 @@ impl Shell {
         }
         self.note_left_at(channel);
         self.note_opened(channel);
-        let client = &self.client;
         // Keep the view being left, so a revisit refreshes instead of rebuilding.
         if let (Some(prev), Some(list)) = (self.channel, self.list.take()) {
             self.views.insert(prev, list.view);
         }
         self.channel = Some(channel);
+        self.ai_field_elsewhere(cx);
         let placeholder = self.composer_placeholder();
         (self.composer.input).update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self.found = None;
         self.loading_older = false;
+        let client = &self.client;
         match crate::views::take_or_open(
             &mut self.views,
             channel,
@@ -2051,6 +2061,9 @@ impl Shell {
             Layer::Reply => self
                 .composer(self.writing_in)
                 .is_some_and(|c| c.replying_to().is_some()),
+            Layer::AiField => {
+                self.writing_in == ComposeTarget::Channel && self.asks_agent().is_some()
+            }
             Layer::Thread => self.thread.is_some(),
             Layer::Selection => self.text_selection.is_some(),
             Layer::Highlight => self.found.is_some(),
@@ -2957,7 +2970,7 @@ impl Shell {
         self.go_and_read(channel, cx);
     }
 
-    /// Run an action picked in the ⌘K or ⌘J palette.
+    /// Run an action picked in the ⌘K or ⇧⌘J palette.
     pub(crate) fn run_command(
         &mut self,
         command: Command,
@@ -3027,6 +3040,7 @@ impl Shell {
             Command::Listen => self.listen_from_keys(window, cx),
             Command::StopListening => self.stop_hearing(cx),
             Command::Games => self.open_games(window, cx),
+            Command::AskAgent => self.ask_an_agent(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
@@ -3740,6 +3754,7 @@ impl Render for Shell {
         self.settle_call_details(window, cx);
         self.settle_aside(window, cx);
         self.settle_ask(window, cx);
+        self.settle_ai_field(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
@@ -3776,6 +3791,7 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleAi, window, cx| this.toggle_ai(window, cx)))
             .on_action(
                 cx.listener(|this, _: &AttachFiles, window, cx| this.attach_by_key(window, cx)),
             )

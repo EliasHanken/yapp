@@ -7,6 +7,7 @@ use gpui::{SpringConfig, SpringState};
 
 use super::orbs::Form;
 use super::{Dot, Dots, State, movement};
+use crate::wake::in_step;
 
 /// Each kind of work is shown for at least so long. What came and went meanwhile isn't shown.
 pub(super) const SHOWN: Duration = Duration::from_millis(600);
@@ -25,7 +26,7 @@ const SETTLED: f32 = 0.002;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pace {
     Moves,
-    /// Nobody would see it move: it stops where it is, until somebody does.
+    /// Nobody would see it move: it stops as soon as it's whole, until somebody does.
     Stops,
     /// Nothing may move. What it shows is as true.
     Still,
@@ -72,16 +73,20 @@ impl Course {
         let passed = now.saturating_duration_since(self.at).min(LATE);
         self.at = now;
         // The time of what begins now begins with this frame.
-        self.pass(passed, pace);
+        let ends = pace == Pace::Stops && self.turns();
+        self.pass(passed, if ends { Pace::Moves } else { pace });
         let was = self.shown;
         let changes = self.turn_to(state, now);
-        if pace != Pace::Moves {
-            if pace == Pace::Still || self.shown != was {
-                self.parts = vec![whole(self.shown)];
-            }
-            return changes;
+        if pace == Pace::Still || pace == Pace::Stops && self.shown != was {
+            self.parts = vec![whole(self.shown)];
         }
-        [changes, self.moves().map(|every| next(now, every))]
+        let moves = match pace {
+            Pace::Moves => self.moves(),
+            // Between two shapes it would be neither: the change it's in comes to its end.
+            Pace::Stops => self.turns().then_some(TURNING),
+            Pace::Still => None,
+        };
+        [changes, moves.map(|every| in_step(now, every))]
             .into_iter()
             .flatten()
             .min()
@@ -141,10 +146,15 @@ impl Course {
             .retain(|part| part.state == shown || part.much.position > 0.0);
     }
 
+    /// Whether it's on its way from one state to another.
+    fn turns(&self) -> bool {
+        let turning = |part: &Part| part.state != self.shown || part.much.position != 1.0;
+        self.parts.iter().any(turning)
+    }
+
     /// How often it has to be drawn; `None` once it's still.
     fn moves(&self) -> Option<Duration> {
-        let turning = |part: &Part| part.state != self.shown || part.much.position != 1.0;
-        if self.parts.iter().any(turning) {
+        if self.turns() {
             return Some(TURNING);
         }
         let goes_on = |part: &Part| part.state.ends().is_none_or(|ends| part.t < ends);
@@ -187,15 +197,6 @@ fn whole(state: State) -> Part {
         },
         t: state.plain_at(),
     }
-}
-
-/// The next moment after `now` that's a whole number of `every`, so that all balls are drawn
-/// in the same frames, and not each in its own.
-fn next(now: Instant, every: Duration) -> Instant {
-    thread_local!(static BEGAN: Instant = Instant::now());
-    let gone = now.saturating_duration_since(BEGAN.with(|began| *began));
-    let into = gone.as_nanos() % every.as_nanos();
-    now + every - Duration::from_nanos(into as u64)
 }
 
 /// A number from 0 to 1 that is always the same for a dot, and unlike its neighbours'.

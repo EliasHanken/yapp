@@ -354,7 +354,7 @@ fn command_shift_g_does_nothing_where_you_may_not_write(cx: &mut TestAppContext)
 #[gpui::test]
 fn command_shift_g_does_nothing_over_the_actions(cx: &mut TestAppContext) {
     let mut o = writing(cx);
-    walk(&mut o, &["cmd-j", "cmd-shift-g"]);
+    walk(&mut o, &["cmd-shift-j", "cmd-shift-g"]);
     assert!(o.shell(|s, _, _| s.actions.is_some() && !s.has_modal()));
 }
 

@@ -443,7 +443,7 @@ impl Shell {
         {
             self.leave_edit(cx);
         }
-        // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
+        // Its composer's menus and ⇧⌘J palette go with it, or, unseen, they'd still
         // take clicks and Escape.
         if self.tools_for == ComposeTarget::Thread {
             self.add_menu.close();

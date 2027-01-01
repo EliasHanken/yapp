@@ -53,6 +53,8 @@ pub(crate) enum Layer {
     Command,
     DraftGif,
     Reply,
+    /// The field asks an agent (`ai_field.rs`): it's for the chat again, with what's in it.
+    AiField,
     /// The same with the chat beside it (`watch_and_talk.rs`): what's being written there
     /// goes first.
     EnlargedBesideChat,
@@ -68,7 +70,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 31] = [
+    const TOP_FIRST: [Layer; 32] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -93,6 +95,7 @@ impl Layer {
         Layer::Command,
         Layer::DraftGif,
         Layer::Reply,
+        Layer::AiField,
         Layer::EnlargedBesideChat,
         Layer::Thread,
         Layer::Selection,
@@ -130,6 +133,7 @@ impl Layer {
                 | Layer::Command
                 | Layer::DraftGif
                 | Layer::Reply
+                | Layer::AiField
                 | Layer::AnswerCard
         )
     }
@@ -358,6 +362,7 @@ impl Shell {
             Layer::CommandForm => self.close_form(self.writing_in(), cx),
             Layer::Command => self.cancel_command(self.writing_in(), window, cx),
             Layer::DraftGif => self.remove_draft_gif(self.writing_in(), cx),
+            Layer::AiField => self.turn_to_ai(false, window, cx),
             Layer::Reply => {
                 self.cancel_reply(self.writing_in(), cx);
             }
@@ -407,6 +412,7 @@ mod tests {
             Layer::Command,
             Layer::DraftGif,
             Layer::Reply,
+            Layer::AiField,
             Layer::AnswerCard,
         ];
         for layer in Layer::TOP_FIRST {

@@ -145,18 +145,18 @@ fn the_theme_changes_from_either_list(cx: &mut TestAppContext) {
     o.cx.simulate_input("theme dark");
     o.cx.simulate_keystrokes("enter");
     assert_eq!(chosen(&mut o), Appearance::Dark);
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     o.cx.simulate_input("light");
     assert!(at(&rows(&mut o), "Theme: light").is_some());
     o.cx.simulate_keystrokes("enter");
     assert_eq!(chosen(&mut o), Appearance::Light);
 }
 
-/// ⌘J is the same list, starting at the composer's part.
+/// ⇧⌘J is the same list, starting at the composer's part.
 #[gpui::test]
 fn the_composers_list_goes_on_with_the_rest_of_the_app(cx: &mut TestAppContext) {
     let (mut o, _) = home(cx);
-    o.cx.simulate_keystrokes("cmd-j");
+    o.cx.simulate_keystrokes("cmd-shift-j");
     let shown = rows(&mut o);
     let (own, rest) = (at(&shown, "Create poll"), at(&shown, "Open settings"));
     assert!(own.is_some() && rest.is_some(), "{shown:?}");

@@ -38,7 +38,7 @@ In code:
 A message list can be walked by keyboard, and the row it's on is treated like the
 hovered one:
 
-- ⇧Tab in a composer (or "Go to the messages" in ⌘J) puts the keyboard on its list's
+- ⇧Tab in a composer (or "Go to the messages" in ⇧⌘J) puts the keyboard on its list's
   newest row, or back on the row it was on. ↑ ↓ Home End move; ↑ at the top loads older
   messages. Escape goes back to the composer; Tab and ⇧Tab move focus as anywhere.
 - That row shows its bar and is lit; while it does, the row under a resting pointer

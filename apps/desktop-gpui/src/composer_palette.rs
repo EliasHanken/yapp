@@ -1,4 +1,4 @@
-//! The ⌘J palette over the composer (#165 step b): everything the composer can do and,
+//! The ⇧⌘J palette over the composer (#165 step b): everything the composer can do and,
 //! after it, everything the rest of the app can (`palette`), searched by name. What's
 //! offered, the order, the scopes and the preview are the engine's
 //! (`yapp_client_core::composer::Palette`); this view builds its sources from what the
@@ -74,7 +74,7 @@ pub(crate) struct ActionsPalette {
 }
 
 impl Shell {
-    /// ⌘J: open the palette for the composer you're writing in, or close it. Where that
+    /// ⇧⌘J: open the palette for the composer you're writing in, or close it. Where that
     /// composer isn't, nothing: what's in its place stays.
     pub(crate) fn toggle_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.actions.is_some() {
@@ -153,7 +153,7 @@ impl Shell {
         }
     }
 
-    /// Whether a key may do something in `target`'s composer (⌘J, ⌘U, ⇧⌘T): it's in sight,
+    /// Whether a key may do something in `target`'s composer (⌘J, ⇧⌘J, ⌘U, ⇧⌘T): it's in sight,
     /// or behind nothing but your call, which makes room for it then. Else the key would
     /// change what nobody sees.
     pub(crate) fn box_takes_keys(&self, target: ComposeTarget) -> bool {
@@ -203,7 +203,11 @@ impl Shell {
             offered.push(GO_TO_MESSAGES);
         }
         if target == ComposeTarget::Channel {
-            offered.extend([SEND_LATER, SEND_SILENTLY]);
+            // An agent takes an order as it's sent, and not one that waited.
+            if self.asks_agent().is_none() {
+                offered.push(SEND_LATER);
+            }
+            offered.push(SEND_SILENTLY);
         }
         let (me, may_post) = (self.client.user_id(), self.may_change_words());
         if (self.newest_rows(target))
@@ -488,7 +492,7 @@ impl Shell {
         }
     }
 
-    /// A press outside the palette: close it. The ⌘J button that opened it would open it
+    /// A press outside the palette: close it. The ⇧⌘J button that opened it would open it
     /// again on the same press, so the press is remembered for it.
     fn actions_press_out(
         &mut self,
@@ -502,7 +506,7 @@ impl Shell {
         self.close_actions(window, cx);
     }
 
-    /// The ⌘J button: toggle the palette, unless this press already closed it.
+    /// The ⇧⌘J button: toggle the palette, unless this press already closed it.
     pub(crate) fn actions_button(
         &mut self,
         click: &ClickEvent,
@@ -597,6 +601,9 @@ impl Shell {
     /// The composer's placeholder: `Message #general`, or `Message Ann` in a
     /// conversation.
     pub(crate) fn composer_placeholder(&self) -> String {
+        if let Some(asks) = self.ai_placeholder() {
+            return asks;
+        }
         match self.current_channel() {
             Some(channel) if channel.medium == yapp_domain::ChannelMedium::Forum => {
                 format!("Write a new post in {}", channel.name)
@@ -1042,14 +1049,14 @@ mod tests {
         assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);
     }
 
-    /// Its list is drawn over the message box: where that isn't, ⌘J does nothing, or the
+    /// Its list is drawn over the message box: where that isn't, ⇧⌘J does nothing, or the
     /// list would have the keys though nobody sees it.
     #[gpui::test]
     fn cmd_j_does_nothing_where_the_message_box_isnt(cx: &mut TestAppContext) {
         for (what, hide) in HIDES {
             let mut o = without_the_box(cx, hide);
             let had = o.cx.update(|window, cx| window.focused(cx));
-            o.cx.simulate_keystrokes("cmd-j");
+            o.cx.simulate_keystrokes("cmd-shift-j");
             assert!(o.shell(|s, _, _| s.actions.is_none()), "{what}");
             let has = o.cx.update(|window, cx| window.focused(cx));
             assert_eq!(had, has, "{what}: the keys stay");
@@ -1092,7 +1099,7 @@ mod tests {
         o.bring_to_front();
         let found = RefCell::new(Vec::new());
         shortcut::testing::with_both_names(&mut o, |o| {
-            o.cx.simulate_keystrokes("cmd-j");
+            o.cx.simulate_keystrokes("cmd-shift-j");
             o.cx.simulate_input("go to the messages");
             let tree = crate::a11y_tree::tree(o.cx);
             let row = tree.with_role("ListBoxOption")[0].label.clone();
@@ -1181,7 +1188,7 @@ mod tests {
                 s.client.pretend_server_has(true, true);
                 s.focus_composer(window, cx);
             });
-            o.cx.simulate_keystrokes("cmd-j");
+            o.cx.simulate_keystrokes("cmd-shift-j");
             assert!(o.shell(|s, _, _| s.actions.is_some()), "{what}");
             o.shell(|s, _, cx| {
                 come(s);

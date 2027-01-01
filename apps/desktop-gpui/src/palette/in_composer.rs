@@ -1,4 +1,4 @@
-//! The rest of the app in ⌘J, after what the composer does: the same list as ⌘K, so
+//! The rest of the app in ⇧⌘J, after what the composer does: the same list as ⌘K, so
 //! either finds everything.
 
 use yapp_client_core::composer::{

@@ -147,8 +147,10 @@ fn the_ball_of_a_job_does_what_its_page_says() {
             quiet_since: quiet.then_some(now),
             ahead: time::Duration::ZERO,
         };
-        assert_eq!(doing(&tab, None, yours), None, "nothing is known");
-        doing(&tab, Some(&page), yours).expect("the page says it")
+        assert_eq!(doing(&tab, None, yours, now), None, "nothing is known");
+        let later = doing(&tab, Some(&page), yours, now + time::Duration::MINUTE);
+        assert_ne!(later, Some(State::Done), "no longer news");
+        doing(&tab, Some(&page), yours, now).expect("the page says it")
     };
     use RowTone::{Bad, Busy, Good, Off, Warning};
     assert_eq!(does(false, Busy, false, true), State::Working);
@@ -208,13 +210,29 @@ fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
     answers(&mut o, stands(1, RowTone::Good));
     assert_eq!(shows(&mut o), State::Idle, "nor is it news now");
 
-    // One at work isn't said to be while nobody knows.
-    o.shell(|s, _, cx| {
-        let mut tab = s.panels_here()[0].clone();
-        tab.job.as_mut().unwrap().over = false;
-        s.panels_listed(s.channel.unwrap(), vec![tab], cx);
+    // Its page may come before the list says it's over, and both long after it was.
+    let over = |o: &mut Opened<'_>, over| {
+        o.shell(|s, _, cx| {
+            let mut tab = s.panels_here()[0].clone();
+            tab.job.as_mut().unwrap().over = over;
+            s.panels_listed(s.channel.unwrap(), vec![tab], cx);
+        });
+    };
+    over(&mut o, false);
+    let long_ago = stands(2, RowTone::Good).map(|mut page| {
+        if let yapp_protocol::panels::PanelAnswer::Page { changed_at, .. } = &mut page {
+            *changed_at -= time::Duration::HOUR;
+        }
+        page
     });
-    answers(&mut o, stands(2, RowTone::Busy));
+    answers(&mut o, long_ago);
+    assert_eq!(shows(&mut o), State::Idle);
+    over(&mut o, true);
+    assert_eq!(shows(&mut o), State::Idle, "it was done an hour ago");
+
+    // One at work isn't said to be while nobody knows.
+    over(&mut o, false);
+    answers(&mut o, stands(3, RowTone::Busy));
     assert_eq!(shows(&mut o), State::Working);
     is_connected(&mut o, false);
     assert_eq!(shows(&mut o), State::Idle, "offline");
@@ -222,7 +240,7 @@ fn a_job_done_long_ago_isnt_celebrated_again(cx: &mut TestAppContext) {
     assert_eq!(shows(&mut o), State::Idle, "its page is from before");
     answers(&mut o, Err(yapp_client_core::ClientError::Closed));
     assert_eq!(shows(&mut o), State::Idle, "and there's no newer one");
-    answers(&mut o, stands(3, RowTone::Busy));
+    answers(&mut o, stands(4, RowTone::Busy));
     assert_eq!(shows(&mut o), State::Working);
 }
 
