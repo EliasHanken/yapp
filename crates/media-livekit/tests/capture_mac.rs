@@ -1,6 +1,7 @@
 //! ScreenCaptureKit for real (macOS): the test opens a window of its own, shares it
 //! through [`ScreenCaptureKit`], and checks that its frames reach a video track at the
-//! window's size, and that closing the window ends the share by itself.
+//! window's size, that closing the window ends the share by itself, and that its last picture
+//! may not be sent again while it's minimised or hidden.
 //!
 //! It only ever captures that one window, found through this process's own shareable
 //! content, which needs no Screen Recording permission. It puts a window on screen, so it
@@ -74,10 +75,24 @@ mod mac {
     #[derive(Default)]
     struct Shared {
         close_window: AtomicBool,
+        /// Nothing in the window changes.
+        still: AtomicBool,
+        ask: Mutex<Option<Ask>>,
         done: AtomicBool,
         failed: AtomicBool,
         window_id: AtomicU32,
         scale: Mutex<f64>,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Ask {
+        Minimise,
+        Restore,
+        HideApp,
+        ShowApp,
+        /// What many apps do when their window is closed.
+        PutAway,
+        BringBack,
     }
 
     pub fn run() {
@@ -112,7 +127,21 @@ mod mac {
                 // Closed and let go, as an app closes a window for good.
                 window.close();
             }
-            if let Some(window) = &window {
+            if let Some(window) = &window
+                && let Some(ask) = shared.ask.lock().unwrap().take()
+            {
+                match ask {
+                    Ask::Minimise => window.miniaturize(None),
+                    Ask::Restore => window.deminiaturize(None),
+                    Ask::HideApp => app.hide(None),
+                    Ask::ShowApp => app.unhideWithoutActivation(),
+                    Ask::PutAway => window.orderOut(None),
+                    Ask::BringBack => window.orderFrontRegardless(),
+                }
+            }
+            if let Some(window) = &window
+                && !shared.still.load(Ordering::SeqCst)
+            {
                 tick += 1;
                 let v = f64::from(tick % 60) / 60.0;
                 window.setBackgroundColor(Some(&NSColor::colorWithRed_green_blue_alpha(
@@ -142,7 +171,7 @@ mod mac {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
                 frame,
-                NSWindowStyleMask::Titled,
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Miniaturizable,
                 NSBackingStoreType::Buffered,
                 false,
             );
@@ -189,6 +218,7 @@ mod mac {
             let out = FrameOut::new(source, size, move |why| {
                 let _ = ended_tx.send(why);
             });
+            let rests = out.clone();
             let capture = opened.start(out).expect("capture starts");
 
             let started = Instant::now();
@@ -219,6 +249,40 @@ mod mac {
             }
             eprintln!("capture_mac: {count} frames in 2 s");
             assert!(count > 10, "frames keep coming while the window changes");
+
+            shared.still.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for (ask, in_sight) in [
+                (Ask::Minimise, false),
+                (Ask::Restore, true),
+                (Ask::HideApp, false),
+                (Ask::ShowApp, true),
+                (Ask::PutAway, false),
+                (Ask::BringBack, true),
+            ] {
+                assert_eq!(rests.rests(), !in_sight, "before {ask:?}");
+                // What's left of before.
+                while let Ok(Some(_)) =
+                    tokio::time::timeout(Duration::from_millis(50), frames.next()).await
+                {}
+                *shared.ask.lock().unwrap() = Some(ask);
+                let asked = Instant::now();
+                let (mut came, mut said) = (Vec::new(), None);
+                while asked.elapsed() < Duration::from_secs(3) {
+                    let next = tokio::time::timeout(Duration::from_millis(20), frames.next());
+                    if let Ok(Some(_)) = next.await {
+                        came.push(asked.elapsed().as_millis());
+                    }
+                    if said.is_none() && rests.rests() == in_sight {
+                        said = Some(asked.elapsed());
+                    }
+                }
+                let (count, last) = (came.len(), came.last());
+                eprintln!(
+                    "capture_mac: {ask:?}: known after {said:?}; {count} frames, the last after {last:?} ms"
+                );
+                assert_eq!(rests.rests(), in_sight, "after {ask:?}");
+            }
 
             shared.close_window.store(true, Ordering::SeqCst);
             let why = tokio::time::timeout(Duration::from_secs(5), ended.recv())
