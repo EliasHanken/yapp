@@ -199,7 +199,7 @@ impl Offer {
             (Stage::Unknown, _) => "Open an invite for another server?",
             (Stage::Elsewhere { .. }, _) => "This invite is for another server",
             (Stage::Failed(_), _) => "This invite can’t be used",
-            (Stage::NeedsAccount, _) => "You need another link to join",
+            (Stage::NeedsAccount, _) => "This link needs an account",
             (_, Some(_)) => "Join this workspace?",
             (_, None) => "Join a workspace on this server?",
         }
@@ -268,9 +268,9 @@ impl Offer {
                 )
             }
             Stage::Failed(why) => why.clone(),
-            Stage::NeedsAccount => format!(
-                "{FOR_ACCOUNTS} Have an account there? Sign in first, then open the link again."
-            ),
+            Stage::NeedsAccount => {
+                "Have an account on that server? Sign in first, then open the link again.".into()
+            }
             Stage::Elsewhere { host: current } => format!(
                 "You’re signed in to {current}. This app uses one server at a time for now."
             ),
@@ -373,13 +373,10 @@ fn is_quote(c: char) -> bool {
     )
 }
 
-/// Why there's nothing to do with such a link on a server this app doesn't use.
-pub(crate) const FOR_ACCOUNTS: &str =
-    "This one is for people who already have an account on that server.";
-
 /// What someone without an account asks for, in the words of the page that makes the links
 /// (`running/invite_who.rs`).
-pub(crate) const ASK: &str = "Ask whoever sent it for a link for someone new to YAPP.";
+pub(crate) const ASK: &str =
+    "No account yet? Ask whoever sent it for a link for someone new to YAPP.";
 
 /// And what they can send back.
 const MESSAGE: &str = "I don’t have an account yet, so your link doesn’t work for me. Can you \
@@ -415,10 +412,9 @@ pub(crate) fn form_fill(
         return None;
     }
     let notice = match current.filter(|_| !known) {
-        None if register_with.is_none() => format!(
-            "This invite is for people who already have an account on {host}. No account yet? \
-             {ASK}"
-        ),
+        None if register_with.is_none() => {
+            format!("This invite is for people who already have an account on {host}. {ASK}")
+        }
         None => format!("This invite is for {host}."),
         Some(current) => format!("This invite is for {host}, not {current}: a new account there."),
     };
@@ -720,7 +716,7 @@ impl Render for InviteOffer {
             })
             .child(note(offer.detail(), &t))
             .when(offer.stage == Stage::NeedsAccount, |d| {
-                d.child(note(format!("No account yet? {ASK}"), &t)).child(
+                d.child(note(ASK, &t)).child(
                     note(MESSAGE, &t)
                         .px(Theme::space(3))
                         .py(Theme::space(2))
@@ -1117,12 +1113,8 @@ mod tests {
         });
         let tree = crate::a11y_tree::tree(cx);
         let dialog = tree.one("Dialog");
-        assert_eq!(
-            dialog.label.as_deref(),
-            Some("You need another link to join")
-        );
-        let why = "This one is for people who already have an account on that server. Have an \
-                   account there? Sign in first, then open the link again.";
+        assert_eq!(dialog.label.as_deref(), Some("This link needs an account"));
+        let why = "Have an account on that server? Sign in first, then open the link again.";
         assert!(tree.has("Note", why));
         let ask = "No account yet? Ask whoever sent it for a link for someone new to YAPP.";
         assert!(tree.has("Note", ask));
@@ -1183,7 +1175,7 @@ mod tests {
             card.read_with(cx, |card, _| card.offer.stage == Stage::NeedsAccount)
         });
         assert!(answered);
-        let question = "You need another link to join";
+        let question = "This link needs an account";
         assert!(crate::a11y_tree::tree(cx).has("Status", question));
 
         cx.simulate_keystrokes("tab");

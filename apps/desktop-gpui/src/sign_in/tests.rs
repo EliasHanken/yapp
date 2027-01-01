@@ -289,8 +289,8 @@ fn a_link_for_people_with_an_account_says_which_one_to_ask_for(cx: &mut TestAppC
         )
     });
     s.paste_the_link();
-    assert!(s.until_it_says("You need another link to join"));
-    assert!(s.says("Ask whoever sent it for a link for someone new to YAPP."));
+    assert!(s.until_it_says("This link needs an account"));
+    assert!(s.says("No account yet? Ask whoever sent it for a link for someone new to YAPP."));
     assert_eq!(s.fields(), [LINK], "never signing in there");
 }
 

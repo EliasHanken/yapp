@@ -23,7 +23,7 @@ use super::username::suggested;
 use super::{Mode, SignIn, address};
 use crate::errors;
 use crate::form;
-use crate::invite_offer::{ASK, FOR_ACCOUNTS, Here, Offer, Stage, form_fill};
+use crate::invite_offer::{ASK, Here, Offer, Stage, form_fill};
 use crate::root::host_of;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -228,9 +228,7 @@ impl SignIn {
                     creates_accounts: true,
                 } => Answer::Place(offer.workspace().map(str::to_owned)),
                 Stage::Failed(why) => Answer::Not(why.clone()),
-                Stage::NeedsAccount => {
-                    Answer::Not(format!("{}. {FOR_ACCOUNTS} {ASK}", offer.question()))
-                }
+                Stage::NeedsAccount => Answer::Not(format!("{}. {ASK}", offer.question())),
                 _ => Answer::SignIn,
             };
             let _ = this.update_in(cx, |this, window, cx| {
