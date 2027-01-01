@@ -34,6 +34,17 @@ fn links_from(
     says: Says,
     first: RunPage,
 ) -> (Page<'_>, Arc<Mutex<Vec<Asked>>>) {
+    links_while(cx, me, says, first, Arc::default())
+}
+
+/// [`links_from`], while the server can't answer what `down` names.
+fn links_while<'a>(
+    cx: &'a mut TestAppContext,
+    me: Role,
+    says: Says,
+    first: RunPage,
+    down: Arc<Mutex<Option<&'static str>>>,
+) -> (Page<'a>, Arc<Mutex<Vec<Asked>>>) {
     let made = Arc::new(Mutex::new(Vec::new()));
     let (heard, id) = (made.clone(), WorkspaceId::new());
     let mut mona = member(Role::Owner);
@@ -42,6 +53,9 @@ fn links_from(
     there.workspaces[0].sign_up_allowed = says.as_owner;
     let served = crate::form::testing::client_served(move |asked: Asked| {
         let what = asked.path.rsplit('/').next().unwrap_or_default();
+        if asked.method == "GET" && *down.lock().unwrap() == Some(what) {
+            return std::future::ready((500, "{}".to_owned()));
+        }
         let answer = match (asked.method.as_str(), what) {
             ("POST", "invites") => {
                 let body: Value = serde_json::from_str(&asked.body).unwrap();
@@ -259,6 +273,30 @@ fn coming_from_another_page_its_asked_then(cx: &mut TestAppContext) {
         .update(p.cx, |p, cx| p.select_tab(RunPage::Invites, cx));
     p.asked_who_may();
     assert_eq!(p.choices(), [is(NEW, true, true), is(HAS, false, true)]);
+}
+
+/// "Try again in a moment", it says: coming back to the page does.
+#[gpui::test]
+fn what_couldnt_be_asked_is_asked_again_as_the_page_is_opened(cx: &mut TestAppContext) {
+    use invite_form::NewPeople::{AsServer, AskServer};
+    // Who you are on the server, and the list of links, which says what the owner may.
+    for (lost, administers, said) in [("account", true, AsServer), ("invites", false, AskServer)] {
+        let says = Says {
+            owner_may: Some(false),
+            administers,
+            as_owner: false,
+        };
+        let down = Arc::new(Mutex::new(Some(lost)));
+        let (mut p, _) = links_while(cx, Role::Admin, says, RunPage::Invites, down.clone());
+        p.asked_who_may();
+        assert!(p.about(NEW).starts_with("The server didn't say"), "{lost}");
+        *down.lock().unwrap() = None;
+        for page in [RunPage::People, RunPage::Invites] {
+            p.view.update(p.cx, |p, cx| p.select_tab(page, cx));
+        }
+        let now = p.until(|p, _| p.invite_form.new_people() == Some(said));
+        assert!(now, "{lost}");
+    }
 }
 
 /// Nothing is chosen for you while it's asked, so nothing changes under your hand.

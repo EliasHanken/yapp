@@ -84,7 +84,7 @@ macro_rules! select_invite {
     () => {
         "SELECT i.id, i.workspace_id, w.name, i.max_uses, i.uses, i.creates_accounts, \
          i.created_at, i.expires_at, u.id, u.username, u.display_name, u.avatar_id, \
-         i.landing_channel_id \
+         i.landing_channel_id, i.issued_as = 'instance' \
          FROM invites i LEFT JOIN workspaces w ON w.id = i.workspace_id \
          LEFT JOIN users u ON u.id = i.created_by"
     };
@@ -104,6 +104,7 @@ type InviteRow = (
     Option<String>,
     Option<Uuid>,
     Option<Uuid>,
+    bool,
 );
 
 fn dto(r: InviteRow) -> InviteDto {
@@ -271,11 +272,15 @@ pub async fn list_usable(pool: &PgPool) -> Result<Vec<InviteDto>, AppError> {
     Ok(rows.into_iter().map(dto).collect())
 }
 
-/// Usable invites into `workspace` (of either kind), newest first.
+/// Usable invites into `workspace` (of either kind), newest first, as `reader` may see them:
+/// who made one of the instance's runs the server, so that's said only to them and to those
+/// who run it too. Whoever may revoke it still goes by who made it ([`revoke_in_workspace`]).
 pub async fn list_for_workspace(
     pool: &PgPool,
     workspace: WorkspaceId,
+    reader: UserId,
 ) -> Result<Vec<InviteDto>, AppError> {
+    let runs_the_server = is_instance_admin(pool, reader).await?;
     const SQL: &str = concat!(
         select_invite!(),
         " WHERE i.workspace_id = $1 AND ",
@@ -286,7 +291,15 @@ pub async fn list_for_workspace(
         .bind(workspace.as_uuid())
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().map(dto).collect())
+    let shown = |row: InviteRow| {
+        let told = runs_the_server || !row.13;
+        let invite = dto(row);
+        InviteDto {
+            created_by: (invite.created_by).filter(|maker| told || maker.id == reader),
+            ..invite
+        }
+    };
+    Ok(rows.into_iter().map(shown).collect())
 }
 
 /// Revoke any invite, as someone who administers the server.

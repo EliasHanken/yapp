@@ -589,6 +589,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::MessageDeleted => {
             format!("{actor} deleted a message by {target} in {}", entry.detail)
         }
+        // Their account is gone, or they run the server, which the log doesn't say.
+        AuditAction::InviteCreated if entry.actor.is_none() => "Someone made a join link".into(),
         AuditAction::InviteCreated => format!("{actor} made a join link"),
         AuditAction::EmojiAdded => format!("{actor} added the emoji {}", entry.detail),
         AuditAction::EmojiRemoved => format!("{actor} removed the emoji {}", entry.detail),
@@ -920,6 +922,10 @@ mod tests {
         let mut gone = entry(MemberRemoved, Some("Bob"), "");
         gone.actor = None;
         assert_eq!(describe(&gone), "A deleted account removed Bob");
+        // Or whoever runs the server: the log doesn't say that it's them.
+        let mut untold = entry(InviteCreated, None, "");
+        untold.actor = None;
+        assert_eq!(describe(&untold), "Someone made a join link");
     }
 
     #[test]

@@ -465,7 +465,7 @@ pub async fn list_workspace_invites(
     // Whether, and not who: that's among the members.
     let owner_makes_accounts =
         state.config.workspace_sign_up && invites::sign_up_allowed(&state.pool, workspace).await?;
-    let invites = invites::list_for_workspace(&state.pool, workspace).await?;
+    let invites = invites::list_for_workspace(&state.pool, workspace, session.user.id).await?;
     let invites = invites
         .into_iter()
         .map(|i| invite_for(features, i))
