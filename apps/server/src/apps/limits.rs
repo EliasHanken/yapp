@@ -56,6 +56,8 @@ pub struct Budget {
     /// Pages an agent makes, and pictures it adds to pages, refused ones too: writes as well.
     pub new_pages_per_day: u32,
     pub doc_pictures_per_day: u32,
+    /// Times an agent says what it does ([`super::agents::doing`]), refused ones too.
+    pub doings_per_minute: u32,
 }
 
 impl Default for Budget {
@@ -82,6 +84,7 @@ impl Default for Budget {
             heres_per_minute: MAX_ASKS_A_MINUTE,
             new_pages_per_day: 20,
             doc_pictures_per_day: 40,
+            doings_per_minute: 120,
         }
     }
 }
@@ -153,6 +156,8 @@ pub enum Use {
     NewPage(u32),
     /// Adding a picture to one as an agent.
     DocPicture,
+    /// Saying what it does as an agent, whatever becomes of it.
+    Doing,
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -182,6 +187,7 @@ enum Counter {
     Heres,
     NewPages,
     DocPictures,
+    Doings,
 }
 
 /// What one window has counted, oldest first.
@@ -280,6 +286,12 @@ impl BotLimiter {
                 budget.places_per_minute,
                 MINUTE,
                 "times a minute of coming into a voice room, or saying what's played",
+            )],
+            Use::Doing => vec![(
+                Counter::Doings,
+                budget.doings_per_minute,
+                MINUTE,
+                "times a minute of saying what it does",
             )],
             Use::Here => vec![(
                 Counter::Heres,
@@ -503,7 +515,8 @@ fn span(counter: Counter) -> Duration {
         | Counter::Panel
         | Counter::PanelChanges
         | Counter::Places
-        | Counter::Heres => MINUTE,
+        | Counter::Heres
+        | Counter::Doings => MINUTE,
         Counter::DocChanges => HOUR,
         Counter::WritesDay
         | Counter::PanelBytes

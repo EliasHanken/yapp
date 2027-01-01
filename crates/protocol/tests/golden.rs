@@ -523,7 +523,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::AGENTS_TAB),
+        Some(&yapp_protocol::version::AGENTS_DOING),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -566,6 +566,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::AGENTS_PAGES, "agents.pages.v1");
     assert_eq!(yapp_protocol::version::AGENTS_READERS, "agents.readers.v1");
     assert_eq!(yapp_protocol::version::AGENTS_TAB, "agents.tab.v1");
+    assert_eq!(yapp_protocol::version::AGENTS_DOING, "agents.doing.v1");
 }
 
 #[test]
@@ -1265,6 +1266,46 @@ fn doing_types() {
     let older = ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap();
     assert_eq!(older, None);
     assert!(!format!("{frame:?}").contains("Counter-Strike"));
+}
+
+#[test]
+fn agent_doing_types() {
+    use yapp_protocol::agent_doing::{
+        AgentDoing, AgentDoingDto, AgentDoingKind, SayAgentDoingRequest,
+    };
+    check(
+        "say_agent_doing_request",
+        &SayAgentDoingRequest {
+            kind: AgentDoingKind::LookingUp,
+            helpers: None,
+        },
+    );
+    check(
+        "say_agent_doing_request_helpers",
+        &SayAgentDoingRequest {
+            kind: AgentDoingKind::Helpers,
+            helpers: Some(3),
+        },
+    );
+    let frame = |doing| {
+        ServerFrame::AgentDoing(AgentDoing {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            agent_id: UserId::from_uuid(uid(2)),
+            order: MessageId::from_uuid(uid(4)),
+            doing,
+        })
+    };
+    let helpers = frame(Some(AgentDoingDto {
+        kind: AgentDoingKind::Helpers,
+        helpers: Some(3),
+        since: datetime!(2027-01-01 10:00:00 UTC),
+    }));
+    check("frame_agent_doing", &helpers);
+    check("frame_agent_doing_over", &frame(None));
+    // An older app passes over it.
+    let text = serde_json::to_string(&helpers).unwrap();
+    let older = ServerFrame::decode_knowing(&text, BEFORE_THREADS).unwrap();
+    assert_eq!(older, None);
 }
 
 fn on_a_train() -> StatusTextDto {
@@ -4167,9 +4208,9 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        AGENTS, AGENTS_TAB, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT, DOCS_COMMENTS, DOCS_SEARCH,
-        FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
-        app_features,
+        AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WRITE, APPS_ANSWER, CALLS_DIRECT, DOCS_COMMENTS,
+        DOCS_SEARCH, FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES,
+        VOICE_ASIDE, app_features,
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
@@ -4187,6 +4228,10 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&AGENTS), "`yapp-cli agent` makes them");
     assert!(named.contains(&AGENTS_WRITE), "and lets them in to write");
     assert!(named.contains(&AGENTS_TAB), "and says which may make tabs");
+    assert!(
+        named.contains(&AGENTS_DOING),
+        "client-core keeps what they do"
+    );
     let keeps = "what a game with a program stores it keeps apart";
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(named.contains(&GAMES_CARD), "Play is on the message");

@@ -18,15 +18,15 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::share::ShareSlot;
 use yapp_protocol::version::{
-    AGENTS, AGENTS_TAB, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE, BOTS_VOICE,
-    CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY, CRASH_REPORTS,
-    DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH, DOCS_TREE, DOING,
-    EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD, GAMES_PROGRAM,
-    GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT, WAVES, WEBHOOKS,
-    WELCOME, WELCOME_TO_DO,
+    AGENTS, AGENTS_DOING, AGENTS_TAB, AGENTS_WRITE, ANSWER_KEPT, APPS_ANSWER, APPS_DEV, APPS_MAKE,
+    BOTS_VOICE, CALL_ANSWERS, CALLS_AGAIN, CALLS_DIRECT, CHANNEL_BANS, CHANNEL_REPOSITORY,
+    CRASH_REPORTS, DM_REQUESTS, DOCS, DOCS_ACCESS, DOCS_COMMENTS, DOCS_LIVE, DOCS_SEARCH,
+    DOCS_TREE, DOING, EVENTS, FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_CARD,
+    GAMES_PROGRAM, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, TERMINAL_WATCHING, THREADS, THREADS_ALSO, THREADS_FOLLOW,
+    TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_ASK, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, VOICE_REACT,
+    WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -119,6 +119,8 @@ pub(crate) struct Shared {
     pub(crate) waves: crate::waves::Waves,
     /// What you and your friends are doing.
     pub(crate) doings: crate::doing::Doings,
+    /// What agents do for their jobs.
+    pub(crate) agent_doings: crate::agent_doing::AgentDoings,
     pub(crate) link_cards: crate::link_cards::LinkCards,
     /// Which channel has which repository on GitHub.
     pub(crate) repositories: crate::channel_repository::Repositories,
@@ -317,6 +319,7 @@ impl Shared {
             }
             if s != ConnectionState::Online {
                 crate::doing::disconnected(self);
+                crate::agent_doing::disconnected(self);
                 LiveLines::disconnected(self);
                 LiveDocs::disconnected(self);
                 // Your shares go on as the same ones if the server restarted.
@@ -911,6 +914,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
             crate::doing::connected(sh, ready.features.iter().any(|f| f == DOING));
+            crate::agent_doing::connected(sh, ready.features.iter().any(|f| f == AGENTS_DOING));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
             crate::ask::telling::known(sh, ready.features.iter().any(|f| f == VOICE_ASK));
@@ -1331,6 +1335,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::FriendsChanged => crate::friends::changed(sh),
         ServerFrame::FriendWaved { from } => crate::waves::came(sh, from),
         ServerFrame::FriendDoing(now) => crate::doing::received(sh, now),
+        ServerFrame::AgentDoing(now) => crate::agent_doing::received(sh, now),
         ServerFrame::RemindersChanged => {
             fetch_until_held(
                 sh,

@@ -301,6 +301,15 @@ An agent that works in a channel can have a tab there for its job: how it stands
 - **It's the agent's word.** "All 41 tests passed" with a tick says what the agent says, as its answer
   does. YAPP didn't see the tests run.
 
+### 17. What it does right now (2027-01-01)
+
+- **While a job is under way the agent's program says what kind of work it does** (`agents.doing.v1`): reading, editing, running, searching, looking up, thinking, compacting, helpers, waiting for a yes, or just working. So whoever waits sees that something happens.
+- **The kind and nothing more** (11). The one number is how many helpers, and nine stands for nine or more. No file, command, search words or address has a field, another field is refused, and a kind the server doesn't know becomes "working", without the word that was sent. "Waiting for a yes" never says for what.
+- **It belongs to a job, by the message that began it.** An agent with two jobs in a channel has two. It can say it only for a message of its owner's that was written to it in that channel, where both may be, and not once that message is deleted or the job's tab says it's over. It needs no yes of its own, as typing doesn't: it takes up no place, and whoever let the agent in reads its answers there. So a tab that somebody took out of the channel doesn't end it: the job goes on, and the agent still answers there.
+- **Whoever may read that message sees it, and nobody else,** looked at each time it's sent. Who comes to the channel later sees how it is then. Who loses the channel is told that it's over.
+- **It's never stored or logged.** The server holds it in memory. It ends with the agent's token, a right of it or its owner, the message or the channel, and after a minute in which the agent didn't say it again. So it needs no second connection only for this, and an agent whose program just stopped can show as working for up to a minute.
+- **People hear of changes, about one a second for each job.** In between the newest counts, so what stands is never an older word. That it's over is told at once.
+
 ## Alternatives considered
 
 - **Blocks from the agent, as a bot sends them for its panel:** no new requests, and then the AI's program decides what a tab looks like, with buttons and addresses. Lost to one shape that the server draws.
