@@ -141,6 +141,11 @@ fn comes_in(o: &mut Opened<'_>, selector: &'static str) -> Option<Duration> {
     came.then(|| start.elapsed())
 }
 
+/// Run what's under way until every profile asked for is here, with its picture and banner.
+fn all_here(o: &mut Opened<'_>) {
+    assert!(o.until(|s| s.profiles_under_way() == 0), "still on its way");
+}
+
 /// Whether the open card says `bio`.
 fn says(o: &mut Opened<'_>, bio: &str) -> bool {
     a11y_tree::tree(o.cx).has("Label", bio)
@@ -278,7 +283,7 @@ fn your_own_card_is_ready_before_you_open_it(cx: &mut TestAppContext) {
     show(&mut o, &yours.user);
     comes(&mut o, "banner-filled");
     o.restart();
-    o.run_jobs();
+    all_here(&mut o);
     show(&mut o, &yours.user);
     assert!(drawn(&mut o, "banner-filled"), "in the first frame");
 }
@@ -341,7 +346,7 @@ fn pressing_on_someone_asks_before_their_card_opens(cx: &mut TestAppContext) {
     server.has(&ida);
     let mut o = window(cx, &server, home());
     o.shell(|s, _, cx| s.card_ahead(&ida.user, cx));
-    o.run_jobs();
+    all_here(&mut o);
     assert_eq!(server.asks_for(ida.user.id), 1);
     show(&mut o, &ida.user);
     assert!(drawn(&mut o, "banner-filled") && says(&mut o, "Paints boats."));
@@ -351,12 +356,13 @@ fn pressing_on_someone_asks_before_their_card_opens(cx: &mut TestAppContext) {
     // What changed between the press and the card is asked for.
     close(&mut o);
     o.shell(|s, _, cx| s.card_ahead(&ida.user, cx));
-    o.run_jobs();
+    all_here(&mut o);
     let changed = yapp_client_core::ClientEvent::UserChanged {
         user_id: ida.user.id,
     };
     o.shell(|s, _, cx| s.on_event(Some(changed), cx));
     show(&mut o, &ida.user);
+    all_here(&mut o);
     o.run_jobs();
     assert_eq!(server.asks_for(ida.user.id), 3);
 }
