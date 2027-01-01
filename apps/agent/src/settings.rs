@@ -2,6 +2,8 @@
 //! gets. They lie beside the token, where the agent can't read or change them. Why each line
 //! is there: docs/plans/2026-12-29-agents-console.md, "How the console is started".
 
+mod builder;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
 
 use crate::list;
+pub use builder::{GIT_STEERS, Opens, and_one_without_git, builder};
 
 /// What we're called in `mcp.json`. Our tools are `mcp__yapp__…` by it.
 pub const SERVER: &str = "yapp";
@@ -21,6 +24,8 @@ pub const FILE: &str = "File";
 pub const COMMAND: &str = "Command";
 /// What Claude Code puts in here for our hook: whether a command is for the background.
 pub const BACKGROUND: &str = "${tool_input.run_in_background}";
+/// And whether it's to run outside the sandbox.
+pub const OUTSIDE: &str = "${tool_input.dangerouslyDisableSandbox}";
 /// Claude Code's hook for a step that Auto stopped.
 pub const STOPPED: &str = "PermissionDenied";
 /// Claude Code's hook for a console that's about to ask its person.
@@ -140,8 +145,8 @@ pub const NO_FILES: [&str; 8] = [
 /// Files in the project that commonly hold secrets, at any depth. What the agent can't read it
 /// can't tell. `.env.example` is there to be read, and neither list takes an exception, so the
 /// patterns for the others leave out what begins with `ex`, in capitals too: a Mac takes both for
-/// one.
-pub const NO_READS: [&str; 32] = [
+/// one. These are what a project reads to run, and a Builder may.
+pub const ENVIRONMENT: [&str; 7] = [
     ".env",
     "*.env",
     ".envrc",
@@ -149,6 +154,9 @@ pub const NO_READS: [&str; 32] = [
     ".env.e[a-wyzA-WYZ0-9]*",
     ".env-*",
     ".env_*",
+];
+/// And these are for signing, for signing in, or a whole infrastructure's: no level reads them.
+pub const KEYS: [&str; 25] = [
     "*.pem",
     "*.key",
     "*.p12",
@@ -297,9 +305,43 @@ pub struct Places<'a> {
     pub sign_ins: &'a [PathBuf],
 }
 
+/// What one level shuts and another may open, as Claude Code takes it.
+struct Shut {
+    tools: Vec<&'static str>,
+    /// Rules for the AI's file tools, for what they never write.
+    edits: Vec<String>,
+    /// Paths that no command writes.
+    writes: Vec<String>,
+    /// Paths that neither reads.
+    secrets: Vec<String>,
+}
+
+/// Each of `names` in `project`, at the top and at any depth.
+fn anywhere(project: &str, names: &[&str]) -> Vec<String> {
+    let both = |name: &&str| [format!("{project}/{name}"), format!("{project}/**/{name}")];
+    names.iter().flat_map(both).collect()
+}
+
 /// `claude.json` for the agent in a project, whose owner lets `runs` go without a question.
 /// The hook says `secret` to be known. The only file it stands in besides is ours.
 pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> Result<Value> {
+    let project = text(at.project)?;
+    let shut = Shut {
+        tools: NO_TOOLS.into(),
+        edits: no_edits(project),
+        writes: no_writes(project, below)?,
+        secrets: anywhere(project, &[&ENVIRONMENT[..], &KEYS].concat()),
+    };
+    walls(at, runs, secret, below, shut)
+}
+
+fn walls(
+    at: &Places<'_>,
+    runs: &[String],
+    secret: &str,
+    below: &Below,
+    shut: Shut,
+) -> Result<Value> {
     let project = text(at.project)?;
     // With a path it's for each tool that writes, new files too. `Edit(*)` is for the tool Edit
     // alone, and then the console asks before it makes a file.
@@ -310,14 +352,18 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
     let agents = text(at.agents)?;
     let sign_ins = at.sign_ins.iter().map(|file| text(file));
     let sign_ins = sign_ins.collect::<Result<Vec<_>>>()?;
-    let mut deny: Vec<String> = NO_TOOLS.map(str::to_owned).into();
+    let Shut {
+        tools,
+        edits,
+        writes,
+        secrets,
+    } = shut;
+    let mut deny: Vec<String> = tools.into_iter().map(str::to_owned).collect();
     deny.push(NO_LEAVING.to_owned());
     // The general block covers these as well. By name they stay shut if that changes.
     deny.push(format!("Read(/{agents}/**)"));
     deny.extend(sign_ins.iter().map(|file| format!("Read(/{file})")));
-    deny.extend(no_edits(project));
-    let anywhere = |name: &str| [format!("{project}/{name}"), format!("{project}/**/{name}")];
-    let secrets: Vec<String> = NO_READS.into_iter().flat_map(anywhere).collect();
+    deny.extend(edits);
     deny.extend(secrets.iter().map(|file| format!("Read(/{file})")));
     let no_reads = [agents].into_iter().chain(sign_ins);
     // Its wildcards work for reading on Linux too.
@@ -356,7 +402,7 @@ pub fn claude(at: &Places<'_>, runs: &[String], secret: &str, below: &Below) -> 
                 .map(|name| json!({ "name": name, "mode": "deny" })) },
             "filesystem": {
                 "denyRead": no_reads,
-                "denyWrite": no_writes(project, below)?,
+                "denyWrite": writes,
             },
         },
         // A command left running in the background would outlive a Stop, and nobody would see it.
@@ -529,9 +575,9 @@ pub fn servers_with(program: &Path, part: &str, own: &Path) -> Result<Value> {
 mod tests {
     use super::*;
 
-    const SHOP: &str = "/Users/mira/agents/shop";
-    const AGENTS: &str = "/Users/mira/Library/Application Support/yapp-agent";
-    const SIGN_INS: [&str; 2] = [
+    pub(super) const SHOP: &str = "/Users/mira/agents/shop";
+    pub(super) const AGENTS: &str = "/Users/mira/Library/Application Support/yapp-agent";
+    pub(super) const SIGN_INS: [&str; 2] = [
         "/Users/mira/.claude/.credentials.json",
         "/Users/mira/.claude.json",
     ];
@@ -617,7 +663,7 @@ mod tests {
         assert_eq!(servers, ours);
     }
 
-    fn strings(list: &Value) -> Vec<&str> {
+    pub(super) fn strings(list: &Value) -> Vec<&str> {
         let list = list.as_array().unwrap();
         list.iter().map(|one| one.as_str().unwrap()).collect()
     }

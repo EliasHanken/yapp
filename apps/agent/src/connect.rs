@@ -19,6 +19,7 @@ use crate::folder::{self, Around};
 use crate::job::shown::plainly;
 use crate::keep::{Keep, Place};
 use crate::key::{Fingerprint, KeyPair};
+use crate::level::Level;
 use crate::line::Line;
 use crate::own::Own;
 use crate::setup::{self, Found, Talk};
@@ -116,7 +117,9 @@ fn may((today, word): (May, Option<String>)) -> String {
         (May::LookOnly, Some(why)) => {
             format!("For now it only reads, in that folder and in Docs: {why}")
         }
-        (May::WorkInItsFolder, _) => format!("It works there and in Docs. {ASKS}\n{READS}"),
+        (May::WorkInItsFolder | May::Build, _) => {
+            format!("It works there and in Docs. {ASKS}\n{READS}")
+        }
     }
 }
 
@@ -222,6 +225,7 @@ impl Agent {
                 pays: here.pays,
                 secrets,
                 pause_without_server: config::pause_without_server(),
+                level: None,
             }),
             pages_in: None,
             tabs: true,
@@ -275,11 +279,14 @@ impl Agent {
             plainly(&folder.display().to_string()),
             self.tool.name(),
             self.version,
-            may(May::today(around, self.version)),
+            may(May::today(Level::Careful, around, self.version)),
         );
-        if !matches!(May::today(around, self.version), (May::LookOnly, Some(_))) {
+        if !matches!(
+            May::today(Level::Careful, around, self.version),
+            (May::LookOnly, Some(_))
+        ) {
             let path = std::env::var_os("PATH");
-            let shut = at_home::told(path.as_deref(), &around.home);
+            let shut = at_home::told(path.as_deref(), &around.home, &[]);
             told.extend(shut.map(|shut| format!("\n{shut}")));
         }
         told += &setup::proxy_with_a_sign_in(&start::maybe().collect::<Vec<_>>());

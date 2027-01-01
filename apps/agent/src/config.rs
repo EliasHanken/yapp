@@ -11,6 +11,7 @@ use yapp_domain::{ChannelId, DocId, UserId};
 
 use crate::folder::is_there;
 use crate::keep::Place;
+use crate::level::Level;
 use crate::own::{Kind, Own};
 use crate::tool::Pays;
 
@@ -60,10 +61,20 @@ pub struct Ai {
     pub pays: Pays,
     /// Where the agent's token and key lie.
     pub secrets: Place,
+    /// How much it may do. Only its owner raises it, at this computer. Nothing is there for an agent
+    /// from before there were levels, until its next start told of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
     /// Pause the AI once the server wasn't heard for so many minutes, since no Stop could come
     /// through either.
     #[serde(default = "pause_without_server")]
     pub pause_without_server: u32,
+}
+
+impl Ai {
+    pub fn level(&self) -> Level {
+        self.level.unwrap_or_default()
+    }
 }
 
 /// Unless its owner said something else.

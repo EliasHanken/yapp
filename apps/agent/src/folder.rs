@@ -211,6 +211,25 @@ fn nothing_planted(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The `.git` right in the agent's folder. What it is decides what git starts there, so another one
+/// than at the start isn't trusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopGit {
+    Nothing,
+    /// A plain folder, by the disk and the number it has there.
+    Folder(Option<(u64, u64)>),
+    /// A link, a file that leads elsewhere, or something that can't be looked at.
+    Else,
+}
+
+pub fn top_git(folder: &Path) -> TopGit {
+    match fs::symlink_metadata(folder.join(".git")) {
+        Ok(there) if there.is_dir() => TopGit::Folder(number(&there)),
+        Err(e) if e.kind() == ErrorKind::NotFound => TopGit::Nothing,
+        Ok(_) | Err(_) => TopGit::Else,
+    }
+}
+
 /// Something in the folder as the disk knows it. Another one at the same path isn't it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Known {

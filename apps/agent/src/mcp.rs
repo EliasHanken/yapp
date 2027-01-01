@@ -77,6 +77,8 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         Err(why) => Err(format!("{why:#}")),
     });
     let guard = Guard {
+        builds: false,
+        top_git: folder::TopGit::Nothing,
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -1353,6 +1355,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1408,6 +1412,8 @@ mod tests {
     async fn the_last_words_in_a_page_are_waited_for() {
         let home = tempfile::tempdir().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
             more: &[],
             secret: "s3cret".into(),
             home: home.path().to_owned(),
@@ -1482,6 +1488,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1619,6 +1627,8 @@ mod tests {
         let another = esc.replace('4', "77");
         for (ends, is_off) in [(esc, true), (&*by_hook, true), (&*another, false)] {
             let guard = Guard {
+                builds: false,
+                top_git: folder::TopGit::Nothing,
                 more: &[],
                 secret: "s3cret".into(),
                 home: folder.parent().unwrap().to_owned(),

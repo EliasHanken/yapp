@@ -42,6 +42,7 @@ use crate::job::shown::{self, Beside, Marked};
 use crate::job::{Ended, How, Job, Theirs, Why};
 use crate::job_page::Made;
 use crate::keep::Keep;
+use crate::level::Level;
 use crate::orders::{Came, Door, No, Order, Said};
 use crate::own::{self, Own};
 use crate::pages::{Ask, What};
@@ -404,7 +405,10 @@ impl Setup {
         let kept =
             serde_json::to_string(&gits).context("A folder there has a name that isn't text")?;
         own.put(&own.gits(), &kept, own::Kind::Kept)?;
+        let today = May::today(Level::Careful, &around, version);
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
             secret: secret.clone(),
             folder: folder.clone(),
             home: around.home.clone(),
@@ -424,8 +428,8 @@ impl Setup {
             bridge,
             empty,
             walls,
-            today: May::today(&around, version),
-            follows: May::follows_its_shell(&around, version),
+            follows: today.0.follows_its_shell(&around, version),
+            today,
             around,
             guard,
             secrets: vec![secret, token],
@@ -453,9 +457,9 @@ impl Setup {
 
     fn at_the_start(&self) -> String {
         let may = match &self.today {
-            (May::WorkInItsFolder, _) => {
+            (May::WorkInItsFolder | May::Build, _) => {
                 let path = std::env::var_os("PATH");
-                let shut = at_home::told(path.as_deref(), &self.around.home);
+                let shut = at_home::told(path.as_deref(), &self.around.home, &[]);
                 let shut = shut.map_or(String::new(), |shut| format!("\n{shut}"));
                 format!("It works in that folder. {ASKS} {READS}{shut}")
             }
@@ -486,8 +490,8 @@ impl Setup {
         Ok(Box::pin(async move {
             let empty = Empty::new(own.all())?;
             let version = tool::version(tool, &program, &empty).await?;
-            let today = May::today(&around, version);
-            let follows = May::follows_its_shell(&around, version);
+            let today = May::today(Level::Careful, &around, version);
+            let follows = today.0.follows_its_shell(&around, version);
             let before = kept.as_deref().map(str::trim).filter(|id| !id.is_empty());
             let session = bridge::session(&folder, &ours, &own, walls, today.0, before)?;
             let mut ai = Ai::start(command).await?;

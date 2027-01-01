@@ -110,6 +110,10 @@ pub struct Question {
     pub what_for: Option<String>,
     /// The file, as the tool said it.
     pub file: Option<String>,
+    /// The tool's own word for what it would use, and what with. Only the tool's part of us reads it
+    /// ([`crate::tool::Tool::wants`]).
+    pub tool: String,
+    pub with: Value,
 }
 
 struct Open {
@@ -283,6 +287,12 @@ impl Ai {
         }
     }
 
+    /// See what it has started by now. What's seen once is found again at the end, also if it was left
+    /// running on its own.
+    pub fn looks_after(&mut self) {
+        self.held.looks();
+    }
+
     /// End it and all it started.
     pub async fn end(self) {
         // Without its input it may end by itself.
@@ -448,6 +458,7 @@ impl Ai {
         if self.prompt.is_none() || too_many || !self.knows(&params["sessionId"]) {
             return self.refuse(message).map(|()| None);
         }
+        let word = |said: &Value| said.as_str().unwrap_or_default().to_owned();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         // Never the one that's for always.
         let option = |kind: &str| {
@@ -476,6 +487,8 @@ impl Ai {
             command,
             what_for: read::what_for(&params["toolCall"]),
             file: step.file,
+            tool: word(&params["toolCall"]["name"]),
+            with: params["toolCall"]["rawInput"].clone(),
         })))
     }
 }

@@ -7,11 +7,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
+use crate::abilities;
 use crate::claude::Version;
 use crate::deletes::{self, Deletes};
-use crate::folder::{Gits, New, TooLong, bans_below, in_a_line, no_settings_of_its_own};
+use crate::folder::{
+    Gits, New, TooLong, TopGit, bans_below, in_a_line, no_settings_of_its_own, top_git,
+};
+use crate::level::Level;
+use crate::outside;
 use crate::settings::{
-    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, OURS, TOOLS, is_listed, may_steer, ours,
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, OURS, OUTSIDE, is_listed, may_steer,
+    ours,
 };
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
@@ -37,6 +43,10 @@ pub struct Guard {
     pub more: &'static [&'static str],
     /// We started it ourselves, over ACP.
     pub connected: bool,
+    /// It's a [`Level::Builder`](crate::level::Level) whose walls were tried here.
+    pub builds: bool,
+    /// The project's own `.git` at the start. It counts for a Builder, whose commands may write there.
+    pub top_git: TopGit,
     /// Its person started it at the computer for Auto.
     pub auto: Option<Auto>,
 }
@@ -141,16 +151,11 @@ impl Guard {
         if !self.is_the_hook(asked) {
             return Verdict::NotTheHook;
         }
-        let background = &asked["background"];
-        // As it stands in our settings, it's what the call doesn't have.
-        // Nor can the words for "nothing" mean that it is: nobody knows yet which of these comes.
-        let plainly = ["", "false", "undefined", "null", BACKGROUND];
-        let not = background.is_null()
-            || *background == false
-            || background
-                .as_str()
-                .is_some_and(|said| plainly.contains(&said));
-        if !not {
+        let in_background = is_set(&asked["background"], BACKGROUND);
+        if is_set(&asked["outside"], OUTSIDE) {
+            return self.look_outside(asked, in_background);
+        }
+        if in_background && !self.builds {
             let why = "Nothing may run in the background here: a Stop couldn't reach it. Run it in \
                        the foreground.";
             return Verdict::No(why.to_owned());
@@ -184,6 +189,48 @@ impl Guard {
         }
     }
 
+    /// A command that's to run outside the sandbox: only a Builder's, and its person is asked each time,
+    /// whatever rule would allow it.
+    fn look_outside(&self, asked: &Value, in_background: bool) -> Verdict {
+        let no = |why: &str| Verdict::No(why.to_owned());
+        let command = asked["command"].as_str().unwrap_or_default();
+        if !self.builds {
+            return no("Nothing runs outside the sandbox here. Do without it, and say so.");
+        }
+        // Nobody could be shown what it is.
+        if command.is_empty() || command == ITS_COMMAND {
+            return no("yapp-agent wasn't told this command, so it can't run outside the sandbox.");
+        }
+        if in_background {
+            return no(
+                "Outside the sandbox nothing runs in the background. Run it in the foreground.",
+            );
+        }
+        if outside::touches_ours(command) {
+            return no(
+                "This agent's own settings and token are off limits. Your person changes them.",
+            );
+        }
+        // What runs there can start git, by itself too.
+        match self.another_top_git() {
+            Some((why, told)) => Verdict::Shut(why, told),
+            None => Verdict::Ask,
+        }
+    }
+
+    /// A Builder's file tools never write in a `.git`: its commands may in parts of the top one, and no
+    /// rule can tell the two apart.
+    fn is_in_git(&self, asked: &Value) -> bool {
+        let file = Path::new(asked["file"].as_str().unwrap_or_default());
+        let has_git = |path: &Path| {
+            let inside = path.strip_prefix(&self.folder).unwrap_or(path);
+            let mut parts = inside.components();
+            parts.any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        };
+        // Where it leads isn't known, so neither is that it's elsewhere.
+        !file.is_absolute() || has_git(file) || really(file).is_none_or(|real| has_git(&real))
+    }
+
     /// A tool of ours that a console in "Ask me" asks about. In Auto it does so with `asks`.
     pub fn look_at_ours(&self, tool: &str, asks: bool) -> Verdict {
         match self.auto.is_some() && asks && ASKED_ABOUT.map(ours).contains(&tool.to_owned()) {
@@ -195,6 +242,10 @@ impl Guard {
     /// The file that `asked` tells of. In Auto, with `asks`, a write is asked about where a console
     /// started in "Ask me" would ask: by the name, and by where a link on the way leads.
     pub fn look_at_file(&self, asked: &Value, asks: bool) -> Verdict {
+        if self.builds && asked["tool"] != "Read" && self.is_in_git(asked) {
+            let why = "Nothing is written in .git with this tool. Use git in a command.";
+            return Verdict::No(why.to_owned());
+        }
         if self.auto.is_none() || !asks || asked["tool"] == "Read" {
             return Verdict::GoesOn;
         }
@@ -222,7 +273,26 @@ impl Guard {
         self.new_git_by(Instant::now() + LOOKS)
     }
 
+    /// Why a Builder does nothing once its project's own `.git` is another one than at the start. No
+    /// command in the sandbox can do that, so one outside did, or its person.
+    pub fn another_top_git(&self) -> Option<(String, &'static str)> {
+        let is = top_git(&self.folder);
+        if !self.builds || (is == self.top_git && is != TopGit::Else) {
+            return None;
+        }
+        let why = format!(
+            "{} isn't what it was when this agent was started: it came, went or was replaced. Git \
+             takes the programs it starts from there. Tell your person: don't run git in this folder \
+             before you looked at it. If it's yours, start the agent again.",
+            self.folder.join(".git").display()
+        );
+        Some((why, OTHER_GIT))
+    }
+
     fn new_git_by(&self, until: Instant) -> Option<(String, &'static str)> {
+        if let Some(why) = self.another_top_git() {
+            return Some(why);
+        }
         let before = self.gits.as_ref()?;
         let now = match bans_below(
             &self.folder,
@@ -327,7 +397,13 @@ impl Guard {
             );
             return shut(why, MODE_IS_ANOTHER);
         }
-        if !TOOLS.contains(&tool) && !OURS.iter().chain(self.more).any(|name| tool == ours(name)) {
+        let level = match self.builds {
+            true => Level::Builder,
+            false => Level::Careful,
+        };
+        if !abilities::on(level).contains(&tool)
+            && !OURS.iter().chain(self.more).any(|name| tool == ours(name))
+        {
             return no("This tool isn't on the agent's list. Do without it.");
         }
         None
@@ -368,6 +444,9 @@ const SETTINGS: &str = "Settings for Claude Code turned up in my folder, so my c
     of my steps. It says there which. Take them away.";
 const NEW_GIT: &str = "A new git folder turned up further down in my folder, so my console refuses \
     each of my steps. It says there where. Don't run git there before you took it away.";
+const OTHER_GIT: &str = "The git folder of my project isn't the one I was started with, so I do nothing \
+    more there. My computer says more. Look at it before you run git there, and start me again if it's \
+    yours.";
 const NEW_NAME: &str = "A file or folder that can steer other tools turned up further down in my \
     folder, so my console refuses each of my steps. It says there which. Look at it before you open \
     or run anything in my folder.";
@@ -381,6 +460,17 @@ const MODE_IS_ANOTHER: &str = "My console is in another mode, so it refuses each
 
 const ITS_MODE_IS_ANOTHER: &str = "The AI on my computer is in another way of working, so my program \
     refuses each of my steps. End my program and start it again.";
+
+/// Whether the hook was told that this is so. As `unfilled` it stands in our settings, so then the call
+/// doesn't have it. Nor can the words for "nothing" mean that it is: nobody knows yet which of these
+/// comes.
+pub fn is_set(said: &Value, unfilled: &str) -> bool {
+    let plainly = ["", "false", "undefined", "null", unfilled];
+    let not = said.is_null()
+        || *said == false
+        || said.as_str().is_some_and(|said| plainly.contains(&said));
+    !not
+}
 
 /// Where `file` really is, or will be: what isn't there yet, behind what is. A link that leads
 /// nowhere can't be told.
@@ -410,7 +500,7 @@ fn decides(what: &str, why: &str) -> Value {
 mod tests {
     use super::*;
     use crate::folder::gits_below;
-    use crate::settings::{NO_FILES, NO_FOLDERS};
+    use crate::settings::{NO_FILES, NO_FOLDERS, TOOLS};
 
     fn guard() -> (tempfile::TempDir, Guard) {
         let home = tempfile::tempdir().unwrap();
@@ -419,6 +509,8 @@ mod tests {
         std::fs::create_dir_all(folder.join("src")).unwrap();
         std::fs::create_dir(path.join("shop-2")).unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: TopGit::Nothing,
             secret: "s3cret".into(),
             folder,
             home: path,
@@ -1069,5 +1161,159 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    /// A Builder, and another that isn't one.
+    fn both() -> (tempfile::TempDir, Guard, Guard) {
+        let (home, careful) = guard();
+        let builder = Guard {
+            connected: true,
+            builds: true,
+            ..careful.clone()
+        };
+        (home, builder, careful)
+    }
+
+    #[test]
+    fn a_command_outside_is_always_a_question() {
+        let (_home, builder, careful) = both();
+        let asked = |command: &str, outside: Value, background: Value| {
+            json!({ "secret": "s3cret", "event": "Command", "command": command,
+                "outside": outside, "background": background })
+        };
+        for outside in [json!(true), json!("true"), json!("yes"), json!(1)] {
+            let said = asked("git push", outside.clone(), Value::Null);
+            assert_eq!(
+                builder.look_at_command(&said, false),
+                Verdict::Ask,
+                "{outside}"
+            );
+            assert!(matches!(
+                careful.look_at_command(&said, false),
+                Verdict::No(_)
+            ));
+        }
+        for not in [
+            Value::Null,
+            json!(false),
+            json!("false"),
+            json!(""),
+            json!(OUTSIDE),
+        ] {
+            let said = asked("git push", not.clone(), json!(true));
+            assert_eq!(
+                builder.look_at_command(&said, false),
+                Verdict::GoesOn,
+                "{not}"
+            );
+            // The one in the background is for a Builder alone.
+            assert!(matches!(
+                careful.look_at_command(&said, false),
+                Verdict::No(_)
+            ));
+        }
+        for (command, background) in [
+            ("", Value::Null),
+            (ITS_COMMAND, Value::Null),
+            ("git push", json!(true)),
+            ("yapp-agent level atlas --builder", Value::Null),
+        ] {
+            let said = asked(command, json!(true), background);
+            let verdict = builder.look_at_command(&said, false);
+            assert!(matches!(verdict, Verdict::No(_)), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_builders_file_tools_stay_out_of_git() {
+        let (_home, builder, _) = both();
+        let look = |tool: &str, file: &Path| {
+            let asked = json!({ "secret": "s3cret", "event": "File", "tool": tool, "file": file });
+            builder.look_at_file(&asked, false)
+        };
+        let folder = builder.folder.clone();
+        std::fs::create_dir_all(folder.join(".git/info")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(".git", folder.join("plain")).unwrap();
+        let mut inside = vec![
+            ".git/config",
+            ".GIT/hooks/x",
+            "src/.git/config",
+            ".git/info/new",
+        ];
+        inside.extend(cfg!(unix).then_some("plain/config"));
+        for file in inside {
+            let verdict = look("Write", &folder.join(file));
+            assert!(matches!(verdict, Verdict::No(_)), "{file}");
+            assert_eq!(look("Read", &folder.join(file)), Verdict::GoesOn, "{file}");
+        }
+        for file in ["src/main.rs", ".gitignore", "new/folder/x.git"] {
+            assert_eq!(look("Write", &folder.join(file)), Verdict::GoesOn, "{file}");
+        }
+        // It wasn't told which.
+        let verdict = look("Edit", Path::new("${tool_input.file_path}"));
+        assert!(matches!(verdict, Verdict::No(_)));
+    }
+
+    #[test]
+    fn a_builder_has_more_tools_and_not_all() {
+        let (_home, builder, careful) = both();
+        let asks = |guard: &Guard, tool: &str| {
+            guard.look(
+                &json!({ "secret": "s3cret", "event": "PreToolUse", "tool": tool,
+                "mode": MODE, "cwd": guard.folder }),
+            )
+        };
+        for tool in ["Agent", "WebSearch", "WebFetch"] {
+            assert_eq!(asks(&builder, tool), Verdict::GoesOn, "{tool}");
+            assert!(matches!(asks(&careful, tool), Verdict::No(_)), "{tool}");
+        }
+        for tool in ["Skill", "SendMessage", "Monitor", "Teleport"] {
+            assert!(matches!(asks(&builder, tool), Verdict::No(_)), "{tool}");
+        }
+    }
+
+    /// It came, went, was replaced, or only leads elsewhere by now.
+    #[cfg(unix)]
+    #[test]
+    fn a_builder_stops_once_its_projects_git_is_another() {
+        let outside = json!({ "secret": "s3cret", "event": "Command", "command": "git push",
+            "outside": true });
+        let stops = |changes: &dyn Fn(&Path), had_one: bool| {
+            let (_home, builder, _) = both();
+            let git = builder.folder.join(".git");
+            if had_one {
+                std::fs::create_dir(&git).unwrap();
+            }
+            let builder = Guard {
+                top_git: top_git(&builder.folder),
+                ..builder
+            };
+            assert!(builder.is_right());
+            assert_eq!(builder.look_at_command(&outside, false), Verdict::Ask);
+            changes(&git);
+            let is_shut = |verdict| matches!(verdict, Verdict::Shut(..));
+            assert!(is_shut(builder.look_at_command(&outside, false)));
+            assert!(is_shut(builder.look(&step(&builder, "Bash", MODE))));
+            assert!(!builder.is_right());
+        };
+        stops(&|git| std::fs::create_dir(git).unwrap(), false);
+        stops(&|git| std::fs::write(git, "gitdir: /x").unwrap(), false);
+        stops(&|git| std::os::unix::fs::symlink("/x", git).unwrap(), false);
+        stops(&|git| std::fs::remove_dir(git).unwrap(), true);
+        stops(
+            &|git| {
+                std::fs::rename(git, git.with_file_name("old")).unwrap();
+                std::fs::create_dir(git).unwrap();
+            },
+            true,
+        );
+        stops(
+            &|git| {
+                std::fs::rename(git, git.with_file_name("old")).unwrap();
+                std::os::unix::fs::symlink("old", git).unwrap();
+            },
+            true,
+        );
     }
 }

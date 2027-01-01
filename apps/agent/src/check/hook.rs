@@ -11,7 +11,7 @@ use tokio::io::{AsyncWriteExt as _, BufReader};
 use yapp_mcp_lines::{Line, MAX_LINE_BYTES, next_line};
 
 use crate::claude::Version;
-use crate::folder::Around;
+use crate::folder::{self, Around};
 use crate::guard::{Guard, Verdict};
 use crate::mcp::{REVISION, answer, error, told};
 use crate::own::Own;
@@ -23,17 +23,20 @@ pub fn heard(own: &Own) -> std::path::PathBuf {
 }
 
 /// Serve the check whose own folder this is, until its console closes.
-pub async fn run(own: &Own) -> Result<()> {
+pub async fn run(own: &Own, builds: bool) -> Result<()> {
     let around = Around::here(own.all())?;
     let here = std::env::current_dir().and_then(|here| here.canonicalize());
+    let folder = here.context("Can't tell the folder")?;
     let mut hook = Hook {
         guard: Guard {
+            builds,
+            top_git: folder::top_git(&folder),
             secret: std::fs::read_to_string(own.secret())?,
-            folder: here.context("Can't tell the folder")?,
+            folder,
             home: around.home,
             wrong: None,
             version: None,
-            connected: false,
+            connected: builds,
             auto: None,
             gits: None,
             more: &[],
