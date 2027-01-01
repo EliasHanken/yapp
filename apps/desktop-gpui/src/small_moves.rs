@@ -250,6 +250,7 @@ impl Shell {
             || cx.reduce_motion()
             || self.window_covered()
             || !(self.timeline_of(pane)).is_some_and(|of| self.news.is_news(of.channel(), row.seq));
+        let edited = (self.editing.as_ref()).is_some_and(|edit| edit.is(row.id));
         let list = match pane {
             ComposeTarget::Channel => self.list.as_mut(),
             ComposeTarget::Thread => self.thread.as_mut().map(|t| &mut t.list),
@@ -262,7 +263,8 @@ impl Shell {
         let Some(arrivals) = arrivals else {
             return drawn;
         };
-        if stands && arrivals.is_new(id) {
+        // Nor does what you write in move: the list would scroll to your caret meanwhile.
+        if edited || (stands && arrivals.is_new(id)) {
             arrivals.stands(id);
         }
         match arrivals.room(id, now) {
