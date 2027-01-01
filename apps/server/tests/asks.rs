@@ -113,10 +113,7 @@ async fn the_card_names_the_action_as_it_was_approved(pool: PgPool) {
     let s = Shop::new(pool).await;
     let named = MORE.replace("Send an order", "Say hello");
     let named = manifest_for(APP, "1.0.1", &SCOPES, &named);
-    let r =
-        s.c.upload(&s.alice, s.app.installation.app_id, &named)
-            .await;
-    assert_eq!(r.status(), StatusCode::OK);
+    s.c.offers(s.app.installation.app_id, &named).await;
     let ask = s.asks().await;
     let card = ask.made.card.known().unwrap();
     assert_eq!(
@@ -367,15 +364,14 @@ async fn an_ask_and_a_stop_at_once_leave_nothing_open(pool: PgPool) {
 async fn another_version_ends_the_asks_it_may_not_make(pool: PgPool) {
     let s = Shop::new(pool).await;
     let ask = s.asks().await;
-    let upload = async |toml: String| {
-        let r = s.c.upload(&s.alice, s.app.installation.app_id, &toml).await;
-        assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
+    let offer = async |toml: String| {
+        s.c.offers(s.app.installation.app_id, &toml).await;
         s.state(&ask).await
     };
     let same = manifest_for(APP, "1.0.1", &SCOPES, MORE);
-    assert_eq!(upload(same).await, AskState::Open);
+    assert_eq!(offer(same).await, AskState::Open);
     let named = manifest_for(APP, "1.0.2", &SCOPES, MORE).replace("\"Poll\"", "\"YAPP shop\"");
-    assert_eq!(upload(named).await, AskState::Stopped, "another name");
+    assert_eq!(offer(named).await, AskState::Stopped, "another name");
 }
 
 #[sqlx::test(migrations = "./migrations")]

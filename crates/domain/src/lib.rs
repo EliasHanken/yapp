@@ -3,6 +3,7 @@
 //! This crate has no IO, UI or database dependencies (see docs/architecture.md).
 
 mod address;
+mod as_it_is;
 mod channel_event;
 mod channel_use;
 mod code_block;
@@ -49,6 +50,9 @@ mod welcome;
 pub mod when;
 
 pub use address::address_spans;
+pub use as_it_is::{
+    MAX_ACTION_TITLE_CHARS, NotAsItIs, line_as_it_is, lines_as_they_are, with_plain_gaps,
+};
 pub use channel_event::{
     EventError, EventMakers, EventMinutes, EventName, EventText, EventTime, MAX_EVENT_MINUTES,
     MAX_EVENT_NAME_CHARS, MAX_EVENT_TEXT_CHARS, MAX_EVENTS_PER_PERSON, MAX_EVENTS_PER_WORKSPACE,
@@ -56,7 +60,7 @@ pub use channel_event::{
 };
 pub use channel_use::{ChannelUse, ChannelUses, MAX_ROLES_PER_USE};
 pub use code_block::{CodeBlock, code_blocks};
-pub use command_name::{COMMAND_NAME_CHARS, command_name, plain_letters};
+pub use command_name::{COMMAND_NAME_CHARS, command_name, is_command_name, plain_letters};
 pub use custom_emoji::{
     CustomEmojiName, CustomEmojiNameError, MAX_CUSTOM_EMOJI_BYTES, MAX_CUSTOM_EMOJI_PER_WORKSPACE,
 };

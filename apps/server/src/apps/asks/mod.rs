@@ -18,15 +18,14 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use yapp_app_manifest::{Scope, bounds};
+use yapp_app_manifest::Scope;
 use yapp_domain::{
     AskId, ChannelId, ChannelMedium, ClientAskId, ClientMessageId, InstallationId, InteractionId,
     MessageId, UserId, WorkspaceId,
 };
 use yapp_protocol::asks::{
     ASK_FORMAT, AskAfter, AskAnswerers, AskCard, AskCardDto, AskCardError, AskDoer, AskMade,
-    AskState, MAX_ASK_ACTION_CHARS, MAX_ASK_ACTION_TITLE_CHARS, MAX_ASK_SAYS_CHARS, NewAsk,
-    check_line,
+    AskState, MAX_ASK_SAYS_CHARS, NewAsk, check_line,
 };
 use yapp_protocol::http::MessageDto;
 
@@ -54,12 +53,6 @@ pub mod own;
 const OPEN_IN_CHANNEL: i64 = 3;
 const OPEN_IN_WORKSPACE: i64 = 10;
 const A_DAY_IN_CHANNEL: i64 = 20;
-
-/// What a manifest takes fits on a card.
-const _: () = assert!(
-    bounds::KEY_CHARS == MAX_ASK_ACTION_CHARS
-        && bounds::ACTION_TITLE_CHARS == MAX_ASK_ACTION_TITLE_CHARS
-);
 
 /// How soon and how late an ask may end, and when it does if the bot doesn't say.
 const SOONEST: Duration = Duration::minutes(1);
