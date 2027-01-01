@@ -99,3 +99,12 @@ fn colours_meet_halfway_and_nothing_adds_no_grey() {
     let faint = Rgba::from(mix(transparent_black(), white(), 0.25));
     assert!(faint.r > 0.99 && (faint.a - 0.25).abs() < 0.01);
 }
+
+#[test]
+fn a_group_comes_one_after_the_other_and_ends_together() {
+    let all = |at| [0, 1, 2].map(|nth| in_turn(at, nth, 3));
+    assert_eq!(all(0.0), [0.0; 3]);
+    assert_eq!(all(0.5), [1.0, 0.5, 0.0]);
+    assert_eq!(all(1.0), [1.0; 3]);
+    assert_eq!(in_turn(0.5, 0, 1), 1.0, "one by itself");
+}

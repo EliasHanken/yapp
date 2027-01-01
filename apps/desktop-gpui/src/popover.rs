@@ -6,6 +6,7 @@
 //! keeps that press ([`ClosingPress`]), and asks it at the button's click. [`PopoverToggle`]
 //! does both, and a [`ContextMenu`](crate::ui::menu::ContextMenu) has one.
 
+use crate::ui::grows::Opening;
 use gpui::{ClickEvent, MouseButton, MouseDownEvent, Pixels, Point};
 
 /// Where the press behind `click` went down (`None` from the keyboard), for
@@ -61,7 +62,7 @@ impl<K: PartialEq> ClosingPress<K> {
 /// Whether it's open, and for what (`K`) where more than one button opens it.
 #[derive(Debug)]
 pub(crate) struct PopoverToggle<K = ()> {
-    open: Option<K>,
+    open: Option<(K, Opening)>,
     closed_by: ClosingPress<K>,
 }
 
@@ -80,18 +81,36 @@ impl<K: PartialEq> PopoverToggle<K> {
     }
 
     pub(crate) fn open_for(&self) -> Option<&K> {
-        self.open.as_ref()
+        self.open.as_ref().map(|(what, _)| what)
+    }
+
+    /// This time that it's open, for what is drawn of it: it goes back where it came from
+    /// once that's over.
+    pub(crate) fn opening(&self) -> Option<Opening> {
+        self.open.as_ref().map(|(_, opening)| opening.clone())
+    }
+
+    /// What it was open for, closed now.
+    fn take(&mut self) -> Option<K> {
+        let (what, opening) = self.open.take()?;
+        opening.close();
+        Some(what)
+    }
+
+    fn set(&mut self, what: Option<K>) {
+        self.take();
+        self.open = what.map(|what| (what, Opening::new()));
     }
 
     /// Closed by something else: Escape, a choice in it, another view.
     pub(crate) fn close(&mut self) {
-        self.open = None;
+        self.take();
         self.closed_by.forget();
     }
 
     /// A press outside the popover; `at` as [`may_click`] says.
     pub(crate) fn pressed_outside(&mut self, at: Option<Point<Pixels>>) {
-        if let Some(what) = self.open.take() {
+        if let Some(what) = self.take() {
             self.closed_by.closed(at, what);
         }
     }
@@ -100,7 +119,7 @@ impl<K: PartialEq> PopoverToggle<K> {
     /// down (`None` from the keyboard). Open for something else, it's for `what` now.
     pub(crate) fn clicked_for(&mut self, what: K, pressed_at: Option<Point<Pixels>>) {
         let closes = self.closes(pressed_at, |open| *open == what);
-        self.open = (!closes).then_some(what);
+        self.set((!closes).then_some(what));
     }
 
     /// [`Self::clicked_for`], by a button that also closes others than `what` it opens it
@@ -112,12 +131,12 @@ impl<K: PartialEq> PopoverToggle<K> {
         its: impl Fn(&K) -> bool,
     ) {
         let closes = self.closes(pressed_at, its);
-        self.open = (!closes).then_some(what);
+        self.set((!closes).then_some(what));
     }
 
     fn closes(&mut self, pressed_at: Option<Point<Pixels>>, its: impl Fn(&K) -> bool) -> bool {
         let stays_closed = self.closed_by.closed_one(pressed_at, &its);
-        stays_closed || self.open.as_ref().is_some_and(its)
+        stays_closed || self.open_for().is_some_and(its)
     }
 }
 

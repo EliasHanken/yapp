@@ -530,6 +530,7 @@ impl Render for Root {
             .text_color(t.colors.text)
             .font(crate::ui_font::ui_font())
             .text_size(px(t.size.body))
+            .child(crate::ui::grows::leaving())
             .child(content)
             // Over everything, and nothing under it takes clicks: an invite is answered
             // or cancelled on its card.
