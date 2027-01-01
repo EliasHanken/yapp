@@ -98,11 +98,25 @@ impl Northside {
     }
 }
 
+impl Northside {
+    /// `STOP` holds the program that does what people ask for, `CONT` lets it go on. Asking
+    /// it works meanwhile.
+    fn tell(&self, signal: &str) {
+        let pid = self.first.id().to_string();
+        let told = Command::new("kill")
+            .args([&format!("-{signal}"), &pid])
+            .status();
+        assert!(told.unwrap().success(), "{signal}");
+    }
+}
+
 impl Drop for Northside {
     fn drop(&mut self) {
-        // Asked nicely, it takes its programs with it.
+        // Asked nicely, it takes its programs with it, unless it's being held.
         let pid = self.first.id().to_string();
-        let _ = Command::new("kill").args(["-TERM", &pid]).status();
+        for signal in ["-TERM", "-CONT"] {
+            let _ = Command::new("kill").args([signal, &pid]).status();
+        }
         let _ = self.first.wait();
     }
 }
@@ -202,6 +216,9 @@ async fn its_numbers_fit_a_chart_of_an_hour_an_evening_and_a_day() {
 async fn a_second_press_never_begins_a_second_one() {
     let northside = Northside::new().await;
     let shop = named("shop");
+    // A press after the first restart is over begins another, and on a busy computer the
+    // eighth may come that late.
+    northside.tell("STOP");
     let presses: Vec<_> = (0..8)
         .map(|_| {
             let (machine, action) = (northside.machine.clone(), Action::Restart(shop.clone()));
@@ -219,6 +236,7 @@ async fn a_second_press_never_begins_a_second_one() {
             Answer::No(why) => panic!("{why}"),
         }
     }
+    northside.tell("CONT");
     assert_eq!(began, 1);
     // Another program has nothing to do with it.
     northside.begins(Action::Backup(named("minecraft"))).await;
