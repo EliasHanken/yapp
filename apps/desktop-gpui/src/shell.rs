@@ -440,8 +440,6 @@ pub struct Shell {
     /// Files picked or dropped to go with the next message.
     /// The ⇧⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
-    /// The press that closed the palette, and whose it was.
-    pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
     /// Which of the drafts' files are pictures that can be shown.
@@ -944,7 +942,6 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
-            actions_closed_by: Default::default(),
             pasted: HashMap::new(),
             draft_pictures: Default::default(),
             parked_drafts: Default::default(),

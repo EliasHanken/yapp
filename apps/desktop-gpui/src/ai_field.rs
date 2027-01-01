@@ -9,7 +9,7 @@
 //!   what makes it an order. So it says that everyone there sees it.
 //! - **What you wrote is the same text in both**, so nothing is lost as you go from one to the
 //!   other. Which of them a channel has, and [`whom`] it asks, stays as you left it.
-//! - **What both have stays where it is**: +, Chat and AI, and the round button ([`shape`]).
+//! - **What both have stays where it is**: +, Chat and AI, and the round button (`composer/shape.rs`).
 //!   The agent's pill comes on top and what's known before you ask goes round it ([`layout`]).
 //!   While the agent works and nothing is written, the button is [`stop`].
 //!
@@ -20,7 +20,6 @@ mod layout;
 mod light;
 #[cfg(any(test, feature = "drawing-bench"))]
 pub(crate) mod made_up;
-mod shape;
 mod step_in;
 mod stop;
 #[cfg(test)]
@@ -28,14 +27,14 @@ mod tests;
 mod whom;
 mod words;
 
-use std::cell::Cell;
+pub(crate) use layout::PILLS;
+
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::agent_doing::AgentDoing;
@@ -65,10 +64,6 @@ pub(crate) struct AiField {
     looks: u64,
     /// Whom to ask.
     menu: ContextMenu<()>,
-    /// How wide the field is, as last drawn.
-    wide: Rc<Cell<Pixels>>,
-    /// How wide what's at the right of the chat's line is, as last drawn.
-    beside_text: Rc<Cell<Pixels>>,
     /// The round button is held down, since this press.
     held: stop::Held,
     /// When it turned to AI.
@@ -89,8 +84,6 @@ impl AiField {
             yours: HashMap::new(),
             looks: 0,
             menu: ContextMenu::new(cx),
-            wide: Default::default(),
-            beside_text: Rc::new(Cell::new(px(190.0))),
             held: Default::default(),
             turned: None,
             stopping: None,

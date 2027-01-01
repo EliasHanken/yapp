@@ -1,6 +1,7 @@
 //! Stop: while the agent that the field asks works on what you asked it here, and the field is
 //! empty, its button stops that. It sends what you'd write for it, "@atlas-bot stop", so the
-//! agent does the same, and everyone in the channel sees it.
+//! agent does the same, and everyone in the channel sees it. The button is the same in every
+//! message field; elsewhere it sends.
 
 use std::time::{Duration, Instant};
 
@@ -58,18 +59,21 @@ impl Shell {
         let asked = self.asks_agent()?.id;
         // An agent stops for its owner alone.
         let works = self.is_your_agent(asked) && self.agent_does(asked).is_some();
-        (works && !self.has_something_to_send(cx)).then_some(asked)
+        (works && !self.has_something_to_send(ComposeTarget::Channel, cx)).then_some(asked)
     }
 
     pub(super) fn stops_now(&self, cx: &App) -> bool {
         self.to_stop(cx).is_some()
     }
 
-    /// Whether the channel's field has anything in it that a press on its button sends.
-    fn has_something_to_send(&self, cx: &App) -> bool {
-        let here = self.timeline_of(ComposeTarget::Channel);
-        !self.composer.is_blank(cx)
-            || !self.composer.model().attachments().is_empty()
+    /// Whether the field of `target` has anything in it that a press on its button sends.
+    fn has_something_to_send(&self, target: ComposeTarget, cx: &App) -> bool {
+        let Some(composer) = self.composer(target) else {
+            return false;
+        };
+        let here = self.timeline_of(target);
+        !composer.is_blank(cx)
+            || !composer.model().attachments().is_empty()
             || here.is_some_and(|here| {
                 self.draft_gifs.get(here).is_some() || self.voice_message_ready(here)
             })
@@ -93,29 +97,35 @@ impl Shell {
         }
     }
 
-    /// The round button at the foot of a field that has Chat and AI: an arrow that sends, or a
-    /// square while there's something to stop.
-    pub(crate) fn render_round(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The round button at the foot of the field of `target`: an arrow that sends, or a square
+    /// while there's something to stop.
+    pub(crate) fn render_round(&self, target: ComposeTarget, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let now = cx.background_executor().now();
-        let stop = self.to_stop(cx);
+        let in_channel = target == ComposeTarget::Channel;
+        let stop = self.to_stop(cx).filter(|_| in_channel);
         let stopping = stop.is_some_and(|agent| self.is_stopping(agent, now));
-        let send = match self.composer.input.read(cx).in_code_block() {
+        let composer = self.composer(target);
+        let runs = composer.is_some_and(|composer| composer.command().is_some());
+        let in_code = composer.is_some_and(|composer| composer.input.read(cx).in_code_block());
+        let send = match in_code {
             true => keys::SEND_NOW.shown(),
             false => keys::SEND.shown(),
         };
-        let asked = self.asks_agent().map(shown_name);
+        let asked = self.asks_agent().filter(|_| in_channel).map(shown_name);
         let (label, keys) = match (asked, stop.is_some(), stopping) {
+            (None, ..) if runs => ("Run".to_owned(), Some(send)),
             (None, ..) => ("Send".to_owned(), Some(send)),
             (Some(name), false, _) => (format!("Ask {name}"), Some(send)),
             (Some(name), true, false) => (format!("Stop {name}"), None),
             (Some(name), true, true) => (format!("Stopping {name}"), None),
         };
         let label = SharedString::from(label);
-        let in_chat = self.asks_agent().is_none();
+        // A reply in a thread is sent now, and so is a command.
+        let has_ways = in_channel && !runs && self.asks_agent().is_none();
         let stops = stop.is_some();
-        let can = (stops && !stopping) || self.has_something_to_send(cx);
+        let can = (stops && !stopping) || self.has_something_to_send(target, cx);
         let rests = Hsla::from(over(c.fill, c.raised));
         let button = div()
             .id("send")
@@ -130,7 +140,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .tooltip(Tooltip::with_keys(label, keys, t))
-            .when(in_chat, |button| {
+            .when(has_ways, |button| {
                 // A right click, or holding it, has the other ways to send.
                 button
                     .on_mouse_down(
@@ -153,7 +163,7 @@ impl Shell {
                 match stop {
                     _ if std::mem::take(&mut this.ai_field.held.opened) => {}
                     Some(agent) => this.stop_agent(agent, cx),
-                    None => this.submit(window, cx),
+                    None => this.submit_in(target, false, window, cx),
                 }
             }))
             .with_spring("send-can", motion::COLOUR.to(can), move |button, can| {

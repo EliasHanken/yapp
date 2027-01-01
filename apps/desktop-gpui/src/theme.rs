@@ -92,8 +92,8 @@ tokens! {
     soft => Soft,
     /// Labels, hints, timestamps, placeholders.
     muted => Muted,
-    /// The quietest words: a hint that repeats what's said elsewhere ("/ commands", a
-    /// command's usage after the caret). Never the only place something is said.
+    /// The quietest words: a hint that repeats what's said elsewhere (a command's
+    /// usage after the caret). Never the only place something is said.
     faint => Faint,
     /// The one main action, and what's switched on: white on dark, black on light.
     act => Act,

@@ -1,7 +1,7 @@
-//! The Send ▾ menu (#165): send silently, send later (the quick times or "Pick a
-//! time…"), and your scheduled messages, to change or cancel. The chevron beside Send opens
-//! it with the times and the list as submenus; ⇧⌘J's "Send later" opens the times by
-//! themselves, and the composer's "Scheduled (n)" the list. Which items each has is
+//! The ways to send (#165): send silently, send later (the quick times or "Pick a
+//! time…"), and your scheduled messages, to change or cancel. A right click on the round
+//! button, or holding it, opens them with the times and the list as submenus; the + menu and
+//! ⇧⌘J's "Send later" open the times by themselves, and the composer's "Scheduled (n)" the list. Which items each has is
 //! [`entries`] (plain data, tested); this view draws them with the menu kit and does
 //! what's chosen (`scheduling`).
 
@@ -36,7 +36,7 @@ pub(crate) enum SendPage {
 }
 
 impl SendPage {
-    /// The Scheduled button's; the others are of the ▾ beside Send.
+    /// The Scheduled button's; the others are of the round button.
     fn is_scheduled(self) -> bool {
         matches!(self, SendPage::Scheduled | SendPage::One(_))
     }
@@ -314,53 +314,6 @@ impl Shell {
             }
         }
         cx.notify();
-    }
-
-    /// Send (labelled `label`: Run for a command; its arrow alone without `in_words`),
-    /// and the chevron beside it that opens the menu.
-    pub(crate) fn render_send_split(
-        &self,
-        label: &'static str,
-        in_words: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let open = self.send_menu.open_for().copied();
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .child(
-                crate::composer::send_button(label, in_words, &t)
-                    .rounded_r(px(0.0))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            )
-            .child(
-                div()
-                    .id("send-options")
-                    .debug_selector(|| "send-options".into())
-                    .role(Role::Button)
-                    .aria_label("Send later or silently")
-                    .map(crate::ui::focus::reachable)
-                    .h(px(28.0))
-                    .w(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_r_full()
-                    .border_l_1()
-                    .border_color(c.on_act.opacity(0.22))
-                    .bg(c.act)
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child(icon(Icon::Unfold, 12.0, c.on_act))
-                    .on_click(cx.listener(|this, click, window, cx| {
-                        this.toggle_send_menu(SendPage::Main, Some(click), window, cx)
-                    })),
-            )
-            .children(open.map(|page| self.render_send_menu(page, cx)))
-            .into_any_element()
     }
 
     /// "Scheduled (n)", while you have scheduled messages: opens their list. Without

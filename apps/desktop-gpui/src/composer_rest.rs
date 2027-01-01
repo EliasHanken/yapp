@@ -166,13 +166,15 @@ mod tests {
     #[gpui::test]
     fn it_rests_in_the_next_channel_and_when_you_tab_away(cx: &mut TestAppContext) {
         let mut o = writing(cx);
-        let writing = bounds(&mut o, "composer-box").size.height;
+        // Its tools are there while you write.
+        let has_tools = |o: &mut Opened<'_>| o.cx.debug_bounds("composer-emoji").is_some();
+        assert!(has_tools(&mut o));
         o.shell(|s, window, cx| window.focus(&s.list_focus, cx));
         o.shell(|s, _, cx| s.select_channel(s.workspaces[0].channels[1].id, cx));
-        assert!(bounds(&mut o, "composer-box").size.height < writing);
+        assert!(!has_tools(&mut o));
 
         o.shell(|s, window, cx| s.focus_composer(window, cx));
-        assert_eq!(bounds(&mut o, "composer-box").size.height, writing);
+        assert!(has_tools(&mut o));
         for _ in 0..20 {
             o.cx.simulate_keystrokes("tab");
             let inside = o.shell(|s, window, cx| {
@@ -183,6 +185,6 @@ mod tests {
                 break;
             }
         }
-        assert!(bounds(&mut o, "composer-box").size.height < writing);
+        assert!(!has_tools(&mut o));
     }
 }

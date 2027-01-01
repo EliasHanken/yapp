@@ -11,7 +11,7 @@ use crate::appearance::choose;
 use crate::composer::ComposeTarget;
 
 /// Draws on for `ms`, a frame at a time, and what each took.
-fn goes_on(chat: &mut super::Chat, ms: u64) -> Result<Vec<Duration>, String> {
+pub(super) fn goes_on(chat: &mut super::Chat, ms: u64) -> Result<Vec<Duration>, String> {
     let mut took = Vec::new();
     for _ in 0..ms / 8 {
         chat.cx.advance_clock(Duration::from_millis(8));
@@ -62,6 +62,12 @@ pub fn run(folder: &Path, fixture: &Path) -> Result<(), String> {
         })?;
         goes_on(&mut chat, 600)?;
         picture(&mut chat, "1-two-lines")?;
+        chat.frames(1, |_, shell, _, cx| {
+            let words = "The start page looks good now.\nIt fits on a phone.\n\nShall we show it?";
+            let input = shell.composer.input.clone();
+            input.update(cx, |input, cx| input.set_text(words, cx));
+        })?;
+        goes_on(&mut chat, 600)?;
         chat.frames(1, |_, shell, window, cx| shell.open_add_menu(window, cx))?;
         goes_on(&mut chat, 600)?;
         picture(&mut chat, "1-adds")?;

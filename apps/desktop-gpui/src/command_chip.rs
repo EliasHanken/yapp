@@ -1,6 +1,6 @@
 //! A command being written (M3 slice 11, step 1): once the draft starts with a
 //! command's name and a space (or Tab takes one from the list), the name becomes a chip
-//! before the text, the command's usage waits faintly after it, and the tool row says
+//! before the text, the command's usage waits faintly after it, and a line under it says
 //! who answers, with Esc to cancel and Run. ⌫ at the text's start turns the chip back
 //! into text. A `/name` nothing here has gets a quiet "did you mean" line instead, and
 //! Enter never posts it. What's a command, the hint and the spelling check are
@@ -18,11 +18,9 @@ use yapp_client_core::composer::sources::builtin_command_action;
 use yapp_client_core::composer::{Chip, Visual};
 
 use crate::composer::ComposeTarget;
-use crate::composer_tools::TOOL_ROW;
 use crate::shell::Shell;
 use crate::text_input::MESSAGE_ROW;
 use crate::theme::Theme;
-use crate::ui::fitting::fitting;
 use crate::ui::keycap::keycap;
 
 impl Shell {
@@ -227,18 +225,8 @@ impl Shell {
         }
     }
 
-    /// The channel composer's row while a command is written: who answers it and
-    /// where, Esc to cancel if there's room to say so, and Run (Send's split, labelled
-    /// for a command).
-    pub(crate) fn render_command_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.composer(ComposeTarget::Channel)?.command()?;
-        let row = cx.processor(|this, with_hint, _, cx| {
-            (this.command_row(with_hint, cx)).unwrap_or_else(|| div().into_any_element())
-        });
-        Some(fitting(&[true, false], TOOL_ROW, row).into_any_element())
-    }
-
-    fn command_row(&self, with_hint: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The line under a command in the channel's field: who answers it, and where.
+    pub(crate) fn render_who_answers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = ComposeTarget::Channel;
         let picked = self.composer(target)?.command()?;
         let t = self.theme;
@@ -261,60 +249,37 @@ impl Shell {
             (None, _) => format!("/{} is built in", picked.name),
         };
         let spoken = format!("{}{line}", who.clone().unwrap_or_default());
+        let who = who.map(|who| {
+            let who = div().min_w_0().truncate().text_color(c.soft).child(who);
+            who.font_weight(FontWeight::MEDIUM)
+        });
         Some(
             div()
-                .w_full()
+                .id("command-answers")
+                .role(Role::Status)
+                .aria_label(SharedString::from(spoken))
+                .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
-                .px(Theme::space(2))
-                .pt(px(4.0))
-                .pb(Theme::space(2))
+                .gap(Theme::space(2))
+                .px(px(17.0))
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(crate::composer_palette::action_visual(&visual, &t))
+                .children(who)
                 .child(
                     div()
-                        .id("command-answers")
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(spoken))
+                        .flex_1()
                         .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .pl(px(6.0))
-                        .text_size(px(t.size.small))
-                        .text_color(c.muted)
-                        .child(crate::composer_palette::action_visual(&visual, &t))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .children(who.map(|who| {
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(c.soft)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(who)
-                                }))
-                                .child(div().min_w_0().truncate().child(line)),
-                        ),
+                        .truncate()
+                        .child(line.trim_start().to_owned()),
                 )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .when(with_hint, |d| {
-                            d.child(key_hint(crate::keys::LEAVE_TEXT.shown(), "cancel", &t))
-                        })
-                        .child(self.render_send_split("Run", true, cx)),
-                )
+                .child(key_hint(crate::keys::LEAVE_TEXT.shown(), "cancel", &t).flex_none())
                 .into_any_element(),
         )
     }
 
-    /// The line in place of the tool row when the draft names a command nothing here
+    /// The line under the text when the draft names a command nothing here
     /// has: once its name is done (a space after it), or Enter was pressed on it. While
     /// the commands are being fetched, that it's being looked for.
     pub(crate) fn render_typo_line(

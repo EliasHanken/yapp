@@ -19,7 +19,7 @@ fn a_recording_fits_in_a_small_window_and_so_does_one_that_waits(cx: &mut TestAp
     o.wait_until("the recording", |o| o.now() == Now::Ready);
     assert_inside(o.cx, "composer-box", &["voice-delete"], "waiting");
     o.update(|s, window, cx| s.focus_composer(window, cx));
-    let tools = ["composer-add", "send", "send-options"];
+    let tools = ["composer-add", "send"];
     assert_inside(o.cx, "composer-box", &tools, "waiting");
     o.cx.simulate_input("From the train");
     assert_inside(o.cx, "composer-box", &tools, "with a caption");

@@ -117,7 +117,6 @@ icons! {
     Sticker => "sticker",
     Gif => "gif",
     Reply => "reply",
-    Enter => "corner-down-left",
     Forward => "forward",
     Thread => "messages-square",
     Retry => "rotate-cw",

@@ -179,7 +179,7 @@ fn without_an_agent_of_yours_the_field_is_as_it_was(cx: &mut TestAppContext) {
     });
     o.cx.run_until_parked();
     assert!(o.cx.debug_bounds("field-ai").is_none());
-    assert!(o.cx.debug_bounds("composer-actions-button").is_some());
+    assert!(o.cx.debug_bounds("composer-add").is_some());
     o.press(AI);
     assert_eq!(asks(&mut o), None);
 }
@@ -195,7 +195,6 @@ fn it_says_who_sees_it_and_whether_the_agent_is_there(cx: &mut TestAppContext) {
     settles(&mut o);
     assert!(o.cx.debug_bounds("who-sees").is_some(), "there's room");
     assert!(says(&mut o, "Everyone in #general sees it"));
-    assert!(o.cx.debug_bounds("send-options").is_none(), "never later");
     o.shell(|s, _, cx| {
         let mut atlas = s.agents_to_ask()[0].clone();
         atlas.connected = false;
