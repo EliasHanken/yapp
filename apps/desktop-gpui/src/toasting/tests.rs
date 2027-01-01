@@ -72,7 +72,7 @@ fn a_toast_keeps_clear_of_the_newest_message(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_message_too_long_to_stand_above_leaves_it_at_the_composer(cx: &mut TestAppContext) {
-    let long = vec![LONG; 12].join(" ");
+    let long = [LONG; 12].join(" ");
     let mut o = general(cx, &[&long], (900.0, 600.0), "Copied");
     let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "composer-box"));
     let gap = composer.top() - toast.bottom();
