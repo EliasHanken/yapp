@@ -50,6 +50,8 @@ pub struct RowMenu {
     file: Option<AttachmentId>,
     /// Its words and its address.
     link: Option<(SharedString, SharedString)>,
+    /// Whether the link's rows come after the message's own.
+    link_last: bool,
 }
 
 impl RowMenu {
@@ -59,12 +61,21 @@ impl RowMenu {
             pane,
             file: None,
             link: None,
+            link_last: false,
         }
     }
 
     /// The same for a link in it, as its words and its address.
     pub(crate) fn with_link(self, link: Option<(SharedString, SharedString)>) -> RowMenu {
         RowMenu { link, ..self }
+    }
+
+    /// The message's menu still, with the rows of `link` after its own.
+    pub(crate) fn with_link_last(self, link: Option<(SharedString, SharedString)>) -> RowMenu {
+        RowMenu {
+            link_last: true,
+            ..self.with_link(link)
+        }
     }
 
     /// Its row's own among the numbers of elements.
@@ -389,7 +400,7 @@ impl Shell {
     }
 
     /// The menu of `row` in `pane` while it's open: what `more` offers, under the rows of
-    /// the file or the link in it that it was opened on, if it was.
+    /// the file or the link in it that it was opened on, if it was. By key, a link's come last.
     pub(crate) fn render_row_menu(
         &self,
         pane: ComposeTarget,
@@ -410,12 +421,15 @@ impl Shell {
         let of_file = of_file.into_iter().flatten().map(MoreAction::File);
         let of_link = [MoreAction::OpenLink, MoreAction::CopyAddress];
         let of_link = of_link.into_iter().filter(|_| target.link.is_some());
-        let inside = of_link.chain(of_file);
-        let actions: Vec<_> = inside.chain(more.iter().copied()).collect();
+        let own = more.iter().copied();
+        let actions: Vec<_> = match target.link_last {
+            true => own.chain(of_link).collect(),
+            false => of_link.chain(of_file).chain(own).collect(),
+        };
         let name = match (file, &target.link) {
             (Some(file), _) => file_menu::menu_name(file),
-            (None, Some((_, address))) => links::menu_name(address),
-            (None, None) => "Message".into(),
+            (None, Some((_, address))) if !target.link_last => links::menu_name(address),
+            (None, _) => "Message".into(),
         };
         let reminder = row.id.and_then(|m| self.reminder_said(m));
         let mut menu = Menu::new(format!("msg-menu-{}", row.local_id), name);

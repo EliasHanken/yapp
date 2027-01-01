@@ -265,7 +265,7 @@ mod tests {
 
     /// The keys can't go to a link in a message.
     #[gpui::test]
-    fn a_messages_own_key_has_the_rows_of_its_only_link(cx: &mut TestAppContext) {
+    fn a_messages_own_key_has_the_rows_of_its_only_link_last(cx: &mut TestAppContext) {
         let home = workspace("Home", Role::Member, &["general"]);
         let said = [
             "https://a.example or www.b.example",
@@ -277,12 +277,25 @@ mod tests {
         let said = said.collect();
         let mut o = open(cx, vec![home], said);
         o.shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
-        o.cx.simulate_keystrokes("m");
+        let last = ["Copy text", "Open link", "Copy address"];
+        for key in ["m", "shift-f10"] {
+            o.cx.simulate_keystrokes(key);
+            assert_eq!(
+                menu(&mut o),
+                ("Message".into(), last.map(Into::into).into()),
+                "{key}"
+            );
+            o.cx.simulate_keystrokes("escape");
+        }
+        o.cx.simulate_keystrokes("m down enter");
+        o.cx.run_until_parked();
+        assert_eq!(o.cx.opened_url(), None, "a habit opens no site");
+        let copied = o.cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(
-            menu(&mut o),
-            ("Link to a.example".into(), LINK.map(Into::into).into())
+            copied.as_deref(),
+            Some("see **[the](https://a.example)** it")
         );
-        o.cx.simulate_keystrokes("escape up m");
+        o.cx.simulate_keystrokes("up m");
         assert_eq!(
             menu(&mut o),
             ("Message".into(), MESSAGE.map(Into::into).into())

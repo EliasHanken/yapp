@@ -174,7 +174,7 @@ pub(crate) enum MoreAction {
 /// The menu's groups (docs/design/right-click.md): a line goes between two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreGroup {
-    /// The file's or the link's own rows come first.
+    /// The file's or the link's own rows: first, or last where a key opened the menu.
     Inside,
     Everyday,
     Copy,
