@@ -309,6 +309,53 @@ fn a_long_list_of_messages_follows_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_people_to_message_follow_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    let people: Vec<_> = (0..20).map(|i| person(&format!("P{i:02}"))).collect();
+    o.shell(|s, window, cx| s.new_direct(window, cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        let dialog = s.modal_view::<crate::new_direct::NewDirectDialog>(ModalKind::NewDirect);
+        let dialog = dialog.expect("open");
+        dialog.update(cx, |d, cx| d.pretend_people(people, cx));
+    });
+    o.cx.run_until_parked();
+    let row = |i| (format!("P{i:02}"), format!("person-{i}"));
+    let rows: Vec<_> = (0..20).map(row).collect();
+    tab_shows_each(&mut o, "people", &rows);
+}
+
+#[gpui::test]
+fn what_to_do_first_follows_tab(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(400.0)));
+    let page = WelcomeDto {
+        suggested: (0..8)
+            .map(|i| SuggestedChannelDto {
+                channel_id: yapp_domain::ChannelId::new(),
+                name: format!("room-{i}"),
+                topic: String::new(),
+                to_do: format!("Look at {i}"),
+                done: false,
+            })
+            .collect(),
+        ..WelcomeDto::default()
+    };
+    o.shell(|s, window, cx| s.open_welcome(window, cx));
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        let sheet = s.modal_view::<crate::welcome_page::WelcomeSheet>(ModalKind::Welcome);
+        sheet
+            .expect("open")
+            .update(cx, |sheet, cx| sheet.pretend_page(page, cx));
+    });
+    o.cx.run_until_parked();
+    let row = |i| (format!("Go to #room-{i}"), format!("welcome-go-{i}"));
+    let rows: Vec<_> = (0..8).map(row).collect();
+    tab_shows_each(&mut o, "welcome-body", &rows);
+}
+
+#[gpui::test]
 fn why_saved_messages_cant_be_listed_is_said_at_once(cx: &mut TestAppContext) {
     let mut o = at_home(cx);
     o.shell(|s, window, cx| {
