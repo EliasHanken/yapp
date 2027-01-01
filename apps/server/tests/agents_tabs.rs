@@ -485,11 +485,72 @@ async fn the_most_a_job_may_say_is_kept(pool: PgPool) {
     let mut page = planned("unfinished", &plan);
     let one = |picture| json!({ "doc": plans, "picture": picture, "says": title });
     page["made"] = pictures.iter().map(one).collect();
+    for step in page["steps"].as_array_mut().unwrap() {
+        step["by"] = json!(9);
+    }
     let r = a.set_tab(&agent, general, order, page);
     ok::<SetPanelResponse>(r.await).await;
     let shown = a.page_of(&a.alice, general, &agent, order).await;
     assert_eq!(steps(&shown), vec![(&*title, "unfinished"); 30]);
     assert_eq!(made(&shown["job"]).pages.len(), 4);
+}
+
+/// A page whose steps are done by these: nothing stands for the agent itself.
+fn helped(by: [Value; 2]) -> Value {
+    let mut page = page("working");
+    for (step, by) in page["steps"].as_array_mut().unwrap().iter_mut().zip(by) {
+        step["by"] = by;
+    }
+    page
+}
+
+/// A number that an app can draw, and the page that older ones show says nothing of it.
+#[sqlx::test]
+async fn a_step_says_which_helper_does_it(pool: PgPool) {
+    let a = Agents::with(pool, quick()).await;
+    let general = a.c.s.a_general;
+    let agent = a.linked(&a.bob, "Skipper").await;
+    a.allowed(&agent, general).await;
+    let order = a.a_tab(&a.bob, &agent, general).await;
+    let shown = async || a.page_of(&a.alice, general, &agent, order).await;
+    let helpers = |told: &Value| -> Vec<Option<u64>> {
+        let steps = told["job"]["steps"].as_array().unwrap();
+        steps
+            .iter()
+            .map(|step| step.get("by").map(|by| by.as_u64().unwrap()))
+            .collect()
+    };
+    let before = shown().await;
+    assert_eq!(helpers(&before), [None, None], "an older agent names none");
+
+    let first = a.sets(&agent, order, helped([json!(null), json!(9)])).await;
+    assert!(first.changed && Some(first.rev) > before["rev"].as_u64());
+    let now = shown().await;
+    assert_eq!(helpers(&now), [None, Some(9)]);
+    assert_eq!(now["content"], before["content"]);
+    // One helper may do more than one, and who does a step can change.
+    let second = a.sets(&agent, order, helped([json!(1), json!(1)])).await;
+    assert!(second.changed && second.rev > first.rev);
+    let again = a.sets(&agent, order, helped([json!(1), json!(1)])).await;
+    assert_eq!((again.changed, again.rev), (false, second.rev));
+    for by in [
+        json!(0),
+        json!(10),
+        json!(-1),
+        json!(1.5),
+        json!("1"),
+        json!("Mira"),
+    ] {
+        let page = helped([json!(null), by.clone()]);
+        let r = a.set_tab(&agent, general, order, page).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{by}");
+    }
+    // It's still known once the job ended without a word.
+    let r = a.end_tab(&agent, general, order, "cut_off").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let over = shown().await;
+    assert_eq!(helpers(&over), [Some(1), Some(1)]);
+    assert_eq!(steps(&over), [(COLOURS, "past"), (TESTS, "unfinished")]);
 }
 
 // ---- What came of a job ----

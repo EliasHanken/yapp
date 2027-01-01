@@ -274,10 +274,12 @@ fn job_page() -> JobPage {
             JobStep {
                 title: "Make the dark colours".into(),
                 how: StepHow::Past,
+                by: None,
             },
             JobStep {
                 title: "Run the tests".into(),
                 how: StepHow::Now,
+                by: None,
             },
         ],
         files: Some(JobFiles {
@@ -298,11 +300,15 @@ fn job_shown() -> JobDto {
     let step = |title: &str, how| JobStepDto {
         title: title.into(),
         how,
+        by: None,
     };
     JobDto {
         steps: vec![
             step("Make the dark colours", StepStands::Past),
-            step("Run the tests", StepStands::Unfinished),
+            JobStepDto {
+                by: Some(2),
+                ..step("Run the tests", StepStands::Unfinished)
+            },
             step("Ask Mira", StepStands::Open),
         ],
         made: made_shown(),
@@ -394,6 +400,9 @@ fn golden_agent_tabs() {
             made: made_shown(),
         },
     );
+    let mut helped = job_page();
+    helped.steps[1].by = Some(2);
+    check("job_page_helper", &helped);
     let how = JobHow::CutOff;
     check("end_tab_request", &EndTabRequest { how });
     check(
@@ -446,6 +455,9 @@ fn a_job_says_only_what_it_may() {
         ("/steps/0/how", json!("checked")),
         ("/files/named/0/is", json!("safe")),
         ("/content", json!([])),
+        ("/steps/0/by", json!("Mira")),
+        ("/steps/0/by", json!(-1)),
+        ("/steps/0/by", json!({ "n": 1, "name": "Mira" })),
         ("/made", json!([{ "doc": doc(40), "title": "Approved" }])),
         ("/made", json!([{ "doc": "https://a.example" }])),
         ("/files/named/0/text", json!("let a = 1;")),

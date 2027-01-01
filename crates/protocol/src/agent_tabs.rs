@@ -130,6 +130,11 @@ pub struct JobStep {
     pub title: String,
     #[serde(deserialize_with = "crate::strict::known")]
     pub how: StepHow,
+    /// The number of the helper that does it, from 1 to [`MOST_HELPERS`](crate::agent_doing::MOST_HELPERS),
+    /// by what the AI says. Nothing if the agent does it itself. A number alone, never a name
+    /// (ADR-0022, 17). Only a server with [`AGENTS_TAB_2`](crate::version::AGENTS_TAB_2) takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u32>,
 }
 
 /// Where the AI is with a step, by what it says.
@@ -291,6 +296,9 @@ pub struct MadePageDto {
 pub struct JobStepDto {
     pub title: String,
     pub how: StepStands,
+    /// The number of the helper that does it, as the AI says. Nothing if the agent does it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u32>,
 }
 
 /// How a step stands in its job.

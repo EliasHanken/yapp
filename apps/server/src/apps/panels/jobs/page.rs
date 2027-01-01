@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use serde_json::json;
 use yapp_app_content::page::{self, Page};
 use yapp_domain::has_hidden_characters;
+use yapp_protocol::agent_doing::MOST_HELPERS;
 use yapp_protocol::agent_tabs::{
     FileIs, HOLDS_FOR_S, JOB_FILES, JOB_MADE, JOB_MADE_CHARS, JOB_STEPS, JOB_TITLE_CHARS, JobFile,
     JobFiles, JobHow, JobPage, JobStep, LinesChanged, StepHow, StepStands,
@@ -83,6 +84,11 @@ pub(super) fn check(job: &JobPage) -> Result<(), AppError> {
     }
     for step in &job.steps {
         fits("steps.title", &step.title, NAME_CHARS)?;
+        if step.by.is_some_and(|by| !(1..=MOST_HELPERS).contains(&by)) {
+            return Err(AppError::InvalidRequest(format!(
+                "steps.by: a helper's number, 1 to {MOST_HELPERS}"
+            )));
+        }
     }
     let mut names = HashSet::new();
     for file in named {
@@ -344,6 +350,7 @@ mod tests {
         let step = |title: &str, how| JobStep {
             title: title.into(),
             how,
+            by: None,
         };
         let file = |name: &str, is, lines| JobFile {
             name: name.into(),
@@ -509,7 +516,8 @@ mod tests {
         job.steps = vec![
             JobStep {
                 title: long.clone(),
-                how: StepHow::Now
+                how: StepHow::Now,
+                by: None,
             };
             JOB_STEPS
         ];

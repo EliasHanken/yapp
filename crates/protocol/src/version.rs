@@ -505,9 +505,10 @@ pub const AGENTS_TAB: &str = "agents.tab.v1";
 /// of `GET /v1/bot/me`.
 pub const AGENTS_DOING: &str = "agents.doing.v1";
 
-/// An agent may say what came of its job ([`JobPage::made`](crate::agent_tabs::JobPage::made)). An
-/// older server refuses a page with that. For agents alone, as [`AGENTS_PAGES`]. An app needs no
-/// feature for what it's told of it.
+/// An agent may say what came of its job ([`JobPage::made`](crate::agent_tabs::JobPage::made)), and
+/// which helper does a step ([`JobStep::by`](crate::agent_tabs::JobStep::by)). An older server refuses
+/// a page with either. For agents alone, as [`AGENTS_PAGES`]. An app needs no feature for what it's
+/// told of it.
 pub const AGENTS_TAB_2: &str = "agents.tab.v2";
 
 /// Bots are told that a message is a forwarded copy

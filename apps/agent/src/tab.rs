@@ -303,6 +303,7 @@ impl Says {
                 How::Now => StepHow::Now,
                 How::Open => StepHow::Open,
             },
+            by: None,
         };
         let steps = job.steps.iter().map(step);
         Says {

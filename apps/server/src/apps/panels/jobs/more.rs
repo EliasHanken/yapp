@@ -11,7 +11,7 @@ use sqlx::PgConnection;
 use yapp_app_manifest::Scope;
 use yapp_domain::{UserId, WorkspaceId};
 use yapp_protocol::agent_tabs::{
-    JobDto, JobMade, JobMadeDto, JobPage, JobStepDto, MadePageDto, StepStands,
+    JobDto, JobMade, JobMadeDto, JobPage, JobStep, JobStepDto, MadePageDto, StepStands,
 };
 
 use super::page::step_stands;
@@ -32,9 +32,10 @@ pub(in crate::apps::panels) struct More {
 
 impl More {
     pub(super) fn of(job: &JobPage) -> More {
-        let step = |step| JobStepDto {
+        let step = |step: &JobStep| JobStepDto {
             how: step_stands(step, job.how),
             title: step.title.trim().to_owned(),
+            by: step.by,
         };
         let made = |one: &JobMade| JobMade {
             says: one.says.as_ref().map(|says| says.trim().to_owned()),
