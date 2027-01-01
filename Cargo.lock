@@ -13385,6 +13385,7 @@ dependencies = [
  "yapp-fixtures",
  "yapp-global-keys",
  "yapp-helper-program",
+ "yapp-licences",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-ogg-opus",
