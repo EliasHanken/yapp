@@ -22,6 +22,7 @@
 //!
 //! **What holds is Claude Code's own sandbox and settings.** The guard proves only itself.
 
+pub mod abilities;
 pub mod acp;
 pub mod alone;
 pub mod at_home;
@@ -49,6 +50,7 @@ pub mod job;
 pub mod job_page;
 pub mod keep;
 pub mod key;
+pub mod level;
 pub mod line;
 pub mod list;
 pub mod look;
@@ -56,8 +58,11 @@ pub mod look;
 mod made_up_program;
 pub mod marks;
 pub mod mcp;
+pub mod notes;
 pub mod orders;
+pub mod outside;
 pub mod own;
+pub mod own_git;
 pub mod pace;
 pub mod pages;
 pub mod place;
@@ -74,6 +79,7 @@ pub mod tool;
 #[cfg(unix)]
 pub mod tools;
 pub mod trust;
+pub mod wants;
 pub mod words;
 #[cfg(unix)]
 pub mod worker;

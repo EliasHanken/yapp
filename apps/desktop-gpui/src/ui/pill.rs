@@ -70,6 +70,14 @@ pub fn bot_tag(official: bool, t: &Theme) -> Div {
         .child(icon(Icon::Check, 10.0, c.accent_text))
 }
 
+/// The tag beside the name of a bot that's known to be an agent.
+pub fn agent_tag(official: bool, t: &Theme) -> Div {
+    match official {
+        true => bot_tag(true, t),
+        false => tag("Agent", t),
+    }
+}
+
 /// The same for a screen reader, after a name: "Poll (bot)".
 pub fn spoken(official: bool) -> String {
     match official {

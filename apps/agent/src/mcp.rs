@@ -28,8 +28,9 @@ use crate::checked::Checked;
 use crate::claude::Version;
 use crate::config::Config;
 use crate::folder::{self, Around, Gits};
-use crate::guard::{Auto, Guard, Verdict};
+use crate::guard::{Apart, Auto, Guard, Rests, Verdict};
 use crate::in_answer;
+use crate::job::shown;
 use crate::job_page::{self, AtWork, Made, Not};
 use crate::own::{Kind, Own};
 use crate::pace::Request;
@@ -77,6 +78,10 @@ pub async fn run(own: PathBuf) -> Result<ExitCode> {
         Err(why) => Err(format!("{why:#}")),
     });
     let guard = Guard {
+        builds: false,
+        top_git: folder::TopGit::Nothing,
+        apart: Apart::default(),
+        rests: Rests::default(),
         secret: secret.trim().to_owned(),
         gits: gits.unwrap_or_default(),
         home: around.home,
@@ -503,7 +508,6 @@ impl Console {
             let not_the_hook = verdict == Verdict::NotTheHook;
             return (told(&verdict.answer().to_string(), not_the_hook), then);
         };
-        let nothing = || told("{}", false);
         if word("event") == FILE {
             let verdict = self.guard.look_at_file(asked, self.asks());
             let told = told(&verdict.answer().to_string(), false);
@@ -513,27 +517,40 @@ impl Console {
                 .map(|channel| channel.told(tells, now).1);
             return (told, then.unwrap_or_default());
         }
-        let Some(channel) = &mut self.channel else {
-            return (nothing(), Vec::new());
-        };
+        let runs = self.channel.as_ref().is_some_and(Channel::runs_a_command);
         // A command may have made one, and after the last one no step comes that would look.
-        let looks = match tells {
-            Tells::Ended(..) | Tells::Stopped(_) => channel.runs_a_command(),
-            Tells::TurnEnded(_) => true,
-            _ => false,
+        let (new_git, came) = match tells {
+            Tells::TurnEnded(_) => self.guard.ends(),
+            Tells::Ended(..) | Tells::Stopped(_) if runs => (self.guard.new_git(), Vec::new()),
+            _ => (None, Vec::new()),
         };
-        let new_git = looks.then(|| self.guard.new_git()).flatten();
+        // For whoever sits there.
+        let mut shows: Vec<_> = new_git.iter().map(|(why, _)| why.clone()).collect();
+        if !came.is_empty() {
+            shows.push(folder::came_along(&came, &self.guard.folder));
+        }
+        let shows = match shows.is_empty() {
+            true => told("{}", false),
+            false => told(
+                &json!({ "systemMessage": shows.join("\n") }).to_string(),
+                false,
+            ),
+        };
+        let Some(channel) = &mut self.channel else {
+            return (shows, Vec::new());
+        };
         let mut said = Vec::new();
         if let Some((_, why)) = &new_git {
             said = channel.is_shut(why, now);
+        }
+        if !came.is_empty() {
+            said.extend(channel.tells(shown::CAME_ALONG));
         }
         let (ends, then) = channel.told(tells, now);
         said.extend(then);
         let then = said;
         if !ends {
-            // For whoever sits there.
-            let shows = new_git.map(|(why, _)| json!({ "systemMessage": why }).to_string());
-            return (told(shows.as_deref().unwrap_or("{}"), false), then);
+            return (shows, then);
         }
         let why = channel.stopped();
         let mut end = json!({ "continue": false, "stopReason": why });
@@ -1353,6 +1370,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1408,6 +1429,10 @@ mod tests {
     async fn the_last_words_in_a_page_are_waited_for() {
         let home = tempfile::tempdir().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: home.path().to_owned(),
@@ -1482,6 +1507,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap();
         let guard = Guard {
+            builds: false,
+            top_git: folder::TopGit::Nothing,
+            apart: Apart::default(),
+            rests: Rests::default(),
             more: &[],
             secret: "s3cret".into(),
             home: folder.parent().unwrap().to_owned(),
@@ -1619,6 +1648,10 @@ mod tests {
         let another = esc.replace('4', "77");
         for (ends, is_off) in [(esc, true), (&*by_hook, true), (&*another, false)] {
             let guard = Guard {
+                builds: false,
+                top_git: folder::TopGit::Nothing,
+                apart: Apart::default(),
+                rests: Rests::default(),
                 more: &[],
                 secret: "s3cret".into(),
                 home: folder.parent().unwrap().to_owned(),
