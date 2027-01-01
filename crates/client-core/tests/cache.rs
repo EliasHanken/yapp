@@ -1065,7 +1065,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 16;",
         )
@@ -1173,7 +1173,7 @@ async fn pre_release_v1_cache_is_rebuilt_not_trusted() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 41);
+    assert_eq!(version, 42);
     assert!(
         cache
             .workspaces(UserId::new(), "me", |_| false)
@@ -1397,7 +1397,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              PRAGMA user_version = 2;",
         )
@@ -1721,7 +1721,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
              DROP TABLE section_channels;
              DROP TABLE channel_sections;
              DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
              DROP TABLE voice_played;
              ALTER TABLE messages DROP COLUMN event;
@@ -2074,7 +2074,7 @@ const BEFORE_VOICE_PLAYED: &str = "
     DROP TABLE section_channels;
     DROP TABLE channel_sections;
     DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
     DROP TABLE voice_played;
     PRAGMA user_version = 34;";
@@ -2213,7 +2213,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          ALTER TABLE messages DROP COLUMN event_rev;
          ALTER TABLE workspaces DROP COLUMN standing;
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
          PRAGMA user_version = 35;",
     )
@@ -2232,7 +2232,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
          ALTER TABLE workspaces DROP COLUMN standing;
          UPDATE workspaces SET role = 'emperor';
          DROP TABLE section_channels; DROP TABLE channel_sections; DROP TABLE channel_opened;
-         DROP TABLE doc_unsent; DROP TABLE doc_copies;
+         DROP TABLE doc_unsent; DROP TABLE doc_copies; DROP TABLE waiting_changes;
          ALTER TABLE messages DROP COLUMN play; ALTER TABLE messages DROP COLUMN play_rev;
          PRAGMA user_version = 35;",
     )

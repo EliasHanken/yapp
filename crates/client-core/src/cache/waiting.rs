@@ -58,6 +58,8 @@ pub(crate) struct Next {
     pub due: Vec<Waiting>,
     /// When the next of the others is.
     pub then_ms: Option<i64>,
+    /// The channels where nothing goes before then.
+    pub later: HashSet<ChannelId>,
 }
 
 /// All that waits, in order, each with when it's tried next. One this app can't read, as from a
@@ -143,7 +145,10 @@ impl Cache {
             }
             match at <= now_ms {
                 true => next.due.push(waiting),
-                false => next.then_ms = Some(next.then_ms.map_or(at, |then| then.min(at))),
+                false => {
+                    next.then_ms = Some(next.then_ms.map_or(at, |then| then.min(at)));
+                    next.later.insert(waiting.channel);
+                }
             }
         }
         Ok(next)
@@ -260,6 +265,7 @@ mod tests {
         c.put_off_change(one, 500, false).await.unwrap();
         let next = c.next_changes(100).unwrap();
         assert_eq!((turns(&next), next.then_ms), (vec![other], Some(500)));
+        assert_eq!(next.later, HashSet::from([a]));
         c.make_changes_due(200).await.unwrap();
         assert_eq!(turns(&c.next_changes(200).unwrap()), [one, other]);
         c.put_off_change(one, 500, true).await.unwrap();

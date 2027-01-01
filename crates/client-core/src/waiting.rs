@@ -26,9 +26,9 @@ use crate::error::{ClientError, Result};
 pub(crate) struct Waits {
     /// Something waits, or may go now.
     pub(crate) wake: Notify,
-    /// Who changed it and is still there to hear what the server says, by its turn. Held while
-    /// one is kept, so that no answer comes before whoever asked is in here.
-    asked: tokio::sync::Mutex<HashMap<i64, oneshot::Sender<Result<()>>>>,
+    /// Who changed it and is still there to hear what the server says, by its turn, and in which
+    /// channel. Held while one is kept, so that no answer comes before whoever asked is in here.
+    asked: tokio::sync::Mutex<HashMap<i64, (ChannelId, oneshot::Sender<Result<()>>)>>,
 }
 
 impl ClientHandle {
@@ -64,7 +64,7 @@ impl ClientHandle {
                 // Whoever asked for that wants something else by now.
                 before.and_then(|before| asked.remove(&before));
                 let (tell, hears) = oneshot::channel();
-                asked.insert(turn, tell);
+                asked.insert(turn, (channel, tell));
                 told = Some(hears);
                 Ok(())
             };
@@ -108,6 +108,11 @@ pub(crate) async fn send_loop(sh: Arc<Shared>) {
                 Default::default()
             }
         };
+        if !next.later.is_empty() {
+            // Nobody stays to hear of what waits for longer.
+            let mut asked = sh.waits.asked.lock().await;
+            asked.retain(|_, (channel, _)| !next.later.contains(channel));
+        }
         if !next.due.is_empty() {
             let sends = next.due.into_iter().map(|waiting| send(&sh, waiting));
             tokio::select! {
@@ -133,7 +138,7 @@ async fn send(sh: &Shared, waiting: Waiting) {
     let (turn, channel) = (waiting.turn, waiting.channel);
     let Wanted::Reaction { message, emoji, on } = &waiting.wanted;
     let answer = sh.api.react(channel, *message, emoji, *on).await;
-    let asks = sh.waits.asked.lock().await.remove(&turn);
+    let asks = (sh.waits.asked.lock().await.remove(&turn)).map(|(_, asks)| asks);
     let stored = match answer {
         Ok(now) => {
             let taken = (sh.cache).reaction_taken(turn, *message, now.rev, now.reactions);
