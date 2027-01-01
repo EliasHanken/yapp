@@ -71,6 +71,8 @@ fn noted(hint: Option<SharedString>, t: &Theme) -> Option<AnyElement> {
 fn around_words() -> Div {
     div()
         .flex_1()
+        // In a row it would else be as wide as its hint wants.
+        .min_w_0()
         .flex()
         .flex_col()
         .items_center()
@@ -115,4 +117,35 @@ pub fn moves_row(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Option<Div
             .gap(Theme::space(2))
             .children(buttons),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, InteractiveElement as _, IntoElement, Render, TestAppContext, Window};
+
+    use super::*;
+
+    struct InARow;
+
+    impl Render for InARow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hint = "A hint with so many words that they take more than one line here.";
+            let page = empty_state(
+                Icon::Code,
+                "Nothing yet",
+                Some(hint.into()),
+                &Theme::load(true),
+            );
+            let page = page.debug_selector(|| "empty".to_owned());
+            div().w(px(240.0)).flex().child(page)
+        }
+    }
+
+    /// As on Settings' Developer page in the smallest window, where the hint ran out of it.
+    #[gpui::test]
+    fn its_no_wider_than_the_room_it_has(cx: &mut TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, _| InARow);
+        let drawn = cx.debug_bounds("empty").expect("drawn");
+        assert_eq!(drawn.size.width, px(240.0));
+    }
 }

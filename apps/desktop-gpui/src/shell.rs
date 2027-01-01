@@ -179,8 +179,17 @@ pub struct SwitchWorkspace {
     pub index: usize,
 }
 
-/// Where a dialog starts, from the top of the window.
+/// Where a dialog starts, from the top of the window, where there's the height for it.
 pub(crate) const MODAL_TOP: f32 = 96.0;
+/// The least there is over a dialog, in a low window.
+const MODAL_TOP_LEAST: f32 = 16.0;
+
+/// Where a dialog starts in `window`. Under 640 px of height it starts higher the lower the
+/// window is, so the dialog gets that room.
+pub(crate) fn modal_top(window: &Window) -> gpui::Pixels {
+    let height = window.viewport_size().height;
+    ((height - px(256.0)) / 4.0).clamp(px(MODAL_TOP_LEAST), px(MODAL_TOP))
+}
 /// Start loading older history when the first visible row is this close to the top.
 const LOAD_OLDER_WITHIN: usize = 10;
 
@@ -4264,7 +4273,7 @@ impl Render for Shell {
         // Above the app, under a dialog opened over it (Settings, a question).
         let mut viewer = self.render_image_viewer(window, cx);
         let mut large: Vec<_> = (self.open_dialogs().filter(|m| m.is_large()))
-            .map(|modal| self.render_modal(modal, cx))
+            .map(|modal| self.render_modal(modal, window, cx))
             .collect();
         large.reverse();
         // Under what your call opens from them, and under a call that rings.
@@ -4286,7 +4295,7 @@ impl Render for Shell {
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
         let dialog = self.modal.as_ref().filter(|modal| !modal.is_large());
-        let dialog = dialog.map(|modal| self.render_modal(modal, cx));
+        let dialog = dialog.map(|modal| self.render_modal(modal, window, cx));
         root.children(viewer)
             .children(dialog)
             .children(confirm)
@@ -4299,7 +4308,7 @@ impl Render for Shell {
 
 impl Shell {
     /// `modal` over what's under it, dimmed. A click beside it closes it.
-    fn render_modal(&self, modal: &Modal, cx: &mut Context<Self>) -> AnyElement {
+    fn render_modal(&self, modal: &Modal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let name = match modal.kind {
             // Another dialog may be over them.
@@ -4319,7 +4328,10 @@ impl Shell {
             // Never higher than the window (`paged::size_in`).
             _ if modal.is_large() => scrim.items_center(),
             // In a low window the whole dialog scrolls, and follows the keys.
-            _ => scrim.items_start().pt(px(MODAL_TOP)).pb(Theme::space(5)),
+            _ => scrim
+                .items_start()
+                .pt(modal_top(window))
+                .pb(Theme::space(5)),
         };
         scrim
             .occlude()

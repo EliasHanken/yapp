@@ -25,7 +25,7 @@ use crate::avatar::{LookBanners, ProfileImages};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
-use crate::shell::{MODAL_TOP, ModalKind, Shell};
+use crate::shell::{ModalKind, Shell, modal_top};
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::in_view::in_view;
@@ -502,7 +502,7 @@ impl Render for WelcomeSheet {
         let over = banner
             .as_ref()
             .map_or(0.0, |_| workspace_banner::height(WIDE));
-        let room = window.viewport_size().height - px(MODAL_TOP + AROUND + over);
+        let room = window.viewport_size().height - modal_top(window) - px(AROUND + over);
         let sheet = form::trap_focus(div().id("welcome-page"), &self.focus);
         scroll_keys::scrolls(sheet, &self.scroll)
             .key_context(format!("{} {}", form::KEY_CONTEXT, scroll_keys::KEY_CONTEXT).as_str())
