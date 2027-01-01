@@ -177,7 +177,7 @@ repository root:
 ```sh
 YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
   YAPP_TEST_LIVEKIT_SECRET=secret YAPP_BENCH_SECONDS=40 \
-  cargo test --release -p yapp-media-livekit --test share_bench -- --ignored \
+  cargo test --release -p yapp-media-livekit --test media_livekit share_bench:: -- --ignored \
   --nocapture --test-threads=1
 ```
 

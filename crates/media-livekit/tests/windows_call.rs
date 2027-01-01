@@ -5,7 +5,7 @@
 //! the list instead (`AdmProxy`, third_party/README.md), which Windows doesn't count.
 //!
 //! This asks Windows itself, with the real speakers and nothing to hear, so it's run by hand:
-//! `cargo test -p yapp-media-livekit --test windows_call -- --ignored --nocapture`.
+//! `cargo test -p yapp-media-livekit --test media_livekit windows_call:: -- --ignored --nocapture`.
 //! It opens no microphone. Don't start a call in another program meanwhile: that counts too.
 #![cfg(target_os = "windows")]
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]

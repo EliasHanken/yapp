@@ -13,11 +13,11 @@
 //! ```sh
 //! YAPP_TEST_LIVEKIT_URL=ws://127.0.0.1:17890 YAPP_TEST_LIVEKIT_KEY=devkey \
 //!   YAPP_TEST_LIVEKIT_SECRET=secret \
-//!   cargo test -p yapp-media-livekit --test speaking -- --ignored --nocapture
+//!   cargo test -p yapp-media-livekit --test media_livekit speaking:: -- --ignored --nocapture
 //! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -111,6 +111,7 @@ fn summary(delays: &[Option<Duration>]) -> (Duration, Duration) {
 async fn the_speaking_ring_follows_the_voice(pool: PgPool) {
     const ROUNDS: u32 = 8;
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let first_frame = Arc::new(OnceLock::new());
     let a = stack
