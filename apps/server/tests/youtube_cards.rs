@@ -334,9 +334,8 @@ async fn a_title_nobody_can_see_is_none(pool: PgPool) {
     quiet(&mut ws).await;
     assert_eq!(c.newest(&alice, ch).await.link_cards, Some(vec![]));
     // A channel without a name to see leaves the title by itself.
-    let mut nameless = about("Fold a \u{3164}paper boat");
-    nameless.2 = nameless.2.replace("Slow Harbour Crafts", "\u{3164}");
-    c.youtube.reply(&asks(ID), nameless);
+    let nameless = json!({ "title": "Fold a \u{3164}paper boat", "author_name": "\u{3164}" });
+    c.youtube.reply(&asks(ID), Reply::ok(&nameless));
     c.say(&alice, ch, VIDEO).await;
     let change = changed(&mut ws).await;
     assert_eq!(only(&change.cards).title, "Fold a \u{3164}paper boat");
