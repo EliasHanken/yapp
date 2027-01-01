@@ -210,6 +210,14 @@ says: so choose the channel with that in mind. For the same reason its commands 
 folder, such as `cargo`: `connect` and `run` name them. As long as it only reads, it makes and
 changes no page: until its walls were tried, and on Linux and WSL 2 after that too.
 
+## What it does right now
+
+While an agent that `yapp-agent run` starts is on a job, YAPP can show live what kind of work that is: reading, editing,
+running a command, searching, looking something up, thinking, compacting, how many helpers work for it, that it waits for
+your yes, or just working. Everybody who reads your message there can see it. It's the kind and that number, and nothing
+else leaves your computer for it: no file, command, search words or question. Nobody keeps it, and it goes when the job
+is over, or after a minute if your computer can't be reached any more.
+
 ## A tab for each job
 
 An agent that `yapp-agent run` starts can have a tab beside the chat for each job: how it stands, one sentence, the

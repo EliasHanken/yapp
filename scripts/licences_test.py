@@ -41,6 +41,7 @@ class Texts(unittest.TestCase):
             ("Apache-2.0 WITH LLVM-exception", {"Apache-2.0"}, False),
             ("Apache-2.0 WITH LLVM-exception OR MIT", {"MIT"}, True),
             ("MIT", set(), False),
+            ("LGPL-2.1-only", {"LGPL-2.1-or-later"}, True),
             ("", {"MIT"}, False),
         ]:
             self.assertEqual(licences.covered(expression, found), enough, expression)
@@ -98,7 +99,7 @@ class Crates(unittest.TestCase):
     def test_what_cant_be_looked_at_keeps_its_line(self):
         (self.folder / "LICENSE").write_text(MIT, encoding="utf-8")
         # Any two crates in Cargo.lock will do, and one that isn't.
-        other = licences.Row("libc", self.locked("libc"), "", "MIT", "app-macos", "", "", "0" * 16)
+        other = licences.Row("libc", self.locked("libc"), "", "MIT", "app-macos", "", "", "", "0" * 16)
         gone = other._replace(name="no-such-crate")
         rows = self.rows(unknown={"app-macos"}, old=[other, gone])
         self.assertEqual([row.name for row in rows], ["tiny", "libc"])
@@ -106,6 +107,36 @@ class Crates(unittest.TestCase):
 
     def locked(self, name):
         return licences.re.search(rf'name = "{name}"\nversion = "(.*)"', licences.read_text("Cargo.lock"))[1]
+
+
+class Things(unittest.TestCase):
+    """What by-hand.toml names that isn't a crate."""
+
+    def rows(self, **more):
+        licences.problems.clear()
+        entry = {
+            "name": "LibTiny",
+            "by": "Ada",
+            "licence": "LGPL-2.1-only",
+            "where": ["app-linux"],
+            "source": "https://example.org",
+            "texts": ["crates/licences/by-hand/libfuse-LGPL-2.1.txt"],
+        }
+        return licences.thing_rows({"thing": [{**entry, **more}]}, set())
+
+    def test_a_library_people_may_change_says_how(self):
+        self.rows()
+        self.assertIn("say how in steps", licences.problems[0])
+        (row,) = self.rows(steps=["Get it: https://example.org", "Build it."])
+        self.assertEqual(licences.problems, [])
+        self.assertEqual(row.steps, "Get it: https://example.org ¶ Build it.")
+
+    def test_a_part_goes_by_the_version_of_what_its_in(self):
+        steps = ["Build it."]
+        self.rows(steps=steps, version="8.0", version_in="scripts/libwebrtc.sh", part_of="TAG=webrtc-")
+        self.assertEqual(licences.problems, [])
+        self.rows(steps=steps, version="8.0", version_in="scripts/libwebrtc.sh", part_of="TAG=another-")
+        self.assertIn("doesn't name TAG=another- any more", licences.problems[0])
 
 
 if __name__ == "__main__":
