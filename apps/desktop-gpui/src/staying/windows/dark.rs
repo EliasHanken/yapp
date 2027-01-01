@@ -49,7 +49,7 @@ fn allow_on(build: Option<u32>, find: impl FnOnce() -> Option<SetPreferredAppMod
 }
 
 /// The real build number, whatever Windows tells older programs; `None` if it doesn't say.
-fn build() -> Option<u32> {
+pub(crate) fn build() -> Option<u32> {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()

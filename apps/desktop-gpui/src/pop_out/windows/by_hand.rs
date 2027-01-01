@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST, WindowFromPoint,
 };
 
+use super::tests::{BY_WINDOWS, DISPLAYS, monitor, windows_looks};
 use super::*;
 use crate::pop_out::shell_tests::{frame, made_up_call};
 use crate::pop_out::{Target, ports};
@@ -43,7 +44,7 @@ fn popped_out_tiles_on_the_real_screen() {
     let app = gpui_platform::application().with_assets(crate::icons::Assets);
     app.run(move |cx| {
         crate::keys::bind_keys(cx);
-        ports::install(super::ports(), cx);
+        ports::install(super::ports().expect("tiles left out of captures"), cx);
         cx.on_window_closed(|cx, _| {
             // The main one was closed, and its tiles went with it.
             if cx.windows().is_empty() {
@@ -78,6 +79,8 @@ fn popped_out_tiles_on_the_real_screen() {
         })
         .detach();
     });
+    // As the app does at its end: here with both tiles open, after the checks.
+    crate::quitting::close_what_is_left();
     assert!(!checks || done.get(), "it got to the end");
 }
 
@@ -96,6 +99,16 @@ fn stands(shell: &Entity<Shell>, target: Target, cx: &mut AsyncApp) -> (RECT, HW
     let window = window.update(cx, |_, window, _| handle(window));
     let window = window.expect("open").expect("a real window");
     (pixels(&monitors(), at).expect("a display"), window)
+}
+
+/// The scale that GPUI draws `target`'s tile with.
+fn drawn_at(shell: &Entity<Shell>, target: Target, cx: &mut AsyncApp) -> f32 {
+    let window = shell.update(cx, |shell, _| {
+        let out = shell.pop_outs.find(target).expect("popped out");
+        out.opened.as_ref().expect("its window opened").window
+    });
+    let scale = window.update(cx, |_, window, _| window.scale_factor());
+    scale.expect("open")
 }
 
 /// `message` to `window` alone, with the pointer said to be at `x`, `y` in it.
@@ -193,6 +206,67 @@ async fn check(main: &WindowHandle<Shell>, shell: &Entity<Shell>, tile: Target, 
     assert_eq!(area_of(window).unwrap(), corner, "back in its corner");
     rescaled(real, corner);
     settles(cx).await;
+
+    // Carried over a border that isn't there, in the middle of this display, to one of a half
+    // larger scale. Windows' word on which has most of the tile comes from this test.
+    let all = monitors()[0].all;
+    let border = (all.left + all.right) / 2;
+    let half = |left: i32, right: i32| RECT { left, right, ..all };
+    let halves = vec![
+        monitor("left", half(all.left, border), scale),
+        monitor("right", half(border, all.right), scale * 1.5),
+    ];
+    let wide = (corner.right - corner.left) as f32;
+    for part in [0.94, 0.5, 0.06] {
+        DISPLAYS.set(halves.clone());
+        BY_WINDOWS.set(scale);
+        let by = point(px(wide / scale * part), px(90.0));
+        let mut swings = 0;
+        for x in (border - 300..border + 500).chain((border - 300..border + 500).rev()) {
+            let pointer = POINT { x, y: 500 };
+            carry(window, by, pointer, &halves).unwrap();
+            windows_looks(window);
+            carry(window, by, pointer, &halves).unwrap();
+            let rests = area_of(window).unwrap();
+            windows_looks(window);
+            carry(window, by, pointer, &halves).unwrap();
+            swings += (area_of(window).unwrap() != rests) as u32;
+            let larger = if x < border { 1.0 } else { 1.5 };
+            assert_eq!(drawn_at(shell, tile, cx), scale * larger, "at {x}");
+            let sized = (rests.right - rests.left) as f32 == (wide * larger).round();
+            assert!(sized || swings > 0, "at {x}: {rests:?}");
+        }
+        println!("held at {part} of its width, it swings on {swings} of 1600 steps");
+        assert_eq!(swings, 0);
+        DISPLAYS.take();
+        put(window, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        settles(cx).await;
+        assert_eq!(area_of(window).unwrap(), corner, "put back at its size");
+    }
+
+    // Let go right at that border, from either side: the pointer is on the half of the larger
+    // scale, the tile's middle on the one that has the display's own.
+    for (part, past, left, right) in [(0.94, 5, 1.0, 1.5), (0.06, -5, 1.5, 1.0)] {
+        let halves = [
+            monitor("left", half(all.left, border), scale * left),
+            monitor("right", half(border, all.right), scale * right),
+        ];
+        let by = point(px(wide / scale * part), px(90.0));
+        let pointer = POINT {
+            x: border + past,
+            y: 500,
+        };
+        carry(window, by, pointer, &halves).unwrap();
+        let held = drawn_at(shell, tile, cx);
+        put(window, corner, SET_WINDOW_POS_FLAGS(0)).unwrap();
+        let (at_once, place) = (drawn_at(shell, tile, cx), area_of(window).unwrap());
+        settles(cx).await;
+        let later = drawn_at(shell, tile, cx);
+        println!("held at {part}, drawn at {held}, let go: {at_once}, later {later}");
+        assert_eq!((held, at_once, later), (scale * 1.5, scale, scale));
+        assert_eq!(place, corner);
+        assert_eq!(area_of(window).unwrap(), corner);
+    }
 
     // "Go to its window", while YAPP is in front.
     let _ = main.update(cx, |_, window, _| window.activate_window());
