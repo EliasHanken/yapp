@@ -502,15 +502,26 @@ fn only_the_main_button_holds_a_tile() {
     unsafe { ReleaseCapture() }.unwrap();
 }
 
-/// Before Windows 10 version 2004: whoever watches a recording or a call in another program
-/// would see the people in yours.
+/// Before Windows 10 version 2004, where Windows says yes and shows an empty box, and where
+/// it refuses: whoever watches a recording or a call in another program would see the
+/// people in yours, or that box.
 #[test]
 fn nothing_pops_out_where_windows_cant_leave_a_tile_out_of_captures() {
     fn refuses(_: HWND) -> Result<()> {
         Err(windows::Win32::Foundation::ERROR_INVALID_PARAMETER.into())
     }
-    assert!(ports_if(keep_out_of_captures).is_some());
-    assert!(ports_if(refuses).is_none(), "nothing is offered");
+    for (build, offered) in [
+        (None, false),
+        (Some(18363), false),
+        (Some(19040), false),
+        (Some(19041), true),
+        (Some(26100), true),
+    ] {
+        let ports = ports_if(build, keep_out_of_captures);
+        assert_eq!(ports.is_some(), offered, "{build:?}");
+        assert!(ports_if(build, refuses).is_none(), "{build:?} refuses");
+    }
+    assert!(ports().is_some(), "this Windows");
     let window = Unseen::new();
     assert!(afloat(window.0, refuses).is_none(), "nor opened");
     assert!(afloat(window.0, keep_out_of_captures).is_some());

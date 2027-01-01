@@ -40,12 +40,16 @@ use super::placing::display_of;
 use super::ports::{Display, Floating, Ports};
 use crate::quick_capture::windows::keep_out_of_captures;
 use crate::staying::handle;
+use crate::staying::windows::dark::build;
 
 /// Asks a tile's window to take the keyboard. Posted, as Windows tells GPUI at once and GPUI
 /// may be in the middle of something. (GPUI's own messages begin at `WM_USER`.)
 const TAKE_KEYBOARD: u32 = WM_APP + 851;
 /// Which of a window's additions this one is.
 const OURS: usize = 851;
+/// Windows 10 version 2004. Before it, Windows doesn't refuse to leave a window out of
+/// captures: it shows an empty box in its place.
+const FIRST_BUILD: u32 = 19041;
 
 /// The tile that is dragged.
 #[derive(Clone, Copy)]
@@ -68,10 +72,15 @@ thread_local! {
 /// screen (before Windows 10 version 2004): who watches one made by another program would see
 /// the people in your call, so nothing pops out there.
 pub(crate) fn ports() -> Option<Ports> {
-    ports_if(keep_out_of_captures)
+    ports_if(build(), keep_out_of_captures)
 }
 
-fn ports_if(keep_out: fn(HWND) -> Result<()>) -> Option<Ports> {
+/// `build` is Windows' own number. Newer ones are tried all the same: one may still refuse.
+fn ports_if(build: Option<u32>, keep_out: fn(HWND) -> Result<()>) -> Option<Ports> {
+    if build.is_none_or(|build| build < FIRST_BUILD) {
+        log::info!("nothing pops out: this Windows can't leave a tile out of recordings");
+        return None;
+    }
     if let Err(e) = tried(keep_out) {
         log::info!("nothing pops out: Windows can't leave a tile out of recordings: {e}");
         return None;
