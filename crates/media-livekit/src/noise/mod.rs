@@ -21,6 +21,10 @@
 //! DFN3 again after a cool-down: 30 s, doubling each time it falls back again, up to five
 //! minutes (`processor::COOL_DOWN`).
 //!
+//! While nobody else is in the call RNNoise stands in too, with DFN3 loaded and at rest
+//! ([`NoiseControl::alone`]). That's no fallback and isn't reported as one: DFN3 takes over
+//! again with the first frame after somebody came.
+//!
 //! Real time: DFN3 (tract allocates as it infers) runs on a thread of its own
 //! ([`offload`]); the audio thread waits for each frame's own result, spinning for at
 //! most 4 ms (DFN3 takes about half a millisecond), so nothing is added to DFN3's 30 ms.
@@ -182,6 +186,7 @@ mod chain_tests {
         use NoiseSuppression::*;
         assert_eq!(active(Strong, Running::Dfn3), Strong);
         assert_eq!(active(Strong, Running::Starting), Strong);
+        assert_eq!(active(Strong, Running::Resting), Strong);
         assert_eq!(active(Strong, Running::Rnnoise), Standard);
         assert_eq!(active(Strong, Running::GaveUp), Standard);
         assert_eq!(active(Off, Running::Bypass), Off);

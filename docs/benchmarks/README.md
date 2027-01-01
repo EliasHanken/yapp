@@ -217,6 +217,10 @@ pictures of the words on their way to their row, and how long each frame of that
 a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
 most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
 
+`drawing work <folder>` puts pictures of an agent at work in a folder, from the order in the chat
+to what came of it: dark and light, in a wide and a narrow window, and each change on its way in `moves`.
+It needs no fixture.
+
 `drawing page` writes in a doc of 48,000 characters in the Docs editor, 300 letters at each
 place, each through the window as a key comes and until the frame with it is painted. The
 goal is 16 ms. On 2026-12-28, a debug build (`cargo build -p yapp-desktop --example drawing

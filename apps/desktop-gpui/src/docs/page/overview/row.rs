@@ -23,7 +23,7 @@ use crate::theme::Theme;
 use crate::ui::icon_button::icon_button;
 use crate::ui::list::{Column, Held, ListRow, Room, Wide};
 use crate::ui::menu::ContextMenu;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 pub(super) const HERE: Column = Column::new("Here now", 80.0)
     .in_middle(Wide::Px(46.0))
@@ -334,7 +334,7 @@ impl DocsPage {
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .tooltip(Tooltip::builder(says, t))
+            .tip(Tooltip::builder(says, t))
             .child(here::face(last, here::IN_LIST, &self.images, &t))
             .children(name)
             .into_any_element()
@@ -373,7 +373,7 @@ impl DocsPage {
             .items_center()
             .gap(px(6.0))
             .text_color(c.soft)
-            .tooltip(Tooltip::builder(hint, t))
+            .tip(Tooltip::builder(hint, t))
             .child(self.render_lock())
             .child(div().min_w_0().truncate().child(says));
         doc.closed.then(|| cell.into_any_element())

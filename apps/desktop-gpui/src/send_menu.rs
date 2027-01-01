@@ -20,7 +20,7 @@ use crate::scheduling::SENT_ALREADY;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::menu::{self, Menu, MenuEvent, MenuItem, MenuState};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// One of its menus: what it opens on, or a submenu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -405,7 +405,7 @@ impl Shell {
                     true => d.child(label),
                     false => d
                         .child(scheduled.len().to_string())
-                        .tooltip(Tooltip::builder(label, t)),
+                        .tip(Tooltip::builder(label, t)),
                 })
                 .on_click(cx.listener(|this, click, window, cx| {
                     this.toggle_send_menu(SendPage::Scheduled, Some(click), window, cx)

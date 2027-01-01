@@ -41,7 +41,7 @@ use crate::segmented::{segment, segmented};
 use crate::shell::Shell;
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem};
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 pub(crate) use light::light;
 
 /// An agent's ball in the field, and in the menu of them.
@@ -365,7 +365,7 @@ impl Shell {
                 .tab_stop(!at_rest)
                 // With the keys on it the resting field would open under the press.
                 .map(keeps_focus)
-                .tooltip(Tooltip::with_keys(
+                .tip(Tooltip::with_keys(
                     if ai {
                         "Ask an agent"
                     } else {
@@ -555,10 +555,10 @@ impl Shell {
             .role(Role::Label)
             .aria_value(SharedString::from(says.clone()))
             .map(|line| match in_words {
-                true => line.child(says).tooltip(Tooltip::builder(more, t)),
+                true => line.child(says).tip(Tooltip::builder(more, t)),
                 false => line
                     .child(icon(sign, 14.0, color))
-                    .tooltip(Tooltip::builder(format!("{says}. {more}"), t)),
+                    .tip(Tooltip::builder(format!("{says}. {more}"), t)),
             });
         Some(line.into_any_element())
     }

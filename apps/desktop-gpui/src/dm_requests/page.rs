@@ -43,6 +43,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row, not_connected};
 use crate::ui::focus::reachable;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::keys_to::KeysTo;
 use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::ContextMenu;
@@ -159,6 +160,8 @@ pub struct RequestsPage {
     /// Whether your call's picture is beside it.
     beside_call: bool,
     scroll: ScrollHandle,
+    /// Where their list is scrolled to.
+    list_scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
     /// The message requests' rows as last listed, for the keys to go to.
     pub(super) rows: Vec<(ChannelId, FocusHandle)>,
@@ -196,6 +199,7 @@ impl RequestsPage {
             keys_to: None,
             images: ProfileImages::default(),
             scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             load: None,
         };
@@ -617,11 +621,13 @@ impl RequestsPage {
         };
         let inside = inside.flex().flex_col().gap(Theme::space(4));
         div()
+            .on_children_prepainted(follow(&self.list_scroll))
             .id("requests")
+            .debug_selector(|| "requests".into())
             .flex_1()
             .min_h_0()
             .child(inside.children(sections))
-            .scrolls(&self.theme)
+            .scrolls_with(&self.list_scroll, &self.theme)
             .into_any_element()
     }
 
@@ -645,7 +651,7 @@ impl RequestsPage {
             .when(heading, |d| {
                 d.child(section_label(title, &t).px(Theme::space(1)).py(px(2.0)))
             })
-            .children(rows)
+            .children((rows.into_iter().enumerate()).map(|(i, row)| in_view((id, i), row)))
             .into_any_element()
     }
 

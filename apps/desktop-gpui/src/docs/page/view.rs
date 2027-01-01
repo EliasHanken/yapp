@@ -36,7 +36,7 @@ use crate::ui::menu::{MenuItem, ShowMenu};
 use crate::ui::problem::problem;
 use crate::ui::scroll_keys::{self, scrolls};
 use crate::ui::scrollbar::Scrolls as _;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::ui::way_back::{GoBack, Here};
 
 pub(super) const KEYS: &str = "Up and Down move through the list. Enter opens.";
@@ -632,7 +632,7 @@ impl DocsPage {
             .gap(Theme::space(1))
             .text_size(px(t.size.small))
             .text_color(c.muted)
-            .when(narrow, |d| d.tooltip(Tooltip::builder(says, t)))
+            .when(narrow, |d| d.tip(Tooltip::builder(says, t)))
             .when(is_wrong, |d| d.child(icon(Icon::Offline, 14.0, c.warning)))
             .child(shown);
         Some(status.into_any_element())

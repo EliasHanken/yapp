@@ -35,6 +35,7 @@ use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
+use crate::ui::tooltip::Tips as _;
 
 pub(crate) use keyboard::{SendGif, StarGif};
 
@@ -476,7 +477,7 @@ fn star(
         .text_size(px(14.0))
         .text_color(if favorite { c.accent } else { gpui::white() })
         .cursor_pointer()
-        .tooltip(crate::ui::tooltip::Tooltip::builder(label, *t))
+        .tip(crate::ui::tooltip::Tooltip::builder(label, *t))
         .when(!favorite, |d| match shown {
             StarShown::Always => d
                 .opacity(0.6)

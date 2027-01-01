@@ -42,7 +42,7 @@ use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::sheet;
 use crate::ui::shortcut;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 use crate::unread::badge;
 use crate::workspace_icon::corner;
 
@@ -395,7 +395,7 @@ impl Shell {
             .role(Role::Button)
             .aria_label(said(HOME, open, waits))
             .track_focus(&self.rail.yours)
-            .tooltip(Tooltip::with_keys(HOME, Some(keys::YOUR_PLACE.shown()), t))
+            .tip(Tooltip::with_keys(HOME, Some(keys::YOUR_PLACE.shown()), t))
             .on_click(cx.listener(|this, _, window, cx| this.open_your_place(window, cx)))
             .child(tile);
         // Beside it, or the ring would go over the number.
