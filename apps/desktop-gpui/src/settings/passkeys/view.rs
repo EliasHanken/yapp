@@ -240,8 +240,7 @@ impl PasskeysSection {
         let t = self.theme;
         let label = if self.busy { busy } else { label };
         let main = match danger {
-            true => button::danger_button("passkey-go", label, &t)
-                .when(self.busy, |d| d.opacity(0.6).cursor_default()),
+            true => button::danger_button_if(!self.busy, "passkey-go", label, &t),
             false => button::primary_button("passkey-go", label, !self.busy, &t),
         };
         div()

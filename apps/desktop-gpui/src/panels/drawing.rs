@@ -25,9 +25,10 @@ use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::button::secondary_button;
+use crate::ui::button::{secondary_button, secondary_button_if};
 use crate::ui::empty_state::{drawn_empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
+use crate::ui::gliding::{self, here_under, words};
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
 use crate::ui::load_failed::{load_failed, retry_button};
@@ -116,7 +117,7 @@ impl Shell {
         // A new tab, or a window that got narrower: the open one is brought into sight.
         let shown = Some((at, self.panels.room.get()));
         if self.panels.tab_in_sight.replace(shown) != shown {
-            self.panels.tabs_scroll.scroll_to_item(at);
+            self.panels.tabs_scroll.scroll_to_item(gliding::child(at));
         }
         let tabs: Vec<AnyElement> = names
             .enumerate()
@@ -153,19 +154,21 @@ impl Shell {
                     .hover(|s| s.text_color(c.text))
                     // Not everyone sees it.
                     .when(trying, |d| d.child(icon(Icon::Hide, 14.0, c.muted)))
-                    .child(div().w(width).truncate().child(name))
+                    .child(div().w(width).child(words(name, chosen, [c.muted, c.text])))
                     .children(badge)
-                    .when(chosen, |d| {
-                        let under = div().absolute().bottom_0().left(px(9.0)).right(px(9.0));
-                        d.child(under.h(px(2.0)).bg(c.accent))
-                    })
+                    .when(chosen, |d| d.child(here_under(px(9.0))))
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to_tab(i, window, cx)))
                     .into_any_element()
             })
             .collect();
         let count = tabs.len();
         let shell = cx.entity().downgrade();
-        let row = div().id("panel-tabs").role(Role::TabList);
+        // Another channel's is another row: its line doesn't glide there from this one's.
+        let row = match self.channel {
+            Some(here) => div().id(SharedString::from(format!("panel-tabs-{here}"))),
+            None => div().id("panel-tabs"),
+        };
+        let row = row.role(Role::TabList);
         let row = self
             .panels
             .tabs
@@ -180,6 +183,7 @@ impl Shell {
             .gap(px(4.0))
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
+            .child(gliding::pill(gliding::Look::new(c.accent, 0.0)))
             .children(tabs);
         let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
             .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
@@ -498,10 +502,9 @@ impl Shell {
                 } else {
                     "Show to everyone"
                 };
-                let show = secondary_button("panel-show", label, &t)
+                let show = secondary_button_if(!showing, "panel-show", label, &t)
                     .debug_selector(|| "panel-show".into())
                     .track_focus(&self.panels.show.clone().tab_stop(true))
-                    .when(showing, |d| d.opacity(0.6).cursor_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_panel_to_everyone(key.clone(), window, cx)
                     }));

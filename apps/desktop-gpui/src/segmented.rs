@@ -1,15 +1,16 @@
 //! A segmented control: a few choices side by side in one rounded strip, the chosen one
-//! raised. For assistive technology, a radio group of radio buttons. The owner adds
-//! each [`segment`] with its own click handler.
+//! raised, which glides from one to the next. For assistive technology, a radio group of radio
+//! buttons. The owner adds each [`segment`] with its own click handler.
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::paged::find::Findable as _;
 use crate::theme::Theme;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::tooltip::Tooltip;
 
 /// The strip, named `name` for assistive technology. Add the segments as children.
@@ -29,6 +30,9 @@ pub fn segmented(
         .bg(t.colors.sidebar)
         .border_1()
         .border_color(t.colors.line)
+        .child(pill(
+            Look::new(t.colors.bg, t.radius.sm).raised(t.colors.line),
+        ))
 }
 
 /// One choice in the strip, as wide as its share of it.
@@ -46,7 +50,7 @@ pub fn segment(
         .justify_center()
         .py(px(5.0))
         .px(Theme::space(3))
-        .child(div().truncate().child(label))
+        .child(words(label, chosen, ink(t)))
 }
 
 /// One choice shown by its `shape`, only as wide as that is, and what choosing it does
@@ -69,9 +73,14 @@ pub fn shape_segment(
         .px(px(8.0))
         .child(shape)
         .map(|d| match chosen {
-            true => d.min_w_0().child(div().truncate().child(label)),
+            true => d.min_w_0().child(words(label, chosen, ink(t))),
             false => d.flex_none(),
         })
+}
+
+/// A choice's words: at rest, and chosen.
+fn ink(t: &Theme) -> [Hsla; 2] {
+    [t.colors.muted, t.colors.text]
 }
 
 /// A choice in the strip, for the caller to fill, that the keyboard reaches.
@@ -92,16 +101,15 @@ fn choice(
         .rounded(px(t.radius.sm))
         .text_size(px(t.size.small))
         .cursor_pointer()
+        // For the keyboard's ring; what marks the chosen one is the strip's.
         .border_1()
+        .border_color(gpui::transparent_black())
         .map(|d| match chosen {
             true => d
-                .bg(c.bg)
-                .border_color(c.line)
                 .text_color(c.text)
                 .font_weight(FontWeight::SEMIBOLD)
-                .shadow_sm(),
+                .child(here().inset(px(-1.0))),
             false => d
-                .border_color(gpui::transparent_black())
                 .text_color(c.muted)
                 .hover(|s| s.bg(c.hover).text_color(c.text)),
         })

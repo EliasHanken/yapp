@@ -29,6 +29,7 @@ use crate::shell::Shell;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::gliding::{Look, here, pill, words};
 use crate::ui::grid::Grid;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
@@ -385,10 +386,10 @@ impl GifShelf {
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { c.accent_text } else { c.muted })
-                .when(active, |d| d.bg(c.accent_pill))
+                .when(active, |d| d.child(here()))
                 .cursor_pointer()
                 .when(!active, |d| d.hover(|s| s.bg(c.hover)))
-                .child(name)
+                .child(words(name, active, [c.muted, c.accent_text]))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
         });
         let tabs: Vec<_> = tabs.collect();
@@ -406,6 +407,7 @@ impl GifShelf {
                 },
             )
             .aria_label("GIFs")
+            .child(pill(Look::new(c.accent_pill, t.radius.sm)))
             .flex()
             .gap(px(2.0))
             .px(Theme::space(2))

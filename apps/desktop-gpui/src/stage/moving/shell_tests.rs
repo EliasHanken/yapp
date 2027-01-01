@@ -9,6 +9,7 @@ use yapp_protocol::http::{ListWorkspacesResponse, VoiceStateDto};
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree::tree;
+use crate::connection::SHORT_DROP;
 use crate::shell_fixture::{Opened, workspace};
 use crate::stage::arrange::LaidOut;
 use crate::stage::moving::{arrangement, to_keep};
@@ -17,9 +18,17 @@ use crate::stage::shell_tests::{bounds, in_a_call_of, resize, seat, standing};
 use crate::stage::{Standing, TileId};
 use crate::watch_and_talk::tests::{press, seat as sharing, watching};
 
+/// There's no server here, which a bar says after a moment. It makes the stage lower, so it
+/// comes before anything is measured.
+fn with_its_bar(o: &mut Opened<'_>) {
+    o.cx.executor().advance_clock(SHORT_DROP);
+    o.cx.run_until_parked();
+}
+
 /// You and three others in a call, two over two.
 fn four(cx: &mut TestAppContext) -> (Opened<'_>, Vec<UserId>, ChannelId) {
     let (mut o, people, lounge) = in_a_call_of(cx, 4);
+    with_its_bar(&mut o);
     resize(&mut o, [1200.0, 1000.0]);
     let people = standing(&mut o, &people);
     (o, people, lounge)
@@ -65,7 +74,7 @@ pub(in crate::stage) fn keys_to(o: &mut Opened<'_>, id: TileId) {
 
 /// Until the tiles have glided to their places.
 fn glided(o: &mut Opened<'_>) {
-    o.cx.executor().advance_clock(Duration::from_millis(400));
+    o.cx.executor().advance_clock(Duration::from_millis(900));
     o.shell(|_, _, cx| cx.notify());
 }
 
@@ -564,6 +573,7 @@ fn undo_after_a_call_that_isnt_kept_says_so(cx: &mut TestAppContext) {
 /// have rested.
 fn with_cameras(cx: &mut TestAppContext) -> (Opened<'_>, Vec<UserId>) {
     let (mut o, people, lounge) = in_a_call_of(cx, 6);
+    with_its_bar(&mut o);
     resize(&mut o, [820.0, 640.0]);
     let me = o.shell(|s, _, _| s.client.user_id());
     let others: Vec<UserId> = people.into_iter().filter(|user| *user != me).collect();

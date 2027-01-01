@@ -679,7 +679,7 @@ impl Shell {
                 if this.window_active {
                     this.sight_changed(false, cx);
                     this.game_out_of_sight(false, cx);
-                    crate::motion::refresh(&mut this.motion_checked, cx);
+                    crate::motion::less::refresh(&mut this.motion_checked, cx);
                     this.ask_was_this_you(window, cx);
                 } else {
                     crate::keys::window_left(cx);
@@ -1077,7 +1077,7 @@ impl Shell {
                 }
             },
         );
-        crate::motion::refresh(&mut shell.motion_checked, cx);
+        crate::motion::less::refresh(&mut shell.motion_checked, cx);
         shell
     }
 

@@ -5,6 +5,7 @@
 //! Which to reach for:
 //! - [`focus::reachable`]: make a control reachable by Tab without clicks moving focus.
 //! - `fitting`: a row that says less where there's less room.
+//! - `gliding`: what marks the chosen one in a row, gliding to the next.
 //! - `in_view`: a dialog's parts, scrolled to as the keys come into them.
 //! - `over_buttons`: a dialog's parts, which scroll in a low window, over its buttons.
 //! - [`icon_button`]: an action shown as an icon, with a tooltip and its shortcut.
@@ -20,6 +21,7 @@
 //! - [`say`]: what a screen reader says by itself, politely or at once.
 //! - `scrollbar`: whatever scrolls up and down, with its bar.
 //! - `scroll_keys`: the arrows and Page Up and Page Down, for words that scroll.
+//! - `press`: a button's box, which gives as it's pressed.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
@@ -48,6 +50,7 @@ pub(crate) mod day_grid;
 pub mod empty_state;
 pub(crate) mod fitting;
 pub mod focus;
+pub(crate) mod gliding;
 pub mod grid;
 pub mod icon_button;
 pub(crate) mod in_view;
@@ -60,6 +63,7 @@ pub mod menu;
 pub mod note;
 pub(crate) mod over_buttons;
 pub mod pill;
+pub(crate) mod press;
 pub mod problem;
 pub mod property_row;
 pub mod qr_code;

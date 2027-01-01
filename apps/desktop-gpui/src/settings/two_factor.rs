@@ -545,11 +545,15 @@ impl SettingsPanel {
                             .flex()
                             .gap(Theme::space(2))
                             .child(
-                                button::danger_button("two-factor-disable", label, &t)
-                                    .when(state.busy, |d| d.opacity(0.6).cursor_default())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.two_factor_submit(window, cx)
-                                    })),
+                                button::danger_button_if(
+                                    !state.busy,
+                                    "two-factor-disable",
+                                    label,
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.two_factor_submit(window, cx),
+                                )),
                             )
                             .child(
                                 button::ghost_button("two-factor-cancel", "Cancel", &t).on_click(
