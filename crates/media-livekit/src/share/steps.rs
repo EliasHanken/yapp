@@ -90,6 +90,12 @@ impl Steps {
         self.now
     }
 
+    /// Since the last look nothing was sent, or not all the while: nobody watched, or their line
+    /// broke. What got lost before and after isn't two looks in a row.
+    pub(super) fn paused(&mut self) {
+        self.lost = false;
+    }
+
     fn goes_to(&mut self, to: ShareSize) {
         self.lost &= self.now == to;
         self.now = to;
@@ -227,6 +233,17 @@ mod tests {
         assert_eq!(held(&mut share), TRY_AGAIN_AFTER);
         share.looks(FourK, losing(), [(); 2]);
         assert_eq!(held(&mut share), TRY_AGAIN_AFTER * 2);
+    }
+
+    #[test]
+    fn losing_some_before_and_after_a_pause_is_twice_one_hiccup() {
+        let mut share = Share::of(Sharp);
+        assert_eq!(share.looks(Sharp, whole(), [(); 2]), [Sharp; 2]);
+        for _ in 0..3 {
+            assert_eq!(share.look(Sharp, losing()), Sharp);
+            share.steps.paused();
+        }
+        assert_eq!(share.looks(Sharp, losing(), [(); 2]), [Sharp, Smooth]);
     }
 
     #[test]
