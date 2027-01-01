@@ -969,39 +969,79 @@ fn what_an_agent_at_work_is_told_isnt_said_to_be_sent(cx: &mut TestAppContext) {
     assert!(!sets_out(&mut o, 30), "only once");
 }
 
-/// A job makes its picture again and again: only what a page names is kept. One that didn't come is
-/// asked for again once the connection is back, and one that can't be read isn't.
+/// A job makes its picture again and again: only the one that its page names is kept. One that didn't
+/// come is asked for again after a while, and not at each frame.
 #[gpui::test]
-fn only_pictures_that_are_shown_are_kept(cx: &mut TestAppContext) {
-    let (mut o, channel) = games(cx, &[]);
-    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
-    let tab = tab_of(&forge(), order.id, false);
-    let doc = DocId::new();
-    let [old, new, lost, broken] = [(); 4].map(|()| DocPictureId::new());
-    let mut page = held(WORKING, plan());
-    page.job.as_mut().unwrap().made.pages = vec![MadePageDto {
-        doc,
-        title: "The shop".into(),
-        picture: Some(new),
-        says: None,
-    }];
-    has_page(&mut o, &tab, page);
-    let image = || {
-        let dots = image::RgbaImage::new(2, 2);
-        let image = crate::avatar::render_image(vec![image::Frame::new(dots)]);
-        Fetched::Here(std::sync::Arc::new(image))
+fn only_the_picture_that_is_shown_is_kept(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let [one, two, late] = [(); 3].map(|()| DocPictureId::new());
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counts = asked.clone();
+    let mut png = Vec::new();
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a picture");
+    let serves = move |request: crate::form::testing::Asked| {
+        let is_late = request.path.ends_with(&late.to_string());
+        let fails = is_late && counts.fetch_add(1, Ordering::SeqCst) == 0;
+        let body = match request.path.contains("/pictures/") && !fails {
+            true => (200, png.clone()),
+            false => (
+                403,
+                br#"{"error": {"code": "forbidden", "message": "no"}}"#.to_vec(),
+            ),
+        };
+        async move { body }
     };
+    let home = workspace("Home", Role::Member, &["games"]);
+    let channel = home.channels[0].id;
+    let mut o = crate::shell_fixture::open_served(cx, vec![home], serves);
     o.shell(|s, _, cx| {
-        let chat = &mut s.panels.in_chat;
-        chat.pictures.insert((doc, lost), Fetched::Failed);
-        chat.pictures.insert((doc, broken), Fetched::Not);
-        chat.may_be_old();
-        let has = |s: &Shell, id| s.panels.in_chat.pictures.contains_key(&(doc, id));
-        assert!(!has(s, lost) && has(s, broken));
-        for id in [old, new] {
-            s.panels.in_chat.pictures.insert((doc, id), image());
-        }
-        s.let_go_of_pictures(cx);
-        assert!(has(s, new) && !has(s, old));
+        s.connection = yapp_client_core::ConnectionState::Online;
+        s.select_channel(channel, cx);
     });
+    o.bring_to_front();
+    resize(&mut o, WIDE);
+    let agent = forge();
+    let order = message(channel, 1, &person("Mira"), "@forge add a dark theme");
+    let tab = tab_of(&agent, order.id, false);
+    arrives(&mut o, order.clone());
+    arrives(&mut o, answer(&order, 2, &agent, PROMISE));
+    let doc = DocId::new();
+    let shows = |o: &mut Opened<'_>, picture| {
+        let mut page = held(WORKING, plan());
+        page.job.as_mut().unwrap().made.pages = vec![MadePageDto {
+            doc,
+            title: "The shop".into(),
+            picture: Some(picture),
+            says: None,
+        }];
+        has_page(o, &tab, page);
+        o.run_jobs();
+    };
+    let kept = |o: &mut Opened<'_>| {
+        o.shell(|s, _, _| {
+            let here = s.panels.in_chat.pictures.iter();
+            let here = here.filter(|(_, picture)| matches!(picture, Fetched::Here(_)));
+            here.map(|((_, id), _)| *id).collect::<Vec<_>>()
+        })
+    };
+    let passes = |o: &mut Opened<'_>, seconds| {
+        let time = std::time::Duration::from_secs(seconds);
+        o.cx.executor().advance_clock(time);
+        o.shell(|_, _, cx| cx.notify());
+        o.run_jobs();
+    };
+    shows(&mut o, one);
+    assert_eq!(kept(&mut o), [one]);
+    shows(&mut o, two);
+    passes(&mut o, 2);
+    assert_eq!(kept(&mut o), [two]);
+    shows(&mut o, late);
+    passes(&mut o, 2);
+    passes(&mut o, 2);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "not in a loop");
+    passes(&mut o, 61);
+    assert_eq!(kept(&mut o), [late]);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
 }

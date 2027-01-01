@@ -100,15 +100,15 @@ pub(super) enum Fetched {
     Here(Arc<RenderImage>),
     /// It can't be read.
     Not,
-    /// It didn't come this time.
-    Failed,
+    /// It didn't come this time. It's asked for again in a while.
+    Failed(Instant),
 }
 
 impl InChat {
     /// What was asked for may be old: each is asked for again as it's drawn.
     pub(super) fn may_be_old(&mut self) {
         self.asked.clear();
-        (self.pictures).retain(|_, picture| !matches!(picture, Fetched::Failed));
+        (self.pictures).retain(|_, picture| !matches!(picture, Fetched::Failed(_)));
     }
 }
 
@@ -937,6 +937,7 @@ impl Shell {
         id: DocPictureId,
         cx: &mut Context<Self>,
     ) -> Option<Picture> {
+        let now = cx.background_executor().now();
         match self.panels.in_chat.pictures.get(&(doc, id)) {
             Some(Fetched::Here(image)) => {
                 return Some(Picture {
@@ -957,7 +958,9 @@ impl Shell {
                         _ => None,
                     });
             }
-            Some(Fetched::Not | Fetched::Failed) => return None,
+            Some(Fetched::Not) => return None,
+            Some(Fetched::Failed(at)) if now - *at < ASK_EVERY => return None,
+            Some(Fetched::Failed(_)) => {}
             None => {}
         }
         let job = self
@@ -969,17 +972,16 @@ impl Shell {
                 Ok(Ok(None)) => Fetched::Not,
                 Ok(Err(e)) => {
                     log::warn!("loading a picture of what was made: {e}");
-                    Fetched::Failed
+                    Fetched::Failed(cx.background_executor().now())
                 }
-                Err(_) => Fetched::Failed,
+                Err(_) => Fetched::Failed(cx.background_executor().now()),
             };
             let _ = this.update(cx, |this, cx| {
+                // This task ends as its picture takes its place, so that's another one's.
+                this.let_go_once_faded(cx);
                 this.panels.in_chat.pictures.insert((doc, id), got);
                 cx.notify();
             });
-            // By then the one before has faded out under it.
-            cx.background_executor().timer(FADED).await;
-            let _ = this.update(cx, |this, cx| this.let_go_of_pictures(cx));
         });
         self.panels
             .in_chat
@@ -988,9 +990,18 @@ impl Shell {
         None
     }
 
+    /// Lets go of old pictures, once the one before has faded out under the next.
+    fn let_go_once_faded(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FADED).await;
+            let _ = this.update(cx, |this, cx| this.let_go_of_pictures(cx));
+        })
+        .detach();
+    }
+
     /// Gives back the memory of the pictures that no page here names any more: a job may make a new one
     /// again and again.
-    pub(super) fn let_go_of_pictures(&mut self, cx: &mut Context<Self>) {
+    fn let_go_of_pictures(&mut self, cx: &mut Context<Self>) {
         let pages = self.panels.held.values().filter_map(PanelShows::page);
         let jobs = pages.filter_map(|page| page.job.as_ref());
         let made = jobs.flat_map(|job| &job.made.pages);
