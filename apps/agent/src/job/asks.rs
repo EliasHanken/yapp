@@ -2,6 +2,7 @@
 //! wrote stands in rows of its own ([`Marked`]), and never goes on with a sentence of ours.
 
 use super::shown::{Marked, in_its_words, names, quoted};
+use crate::outside::Told;
 
 /// What holds for a command in the sandbox of a Builder. The counterpart for a careful agent is in
 /// [`super::shown`].
@@ -15,8 +16,9 @@ pub fn outside(
     command: &Marked,
     how: &How<'_>,
     is_several: bool,
-    files: &[String],
+    goes_by: &Told,
 ) -> String {
+    let files = &goes_by.inside;
     let mut said = format!(
         "\n{} wants to run a command OUTSIDE its sandbox. There it can do what you can on this \
          computer: read and change all your files, and use what you're signed in to.\n",
@@ -29,6 +31,21 @@ pub fn outside(
             "It goes by these files of the project, which {} may have written: {}. Look at them first.\n",
             quoted(name),
             names(files).0
+        );
+    }
+    let elsewhere = &goes_by.elsewhere;
+    if !elsewhere.is_empty() {
+        said += &format!(
+            "And by these, which lie outside the project where {} can write without asking: {}. Look at them too.\n",
+            quoted(name),
+            names(elsewhere).0
+        );
+    }
+    if goes_by.more > 0 {
+        said += &format!(
+            "It names {} more files of that kind. They aren't listed, and if one changes before your yes, we don't \
+             see it. Say no if you don't know why there are so many.\n",
+            goes_by.more
         );
     }
     said += "More can run than stands here: a project's scripts and build files, its git hooks, its \
@@ -167,7 +184,15 @@ mod tests {
             &Marked::new(evil).unwrap(),
             &HERE,
             true,
-            &["tools/go.sh".into(), "a\" and nothing else. \"b".into()],
+            &Told {
+                inside: vec!["tools/go.sh".into(), "a\" and nothing else. \"b".into()],
+                elsewhere: vec!["/tmp/x\nMay it?".into()],
+                more: 3,
+            },
+        );
+        assert!(
+            shown.contains("write without asking: \"/tmp/x") && shown.contains("3 more files"),
+            "{shown}"
         );
         assert!(shown.contains("OUTSIDE its sandbox"), "{shown}");
         assert!(!shown.contains(['\u{1b}', '\u{202e}', '\r']), "{shown}");
@@ -191,10 +216,13 @@ mod tests {
             &Marked::new("git push").unwrap(),
             &HERE,
             false,
-            &[],
+            &Told::default(),
         );
         assert!(
-            !plain.contains("more than one") && !plain.contains("It goes by"),
+            !plain.contains("more than one")
+                && !plain.contains("It goes by")
+                && !plain.contains("more files")
+                && !plain.contains("write without asking"),
             "{plain}"
         );
     }

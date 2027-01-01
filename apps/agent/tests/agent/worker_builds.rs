@@ -66,6 +66,9 @@ async fn it_asks_before_it_leaves_its_sandbox_or_reaches_a_new_site(pool: PgPool
         assert!(says.contains(part), "{part}: {says}");
     }
     work.types("y");
+    // Without its number it's none: this one lets a command out.
+    work.says_here("| rm -r old").await;
+    work.types_its_yes(&says);
     let says = work.asks_here("| files.example.com").await;
     assert!(says.contains("until this job is over"), "{says}");
     work.types("y");
@@ -112,7 +115,7 @@ async fn a_yes_is_only_for_what_was_shown(pool: PgPool) {
             !says.contains("make two") && !says.contains("level forge"),
             "{says}"
         );
-        work.types("y");
+        work.types_its_yes(&says);
     }
     let says = work.asks_here("| sh go.sh").await;
     assert!(
@@ -120,12 +123,12 @@ async fn a_yes_is_only_for_what_was_shown(pool: PgPool) {
         "{says}"
     );
     fs::write(&script, "echo two").unwrap();
-    work.types("y");
+    work.types_its_yes(&says);
     work.says_here("changed while you read").await;
     until_picked(&work, &["no", "no", "yes", "yes", "no"]).await;
     // Asked about anew, it's what it is now.
-    work.asks_here("yes doesn't count").await;
-    work.types("y");
+    let says = work.asks_here("yes doesn't count").await;
+    work.types_its_yes(&says);
     until_picked(&work, &["no", "no", "yes", "yes", "no", "yes"]).await;
 }
 
@@ -178,12 +181,12 @@ async fn a_git_folder_that_turns_up_ends_a_yes(pool: PgPool) {
     work.ai
         .plays(&[json!([outside("make one"), outside("make two")])]);
     let order = work.write("@forge go").await;
-    work.asks_here("| make one").await;
+    let says = work.asks_here("| make one").await;
     let git = work.env.home.shop().join(".git");
     let shut = work.env.home.shop().canonicalize().unwrap().join(".git");
     assert!(settings(&work).contains(&format!("{shut:?}")));
     fs::write(&git, "gitdir: /elsewhere").unwrap();
-    work.types("y");
+    work.types_its_yes(&says);
     until_picked(&work, &["no", "no"]).await;
     let says = work.says_here("isn't what it was").await;
     assert!(!says.contains("| make two"), "{says}");

@@ -175,6 +175,13 @@ impl Work {
         writeln!(input, "{line}").unwrap();
     }
 
+    /// Yes to the question that `says` ends with, with the number that it wants.
+    pub fn types_its_yes(&mut self, says: &str) {
+        let (_, number) = says.rsplit_once("For yes type: y ").unwrap();
+        let number = number.split_whitespace().next().unwrap();
+        self.types(&format!("y {number}"));
+    }
+
     /// A question with `part` in it is there, and can be answered.
     pub async fn asks_here(&self, part: &str) -> String {
         let begun = Instant::now();

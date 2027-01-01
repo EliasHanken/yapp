@@ -143,17 +143,17 @@ fn a_command(question: &Question, command: &str, runs: Runs, now: &Now, setup: &
     }
     // Left running out there, a Stop might not reach it.
     // And our hook said no to it already where git is another by now: this holds if that gave way.
-    let is_shut = setup.guard.another_top_git().is_some();
+    let is_shut = setup.guard.new_git().is_some();
     if runs.in_background || is_shut || outside::touches_ours(command) {
         return Becomes::No(None);
     }
     let Some(shown) = Marked::new(command) else {
         return Becomes::No(Some(shown::TOO_LONG_TO_ASK));
     };
-    let goes_by = GoesBy::look(command, &setup.folder, heard.at.as_deref());
+    let goes_by = GoesBy::look(command, &setup.writes, heard.at.as_deref());
     let several = outside::is_several(command);
     Becomes::Asks {
-        here: asks::outside(name, what_for, &shown, &how, several, &goes_by.names()),
+        here: asks::outside(name, what_for, &shown, &how, several, &goes_by.told()),
         behind: None,
         is_command: true,
         goes_by: Some(goes_by),

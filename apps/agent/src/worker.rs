@@ -46,7 +46,7 @@ use crate::job_page::Made;
 use crate::keep::Keep;
 use crate::level::{self, Level};
 use crate::orders::{Came, Door, No, Order, Said};
-use crate::outside::GoesBy;
+use crate::outside::{GoesBy, Writes};
 use crate::own::{self, Own};
 use crate::pages::{Ask, What};
 use crate::settings::{
@@ -197,7 +197,8 @@ struct Open {
     until: Option<Instant>,
     /// The keys are shut at first, or what's typed for another question would count for this one.
     shut_until: Option<Instant>,
-    /// The one before ended by itself, so somebody may be typing its yes: this one's has a number.
+    /// This one's yes has a number: it lets a command out of the sandbox, or the one before ended by itself
+    /// and somebody may be typing its yes.
     number: Option<u32>,
     /// The command, in marked rows, if it was only told what it does.
     behind: Option<String>,
@@ -274,6 +275,8 @@ struct Setup {
     walls: Value,
     /// Those of a Builder, if it's to be one.
     builders: Option<Value>,
+    /// Where it can write, as far as a command outside could go by what's there.
+    writes: Writes,
     /// Folders with programs that a Builder may read.
     programs: Vec<PathBuf>,
     /// What it may do, and what its owner has to know of that.
@@ -448,6 +451,12 @@ impl Setup {
             tell(NO_GIT);
         }
         let (mut builders, mut programs) = (None, Vec::new());
+        let temp = [std::env::temp_dir(), PathBuf::from("/tmp")];
+        let temp = temp.iter().filter_map(|temp| temp.canonicalize().ok());
+        let mut writes = Writes {
+            folder: folder.clone(),
+            others: temp.collect(),
+        };
         if level == Level::Builder {
             programs = at_home::folders(&around.home);
             let cache = at_home::cache_in(&at_home::caches(&around.home), own.path())?;
@@ -463,6 +472,7 @@ impl Setup {
                 notes: &notes::taken_in(&folder),
             };
             builders = Some(settings::builder(&places, &secret, &opens)?);
+            writes.others.insert(0, cache);
         }
         let today = May::today(level, &around, version);
         let (gits, new) = start::whats_there(own, &folder)?;
@@ -497,6 +507,7 @@ impl Setup {
             level,
             walls,
             builders,
+            writes,
             programs,
             follows: today.0.follows_its_shell(&around, version),
             today,
@@ -1181,8 +1192,12 @@ impl Worker {
         let waits = self.setup.today.0 == May::Build;
         let Some(now) = &mut self.now else { return };
         self.questions += 1;
-        let number = self.ended_by_itself.then_some(self.questions);
-        let first = number.map_or("", |_| shown::A_NEW_ONE);
+        let numbered = self.ended_by_itself || goes_by.is_some();
+        let number = numbered.then_some(self.questions);
+        let first = match self.ended_by_itself {
+            true => shown::A_NEW_ONE,
+            false => "",
+        };
         tell(&format!("{first}{here}"));
         let begins = Instant::now();
         now.question = Some(Open {
