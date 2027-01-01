@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext};
+use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
 use yapp_client_core::call::{Picture, ShareFrame};
 use yapp_domain::UserId;
 
@@ -49,8 +49,7 @@ fn turn(cx: &mut VisualTestContext, at: Point<Pixels>, by: f32) {
     cx.simulate_event(ScrollEvent {
         position: at,
         delta: ScrollDelta::Pixels(point(px(0.0), px(by))),
-        modifiers: Modifiers::default(),
-        touch_phase: TouchPhase::Moved,
+        ..ScrollEvent::default()
     });
     cx.run_until_parked();
 }
