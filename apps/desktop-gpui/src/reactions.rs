@@ -5,6 +5,10 @@
 #[cfg(test)]
 mod keyboard_tests;
 mod quick;
+#[cfg(test)]
+mod waiting_tests;
+
+use std::time::Duration;
 
 use gpui::{
     AnimationExt as _, AnyElement, Context, Div, InteractiveElement as _, IntoElement as _,
@@ -17,6 +21,8 @@ use yapp_protocol::http::ReactionDto;
 
 use crate::composer::ComposeTarget;
 use crate::flags;
+use crate::icons::{Icon, icon};
+use crate::message_list::{PENDING_GRACE_MS, now_ms, shows_pending};
 use crate::motion::{self, COLOUR};
 use crate::moving_picture::moving_picture;
 use crate::shell::Shell;
@@ -33,16 +39,31 @@ pub(crate) use quick::{QUICK, QuickReactions};
 /// A count's line height, in its text's size: what it rolls by when it changes.
 const LINE: f32 = 1.4;
 
-/// How a reaction is read out: "👍 2, including you".
-pub(crate) fn describe(r: &ReactionDto) -> String {
+/// How a reaction is read out: "👍 2, including you". Yours may still wait for the server.
+pub(crate) fn describe(r: &ReactionDto, waits: bool) -> String {
     let people = match r.count {
         1 => "1 person".to_owned(),
         n => format!("{n} people"),
     };
-    match r.me {
-        true => format!("{} by {people}, including you", r.emoji),
-        false => format!("{} by {people}", r.emoji),
+    let you = if r.me { ", including you" } else { "" };
+    let waits = if waits { ", waiting to be sent" } else { "" };
+    format!("{} by {people}{you}{waits}", r.emoji)
+}
+
+/// What you read when the server refuses a reaction that had waited for a connection: added
+/// (`on`) or taken back.
+pub(crate) fn refused(emoji: &ReactionEmoji, on: bool, why: &str) -> String {
+    match on {
+        true => format!("Your {emoji} wasn't added: {why}"),
+        false => format!("Your {emoji} wasn't taken back: {why}"),
     }
+}
+
+/// Whether your change to `emoji` on `row` has waited for so long that it shows, as a message
+/// that's on its way does.
+fn waits(row: &MessageView, emoji: &ReactionEmoji) -> bool {
+    let mut waiting = row.reactions_wait.iter();
+    waiting.any(|(on, since)| on == emoji && shows_pending(*since, now_ms()))
 }
 
 impl Shell {
@@ -73,13 +94,20 @@ impl Shell {
         let mut strip = Strip::new(format!("reactions-{local_id}"), Theme::space(1));
         for (i, r) in reactions.iter().enumerate() {
             let (emoji, me) = (r.emoji.clone(), r.me);
+            let waits = waits(row, &emoji);
             let roll = moves.and_then(|m| m.roll(local_id, &emoji, now));
             let chip = self
                 .reaction_face(r, roll)
+                .children(waits.then(|| {
+                    let clock = icon(Icon::Pending, 12.0, c.muted);
+                    div()
+                        .child(clock)
+                        .debug_selector(move || format!("reaction-waits-{i}"))
+                }))
                 .id(SharedString::from(format!("reaction-{local_id}-{emoji}")))
                 .debug_selector(move || format!("reaction-{i}"))
                 .role(Role::Button)
-                .aria_label(SharedString::from(describe(r)))
+                .aria_label(SharedString::from(describe(r, waits)))
                 .aria_selected(me)
                 .map(reachable)
                 .cursor_pointer()
@@ -164,8 +192,8 @@ impl Shell {
         }
     }
 
-    /// Add (`on`) or take back your reaction: shown at once, and back as it was if the
-    /// server refuses, with why under the composer.
+    /// Add (`on`) or take back your reaction: shown at once, kept until there's a connection,
+    /// and back as it was if the server refuses, with why under the composer.
     pub(crate) fn react(
         &mut self,
         channel: ChannelId,
@@ -178,6 +206,13 @@ impl Shell {
             self.last_reaction = Some(emoji.clone());
         }
         let job = (self.rt).spawn(self.client.react(channel, message, &emoji, on));
+        // Drawn once more when it has waited for long enough to show that.
+        cx.spawn(async move |this, cx| {
+            let grace = Duration::from_millis(PENDING_GRACE_MS as u64 + 20);
+            cx.background_executor().timer(grace).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -204,7 +239,10 @@ mod tests {
             count,
             me,
         };
-        assert_eq!(describe(&r(1, false)), "👍 by 1 person");
-        assert_eq!(describe(&r(3, true)), "👍 by 3 people, including you");
+        assert_eq!(describe(&r(1, false), false), "👍 by 1 person");
+        let yours = "👍 by 3 people, including you";
+        assert_eq!(describe(&r(3, true), false), yours);
+        let waits = describe(&r(3, true), true);
+        assert_eq!(waits, format!("{yours}, waiting to be sent"));
     }
 }
