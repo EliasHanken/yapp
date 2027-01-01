@@ -11,10 +11,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, AsyncApp, Entity, WindowHandle, size};
+use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindowVisible, SendMessageW, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_TOPMOST,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOPMOST, WindowFromPoint,
 };
 
 use super::*;
@@ -146,6 +147,33 @@ async fn check(main: &WindowHandle<Shell>, shell: &Entity<Shell>, tile: Target, 
     println!("let go: {corner:?}");
     assert_eq!(area_of(window).unwrap(), corner, "in the corner nearest by");
     assert_eq!(in_front(), before, "a drag took no keyboard");
+
+    // Pointed at, left, and pointed at again at the very same point. Windows' own word that
+    // the pointer isn't there really waits until the tile was drawn.
+    let bare = |cx: &mut AsyncApp| {
+        shell.update(cx, |shell, cx| {
+            let out = shell.pop_outs.find(tile).expect("popped out");
+            let opened = out.opened.as_ref().expect("its window opened");
+            opened.tile.read(cx).is_bare()
+        })
+    };
+    // SAFETY: a plain call about this test's own window.
+    let drawn =
+        || unsafe { RedrawWindow(Some(window), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+    // SAFETY: a plain question.
+    let is_over_it = unsafe { WindowFromPoint(pointer) } == window;
+    for turn in ["first", "again", "once more"] {
+        send(window, WM_MOUSEMOVE, 0, (90, 50));
+        assert!(drawn().as_bool());
+        let pointed_at = !bare(cx);
+        send(window, WM_RBUTTONDOWN, 2, (90, 50));
+        send(window, WM_RBUTTONUP, 0, (90, 50));
+        assert!(!bare(cx), "its menu");
+        settles(cx).await;
+        let left = bare(cx);
+        println!("{turn}: pointed at {pointed_at}, after it left bare {left}");
+        assert!(is_over_it || (pointed_at && left), "{turn}");
+    }
 
     // Its display is rescaled: Windows says so and suggests a size, which GPUI takes.
     // SAFETY: to a window of this test's own; what it points to outlives the call.

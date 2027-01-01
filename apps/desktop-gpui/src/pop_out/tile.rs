@@ -369,6 +369,12 @@ impl Tile {
         }
     }
 
+    /// Nothing but its picture and name shows, as when nobody points at it.
+    #[cfg(all(windows, test))]
+    pub(super) fn is_bare(&self) -> bool {
+        !self.pointed_at && self.menu.target().is_none()
+    }
+
     /// The sizing corner was pressed.
     fn take_hold(&mut self, cx: &mut Context<Self>) {
         if let Some(from) = (self.ports.pointer)() {
