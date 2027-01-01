@@ -533,6 +533,7 @@ impl Shell {
         let goes = self.goes(target);
         self.sending.insert(timeline);
         self.words_leave(target, goes, &text, true, cx);
+        let tells = self.pictures_leave(target, goes, cx);
         self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
@@ -548,7 +549,7 @@ impl Shell {
         let sent_gif = gif.clone();
         let job = self.rt.spawn(async move {
             let uploaded = client
-                .upload_attachments(channel, &files, &approved)
+                .upload_telling(channel, &files, &approved, &tells)
                 .await?;
             match gif {
                 Some(gif) => {
@@ -570,6 +571,7 @@ impl Shell {
                 let at = notice_line(s.composer_showing(timeline));
                 if !matches!(result, Ok(Ok(()))) {
                     s.landings.words_stay(timeline);
+                    (s.pictures_sent).stay(timeline, cx.background_executor().now());
                 }
                 match result {
                     Ok(Ok(())) => {

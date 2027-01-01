@@ -247,7 +247,13 @@ impl Shell {
             return drawn;
         };
         let id = row.local_id;
-        if let Some(landing) = self.landing(pane, &row, cx) {
+        let (timeline, now) = (self.timeline_of(pane), cx.background_executor().now());
+        let landing = self.landing(pane, &row, cx);
+        // Pictures of yours were there before it, and it comes in their room.
+        if let Some(room) = (self.pictures_sent).room_of(&row, timeline, landing.is_some(), now) {
+            return room.around(drawn, now);
+        }
+        if let Some(landing) = landing {
             return coming_in(drawn, &landing, cx.background_executor().now());
         }
         // What landed is in its place.

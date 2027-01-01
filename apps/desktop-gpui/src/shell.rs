@@ -608,6 +608,7 @@ pub struct Shell {
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// What you sent, on its way to its row.
     pub(crate) landings: crate::landing::Landings,
+    pub(crate) pictures_sent: crate::in_pieces::PicturesSent,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -1026,6 +1027,7 @@ impl Shell {
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             landings: Default::default(),
+            pictures_sent: Default::default(),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             beside: crate::beside_chat::BesideChat::new(cx),
@@ -3760,7 +3762,8 @@ impl Shell {
                             cx.processor(|this, ix, window, cx| {
                                 let pane = ComposeTarget::Channel;
                                 let row = this.render_moving_row(pane, ix, window, cx);
-                                this.watch_row(ix, row)
+                                let row = this.watch_row(ix, row).into_any_element();
+                                this.with_pictures_under(pane, ix, row, cx)
                             }),
                         )
                         .flex_1()

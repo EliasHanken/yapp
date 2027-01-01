@@ -645,7 +645,9 @@ impl Shell {
                             state.clone(),
                             cx.processor(|this, ix, window, cx| {
                                 this.as_it_was(|this| {
-                                    this.render_moving_row(ComposeTarget::Thread, ix, window, cx)
+                                    let pane = ComposeTarget::Thread;
+                                    let row = this.render_moving_row(pane, ix, window, cx);
+                                    this.with_pictures_under(pane, ix, row, cx)
                                 })
                             }),
                         )

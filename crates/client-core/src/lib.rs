@@ -159,7 +159,7 @@ pub use games::{
     GameList, GameNow, GameStop, GameWindow, GamesWord, MayOpen, OLDEST_MACOS, held as games_held,
     inside as game_inside, talk as game_talk,
 };
-pub use hidden_notes::{StuckFile, name_of, names_of};
+pub use hidden_notes::{GoingUp, StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
