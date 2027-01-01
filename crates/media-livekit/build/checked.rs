@@ -1,11 +1,51 @@
 //! For the build scripts of what links libwebrtc: this crate's and `yapp-bot-voice`'s.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
-/// Whether the libwebrtc in `LK_CUSTOM_WEBRTC` is the one `table` has the hash of.
+/// "I built this libwebrtc myself": a person sets it to 1 by hand (docs/development.md). Nothing in
+/// the repository sets it, which packaging/check.sh looks after.
+const OWN: &str = "YAPP_OWN_WEBRTC";
+
+/// Whether the person says that the libwebrtc is their own. Never for what we release, which is
+/// built with the profile `dist`. Cargo tells a build script's profile only by the folder that
+/// `out_dir` is in, `<profile>/build/…`.
+pub fn is_own(switch: Option<&OsStr>, out_dir: &Path) -> Result<bool, String> {
+    let Some(switch) = switch.filter(|switch| !switch.is_empty()) else {
+        return Ok(false);
+    };
+    if switch != "1" {
+        return Err(format!("{OWN} is 1 or isn't set"));
+    }
+    let folders: Vec<_> = out_dir.iter().collect();
+    let profile = folders
+        .iter()
+        .rposition(|folder| *folder == "build")
+        .and_then(|build| folders.get(build.checked_sub(1)?))
+        .ok_or_else(|| format!("{OWN} is set, and {} names no profile", out_dir.display()))?;
+    if profile.to_string_lossy().starts_with("dist") {
+        return Err(format!(
+            "{OWN} is set, and a release is never built with somebody's own. Leave it out, or \
+             build for yourself with --release"
+        ));
+    }
+    Ok(true)
+}
+
+/// Whether the libwebrtc in `LK_CUSTOM_WEBRTC` is the one `table` has the hash of, or the
+/// person's own.
 pub fn check(table: &Path) -> Result<(), String> {
     let dir = std::env::var_os("LK_CUSTOM_WEBRTC")
         .ok_or("LK_CUSTOM_WEBRTC isn't set (.cargo/config.toml sets it)")?;
+    println!("cargo:rerun-if-env-changed={OWN}");
+    let out_dir = std::env::var_os("OUT_DIR").unwrap_or_default();
+    if is_own(std::env::var_os(OWN).as_deref(), Path::new(&out_dir))? {
+        println!(
+            "cargo:warning={OWN}: built with {}, which nobody checked",
+            Path::new(&dir).display()
+        );
+        return Ok(());
+    }
     let stamp = Path::new(&dir).join(".sha256");
     println!("cargo:rerun-if-changed={}", stamp.display());
 
