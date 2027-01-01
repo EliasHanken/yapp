@@ -8,6 +8,7 @@ use yapp_app_manifest::{Manifest, Version};
 use yapp_domain::{AppId, InstallationId};
 use yapp_protocol::official::{OfficialInstallationDto, OfficialInstallationsResponse};
 
+use crate::apps::asks::ends::{self, Whose};
 use crate::apps::live::installation_live;
 use crate::apps::{installs, registry};
 use crate::error::AppError;
@@ -134,7 +135,7 @@ pub(super) async fn installations(
 }
 
 /// A new token for the bot of `installation`, which must be an official app's and may act.
-/// The start key gets no further than this check.
+/// The start key gets no further than this check. What the one before it asked is over.
 pub(super) async fn new_token(
     pool: &PgPool,
     installation: InstallationId,
@@ -151,6 +152,7 @@ pub(super) async fn new_token(
     .await?
     .ok_or(AppError::NotFound)?;
     let token = installs::set_token(&mut tx, installation).await?;
+    ends::stop(&mut tx, Whose::Installation(installation)).await?;
     tx.commit().await?;
     Ok(token)
 }
