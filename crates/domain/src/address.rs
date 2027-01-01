@@ -40,7 +40,7 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
             // of beginnings costs no more than a plain one.
             let open = italics.open_at(text, at);
             let span = at..web_end(text, at, begins, &closed, open);
-            italics.read = span.end;
+            italics.read = italics.read.max(span.end);
             from = span.end.max(at + begins.len());
             let address = &text[span.clone()];
             let whole = address.len() > begins.len() && (begins != WWW || has_a_site(address));
@@ -48,30 +48,42 @@ pub fn address_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
-/// The `_` that opened italics on a line, as far as it's been read.
+/// Whether a `_` opened italics on a line, as far as it's been read. Two or more together
+/// neither open nor close any, and in code none does.
 #[derive(Default)]
 struct Italics {
     read: usize,
-    open: usize,
+    open: bool,
 }
 
 impl Italics {
-    /// How many `_` are open before `at`: as many close them. Each part of the text is read
+    /// Whether one is open before `at`, so that one closes it. Each part of the text is read
     /// once, and what's in an address isn't.
-    fn open_at(&mut self, text: &str, at: usize) -> usize {
-        while let Some(next) = text[self.read..at].find(['_', '\n']) {
+    fn open_at(&mut self, text: &str, at: usize) -> bool {
+        let unread = |read| {
+            text.get(read..at)
+                .and_then(|t: &str| t.find(['_', '\n', '`']))
+        };
+        while let Some(next) = unread(self.read) {
             let start = self.read + next;
             let rest = &text[start..];
             let many = rest.len() - rest.trim_start_matches('_').len();
             self.read = start + many.max(1);
+            if rest.starts_with('`') {
+                let code = rest[1..].find(['`', '\n']).unwrap_or(0);
+                if code > 0 && rest[1 + code..].starts_with('`') {
+                    self.read += code + 1;
+                }
+                continue;
+            }
             let before = text[..start].chars().next_back();
             let after = text[self.read..].chars().next();
             let in_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
             let at_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-            if many == 0 || (self.open > 0 && !at_space(before) && !in_word(after)) {
-                self.open = 0;
-            } else if self.open == 0 && !in_word(before) && !at_space(after) {
-                self.open = many;
+            if many == 0 || (many == 1 && self.open && !at_space(before) && !in_word(after)) {
+                self.open = false;
+            } else if many == 1 && !in_word(before) && !at_space(after) {
+                self.open = true;
             }
         }
         self.read = self.read.max(at);
@@ -103,13 +115,13 @@ fn has_a_site(address: &str) -> bool {
 /// Where the web address at `at`, which starts with `begins`, ends: before a space or a sign no
 /// address has, before a bracket that isn't closed or opened in it (`…/Rust_(language)` is
 /// whole, in brackets of the sentence's too), at a comma before the next address, and before
-/// the marks of the sentence, with the `_` that close the `open` ones.
+/// the marks of the sentence, with the `_` that closes one that's `open`.
 fn web_end(
     text: &str,
     at: usize,
     begins: &str,
     closed: &HashMap<usize, usize>,
-    open: usize,
+    open: bool,
 ) -> usize {
     let mut end = at + begins.len();
     let mut in_host = true;
@@ -133,7 +145,7 @@ fn web_end(
     // No host ends in one.
     match in_host {
         true => kept,
-        false => kept + low_lines.saturating_sub(open),
+        false => kept + low_lines.saturating_sub(open.into()),
     }
 }
 
@@ -301,7 +313,14 @@ mod tests {
                 ("_", "_"),
                 ("_see ", "_, yes"),
                 ("**_", "_**"),
-                ("__", "__"),
+                ("__", ""),
+                ("__so ", ""),
+                ("_see ", "_ __"),
+                ("_a__ ", "_"),
+                ("`_a` ", ""),
+                ("_`a_ ` ", "_"),
+                ("a ` _b ", "_"),
+                ("`https://b.example` _`a` ", "_"),
                 ("_so_ ", ""),
                 ("_so\n", ""),
                 ("snake_case _ a_ ", ""),
@@ -315,6 +334,8 @@ mod tests {
         }
         let host = "https://a.example";
         assert_eq!(found("https://a.example_"), [host], "no host ends so");
+        let loose = "https://a.example/x__";
+        assert_eq!(found(&format!("__{loose}")), [loose], "two are no italics");
     }
 
     #[test]
@@ -460,6 +481,9 @@ mod tests {
             "(https://a.b)",
             "_",
             "_a https://a.b/_ ",
+            "`",
+            "``_",
+            "_`a https://a.b/_ ",
         ] {
             let text = piece.repeat(400_000 / piece.len());
             let began = Instant::now();
