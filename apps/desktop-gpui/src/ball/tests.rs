@@ -195,6 +195,28 @@ fn a_finished_piece_of_work_keeps_its_check() {
     assert_eq!(course.shows(), State::Finished);
 }
 
+/// The dots go: all that's seen of it is the check, as large as the ball.
+#[test]
+fn a_finished_piece_of_work_is_only_its_check() {
+    for n in [64, 160, 400] {
+        let form = Form::new(Pattern::Even, n);
+        let seen: Vec<Dot> = (dots(State::Finished, &form, 0.0).into_iter())
+            .filter(|dot| dot.light > 0.0)
+            .collect();
+        assert!(seen.len() >= 32, "{n}: {}", seen.len());
+        for dot in &seen {
+            let [x, y, _] = dot.at;
+            // How far it is from the nearer of the two strokes.
+            let short = (x - y + 0.74).abs() / 2f32.sqrt();
+            let long = (1.08 * x + 0.96 * y - 0.2616).abs() / 1.08f32.hypot(0.96);
+            assert!(short.min(long) < 0.16, "{n}: a dot beside it at {x}, {y}");
+        }
+        let all = |a: usize| seen.iter().map(move |dot| dot.at[a]);
+        let wide = |a| all(a).fold(f32::MIN, f32::max) - all(a).fold(f32::MAX, f32::min);
+        assert!(wide(0) > 1.4 && wide(1) > 1.0, "{n}");
+    }
+}
+
 /// Nobody knew what it did, and then it's done: that may be long ago.
 #[test]
 fn done_isnt_news_when_it_wasnt_known_what_it_did() {

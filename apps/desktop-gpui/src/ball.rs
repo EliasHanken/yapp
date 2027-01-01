@@ -71,7 +71,7 @@ pub(crate) enum State {
     Stuck,
     /// Shown for a moment; then the ball is at rest, ready again.
     Done,
-    /// The same check, and it stays: for a piece of work that's over, not for the agent.
+    /// One large check, and it stays: for a piece of work that's over, not for the agent.
     Finished,
 }
 
