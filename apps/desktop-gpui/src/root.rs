@@ -547,6 +547,7 @@ impl Render for Root {
                         .child(offer.clone()),
                 )
             })
+            .child(crate::ui::grows::leaving())
             .child(PaintProbe(self.probe.clone()))
     }
 }

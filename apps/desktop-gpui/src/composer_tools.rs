@@ -521,7 +521,7 @@ impl Shell {
             cx,
         );
         div().absolute().top_0().left_0().child(menu::floating(
-            built,
+            built.opened(self.add_menu.opening()),
             Anchor::BottomLeft,
             point(px(0.0), px(-6.0)),
             None,
@@ -562,7 +562,7 @@ impl Shell {
             cx,
         );
         div().absolute().top_0().left_0().child(menu::floating(
-            built,
+            built.opened(self.format_menu.opening()),
             Anchor::BottomLeft,
             point(px(0.0), px(-6.0)),
             None,

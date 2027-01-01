@@ -35,10 +35,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnimationExt as _, AnyElement, App, Bounds, Context, Div, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use aim::{Side, heads_for};
@@ -47,7 +48,9 @@ pub use slider::{MenuSlider, Scale};
 pub use state::MenuState;
 
 use crate::icons::Icon;
+use crate::motion::{SMALL, in_turn};
 use crate::theme::Theme;
+use crate::ui::grows::{Begins, Grows, Opening, grows};
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::shortcut;
 use crate::ui::way_back::GoBack;
@@ -349,6 +352,7 @@ impl Menu<Action> {
                 return Floats {
                     what: with_keys(menu, &hands),
                     scroll: Some(state.levels[i].scroll.clone()),
+                    opening: None,
                 };
             };
             // It's where the submenu of the menu before is, if not that one itself.
@@ -421,6 +425,7 @@ impl Menu<Action> {
             .map(|i| row::room(&self.entries, i, c.line))
             .collect();
         let name = self.name.clone();
+        let many = self.entries.len();
         let entries = self.entries.into_iter().zip(ids).zip(rooms).enumerate();
         let drawn = entries.map(|(i, ((entry, id), room))| {
             let look = Look {
@@ -478,7 +483,12 @@ impl Menu<Action> {
             let beside = beside.map(|b| deferred(b).with_priority(depth + 2));
             under_pointer(area, (depth, i), hands)
                 .when(can, |area| pressable(area, (depth, i), hands))
-                .child(row.children(beside))
+                // It follows the box: only how it shows, so a click finds it at once.
+                .child(row.children(beside).with_spring(
+                    ("follows", i),
+                    SMALL.once(),
+                    move |row, at| row.opacity(in_turn(at.0, i, many)),
+                ))
                 .into_any_element()
         });
         let drawn: Vec<_> = drawn.collect();
@@ -651,11 +661,40 @@ pub fn floating(
 pub struct Floats {
     what: Stateful<Div>,
     scroll: Option<ScrollHandle>,
+    opening: Option<Opening>,
+}
+
+impl Floats {
+    /// It's open this time: it goes back where it came from once that's over.
+    pub(crate) fn opened(mut self, opening: Option<Opening>) -> Floats {
+        self.opening = opening;
+        self
+    }
+
+    /// The box that grows `from` there, no higher than `most`.
+    fn grows(self, from: Begins, most: Pixels, window: &Window, cx: &App) -> Grows {
+        let t = crate::appearance::theme(window, cx);
+        let scroll = self.scroll;
+        grows(
+            self.what.max_h(most),
+            from,
+            self.opening,
+            window,
+            |what| match &scroll {
+                Some(scroll) => what.scrolls_with(scroll, &t),
+                None => what.scrolls(&t),
+            },
+        )
+    }
 }
 
 impl From<Stateful<Div>> for Floats {
     fn from(what: Stateful<Div>) -> Floats {
-        Floats { what, scroll: None }
+        Floats {
+            what,
+            scroll: None,
+            opening: None,
+        }
     }
 }
 
@@ -683,12 +722,11 @@ struct Floating {
 
 impl RenderOnce for Floating {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = crate::appearance::theme(window, cx);
-        let menu = self.menu.what.max_h(highest(window));
-        let menu = match &self.menu.scroll {
-            Some(scroll) => menu.scrolls_with(scroll, &t),
-            None => menu.scrolls(&t),
+        let from = match self.at {
+            Some(at) => Begins::pointer(at),
+            None => Begins::Corner(self.anchor, self.offset),
         };
+        let menu = self.menu.grows(from, highest(window), window, cx);
         deferred(
             anchored()
                 .anchor(self.anchor)
