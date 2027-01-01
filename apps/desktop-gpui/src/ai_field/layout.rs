@@ -9,6 +9,7 @@ use gpui::{
 };
 use yapp_protocol::http::UserDto;
 
+use super::trip::is_here;
 use crate::ball::State;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
@@ -84,7 +85,10 @@ impl Shell {
         let name = shown_name(agent).to_owned();
         let ball = self.agents_ball("asked", agent.id, BALL);
         let chip = pill("ask-agent", &t)
-            .child(div().flex_none().child(ball))
+            .child(
+                (div().flex_none().relative().child(ball))
+                    .child(is_here(&self.ai_field.seat, agent.id)),
+            )
             .child(div().min_w_0().child(turning("asked-name", name.clone())));
         let others = self.agents_to_ask().into_iter();
         let others = others.filter(|other| other.bot.id != agent.id).count();

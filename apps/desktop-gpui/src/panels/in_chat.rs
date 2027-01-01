@@ -29,6 +29,7 @@ use super::doing::doing;
 use super::work::{self, StepIs};
 use super::{ASK_EVERY, closed};
 use crate::agent_word::{self, Whose, needs_a_yes};
+use crate::ai_field::Trip;
 use crate::at_work::{AtWork, Ball, Is, OnPress, Press, Question, Says, Stands, Step, Work};
 use crate::ball::{Pattern, State, ball};
 use crate::shell::Shell;
@@ -56,6 +57,8 @@ pub(super) struct InChat {
     works: HashMap<Job, Option<Rc<RefCell<Work>>>>,
     /// When the channel was first drawn: what comes later comes as one looks.
     drawn: Option<Instant>,
+    /// The balls that are on their way from the field to an entry.
+    trips: HashMap<Job, Trip>,
     asked: HashMap<PanelKey, Asked>,
     /// Those who are known to be agents, as only agents have jobs.
     agents: HashSet<UserId>,
@@ -105,8 +108,8 @@ pub(crate) struct WorkHere {
     /// In the place of the agent's picture.
     pub(crate) ball: AnyElement,
     pub(crate) work: AnyElement,
-    /// How much of it is there, where it comes as one looks.
-    came: f32,
+    /// How much room it has, and how much of its words is seen, where it comes as one looks.
+    came: [f32; 2],
     /// It says all that the message does, which changes as the job goes on.
     pub(crate) says_it_all: bool,
 }
@@ -499,15 +502,18 @@ impl Shell {
             let name = name.font_weight(gpui::FontWeight::SEMIBOLD);
             let head = head.child(name.child(cards::name(&agent).to_owned()));
             let head = head.child(pill::agent_tag(official, &t));
-            let words = div().flex_1().min_w_0().child(head).child(here.work);
-            let came = here.came;
+            let [came, seen] = here.came;
+            let words = div().flex_1().min_w_0().opacity(seen.min(came));
+            let words = words.child(head).child(here.work);
             let entry = div().debug_selector(|| "work-taken-up".into());
-            let entry = entry.opacity(came).mb(px(-ENTRY * (1.0 - came)));
+            let entry = entry.mb(px(-ENTRY * (1.0 - came)));
             let entry = entry.flex().gap(Theme::space(3)).mx(Theme::space(2));
             let entry = entry.px(Theme::space(2)).pt(px(t.layout.message_group_gap));
             let id = format!("work-picture-{order}-{}", agent.id);
             let id = gpui::SharedString::from(id).into();
             let ball = self.opens_profile(id, &agent, here.ball, cx);
+            // One that's on its way is seen all along.
+            let ball = div().flex_none().opacity(came).child(ball);
             Some(entry.child(ball).child(words).into_any_element())
         };
         all.into_iter().filter_map(entry).collect()
@@ -580,6 +586,13 @@ impl Shell {
         let now = cx.background_executor().now();
         let begins =
             place == UNDER && (self.panels.in_chat.drawn).is_some_and(|drawn| now >= drawn + OPENS);
+        if begins && !self.panels.in_chat.works.contains_key(&job) {
+            let trip = self.ball_sets_out(channel, agent.id, owner, cx);
+            self.panels
+                .in_chat
+                .trips
+                .extend(trip.map(|trip| (job, trip)));
+        }
         let kept = match place {
             Place::Chat { .. } => self.panels.in_chat.works.entry(job).or_default(),
             Place::Page => &mut self.panels.open.as_mut()?.work.drawn,
@@ -610,7 +623,7 @@ impl Shell {
         work.borrow_mut()
             .stays(false, cx.background_executor().now());
         let here = self.draw_work((job.0, agent.id), work, None, None, cx);
-        if here.came <= 0.0 {
+        if here.came[0] <= 0.0 {
             self.panels.in_chat.works.remove(&job);
             return None;
         }
@@ -645,7 +658,7 @@ impl Shell {
             on_press,
         };
         WorkHere {
-            ball: self.render_working_ball(job, does),
+            ball: self.render_working_ball(job, does, now),
             work: div()
                 .pt(px(UNDER_NAME - 22.0))
                 .child(element)
@@ -656,18 +669,23 @@ impl Shell {
     }
 
     /// The agent's ball, as its picture beside its work.
-    fn render_working_ball(&self, (order, agent): Job, does: Option<State>) -> AnyElement {
+    fn render_working_ball(&self, job: Job, does: Option<State>, now: Instant) -> AnyElement {
+        let (order, agent) = job;
         let t = self.theme;
         let side = t.layout.avatar_size;
         let id = format!("work-ball-{order}-{agent}");
-        let dots = ball(
-            gpui::SharedString::from(id),
-            Pattern::of(agent),
-            does,
-            side - 2.0,
-            &t.colors,
-        );
-        let round = div().flex_none().size(px(side)).rounded_full();
+        let id = gpui::SharedString::from(id);
+        let inside = side - 2.0;
+        let dots = |wide: f32| {
+            let dots = ball(id, Pattern::of(agent), does, wide, &t.colors);
+            dots.into_any_element()
+        };
+        let trip = self.panels.in_chat.trips.get(&job);
+        let dots = match trip.filter(|trip| trip.goes_on(now)) {
+            Some(trip) => trip.ball(inside, now, dots),
+            None => dots(inside),
+        };
+        let round = div().relative().flex_none().size(px(side)).rounded_full();
         let round = round.border_1().border_color(t.colors.line);
         round.child(dots).into_any_element()
     }

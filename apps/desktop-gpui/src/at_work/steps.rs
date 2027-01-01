@@ -129,6 +129,8 @@ pub(crate) struct Work {
     moves: bool,
     /// How much of it is there, where it comes as one looks.
     came: Sp,
+    /// And then its name and its words are seen.
+    named: Sp,
     /// It was laid out once.
     laid: bool,
 }
@@ -147,7 +149,10 @@ impl Work {
         let mut work = Work::empty(says.clone(), at);
         work.laid = true;
         work.came = Sp::part(0.0, at);
-        work.came.go(1.0, plain(360.0), at);
+        work.came.go(1.0, plain(400.0), at);
+        // Its ball gets there first.
+        work.named = Sp::part(0.0, at);
+        work.named.go_later(1.0, plain(240.0), 300, at);
         work.take(says);
         work
     }
@@ -159,10 +164,12 @@ impl Work {
         self.came.go(to, plain(300.0), at);
     }
 
-    /// How much of it is there now, from 0 to 1.
-    pub(crate) fn came(&mut self, now: Instant, less: bool) -> f32 {
-        self.came.tick(Moment { now, less });
-        part(self.came.v)
+    /// How much room it has made for itself, and how much is seen of its name and its words,
+    /// each from 0 to 1.
+    pub(crate) fn came(&mut self, now: Instant, less: bool) -> [f32; 2] {
+        let at = Moment { now, less };
+        all([&mut self.came, &mut self.named], at);
+        [part(self.came.v), part(self.named.v)]
     }
 
     fn empty(says: Says, at: Moment) -> Work {
@@ -185,6 +192,7 @@ impl Work {
             at,
             moves: true,
             came: Sp::part(1.0, at),
+            named: Sp::part(1.0, at),
             laid: false,
             says,
         }
@@ -403,7 +411,8 @@ impl Work {
         };
         self.arrange(window);
         // The last bit of its coming is drawn too.
-        self.moves = self.tick() | (self.came.v != self.came.to);
+        let comes = self.came.v != self.came.to || self.named.v != self.named.to;
+        self.moves = self.tick() | comes;
         self.at.less = at.less;
     }
 

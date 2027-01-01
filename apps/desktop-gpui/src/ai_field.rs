@@ -24,6 +24,7 @@ mod step_in;
 mod stop;
 #[cfg(test)]
 mod tests;
+mod trip;
 mod whom;
 
 pub(crate) use layout::PILLS;
@@ -48,6 +49,7 @@ use crate::ui::focus::keeps_focus;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem};
 use crate::ui::tooltip::{Tips as _, Tooltip};
 pub(crate) use light::light;
+pub(crate) use trip::Trip;
 
 /// An agent's ball in the field, and in the menu of them.
 const BALL: f32 = 20.0;
@@ -57,6 +59,8 @@ pub(crate) struct AiField {
     whom: whom::Whom,
     /// Whom to ask.
     menu: ContextMenu<()>,
+    /// Where the ball of whoever is asked is.
+    seat: trip::Seat,
     /// The round button is held down, since this press.
     held: stop::Held,
     /// When it turned to AI.
@@ -75,6 +79,7 @@ impl AiField {
         AiField {
             whom: whom::Whom::default(),
             menu: ContextMenu::new(cx),
+            seat: trip::Seat::default(),
             held: Default::default(),
             turned: None,
             stops: Default::default(),

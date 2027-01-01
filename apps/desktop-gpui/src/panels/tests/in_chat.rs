@@ -767,3 +767,45 @@ fn a_job_that_is_over_is_asked_for_no_more(cx: &mut TestAppContext) {
     assert_eq!(serves.asked(), before);
     assert!(o.shell(|s, _, _| s.panels.in_chat.clock.is_none()));
 }
+
+/// Its ball goes from the field to the entry that begins for what you asked there. For what somebody
+/// else asked, it's just there.
+#[gpui::test]
+fn the_ball_goes_from_the_field_to_its_entry(cx: &mut TestAppContext) {
+    let (mut o, channel) = games(cx, &[]);
+    resize(&mut o, WIDE);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let atlas = crate::ai_field::made_up::agent("Atlas", me, true);
+    let bot = atlas.bot.clone();
+    o.shell(|s, window, cx| {
+        s.client.pretend_server_has_agents(true);
+        s.channel_people.insert(channel, vec![bot.clone()]);
+        s.pretend_agents(vec![atlas], cx);
+        s.turn_to_ai(true, window, cx);
+    });
+    crate::motion::frames::a_second(o.cx);
+    let own = |o: &mut Opened<'_>, n| {
+        let me = o.shell(|s, _, _| s.client.user());
+        message(channel, n, &me, "@atlas-bot make a start page")
+    };
+    let order = own(&mut o, 1);
+    arrives(&mut o, order.clone());
+    // What's there as one opens the channel doesn't come in.
+    crate::motion::frames::a_second(o.cx);
+    does(&mut o, &order, &bot, Some(AgentDoingKind::Thinking));
+    for _ in 0..3 {
+        crate::motion::frames::frame(o.cx);
+    }
+    let field = o.cx.debug_bounds("ask-agent").expect("whom the field asks");
+    let way = |o: &mut Opened<'_>| o.cx.debug_bounds("ball-on-its-way");
+    let begins = way(&mut o).expect("on its way");
+    assert!(begins.size.width < px(30.0) && begins.bottom() > field.top() - px(60.0));
+    crate::motion::frames::a_second(o.cx);
+    assert!(way(&mut o).is_none(), "it's there");
+
+    let theirs = message(channel, 2, &person("Mira"), "@atlas-bot and a chart");
+    arrives(&mut o, theirs.clone());
+    does(&mut o, &theirs, &bot, Some(AgentDoingKind::Thinking));
+    crate::motion::frames::frame(o.cx);
+    assert!(way(&mut o).is_none());
+}
