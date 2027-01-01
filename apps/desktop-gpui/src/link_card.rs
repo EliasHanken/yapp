@@ -1,8 +1,11 @@
 //! Link cards under a message: a public pull request, issue, workflow run, commit, release
 //! or lines of a file on GitHub that it links to, with its title, its state as a word and a
-//! sign, and when GitHub last said so. Everything in one is a stranger's text and drawn as plain text. Pressing it opens
-//! the item's page. Whose cards show where is client-core's (`link_cards`); the server
-//! asks GitHub, this app never does.
+//! sign, and when GitHub last said so; or a video on YouTube (`video.rs`). Everything in one
+//! is a stranger's text and drawn as plain text. Pressing it opens the item's page. Whose
+//! cards show where is client-core's (`link_cards`); the server asks GitHub and YouTube, this
+//! app never does.
+
+mod video;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -14,6 +17,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelId;
 use yapp_protocol::link_cards::{FileLinesDto, LinkCardDto, LinkCardKind, LinkCardState};
 
+use crate::attachments::LocalFile;
 use crate::icons::{Icon, icon};
 use crate::message_list::{day_label, moment_label, time_label};
 use crate::rich_text::MONO;
@@ -23,10 +27,17 @@ use crate::ui::focus::reachable;
 
 /// The widest a card gets, as a poll's.
 const CARD_WIDTH: f32 = 420.0;
-/// Every card's page is here; one that says otherwise isn't opened.
-const PAGES: &str = "https://github.com/";
 
-/// What `card` is, in words; `None` for a kind this app doesn't know.
+/// Whether `url` is where a card of `kind` may lead. Another isn't opened, whatever the server
+/// says: on YouTube only a video's page, as others there sign you out or lead elsewhere.
+fn may_open(kind: LinkCardKind, url: &str) -> bool {
+    url.starts_with(match kind {
+        LinkCardKind::YouTube => "https://www.youtube.com/watch?v=",
+        _ => "https://github.com/",
+    })
+}
+
+/// What on GitHub `card` is, in words; `None` for a kind this app doesn't know.
 fn kind(card: &LinkCardDto) -> Option<(Icon, &'static str)> {
     match card.kind {
         LinkCardKind::PullRequest => Some((Icon::PullRequest, "Pull request")),
@@ -243,7 +254,7 @@ impl Shell {
 
     /// The cards of `row`'s links, one under the other.
     pub(crate) fn render_link_cards(
-        &self,
+        &mut self,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -251,13 +262,18 @@ impl Shell {
         let cards: Vec<_> = (self.shown_link_cards(row).iter().enumerate())
             .filter_map(|(ix, card)| {
                 let id = SharedString::from(format!("link-card-{}-{ix}", row.local_id));
-                let url = card.url.clone();
+                let (url, kind) = (card.url.clone(), card.kind);
                 let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    if url.starts_with(PAGES) {
+                    if may_open(kind, &url) {
                         this.open_link(&url, &url, window, cx);
                     }
                 });
+                if card.kind == LinkCardKind::YouTube {
+                    let (channel, message) = self.channel.zip(row.id)?;
+                    let picture = self.video_picture(channel, message, card.picture, cx);
+                    return Some(video::draw(card, id, picture, &self.theme, open));
+                }
                 draw(card, id, (now, &self.tz), &self.theme, open)
             })
             .collect();
@@ -296,8 +312,10 @@ impl Shell {
     }
 
     /// `channel` was opened: have its old cards looked at again. Without an answer they
-    /// stay as they are, with their time, so a failure isn't worth a word.
-    pub(crate) fn look_again_at_links(&self, channel: ChannelId) {
+    /// stay as they are, with their time, so a failure isn't worth a word. A picture that
+    /// didn't come is tried again too.
+    pub(crate) fn look_again_at_links(&mut self, channel: ChannelId) {
+        (self.link_pictures).retain(|_, file| !matches!(file, LocalFile::Failed));
         let Some(workspace) = self.workspace_of(channel) else {
             return;
         };
@@ -333,6 +351,7 @@ mod tests {
             name: None,
             author: None,
             lines: None,
+            picture: None,
             as_of: datetime!(2026-12-22 14:05 UTC),
         }
     }
@@ -367,6 +386,24 @@ mod tests {
             footer(&card, at, &utc),
             "Assigned to ana, ben · As of 14:05"
         );
+    }
+
+    #[test]
+    fn a_card_opens_pages_of_its_own_site_alone() {
+        use LinkCardKind::{File, YouTube};
+        let video = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s";
+        let file = "https://github.com/acme/app/blob/main/a.rs";
+        assert!(may_open(YouTube, video) && may_open(File, file));
+        assert!(!may_open(YouTube, file) && !may_open(File, video));
+        for elsewhere in [
+            "https://www.youtube.com/logout",
+            "https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com",
+            "https://www.youtube.com/",
+            "https://www.youtube.com.example.com/watch?v=dQw4w9WgXcQ",
+            "http://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert!(!may_open(YouTube, elsewhere), "{elsewhere}");
+        }
     }
 
     #[test]

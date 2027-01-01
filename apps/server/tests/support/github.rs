@@ -12,15 +12,19 @@ use serde_json::{Value, json};
 
 /// One answer: its status, extra headers and body.
 #[derive(Clone)]
-pub struct Reply(pub StatusCode, pub Vec<(&'static str, String)>, pub String);
+pub struct Reply(pub StatusCode, pub Vec<(&'static str, String)>, pub Vec<u8>);
 
 impl Reply {
     pub fn ok(body: &Value) -> Reply {
-        Reply(StatusCode::OK, Vec::new(), body.to_string())
+        Reply(StatusCode::OK, Vec::new(), body.to_string().into())
     }
 
     pub fn status(status: StatusCode) -> Reply {
-        Reply(status, Vec::new(), json!({"message": "No"}).to_string())
+        Reply(
+            status,
+            Vec::new(),
+            json!({"message": "No"}).to_string().into(),
+        )
     }
 
     pub fn moved(to: String) -> Reply {

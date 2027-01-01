@@ -1,8 +1,8 @@
 //! Link cards (`link_cards.v1`, docs/plans/2026-12-22-github-cards.md): a link to a public
 //! pull request, issue, workflow run, commit, release or to lines of a file on GitHub, in a
 //! message in a workspace's channel, shows a small card with what it is and its state; a
-//! link to a video on YouTube one with its title and channel. The server asks GitHub and
-//! YouTube; a reader's app never does.
+//! link to a video on YouTube one with its picture, title and channel. The server asks
+//! GitHub and YouTube; a reader's app never does.
 //!
 //! - The cards are [`MessageDto::link_cards`](crate::http::MessageDto::link_cards) in
 //!   history, a thread's pages and what's replayed on reconnecting. Each change goes live
@@ -13,6 +13,9 @@
 //!   on a message, for its sender and whoever may delete it. Answers [`LinkCardsChange`].
 //! - `POST /v1/channels/{id}/link-cards/refresh`: you opened the channel, so cards last
 //!   looked at a while ago are looked at again. `204`; what changed comes live.
+//! - `GET /v1/channels/{id}/messages/{message_id}/link-cards/pictures/{picture_id}`: a
+//!   card's picture ([`LinkCardDto::picture`]), a small JPEG, for whoever may read the
+//!   message and as long as it shows that card.
 //! - `PUT /v1/workspaces/{id}/link-cards` ([`SetLinkCardsRequest`]): a workspace's switch,
 //!   for its owner and admins; off shows in
 //!   [`WorkspaceDto::link_cards_off`](crate::http::WorkspaceDto::link_cards_off).
@@ -32,7 +35,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, MessageId};
+use yapp_domain::{ChannelId, LinkPictureId, MessageId};
 
 /// The most links in one message that get a card.
 pub const MAX_LINK_CARDS: usize = 3;
@@ -75,6 +78,10 @@ pub struct LinkCardDto {
     /// The lines of the file that were linked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<FileLinesDto>,
+    /// A video's picture, from this server: the reader's app asks nobody else for it. None if
+    /// it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<LinkPictureId>,
     /// When GitHub or YouTube last said so. It stays as it was while they can't be asked. A
     /// video's card isn't kept or shown once this is 30 days ago ([`YOUTUBE_KEPT_DAYS`]).
     #[serde(with = "time::serde::rfc3339")]

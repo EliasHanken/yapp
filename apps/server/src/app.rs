@@ -1480,6 +1480,10 @@ pub fn router(state: AppState) -> Router {
             put(crate::link_cards::hide),
         )
         .route(
+            "/v1/channels/{id}/messages/{message_id}/link-cards/pictures/{picture_id}",
+            get(crate::link_cards::picture),
+        )
+        .route(
             "/v1/channels/{id}/link-cards/refresh",
             post(crate::link_cards::refresh),
         )

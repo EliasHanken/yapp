@@ -2005,6 +2005,7 @@ async fn older_news_of_a_link_card_never_replaces_newer() {
         name: None,
         author: None,
         lines: None,
+        picture: None,
         as_of,
     };
     let (at, later) = (
@@ -2274,4 +2275,67 @@ async fn conversations_are_known_by_who_talked_last() {
     early.created_at = late.created_at - time::Duration::hours(1);
     cache.apply_messages(vec![late, early]).await.unwrap();
     assert_eq!(cache.directs_lately().unwrap(), [loud, quiet, silent]);
+}
+
+#[tokio::test]
+async fn what_youtube_said_is_neither_shown_nor_kept_past_its_30_days() {
+    let f = fixture().await;
+    let now = time::OffsetDateTime::now_utc();
+    let days = |n| now - time::Duration::days(n);
+    let card = |kind, as_of| LinkCardDto {
+        url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+        kind,
+        repo: String::new(),
+        number: 0,
+        title: "Fold a paper boat".into(),
+        state: LinkCardState::Plain,
+        assignees: Vec::new(),
+        workflow: None,
+        branch: None,
+        name: None,
+        author: None,
+        lines: None,
+        picture: Some(yapp_domain::LinkPictureId::new()),
+        as_of,
+    };
+    use LinkCardKind::{Issue, Unknown, YouTube};
+    let cards = vec![
+        card(YouTube, days(31)),
+        card(YouTube, days(28)),
+        card(Issue, days(400)),
+        // Whatever it's from may ask the same.
+        card(Unknown, days(31)),
+        // It would be too old before such cards are looked for again, a day from now.
+        card(YouTube, days(29)),
+    ];
+    let mut m = msg(f.x, 1, &user("bob"), "a video");
+    m.link_cards = Some(cards.clone());
+    f.cache.apply_messages(vec![m]).await.unwrap();
+    let kept = &cards[1..3];
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.rows(0..1).unwrap()[0].link_cards, kept);
+
+    // Later on this device, without a connection.
+    let pictures = f.cache.forget_old_link_cards(now).await.unwrap();
+    assert_eq!(pictures, kept.iter().filter_map(|c| c.picture).collect());
+    let db = rusqlite::Connection::open(f._dir.path().join("c.sqlite3")).unwrap();
+    let held = || -> Option<String> {
+        db.query_row("SELECT link_cards FROM messages", [], |r| r.get(0))
+            .unwrap()
+    };
+    let held_now = || -> Vec<LinkCardDto> { serde_json::from_str(&held().unwrap()).unwrap() };
+    assert_eq!(held_now(), kept);
+    let later = now + time::Duration::days(1);
+    let pictures = f.cache.forget_old_link_cards(later).await.unwrap();
+    let stays = &cards[2..3];
+    assert_eq!(pictures, stays.iter().filter_map(|c| c.picture).collect());
+    assert_eq!(held_now(), stays, "gone a day before its 30 are over");
+
+    // One that's here on its last day, as the app wasn't running, still shows; one past it not.
+    let older = [card(YouTube, days(29)), card(YouTube, days(30))];
+    let json = serde_json::to_string(&older).unwrap();
+    db.execute("UPDATE messages SET link_cards = ?1", [json])
+        .unwrap();
+    let view = f.cache.open_channel(f.x).unwrap();
+    assert_eq!(view.rows(0..1).unwrap()[0].link_cards, older[..1]);
 }

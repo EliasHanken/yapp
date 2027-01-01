@@ -6,9 +6,10 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use yapp_domain::{UserId, WorkspaceId};
+use yapp_domain::{LinkPictureId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::link_cards::{LinkCardDto, YOUTUBE_KEPT_DAYS};
 
+use super::Found;
 use super::links::Video;
 use crate::link_cards::Cause;
 use crate::link_cards::budget::Need;
@@ -16,7 +17,7 @@ use crate::link_cards::store::{locked_with_its_channels, renew_showing};
 
 /// An answer isn't asked for again within this.
 const FRESH: Duration = Duration::days(7);
-/// Nor within this for a video YouTube shows nobody.
+/// Nor within this for a video YouTube shows nobody, or without its picture.
 const MISSING: Duration = Duration::DAY;
 /// How long YouTube's rules let us keep what it said without asking again.
 const KEPT: Duration = Duration::days(YOUTUBE_KEPT_DAYS);
@@ -66,7 +67,7 @@ pub(in crate::link_cards) async fn due(
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT id FROM site_items WHERE id = ANY ($1) AND (looked_at IS NULL \
-             OR looked_at <= CASE WHEN card IS NULL THEN $2 ELSE $3 END)",
+             OR looked_at <= CASE WHEN picture_id IS NULL THEN $2 ELSE $3 END)",
     )
     .bind(videos)
     .bind(now - MISSING)
@@ -167,7 +168,7 @@ pub(super) async fn give_up(pool: &PgPool, wanted: &Wanted) -> Result<(), sqlx::
 pub(super) async fn answered(
     pool: &PgPool,
     video: Uuid,
-    card: Option<&LinkCardDto>,
+    found: Option<&Found>,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = locked_with_its_channels(pool, video).await?;
     let held: Option<bool> =
@@ -175,15 +176,19 @@ pub(super) async fn answered(
             .bind(video)
             .fetch_optional(&mut *tx)
             .await?;
+    let picture = found.and_then(|f| f.picture.as_ref());
     sqlx::query(
         "UPDATE site_items SET card = $2, looked_at = now(), wanted_at = NULL, \
-         wanted_by = NULL, wanted_for = NULL, failures = 0 WHERE id = $1",
+         wanted_by = NULL, wanted_for = NULL, failures = 0, picture_id = $3, picture = $4 \
+         WHERE id = $1",
     )
     .bind(video)
-    .bind(card.map(Json))
+    .bind(found.map(|f| Json(&f.card)))
+    .bind(picture.map(|(id, _)| id.as_uuid()))
+    .bind(picture.map(|(_, bytes)| bytes))
     .execute(&mut *tx)
     .await?;
-    let news = card.is_some() || held == Some(true);
+    let news = found.is_some() || held == Some(true);
     if news {
         renew_showing(&mut tx, video).await?;
     }
@@ -208,12 +213,28 @@ pub(super) async fn unanswered(pool: &PgPool, video: Uuid) -> Result<(), sqlx::E
     Ok(())
 }
 
+/// The picture `id`, if `message` links to its video.
+pub(super) async fn picture(
+    conn: &mut PgConnection,
+    message: MessageId,
+    id: LinkPictureId,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT i.picture FROM message_links l JOIN site_items i ON i.id = l.site_item_id \
+         WHERE l.message_id = $1 AND i.picture_id = $2",
+    )
+    .bind(message.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(conn)
+    .await
+}
+
 /// Forget what YouTube said about videos it wasn't asked about again, and the videos nothing
 /// links to any more. This runs once a day, so what would be too old by the next time goes
 /// now. How many videos went.
 pub(in crate::link_cards) async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
     sqlx::query(
-        "UPDATE site_items SET card = NULL, looked_at = NULL \
+        "UPDATE site_items SET card = NULL, picture_id = NULL, picture = NULL, looked_at = NULL \
          WHERE looked_at < now() - make_interval(days => $1)",
     )
     .bind(KEPT.whole_days() as i32 - 1)

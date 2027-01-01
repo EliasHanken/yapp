@@ -1,5 +1,5 @@
-//! Cards for links to YouTube (#597; T89): a link to a video gets a card with its title and
-//! channel, for the readers of its message and nobody else. The server asks only YouTube
+//! Cards for links to YouTube (#597; T89): a link to a video gets a card with its picture,
+//! title and channel, for the readers of its message and nobody else. The server asks only YouTube
 //! (here a stand-in on this machine), only about an id it checked, as seldom as it can, and
 //! keeps nothing longer than 30 days.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, next_matching};
 use tokio_tungstenite::tungstenite::Message;
-use yapp_domain::{ChannelId, MessageId};
+use yapp_domain::{ChannelId, LinkPictureId, MessageId};
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::{plain, with_notes};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{HistoryResponse, MessageDto, OpenDirectResponse, ThreadPageResponse};
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
@@ -52,9 +54,24 @@ fn about(title: &str) -> Reply {
     }))
 }
 
+/// Where the server asks for the picture of the video `id`.
+fn picture_of(id: &str) -> String {
+    format!("/vi/{id}/mqdefault.jpg")
+}
+
+fn a_picture(bytes: impl Into<Vec<u8>>) -> Reply {
+    Reply(
+        StatusCode::OK,
+        vec![("content-type", "image/jpeg".into())],
+        bytes.into(),
+    )
+}
+
 struct Linked {
     c: Ctx,
     youtube: FakeGitHub,
+    /// Where YouTube has its pictures.
+    pictures: FakeGitHub,
 }
 
 impl std::ops::Deref for Linked {
@@ -72,8 +89,11 @@ async fn linked(pool: PgPool) -> Linked {
 async fn linked_with(pool: PgPool, change: impl FnOnce(&mut YouTubeConfig)) -> Linked {
     let youtube = FakeGitHub::start().await;
     youtube.reply(&asks(ID), about("Fold a paper boat"));
+    let pictures = FakeGitHub::start().await;
+    pictures.reply(&picture_of(ID), a_picture(with_notes(Kind::Jpeg)));
     let mut config = YouTubeConfig {
         site_url: youtube.url.clone(),
+        pictures_url: pictures.url.clone(),
         ..Default::default()
     };
     change(&mut config);
@@ -89,7 +109,11 @@ async fn linked_with(pool: PgPool, change: impl FnOnce(&mut YouTubeConfig)) -> L
         ..Default::default()
     };
     let c = Ctx::with_config(pool, config).await;
-    Linked { c, youtube }
+    Linked {
+        c,
+        youtube,
+        pictures,
+    }
 }
 
 impl Linked {
@@ -141,6 +165,17 @@ impl Linked {
     /// The newest message in `ch`, for an app that knows cards for videos.
     async fn newest(&self, token: &str, ch: ChannelId) -> MessageDto {
         self.newest_as(YOUTUBE_CARDS, token, ch).await
+    }
+
+    /// What `token`'s owner gets for `picture` on `m`.
+    async fn picture(
+        &self,
+        token: &str,
+        (ch, m): (ChannelId, MessageId),
+        picture: LinkPictureId,
+    ) -> reqwest::Response {
+        let path = format!("/v1/channels/{ch}/messages/{m}/link-cards/pictures/{picture}");
+        self.get(token, &path).await
     }
 
     /// Every answer was this many days ago, and a second, as the database's clock may be a
@@ -299,9 +334,8 @@ async fn a_title_nobody_can_see_is_none(pool: PgPool) {
     quiet(&mut ws).await;
     assert_eq!(c.newest(&alice, ch).await.link_cards, Some(vec![]));
     // A channel without a name to see leaves the title by itself.
-    let mut nameless = about("Fold a \u{3164}paper boat");
-    nameless.2 = nameless.2.replace("Slow Harbour Crafts", "\u{3164}");
-    c.youtube.reply(&asks(ID), nameless);
+    let nameless = json!({ "title": "Fold a \u{3164}paper boat", "author_name": "\u{3164}" });
+    c.youtube.reply(&asks(ID), Reply::ok(&nameless));
     c.say(&alice, ch, VIDEO).await;
     let change = changed(&mut ws).await;
     assert_eq!(only(&change.cards).title, "Fold a \u{3164}paper boat");
@@ -420,6 +454,161 @@ async fn only_the_link_and_cards_off_leave_no_card(pool: PgPool) {
     let back = changed(&mut ws).await;
     assert_eq!(back.message_id, kept);
     only(&back.cards);
+}
+
+// ---- its picture -----------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn its_picture_comes_from_this_server_for_the_messages_readers_alone(pool: PgPool) {
+    let c = linked(pool).await;
+    let (alice, bob, carol) = (
+        c.login("alice").await,
+        c.login("bob").await,
+        c.login("carol").await,
+    );
+    let mut ws = c.gateway(&alice).await;
+    let at = (c.s.a_private, c.say(&alice, c.s.a_private, VIDEO).await.id);
+    let id = only(&changed(&mut ws).await.cards).picture.unwrap();
+    assert_eq!(c.pictures.asked(), [picture_of(ID)]);
+    for private in ["authorization", "cookie", "referer", "x-forwarded-for"] {
+        assert!(!c.pictures.headers()[0].contains_key(private), "{private}");
+    }
+
+    let got = c.picture(&alice, at, id).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(got.headers()["content-type"], "image/jpeg");
+    assert_eq!(got.headers()["cache-control"], "no-store");
+    assert_eq!(got.headers()["x-content-type-options"], "nosniff");
+    let got = got.bytes().await.unwrap();
+    assert!(
+        got.len() < with_notes(Kind::Jpeg).len(),
+        "without its notes"
+    );
+    assert!(
+        got.ends_with(&plain(Kind::Jpeg)[200..]),
+        "its pixels as they were"
+    );
+
+    // Bob can't read that channel, and Carol isn't in the workspace. A message Bob does read
+    // is no way to it either, nor is one with a card of its own.
+    let elsewhere = (c.s.a_general, c.say(&bob, c.s.a_general, "hi").await.id);
+    let mine = (
+        c.s.a_general,
+        c.say(&bob, c.s.a_general, "https://youtu.be/aaaaaaaaaaa")
+            .await
+            .id,
+    );
+    let wrong_channel = (c.s.a_general, at.1);
+    for who in [&bob, &carol] {
+        for place in [at, elsewhere, mine, wrong_channel] {
+            let r = c.picture(who, place, id).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        }
+    }
+    let r = c.picture(&alice, wrong_channel, id).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = c.picture(&alice, at, LinkPictureId::new()).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let path = format!(
+        "/v1/channels/{}/messages/{}/link-cards/pictures/{id}",
+        at.0, at.1
+    );
+    let r = c.http.get(c.url(&path)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn its_picture_goes_with_the_card(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let mut ws = c.gateway(&alice).await;
+    let ch = c.s.a_general;
+    let mut said = Vec::new();
+    for _ in 0..4 {
+        let at = (ch, c.say(&alice, ch, VIDEO).await.id);
+        let id = only(&changed(&mut ws).await.cards).picture.unwrap();
+        assert_eq!(c.picture(&alice, at, id).await.status(), StatusCode::OK);
+        said.push((at, id));
+    }
+    let gone = async |(at, id): (_, LinkPictureId)| {
+        let status = c.picture(&alice, at, id).await.status();
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    };
+    let path = format!("/v1/channels/{ch}/messages/{}", said[0].0.1);
+    c.put(&alice, &format!("{path}/link-cards/hidden"), json!({}))
+        .await;
+    gone(said[0]).await;
+    c.edit(&alice, ch, said[1].0.1, "never mind").await;
+    gone(said[1]).await;
+    let url = c.url(&format!("/v1/channels/{ch}/messages/{}", said[2].0.1));
+    c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
+    gone(said[2]).await;
+    let switch = format!("/v1/workspaces/{}/link-cards", c.s.ws_a);
+    c.put(&alice, &switch, json!({ "enabled": false })).await;
+    gone(said[3]).await;
+    c.put(&alice, &switch, json!({ "enabled": true })).await;
+    let (at, id) = said[3];
+    assert_eq!(c.picture(&alice, at, id).await.status(), StatusCode::OK);
+    c.days_pass(30).await;
+    gone(said[3]).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_picture_that_can_be_shown_the_card_has_none(pool: PgPool) {
+    let c = linked_with(pool, |config| {
+        config.looks_per_person = (20, HOUR);
+        config.looks_per_workspace = (20, HOUR);
+    })
+    .await;
+    let alice = c.login("alice").await;
+    let mut ws = c.gateway(&alice).await;
+    let ch = c.s.a_general;
+    let elsewhere = FakeGitHub::start().await;
+    let jpeg = plain(Kind::Jpeg);
+    let replies = [
+        // YouTube's own answer for a video without one: a grey picture, and "not found".
+        Reply(StatusCode::NOT_FOUND, vec![], jpeg.into()),
+        Reply::moved(format!("{}/x", elsewhere.url)),
+        Reply::status(StatusCode::INTERNAL_SERVER_ERROR),
+        a_picture([jpeg, &[0; 256 * 1024]].concat()),
+        a_picture(plain(Kind::Png)),
+        a_picture("<svg xmlns='http://www.w3.org/2000/svg'/>"),
+    ];
+    for (n, reply) in replies.into_iter().enumerate() {
+        let id = n.to_string().repeat(11);
+        c.youtube.reply(&asks(&id), about(&id));
+        c.pictures.reply(&picture_of(&id), reply);
+        c.say(&alice, ch, &format!("https://youtu.be/{id}")).await;
+        let change = changed(&mut ws).await;
+        let card = only(&change.cards);
+        assert_eq!((&card.title, card.picture), (&id, None));
+    }
+    assert!(elsewhere.asked().is_empty());
+    // It's looked for again a day later, not in a week.
+    let last = "5".repeat(11);
+    c.pictures.reply(&picture_of(&last), a_picture(jpeg));
+    c.days_pass(1).await;
+    c.refresh(&alice, ch).await;
+    let news = [changed(&mut ws).await, changed(&mut ws).await];
+    assert!(
+        news.iter()
+            .all(|n| only(&n.cards).title != "Fold a paper boat")
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn too_many_pictures_stop_every_request_too(pool: PgPool) {
+    let c = linked(pool).await;
+    let alice = c.login("alice").await;
+    let mut ws = c.gateway(&alice).await;
+    let too_much = Reply::status(StatusCode::TOO_MANY_REQUESTS);
+    c.pictures.reply(&picture_of(ID), too_much);
+    c.say(&alice, c.s.a_general, VIDEO).await;
+    c.pictures.until_asked(1).await;
+    c.say(&alice, c.s.a_general, "https://youtu.be/aaaaaaaaaaa")
+        .await;
+    quiet(&mut ws).await;
+    assert_eq!(c.youtube.asked(), [asks(ID)]);
 }
 
 // ---- an app that doesn't know them -------------------------------------------------------

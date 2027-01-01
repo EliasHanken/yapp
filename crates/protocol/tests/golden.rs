@@ -4167,7 +4167,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         FEATURES, GAMES_CARD, GAMES_PROGRAM, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE,
         YOUTUBE_CARDS, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, YOUTUBE_CARDS]);
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
     let named = app_features();
     assert!(named.contains(&APPS_ANSWER), "the app makes them");
     assert!(named.contains(&LINES), "the app draws them");
@@ -4187,7 +4187,8 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     assert!(named.contains(&GAMES_PROGRAM), "{keeps}");
     assert!(named.contains(&GAMES_CARD), "Play is on the message");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
-    assert!(!named.contains(&YOUTUBE_CARDS), "the app doesn't draw them");
+    let in_time = "the app draws them, and lets them go in time";
+    assert!(named.contains(&YOUTUBE_CARDS), "{in_time}");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
@@ -4991,6 +4992,7 @@ fn link_card() -> yapp_protocol::link_cards::LinkCardDto {
         name: None,
         author: None,
         lines: None,
+        picture: None,
         as_of: datetime!(2026-12-22 14:05:00 UTC),
     }
 }
@@ -5076,6 +5078,7 @@ fn golden_link_cards() {
         title: "Fold a paper boat that really floats".into(),
         state: LinkCardState::Plain,
         author: Some("Slow Harbour Crafts".into()),
+        picture: Some(yapp_domain::LinkPictureId::from_uuid(uid(5))),
         ..link_card()
     };
     check("link_card_youtube", &video);

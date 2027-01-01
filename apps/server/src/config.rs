@@ -203,30 +203,35 @@ pub fn gif_config(
     }))
 }
 
-/// How links to GitHub get their cards: none when `off`; `stand_in`, for development,
-/// answers in GitHub's place and must be on this machine, by its number.
+/// How links get their cards: none when `off`; `github` and `youtube`, for development, answer
+/// in those sites' place and must be on this machine, by its number.
 pub fn link_cards_config(
     off: bool,
-    stand_in: Option<&str>,
+    github: Option<&str>,
+    youtube: Option<&str>,
 ) -> anyhow::Result<Option<LinkCardsConfig>> {
     if off {
         return Ok(None);
     }
-    let Some(stand_in) = stand_in else {
-        return Ok(Some(LinkCardsConfig::default()));
-    };
-    let address = stand_in
-        .strip_prefix("http://")
-        .and_then(|a| a.parse::<std::net::SocketAddr>().ok())
-        .filter(|a| a.ip().is_loopback());
-    anyhow::ensure!(
-        address.is_some(),
-        "a stand-in for GitHub is on this machine: http://127.0.0.1:<port>"
-    );
-    Ok(Some(LinkCardsConfig {
-        api_url: stand_in.to_owned(),
-        ..Default::default()
-    }))
+    for stand_in in [github, youtube].into_iter().flatten() {
+        let address = stand_in
+            .strip_prefix("http://")
+            .and_then(|a| a.parse::<std::net::SocketAddr>().ok())
+            .filter(|a| a.ip().is_loopback());
+        anyhow::ensure!(
+            address.is_some(),
+            "a stand-in for a site is on this machine: http://127.0.0.1:<port>"
+        );
+    }
+    let mut config = LinkCardsConfig::default();
+    if let Some(stand_in) = github {
+        config.api_url = stand_in.to_owned();
+    }
+    if let Some(stand_in) = youtube {
+        config.youtube.site_url = stand_in.to_owned();
+        config.youtube.pictures_url = stand_in.to_owned();
+    }
+    Ok(Some(config))
 }
 
 #[cfg(test)]
@@ -235,7 +240,7 @@ mod link_cards_tests {
 
     #[test]
     fn only_a_stand_in_on_this_machine_takes_githubs_place() {
-        let asked = |stand_in| link_cards_config(false, stand_in).map(|c| c.unwrap().api_url);
+        let asked = |stand_in| link_cards_config(false, stand_in, None).map(|c| c.unwrap().api_url);
         assert_eq!(asked(None).unwrap(), crate::link_cards::API_URL);
         let here = "http://127.0.0.1:7399";
         assert_eq!(asked(Some(here)).unwrap(), here);
@@ -250,7 +255,7 @@ mod link_cards_tests {
         ] {
             assert!(asked(Some(elsewhere)).is_err(), "{elsewhere}");
         }
-        assert!(link_cards_config(true, None).unwrap().is_none());
+        assert!(link_cards_config(true, None, None).unwrap().is_none());
     }
 }
 
