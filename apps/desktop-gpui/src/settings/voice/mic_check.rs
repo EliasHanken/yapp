@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{CallState, NoiseSuppression};
@@ -26,7 +26,9 @@ use crate::mic_test::session::Event;
 use crate::mic_test::through::Through;
 use crate::mic_test::{MicTest, Status};
 use crate::theme::Theme;
-use crate::ui::button;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
+use crate::ui::{button, say};
 
 /// How often the microphone's level is looked at.
 const FRAME: Duration = Duration::from_millis(33);
@@ -39,6 +41,8 @@ struct Shown {
     hint: String,
     through: Option<&'static str>,
     note: Option<String>,
+    /// The note is why the microphone or the test didn't work.
+    failed: bool,
     manual: bool,
 }
 
@@ -101,6 +105,7 @@ impl MicCheck {
                 hint: String::new(),
                 through: None,
                 note: None,
+                failed: false,
                 manual: false,
             },
             _frames: frames,
@@ -181,6 +186,7 @@ impl MicCheck {
                 self.opened_at.elapsed(),
                 self.test.is_as_asked(),
             ),
+            failed: matches!(status, Status::Failed(_) | Status::MonitorFailed(_)),
             manual: !self.sensitivity.read(cx).value().automatic,
         }
     }
@@ -191,18 +197,9 @@ impl Render for MicCheck {
         let t = self.theme;
         let c = t.colors;
         let shown = &self.shown;
-        let caption = |text: SharedString| {
-            div()
-                .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(text)
-        };
-        let warning = |text: SharedString| {
-            div()
-                .text_size(px(t.size.caption))
-                .text_color(c.warning)
-                .child(text)
-        };
+        let caption = |text: SharedString| note(text, &t).text_size(px(t.size.caption));
+        let warning =
+            |line: Stateful<Div>| line.text_size(px(t.size.caption)).text_color(c.warning);
         let mut meter_style = StyleRefinement::default();
         meter_style = meter_style.w_full().h(METER_HEIGHT);
         div()
@@ -228,8 +225,18 @@ impl Render for MicCheck {
                     // Takes the rest of the row and wraps there, rather than run off it.
                     .child(caption(shown.hint.clone().into()).flex_1().min_w_0()),
             )
-            .children(shown.through.map(|n| warning(n.into())))
-            .children(shown.note.clone().map(|n| warning(n.into())))
+            // It comes of pressing the button.
+            .children(
+                shown
+                    .through
+                    .map(|n| warning(say::politely(note(n, &t), n))),
+            )
+            .children(shown.note.clone().map(|n| {
+                warning(match shown.failed {
+                    true => problem(n, &t),
+                    false => note(n, &t),
+                })
+            }))
             .when(shown.manual, |d| {
                 d.child(caption(
                     "The line is your input sensitivity: below it, others would hear silence \

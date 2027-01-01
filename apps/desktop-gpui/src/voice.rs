@@ -30,6 +30,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{ShowMenu, UnderButton};
+use crate::ui::problem::problem;
 use crate::ui::tooltip::Tooltip;
 use crate::voice_host::{self, Carried, PersonDrag};
 
@@ -885,7 +886,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(px(2.0))
             .text_size(px(t.size.caption))
-            .child(div().text_color(c.warning).child(line))
+            .child(problem(line, &t).text_color(c.warning))
             .child(
                 form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
                     |this, _, _, cx| {

@@ -32,6 +32,8 @@ use crate::ui::avatar::{self as ui_avatar, AvatarSize};
 use crate::ui::button::secondary_button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 use crate::ui::row::Row;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -1133,8 +1135,14 @@ impl SearchOverlay {
 
 impl Render for SearchOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
+        let failed = match &self.server {
+            _ if self.choosing.is_some() && self.hits.is_empty() => false,
+            ServerSearch::Failed(_) => true,
+            _ => self.error.is_some() && self.hits.is_empty(),
+        };
         let hint = match (&self.server, self.hits.is_empty()) {
             (_, true) if self.choosing.is_some() => {
                 self.choosing.map(|filter| filter.nothing().to_owned())
@@ -1211,13 +1219,14 @@ impl Render for SearchOverlay {
                     .children(rows)
                     .children(nothing)
                     .when_some(hint, |d, h| {
+                        let line = match failed {
+                            true => problem(h, &t).text_color(c.muted),
+                            false => note(h, &t),
+                        };
                         d.child(
-                            div()
-                                .px(Theme::space(3))
+                            line.px(Theme::space(3))
                                 .py(Theme::space(2))
-                                .text_size(px(t.size.small))
-                                .text_color(c.muted)
-                                .child(h),
+                                .text_size(px(t.size.small)),
                         )
                     })
                     .scrolls(&t),

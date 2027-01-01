@@ -98,11 +98,14 @@ pub(crate) fn speak(
             if let Some(tick) = tick.as_mut() {
                 tick.tick().await;
             }
+            let _in_hand = processor.in_hand();
             say(n, &mut samples);
             for (f, s) in scaled.iter_mut().zip(&samples) {
                 *f = f32::from(*s);
             }
             processor.process_frame(&mut scaled);
+            #[cfg(test)]
+            tokio::time::sleep(processor.stands_still()).await;
             for (s, f) in samples.iter_mut().zip(&scaled) {
                 // In range after the clamp.
                 *s = f.round().clamp(-32_768.0, 32_767.0) as i16;

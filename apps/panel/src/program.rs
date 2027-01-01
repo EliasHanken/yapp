@@ -27,9 +27,6 @@ const ANSWER_BYTES: usize = 64 * 1024;
 const ERRORS_BYTES: usize = 4 * 1024;
 /// How long to go on reading once the program has ended.
 const LEFT_OPEN: Duration = Duration::from_millis(500);
-/// `CREATE_NO_WINDOW`, for starting a process on Windows.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How often to see whether another run is done.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// How long a Python may take to say which one it is.
@@ -291,7 +288,9 @@ impl Program {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.run[0]);
+        // On Windows it has a console of its own, which nobody sees: Ctrl-C and closing our window
+        // would reach all that's on ours, also a game server the program started long ago.
+        let mut command = starts(&self.run[0]);
         command
             .args(&self.run[1..])
             .current_dir(&self.folder)
@@ -300,10 +299,6 @@ impl Program {
             .stderr(Stdio::piped())
             // On Windows, Python writes the system's old encoding into a pipe otherwise.
             .env("PYTHONUTF8", "1");
-        // A console of its own, which nobody sees: Ctrl-C and closing our window would reach
-        // all that's on ours, also a game server the program started long ago.
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
         // Ours may hold a token or a password.
         for (name, _) in std::env::vars_os() {
             if is_ours(&name.to_string_lossy()) {
@@ -323,6 +318,15 @@ impl Program {
     }
 }
 
+/// What starts `program`, also one that was installed since we run.
+fn starts(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = yapp_quiet_start::command(program);
+    #[cfg(windows)]
+    command.env("PATH", crate::path::now());
+    Command::from(command)
+}
+
 const NO_PYTHON: &str = "it needs Python 3, and there's none on this computer. Install it from \
      https://www.python.org/downloads (on Windows, tick \"Add python.exe to PATH\"), then try again.";
 
@@ -340,7 +344,7 @@ fn is_python(name: &str) -> bool {
 /// `python3` that only opens the Store "exists" too, so each is asked which one it is.
 async fn find_python(name: &str) -> Option<Vec<String>> {
     for python in [&[name][..], &["py", "-3"], &["python3"], &["python"]] {
-        let mut ask = Command::new(python[0]);
+        let mut ask = starts(python[0]);
         ask.args(&python[1..])
             .arg("--version")
             .stdin(Stdio::null())

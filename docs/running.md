@@ -232,7 +232,13 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 | Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, the desktop app's too, and the measurements over a bad network |
 | Linux tests (server) | The server's and the client's tests |
 | Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |
-| Windows tests (server), (media app) | The same parts, two of them in one job as there's no LiveKit |
+| Windows tests (media), (server), (app) | The same parts, without a LiveKit |
+
+The long parts are built once and run on two to four machines (`linux-tests.yml`,
+`windows-tests.yml`). `scripts/test-shares.py` shares the tests out by the time they take, and
+its last job, "Every test ran once", holds what ran against what the build has. A machine
+that failed can be started again by itself for a day. To find a red test, open the red
+"Tests" job: it ends with the programs that failed, and "FAILED" is in its log beside the test.
 
 `scripts/affected-tests.sh` says which tests are in which part, and leaves out those a pull
 request can't break. The call engine's run on main after every merge in any case

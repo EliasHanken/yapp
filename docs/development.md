@@ -129,21 +129,51 @@ scripts/sandbox.sh down       # stop everything
 
 ### Run one test
 
-Tests of the server and the client make their own databases, so Postgres has to run and this
-has to be set:
+Tests of the server and the client make their own databases. `scripts/test-postgres.sh` starts
+a Postgres for this folder alone, in Docker, and runs your command with it. It's gone by
+itself 15 minutes after the last command, or at once with `scripts/test-postgres.sh --stop`.
+It takes up to 650 MB of memory, and each folder has its own.
 
 ```sh
-export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
+scripts/test-postgres.sh cargo test -p yapp-server --test server gateway::          # the server: tests/gateway.rs
+scripts/test-postgres.sh cargo test -p yapp-client-core --test client_core inbox::  # the client: tests/inbox.rs
+scripts/test-postgres.sh cargo test -p yapp-server --lib                            # only what's inside src/
+cargo test -p yapp-gpui unread                                                      # the app: tests with "unread" in their name
 ```
 
-```sh
-cargo test -p yapp-gpui unread                               # the app: tests with "unread" in their name
-cargo test -p yapp-server --test server gateway::            # the server: tests/gateway.rs
-cargo test -p yapp-client-core --test client_core inbox::    # the client: tests/inbox.rs
-cargo test -p yapp-server --lib                              # only what's inside src/
-```
+Two folders, or two people's agents, can then run the same tests at once. On one Postgres they
+take each other's databases away. To use one of your own, set `DATABASE_URL`, such as
+`postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp` for the one from `compose.dev.yaml`.
 
 The app's own tests need no database.
+
+**Going back and forth on one file of the server's or the client's tests?** Those are one big
+program each, which takes long to build again. This builds the one file as a program of its
+own, in seconds:
+
+```sh
+scripts/one-test.sh server gateway              # apps/server/tests/gateway.rs
+scripts/one-test.sh client inbox -- unread      # crates/client-core/tests/inbox.rs, tests with "unread"
+```
+
+In PowerShell: `& "C:\Program Files\Git\bin\bash.exe" scripts/one-test.sh server gateway`.
+
+Run the big one once before you're done. It's what CI runs, and it has to have every file.
+
+### Try new tests many times
+
+A test that fails now and then costs everybody a round of checks. Before a pull request, run
+the ones you added or changed 30 times each, half of them on a busy computer:
+
+```sh
+scripts/try-changed-tests.py --list     # which ones
+scripts/try-changed-tests.py
+```
+
+If one fails even once, mend it. Don't run it again until it's green.
+
+Green 30 times is no proof: it finds what fails one time in ten or more often. What fails one
+time in two hundred gets through.
 
 ### Before a pull request
 

@@ -29,6 +29,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::icon_button::IconButton;
 use crate::ui::list::{Asked, FACE, PeopleKey, Person};
 use crate::ui::menu::UnderButton;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::section_label::section_label;
@@ -283,12 +284,8 @@ impl Shell {
         let not_refreshed = self.channel_members.not_refreshed.clone();
         let not_refreshed = not_refreshed
             .map(|why| problem(format!("Couldn't check who can read it now. {why}"), &t));
-        let topic = (!ch.topic.is_empty()).then(|| {
-            div()
-                .text_color(c.soft)
-                .child(ch.topic.clone())
-                .into_any_element()
-        });
+        let topic = (!ch.topic.is_empty())
+            .then(|| (note(ch.topic.clone(), &t).text_color(c.soft)).into_any_element());
         let people_known = members.value().is_some();
         let people = match members {
             Known::Unknown => section_label("People", &t).into_any_element(),
@@ -345,11 +342,7 @@ impl Shell {
         let mut sections: Vec<AnyElement> = self.render_pinned(cx).into_iter().collect();
         sections.extend(self.render_found(cx));
         sections.push(
-            div()
-                .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child(readers(&direct.others))
-                .into_any_element(),
+            (note(readers(&direct.others), &t).text_size(px(t.size.small))).into_any_element(),
         );
         let mut people = direct.others.clone();
         people.push(self.client.user());

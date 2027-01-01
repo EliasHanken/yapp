@@ -151,7 +151,8 @@ pub enum ScreenShare {
     Starting(ShareTarget),
     /// Captured and sent to the call.
     On(ShareTarget),
-    /// Being stopped, and perhaps still captured. [`Self::Stopped`] follows.
+    /// Being stopped: perhaps still captured, or the server hasn't taken it back yet, which
+    /// is waited for at most 5 seconds. [`Self::Stopped`] follows.
     Stopping,
 }
 
@@ -446,6 +447,8 @@ pub(super) struct YourShare {
     pub(super) switches: u64,
     /// Since when others last saw it on, as of the last lost connection.
     pub(super) since: Option<OffsetDateTime>,
+    /// Since when others saw the last one on that stopped.
+    pub(super) over: Option<OffsetDateTime>,
     /// Counts taking back what was asked of it ([`ShareAsk`]).
     pub(super) taken_back: u64,
     /// How the app shows it now; `None` while it doesn't.
@@ -457,6 +460,12 @@ pub(super) struct YourShare {
 /// The shares you asked to watch: which, and since when it has been on (`None`: that
 /// wasn't known yet as you opened it).
 pub(crate) type Watching = HashMap<ShareId, Option<OffsetDateTime>>;
+
+/// Whether a share on since `known` is the one that is on since `now`: it is unless both are
+/// known and differ.
+pub(super) fn same(known: Option<OffsetDateTime>, now: Option<OffsetDateTime>) -> bool {
+    known.is_none() || now.is_none() || known == now
+}
 
 /// Of the shares you asked to watch, those still there to watch: the sharer is in your
 /// call's `room` (everyone in it), sharing the same share, and not someone you `blocked`, as
@@ -479,9 +488,8 @@ pub(crate) fn still_watchable(
         let Some(seat) = room.iter().find(|seat| seat.user_id == of.user) else {
             return coming_back.then_some((*of, *opened));
         };
-        let since = seat.share(of.slot)?.since;
-        let same = opened.is_none_or(|opened| opened == since);
-        same.then_some((*of, Some(since)))
+        let since = Some(seat.share(of.slot)?.since);
+        same(*opened, since).then_some((*of, since))
     };
     wanted.iter().filter_map(still).collect()
 }

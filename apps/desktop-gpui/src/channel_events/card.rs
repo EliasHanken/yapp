@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
 use crate::ui::menu::{Menu, MenuItem};
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::steady::steady_button;
 
@@ -147,8 +148,15 @@ pub(super) fn body(
 ) -> Div {
     let (t, c) = (around.t, around.t.colors);
     let date = event.dates.first();
-    let line = |glyph: Icon, text: String| {
+    // On its message the card's name says when it is and who goes.
+    let line = |glyph: Icon, text: String, named: bool| {
+        let text = SharedString::from(text);
         div()
+            .id(SharedString::from(format!(
+                "event-line-{}-{text}",
+                event.message_id
+            )))
+            .when(!named, |d| d.role(Role::Note).aria_label(text.clone()))
             .flex()
             .items_start()
             .gap(Theme::space(2))
@@ -164,7 +172,7 @@ pub(super) fn body(
             true => on,
             false => format!("{on}, {off}"),
         };
-        line(Icon::Pending, text)
+        line(Icon::Pending, text, around.named)
             .when(!event.cancelled, |d| d.font_weight(FontWeight::MEDIUM))
             .when(event.cancelled, |d| d.line_through().text_color(c.muted))
     });
@@ -210,19 +218,22 @@ pub(super) fn body(
         .children(heading)
         .children(when)
         .children(elsewhere.map(|text| {
-            div()
+            note(text, &t)
+                .id(SharedString::from(format!(
+                    "event-elsewhere-{}",
+                    event.message_id
+                )))
                 .pl(px(22.0))
                 .text_size(px(t.size.caption))
-                .text_color(c.muted)
-                .child(text)
         }))
-        .children(place.map(|text| line(Icon::Voice, text)))
+        .children(place.map(|text| line(Icon::Voice, text, false)))
         .when(!event.text.is_empty(), |d| {
-            d.child(div().text_color(c.soft).child(event.text.clone()))
+            let id = SharedString::from(format!("event-text-{}", event.message_id));
+            d.child(note(event.text.clone(), &t).id(id).text_color(c.soft))
         })
         .children(
             date.filter(|_| !event.cancelled)
-                .map(|d| line(Icon::Members, words::going(d)).text_color(c.soft)),
+                .map(|d| line(Icon::Members, words::going(d), around.named).text_color(c.soft)),
         )
         .when(answerable(event, around.now), |d| {
             d.children(answers(event, around, act))
@@ -252,10 +263,12 @@ fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyEleme
     let join = around.voice.as_ref().map(|voice| match voice.door {
         Door::Quiet => None,
         Door::OnlySome => Some(
-            div()
+            note(ONLY_SOME_JOIN, &t)
+                .id(SharedString::from(format!(
+                    "event-only-some-{}",
+                    event.message_id
+                )))
                 .debug_selector(|| "event-only-some".into())
-                .text_color(c.muted)
-                .child(ONLY_SOME_JOIN)
                 .into_any_element(),
         ),
         Door::Open(way) => {
@@ -279,10 +292,13 @@ fn answers(event: &EventDto, around: &Around<'_>, act: OnAct) -> Option<AnyEleme
             .gap(Theme::space(2))
             .when(asked_again, |d| {
                 d.child(
-                    div()
+                    note("It has a new time. Still coming?", &t)
+                        .id(SharedString::from(format!(
+                            "event-moved-{}",
+                            event.message_id
+                        )))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(c.text)
-                        .child("It has a new time. Still coming?"),
+                        .text_color(c.text),
                 )
             })
             .child(

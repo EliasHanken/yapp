@@ -38,7 +38,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::menu::ShowMenu;
-use crate::ui::problem::outcome;
+use crate::ui::problem::{outcome, problem};
 
 actions!(
     yapp_image_viewer,
@@ -568,7 +568,7 @@ impl Shell {
             (None, true) => picture_box
                 .flex_col()
                 .gap(Theme::space(2))
-                .child("Couldn't load this image")
+                .child(problem("Couldn't load this image", &t).text_color(c.muted))
                 .child(
                     icon_button("viewer-retry", Icon::Retry, "Try again", &t).on_click(
                         cx.listener(|this, _, window, cx| {

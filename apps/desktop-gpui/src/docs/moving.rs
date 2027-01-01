@@ -115,7 +115,8 @@ impl Focusable for MovePicker {
 }
 
 impl Render for MovePicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let (t, c) = (self.theme, self.theme.colors);
         let title = SharedString::from(format!("Move {} to", self.title));
         let quiet = |words: SharedString| {

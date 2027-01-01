@@ -367,8 +367,10 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        let local_id = row.local_id;
-        let target = RowMenu::of_message(local_id, pane);
+        // The keys can't go to a link, so its rows are here when it's clear which one: last,
+        // as M, Down and Enter is a habit for the first row and mustn't open a site.
+        let link = self.only_link(&row);
+        let target = RowMenu::of_message(row.local_id, pane).with_link_last(link);
         self.row_menu.keyed(target, window, cx);
         cx.notify();
     }

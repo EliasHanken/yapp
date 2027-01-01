@@ -14,12 +14,13 @@ use yapp_client_core::updater::Channel;
 use yapp_client_core::updater::Platform;
 use yapp_client_core::updater::swap::CodeRequirement;
 
-use super::{SettingsEvent, SettingsPanel};
+use super::{SettingsEvent, SettingsPanel, helper_text};
 use crate::form;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::update_notice::{meant, restart_button};
@@ -93,7 +94,7 @@ impl SettingsPanel {
                 .flex_col()
                 .gap(px(4.0))
                 .child(section_label(heading, &t))
-                .child(div().text_color(c.text).child(text))
+                .child(note(text, &t).text_color(c.text))
                 .when(heading == "Version", |d| {
                     d.child(
                         div().pt(Theme::space(1)).child(
@@ -128,12 +129,7 @@ impl SettingsPanel {
         let restart_failed = updates.and_then(|u| u.restart_error().map(str::to_owned));
         let checked =
             (updates.and_then(|u| u.checked_at())).map(|at| last_checked(&TimeZone::system(), at));
-        let quiet = |text: gpui::SharedString| {
-            div()
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(text)
-        };
+        let quiet = |text: gpui::SharedString| helper_text(text, &t);
         let restart = (line.action == Some(UpdateAction::Restart))
             .then_some(updates)
             .flatten()
@@ -336,7 +332,12 @@ mod tests {
         cx.update(|_, cx| testing::say(UpdateStatus::UpToDate, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("about-checked").is_some());
-        assert!(a11y_tree::tree(cx).has("Status", "YAPP is up to date."));
+        let tree = a11y_tree::tree(cx);
+        assert!(tree.has("Status", "YAPP is up to date."));
+        tree.explains(&[&format!("YAPP {}", app_version())]);
+        let notes = tree.with_role("Note").into_iter();
+        let mut notes = notes.filter_map(|n| n.label.as_deref());
+        assert!(notes.any(|n| n.starts_with("Last checked ")));
     }
 
     #[test]

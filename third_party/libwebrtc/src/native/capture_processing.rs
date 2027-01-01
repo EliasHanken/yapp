@@ -27,6 +27,12 @@ pub fn frames_captured() -> u64 {
     sys_cp::capture_frames_processed()
 }
 
+/// Whether nothing recorded is, just now, on its way through the processing to all that send
+/// it. The thread that captures may stand still in between.
+pub fn nothing_in_hand() -> bool {
+    !sys_cp::recorded_in_hand()
+}
+
 /// The post-processor slot of an audio processing module. Holds at most one
 /// [`CaptureProcessor`]; empty, captured audio passes as it is.
 #[derive(Clone)]

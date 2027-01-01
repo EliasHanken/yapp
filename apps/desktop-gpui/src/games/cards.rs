@@ -27,10 +27,12 @@ use super::row::GONE;
 use super::showing::Showing;
 use super::{Sitting, cant_play};
 use crate::channel_events::next_look::NextLook;
+use crate::composer::ComposeTarget;
 use crate::confirm::{Ask, Confirmation};
 use crate::errors;
 use crate::icons::{Icon, icon};
 use crate::message_list::time_label;
+use crate::message_row::RowMenu;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
@@ -113,9 +115,10 @@ impl Shell {
         self.play_cards.menu.settle(window, cx);
     }
 
-    /// The game `row` asks people to, if it does.
+    /// The game `row` in `pane` asks people to, if it does.
     pub(crate) fn render_play_card(
         &self,
+        pane: ComposeTarget,
         row: &MessageView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -143,14 +146,14 @@ impl Shell {
         let name_color = if done { c.muted } else { c.text };
         let words = wire::words(&held.game.name, &row.body).map(|words| {
             let numbers = self.numbers_in(row);
-            let key = row.local_id as u64 as usize;
+            let menu = RowMenu::of_message(row.local_id, pane);
             div()
                 .debug_selector(move || format!("play-words-{message}"))
                 .text_size(px(t.size.body))
                 .child(self.render_message_text(
                     format::rendered(words),
                     name_color,
-                    key,
+                    menu,
                     numbers,
                     None,
                     cx,

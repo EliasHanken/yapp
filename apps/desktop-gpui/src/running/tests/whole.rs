@@ -239,6 +239,48 @@ fn and_every_line_that_says_what_to_know(cx: &mut TestAppContext) {
     }
 }
 
+/// Why someone is banned or timed out is read, for each: the same reason may be two people's.
+#[gpui::test]
+fn why_someone_is_kept_out_is_read(cx: &mut TestAppContext) {
+    use time::macros::datetime;
+    use yapp_protocol::http::BanDto;
+    use yapp_protocol::peace::TimeoutDto;
+
+    use crate::shell_fixture::person;
+    let at = datetime!(2026-12-18 12:00 UTC);
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Bans);
+    p.view.update(p.cx, |p, cx| {
+        let ban = |name| BanDto {
+            user: person(name),
+            banned_by: Some(person("Mo")),
+            reason: "spam".into(),
+            at,
+        };
+        p.bans = Some(Remote::Loaded(["Bob", "Tom"].map(ban).into()));
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    assert!(tree.has("Note", "by Mo: spam"));
+    assert_eq!(tree.times_said("by Mo: spam"), 2);
+
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    p.view.update(p.cx, |p, cx| {
+        let out = TimeoutDto {
+            user: person("Bob"),
+            until: at,
+            reason: "shouting".into(),
+        };
+        p.peace.timeouts = Some(Remote::Loaded(vec![out]));
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(p.cx);
+    let why = tree.with_role("Note").into_iter();
+    let why = why.filter_map(|n| n.label.as_deref());
+    let why: Vec<_> = why.filter(|l| l.starts_with("Timed out until ")).collect();
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].ends_with(": shouting"), "{why:?}");
+}
+
 #[test]
 fn each_switch_opens_its_pages_and_no_others() {
     use RunPage::*;

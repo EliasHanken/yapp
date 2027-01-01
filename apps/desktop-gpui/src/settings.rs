@@ -1615,6 +1615,59 @@ mod tests {
         }
     }
 
+    /// And what it only says once the server has all there is, and a microphone is there.
+    #[gpui::test]
+    fn and_what_it_says_with_everything_on(cx: &mut TestAppContext) {
+        let pages: [(SettingsTab, &[&str]); 3] = [
+            (
+                SettingsTab::Account,
+                &[
+                    "Off. With it on, signing in also asks for a code from an authenticator app on \
+                     your phone, so a stolen password alone isn't enough.",
+                    "Sign in with Touch ID, Windows Hello or a security key, without your password \
+                     or a code. You can still use your password.",
+                ],
+            ),
+            (
+                SettingsTab::Voice,
+                &[
+                    "The meter listens to your microphone while this page is open, so your system \
+                     may show it in use.",
+                    "Hear yourself live, as others will, through your noise suppression.",
+                ],
+            ),
+            (SettingsTab::Notifications, &[notifications::system_note()]),
+        ];
+        for (tab, says) in pages {
+            let (view, cx, rt, client) = panel(cx, tab);
+            everything_on(&view, cx, &rt, &client);
+            let tree = a11y_tree::tree(cx);
+            tree.explains(says);
+            assert_eq!(tree.notes_said_twice(), Vec::<&str>::new(), "{tab:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn who_hit_a_limit_is_read_with_when(cx: &mut TestAppContext) {
+        use yapp_protocol::http::{RateLimitHitDto, RateLimitKind};
+        let (view, cx, _rt, _client) = panel(cx, SettingsTab::RateLimits);
+        let at = time::macros::datetime!(2026-12-18 12:00 UTC);
+        let hit = RateLimitHitDto {
+            user: crate::shell_fixture::person("Mira"),
+            limit: RateLimitKind::Uploads,
+            count: 3,
+            first_at: at,
+            last_at: at,
+        };
+        let when = view.update(cx, |p, cx| {
+            p.rate_limits = Some(Remote::Loaded(vec![hit]));
+            cx.notify();
+            p.local_time(at.unix_timestamp())
+        });
+        let says = format!("Mira hit the upload limit 3 times, {when}");
+        a11y_tree::tree(cx).explains(&[&says]);
+    }
+
     #[gpui::test]
     fn why_it_isnt_known_how_many_codes_are_left_is_said_at_once(cx: &mut TestAppContext) {
         const WHY: &str = "Can't reach the server.";

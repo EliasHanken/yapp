@@ -34,6 +34,8 @@ pub mod ffi {
         include!("livekit/rtp_sender.h");
 
         type RtpSender;
+        /// YAPP patch, for tests.
+        type EncoderHoldHandle;
 
         fn set_track(self: &RtpSender, track: SharedPtr<MediaStreamTrack>) -> bool;
         fn track(self: &RtpSender) -> SharedPtr<MediaStreamTrack>;
@@ -52,6 +54,11 @@ pub mod ffi {
         fn set_parameters(self: &RtpSender, parameters: RtpParameters) -> Result<()>;
         fn set_video_encoder_backend(self: &RtpSender, backend: VideoEncoderBackend);
 
+        fn set_active(self: &RtpSender, active: bool) -> Result<()>;
+        fn hold_encoder(self: &RtpSender) -> SharedPtr<EncoderHoldHandle>;
+        fn has_caught(self: &EncoderHoldHandle) -> bool;
+        fn release(self: &EncoderHoldHandle);
+
         fn _shared_rtp_sender() -> SharedPtr<RtpSender>;
     }
 
@@ -64,3 +71,4 @@ pub mod ffi {
 pub struct SenderContext(pub Box<dyn Any + Send>);
 
 impl_thread_safety!(ffi::RtpSender, Send + Sync);
+impl_thread_safety!(ffi::EncoderHoldHandle, Send + Sync);

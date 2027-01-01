@@ -72,6 +72,7 @@ fn about(what: ChannelUse) -> About {
 
 impl Render for AccessPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let title: SharedString = format!("Who can see and use #{}", self.target.name).into();

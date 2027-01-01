@@ -740,14 +740,15 @@ none directly. By design about 80–150 ms of a voice can go missing; on loopbac
 noticed after 62–79 ms. That replaces slice 7's estimate of 100–300 ms above, and "no lost word"
 stays to be seen on real networks.
 
-**On a computer that keeps stalling a call stays on the relay, or goes back to it.** Nothing is
-lost by that: the relay's copy is the one heard. Beats that stop for 80 ms end the direct way
-until they have been steady for 500 ms again, the app waits 5 s before it listens again (each time
-longer, up to 5 minutes), and the change waits for a pause of 100 ms on both ways, or for 3 s
-without one. So someone who never pauses, on a computer that stalls every few seconds, is never
-heard directly. Beats are counted from a fixed start, not from the last one: with timers as
-coarse as Windows' (16 ms) they'd come every 31 ms otherwise, and one late beat could be taken for
-a break.
+**On a computer that keeps stalling a call stays on the relay, or goes back to it.** Nothing is lost
+by that: the relay's copy is the one heard. Beats that stop for 80 ms end the direct way until they
+have been steady for 500 ms again, the app waits 5 s before it listens again (each time longer, up
+to 5 minutes), and the change waits for a pause of 100 ms on both ways, or for 3 s without one. So
+someone who never pauses, on a computer that stalls every few seconds, is never heard directly. A
+connection that stalls from the start is kept as well (since 2027-01-01): only one that brought no
+beat at all in 20 s is given up. Before, it was ended and made anew again and again. Beats are
+counted from a fixed start, not from the last one: with timers as coarse as Windows' (16 ms) they'd
+come every 31 ms otherwise, and one late beat could be taken for a break.
 
 **Found on the way: someone on a slow computer never heard who came later**, on the relay, with
 or without direct calls (2026-12-24, by a test that failed on Linux). A call offers eight sections,

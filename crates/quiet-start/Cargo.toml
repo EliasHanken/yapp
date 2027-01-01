@@ -1,0 +1,12 @@
+[package]
+name = "yapp-quiet-start"
+version = "0.0.1"
+description = "Starts a program without a black window flashing up on Windows."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[lints]
+workspace = true

@@ -7,9 +7,15 @@
 //! downward: GPUI's own count is per display on macOS, which won't do for a tile dragged
 //! from one to the next.
 
-// Only the Mac makes these, for now, and `look`: elsewhere they are named and never made.
+// Only the Mac makes these, for now, Windows in debug builds, and `look`: elsewhere they are
+// named and never made.
 #![cfg_attr(
-    not(any(target_os = "macos", test, feature = "drawing-bench")),
+    not(any(
+        target_os = "macos",
+        all(windows, debug_assertions),
+        test,
+        feature = "drawing-bench"
+    )),
     allow(dead_code)
 )]
 
@@ -37,6 +43,9 @@ pub(crate) struct Floating {
     /// Put it here on the desktop, and show it if it isn't shown yet. Run it outside of
     /// any window's update: the system tells GPUI at once.
     pub place: Place,
+    /// Have this point of it, from its top left, come under the pointer: a step of a drag
+    /// where the system has no way of its own ([`Ports::drag`]). Run it as `place`.
+    pub carry: Rc<dyn Fn(Point<Pixels>)>,
     /// Where it is now.
     pub at: Rc<dyn Fn() -> Option<Bounds<Pixels>>>,
 }
@@ -51,17 +60,30 @@ pub(crate) struct Ports {
     pub displays: fn() -> Vec<Display>,
     /// Where the pointer is.
     pub pointer: fn() -> Option<Point<Pixels>>,
-    /// Have the window come along with the pointer until the button is let go, without
-    /// giving it the keyboard.
-    pub drag: fn(&Window),
-    /// Whether the mouse's main button is held down, in any app.
+    /// The system's own way to have the window come along with the pointer until the button
+    /// is let go, without giving it the keyboard. None: it has none, and YAPP carries the
+    /// tile there step by step ([`Floating::carry`]).
+    pub drag: Option<fn(&Window)>,
+    /// Whether the mouse's main button is held down: in any app on a Mac, on a tile on
+    /// Windows.
     pub held: fn() -> bool,
+    /// Whether the pointer is on the window, where GPUI knows that and draws the window
+    /// again when it changes, but sends no `MouseExitEvent` (Windows). None: it sends one.
+    pub pointed_at: Option<fn(&Window) -> bool>,
+    /// Give the window the keyboard, without bringing YAPP's own to the front. Asked for
+    /// only by "Go to its window" and "Go to a popped-out tile".
+    pub give_keyboard: fn(&Window),
 }
 
 impl Global for Ports {}
 
 /// Put `ports` in place, before the first window opens.
-#[cfg(any(target_os = "macos", test, feature = "drawing-bench"))]
+#[cfg(any(
+    target_os = "macos",
+    all(windows, debug_assertions),
+    test,
+    feature = "drawing-bench"
+))]
 pub(crate) fn install(ports: Ports, cx: &mut App) {
     cx.set_global(ports);
 }

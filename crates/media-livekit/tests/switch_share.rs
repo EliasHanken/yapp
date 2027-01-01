@@ -3,7 +3,7 @@
 //! windows are made up: nothing on screen is read.
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -216,6 +216,7 @@ impl Drop for Seen {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let windows = Windows::default();
     let a = stack
@@ -262,6 +263,7 @@ async fn who_watches_goes_on_watching_and_sees_nothing_old_after_the_new(pool: P
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn what_cant_be_shown_leaves_the_share_and_stopping_ends_it_at_once(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
     let stack = Stack::start(pool, &lk).await;
     let windows = Windows::default();
     let a = stack

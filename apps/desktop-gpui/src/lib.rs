@@ -389,6 +389,11 @@ pub fn run() {
         install_quick_capture(cx);
         #[cfg(target_os = "macos")]
         pop_out::ports::install(pop_out::mac::ports(), cx);
+        // For now only to try it (#851).
+        #[cfg(all(windows, debug_assertions))]
+        if let Some(ports) = pop_out::windows::ports() {
+            pop_out::ports::install(ports, cx);
+        }
         quitting::listen(cx);
         quitting::close_the_client(cx);
         match bridge::data_dir() {
@@ -438,6 +443,8 @@ pub fn run() {
             cx.activate(true);
         }
     });
+    #[cfg(windows)]
+    quitting::close_what_is_left();
     drop(rt);
 }
 

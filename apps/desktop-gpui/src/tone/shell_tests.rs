@@ -163,6 +163,30 @@ fn the_end_of_a_poll_is_plain_marked_or_cheered(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn who_voted_that_cant_be_read_is_said_at_once(cx: &mut TestAppContext) {
+    use crate::poll_card::Voters;
+    const WHY: &str = "Can't reach the server.";
+    let mira = person("Mira");
+    let (mut o, _) = in_a_channel(cx, |ch| MessageDto {
+        poll: Some(poll([1, 3, 0])),
+        event: None,
+        ..message(ch, 1, &mira, "Dinner?")
+    });
+    o.shell(|s, _, cx| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        let id = row.id.expect("sent");
+        s.poll_voters.insert(id, Voters::Failed(WHY.into()));
+        cx.notify();
+    });
+    let tree = crate::a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", WHY)),
+        "{:?}",
+        tree.said()
+    );
+}
+
 /// Whoever has "Manage the workspace" chooses its tone, by whichever role.
 #[gpui::test]
 fn the_tone_is_offered_to_those_who_manage_the_workspace(cx: &mut TestAppContext) {

@@ -61,6 +61,54 @@ fn why_you_cant_write_to_someone_you_blocked(cx: &mut TestAppContext) {
         cx.notify();
     });
     a11y_tree::tree(o.cx).explains(&["You blocked Bob. Unblock them to send messages here."]);
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = true;
+        cx.notify();
+    });
+    a11y_tree::tree(o.cx).explains(&["Only you and Bob can read it"]);
+}
+
+#[gpui::test]
+fn what_a_channel_is_for_and_where_a_reply_goes(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Member, &["general"]);
+    home.channels[0].topic = "Anything goes".into();
+    let hello = message(home.channels[0].id, 1, &person("Mira"), "hello");
+    let mut o = open(cx, vec![home], vec![hello]);
+    o.shell(|s, _, cx| {
+        s.left_at.details_open = true;
+        cx.notify();
+    });
+    a11y_tree::tree(o.cx).explains(&["Anything goes"]);
+    o.shell(|s, window, cx| {
+        let list = s.list.as_ref().expect("messages");
+        let root = list.loaded_rows().next().cloned().expect("a message");
+        s.open_thread(&root, window, cx);
+    });
+    a11y_tree::tree(o.cx).explains(&["Replies stay in the thread"]);
+}
+
+#[gpui::test]
+fn that_you_wrote_to_nobody_yet(cx: &mut TestAppContext) {
+    let mut o = general(cx);
+    o.shell(|s, window, cx| s.open_your_place(window, cx));
+    a11y_tree::tree(o.cx).explains(&["Nobody yet. Write to someone with +."]);
+}
+
+#[gpui::test]
+fn why_nothing_can_be_shown_at_all(cx: &mut TestAppContext) {
+    const WHY: &str = "Could not open what's kept here: the disk is full";
+    let mut o = general(cx);
+    o.shell(|s, _, cx| {
+        s.load_error = Some(WHY.into());
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(o.cx);
+    assert!(
+        tree.said().contains(&("Assertive", WHY)),
+        "{:?}",
+        tree.said()
+    );
+    assert_eq!(tree.times_said(WHY), 1);
 }
 
 #[gpui::test]

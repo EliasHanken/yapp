@@ -63,6 +63,9 @@ type RightHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
 type MentionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
 /// A link was pressed: its text and its address.
 type LinkHandler = Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>;
+/// The same for the right button.
+type LinkMenuHandler =
+    Rc<dyn Fn(SharedString, SharedString, &MouseDownEvent, &mut Window, &mut App)>;
 /// The hint of a number that's a link.
 type NumberHint = Rc<dyn Fn(u32, &mut Window, &mut App) -> AnyView>;
 
@@ -74,6 +77,18 @@ pub(crate) struct Link {
     ///
     /// [`Style::number`]: yapp_client_core::format::Style::number
     number: Option<u32>,
+}
+
+impl Link {
+    /// What it says and where it goes, its words being `words`. For a number that's its
+    /// address twice: whoever wrote it had no say in where it goes.
+    pub(crate) fn said(&self, words: impl Into<SharedString>) -> (SharedString, SharedString) {
+        let words = match self.number {
+            Some(_) => self.address.clone(),
+            None => words.into(),
+        };
+        (words, self.address.clone())
+    }
 }
 
 /// The pill under `p`, if any: an index into the mentions and the pill's row.
@@ -130,6 +145,7 @@ pub struct SelectableText {
     links: Vec<Link>,
     /// Where a press on a link goes; none and links are only drawn.
     on_link: Option<LinkHandler>,
+    on_link_menu: Option<LinkMenuHandler>,
     /// What tells this text's numbers from others', and their hints.
     number_hints: Option<(SharedString, NumberHint)>,
     /// The pictures in it, what tells them from others', and whether they may move.
@@ -162,6 +178,7 @@ impl SelectableText {
             shows: None,
             links: Vec::new(),
             on_link: None,
+            on_link_menu: None,
             number_hints: None,
             emoji: Vec::new(),
             emoji_id: SharedString::default(),
@@ -242,13 +259,22 @@ impl SelectableText {
     }
 
     /// Pressing a link calls `on` with its text and address, instead of starting a
-    /// selection. For a number that's its address twice: whoever wrote it had no say in
-    /// where it goes.
+    /// selection ([`Link::said`]).
     pub fn on_link(
         mut self,
         on: impl Fn(SharedString, SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_link = Some(Rc::new(on));
+        self
+    }
+
+    /// The right button on a link that can be pressed calls `on` with its text and address, and
+    /// whoever is around the text doesn't hear it.
+    pub fn on_link_menu(
+        mut self,
+        on: impl Fn(SharedString, SharedString, &MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_link_menu = Some(Rc::new(on));
         self
     }
 
@@ -374,14 +400,15 @@ impl SelectableText {
         Some((*edit, t))
     }
 
-    /// A press on one of `targets` (rows of the ranges `rows` index) calls `on` with
-    /// which one and its row, instead of starting a selection; the pointer shows a hand
+    /// A press of `button` on one of `targets` (rows of the ranges `rows` index) calls `on`
+    /// with which one and its row, instead of starting a selection; the pointer shows a hand
     /// over them.
     fn press(
+        button: MouseButton,
         targets: &[(usize, Hitbox)],
         rows: Rc<Vec<(usize, Bounds<Pixels>)>>,
         window: &mut Window,
-        on: impl Fn(usize, Bounds<Pixels>, &mut Window, &mut App) + 'static,
+        on: impl Fn(usize, Bounds<Pixels>, &MouseDownEvent, &mut Window, &mut App) + 'static,
     ) {
         for (_, hitbox) in targets {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -389,15 +416,15 @@ impl SelectableText {
         let hovered: Vec<Hitbox> = targets.iter().map(|(_, h)| h.clone()).collect();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
-                || e.button != MouseButton::Left
-                || e.click_count != 1
+                || e.button != button
+                || (button == MouseButton::Left && e.click_count != 1)
                 || !hovered.iter().any(|h| h.is_hovered(window))
             {
                 return;
             }
             if let Some((ix, row)) = pill_hit(&rows, e.position) {
                 cx.stop_propagation();
-                on(ix, row, window, cx);
+                on(ix, row, e, window, cx);
             }
         });
     }
@@ -618,29 +645,40 @@ impl Element for SelectableText {
                 .map(|(range, _, _)| SharedString::from(self.text[range.clone()].to_owned()))
                 .collect();
             Self::press(
+                MouseButton::Left,
                 &prepaint.people,
                 people.clone(),
                 window,
-                move |ix, row, w, cx| on_mention(texts[ix].clone(), row.bottom_left(), w, cx),
+                move |ix, row, _, w, cx| on_mention(texts[ix].clone(), row.bottom_left(), w, cx),
             );
         }
+        let said: Rc<Vec<_>> = Rc::new(
+            (self.links.iter())
+                .map(|link| link.said(as_read(&self.text, &self.emoji, link.range.clone())))
+                .collect(),
+        );
         if let Some(on_link) = self.on_link.clone() {
-            let targets: Vec<(SharedString, SharedString)> = (self.links.iter())
-                .map(|link| {
-                    let text = match link.number {
-                        Some(_) => link.address.clone(),
-                        None => as_read(&self.text, &self.emoji, link.range.clone()).into(),
-                    };
-                    (text, link.address.clone())
-                })
-                .collect();
+            let said = said.clone();
             Self::press(
+                MouseButton::Left,
                 &prepaint.links,
                 links.clone(),
                 window,
-                move |ix, _, w, cx| {
-                    let (text, url) = targets[ix].clone();
+                move |ix, _, _, w, cx| {
+                    let (text, url) = said[ix].clone();
                     on_link(text, url, w, cx)
+                },
+            );
+        }
+        if let Some(on_link_menu) = self.on_link_menu.clone() {
+            Self::press(
+                MouseButton::Right,
+                &prepaint.links,
+                links.clone(),
+                window,
+                move |ix, _, press, w, cx| {
+                    let (text, url) = said[ix].clone();
+                    on_link_menu(text, url, press, w, cx)
                 },
             );
         }

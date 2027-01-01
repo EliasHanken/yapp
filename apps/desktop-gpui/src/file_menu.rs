@@ -133,16 +133,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> E {
         let Some(menu) = menu else { return el };
+        let by_key = menu.clone();
         el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, press: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.row_menu.right_clicked(menu, press, window, cx);
+                this.row_menu.right_clicked(menu.clone(), press, window, cx);
                 cx.notify();
             }),
         )
         .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-            this.row_menu.keyed(menu, window, cx);
+            this.row_menu.keyed(by_key.clone(), window, cx);
             cx.notify();
         }))
     }

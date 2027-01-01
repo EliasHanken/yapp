@@ -35,6 +35,7 @@ use crate::rail::{AROUND, dot_on_corner, number_on_corner, ringed};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
+use crate::ui::note::note;
 use crate::ui::pill;
 use crate::ui::row::{Row, named};
 use crate::ui::scrollbar::Scrolls as _;
@@ -687,12 +688,10 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.new_direct(window, cx))),
             );
         let nobody = few.listed.is_empty().then(|| {
-            div()
+            note("Nobody yet. Write to someone with +.", &t)
                 .px(Theme::space(2))
                 .py(px(5.0))
                 .text_size(px(t.size.small))
-                .text_color(t.colors.muted)
-                .child("Nobody yet. Write to someone with +.")
         });
         let all = (!few.others.is_empty()).then(|| self.render_all_messages(&few, cx));
         let more = few.others.len().saturating_sub(unfolded).min(MORE);

@@ -29,6 +29,7 @@ use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -591,7 +592,7 @@ impl Shell {
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
                         .text_color(c.muted)
-                        .child(format!("{what} will be removed when you save ·"))
+                        .child(note(format!("{what} will be removed when you save ·"), &t))
                         .child(
                             div()
                                 .id("undo-remove")
@@ -664,7 +665,7 @@ impl Shell {
             })
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(c.focus_ring));
-        let frame = Self::with_file_menu(frame, menu, cx);
+        let frame = Self::with_file_menu(frame, menu.clone(), cx);
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.

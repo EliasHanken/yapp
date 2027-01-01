@@ -10,7 +10,7 @@
 #[cfg(any(windows, test))]
 mod picture;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 pub(crate) use windows::handle;
 

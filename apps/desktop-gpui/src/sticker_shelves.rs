@@ -30,6 +30,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::grid::{Grid, GridKey, Went};
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::tooltip::Tooltip;
 
@@ -406,7 +407,7 @@ impl StickerShelves {
                 self.matching(i).count(),
                 !self.query.is_empty(),
             ) {
-                Some(note) => div().text_color(c.muted).child(note).into_any_element(),
+                Some(says) => (note(says, &t).id(("shelf-note", i))).into_any_element(),
                 None => self.render_cells(i, before, removable, window, cx),
             },
         };
@@ -524,6 +525,7 @@ impl StickerShelves {
 
 impl Render for StickerShelves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.theme = crate::appearance::theme(window, cx);
         let t = self.theme;
         let c = t.colors;
         let counts: Vec<usize> = (0..self.shelves.len())

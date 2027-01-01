@@ -31,6 +31,7 @@ use crate::shell::input_colors;
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::qr_code::{QrGrid, qr_code};
 
@@ -424,15 +425,16 @@ impl SettingsPanel {
         }
         let t = self.theme;
         let c = t.colors;
-        let muted = |text: SharedString| div().text_color(c.muted).child(text);
+        let muted = |text: SharedString| note(text, &t);
+        let unread = |why: &String| problem(why.clone(), &t).text_color(c.muted);
         let problem = state
             .problem
             .clone()
             .map(|e| problem(e, &t).font_weight(FontWeight::MEDIUM));
         let busy = state.busy;
         let body = match &state.stage {
-            Stage::Loading => div().child(muted("Loading…".into())),
-            Stage::Failed(why) => div().child(muted(why.clone().into())),
+            Stage::Loading => div().text_color(c.muted).child("Loading…"),
+            Stage::Failed(why) => div().child(unread(why)),
             Stage::Unsupported => return None,
             Stage::Off => div()
                 .flex()
@@ -625,8 +627,28 @@ fn step_buttons(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{everything_on, panel};
     use super::*;
+    use crate::a11y_tree;
     use time::macros::datetime;
+
+    #[gpui::test]
+    fn why_it_couldnt_be_read_is_said_at_once(cx: &mut gpui::TestAppContext) {
+        const WHY: &str = "Can't reach the server.";
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Account);
+        everything_on(&view, cx, &rt, &client);
+        view.update(cx, |p, cx| {
+            p.two_factor.stage = Stage::Failed(WHY.into());
+            cx.notify();
+        });
+        let tree = a11y_tree::tree(cx);
+        assert!(
+            tree.said().contains(&("Assertive", WHY)),
+            "{:?}",
+            tree.said()
+        );
+        assert_eq!(tree.times_said(WHY), 1);
+    }
 
     #[test]
     fn the_key_is_typed_in_groups_of_four() {

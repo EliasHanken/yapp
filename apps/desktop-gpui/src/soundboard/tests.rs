@@ -368,6 +368,8 @@ fn whoever_may_not_play_is_told_why_and_can_still_mute_them_all(cx: &mut TestApp
     c.keys("cmd-shift-p");
     assert!(c.is_open());
     assert!(c.labels("ListBoxOption").is_empty());
+    let why = "A moderator muted you, so you can't play sounds for now.";
+    crate::a11y_tree::tree(c.o.cx).explains(&[why]);
     assert!(c.hears_any());
     c.o.tab_to("Mute all sounds for me");
     c.o.press("space");
