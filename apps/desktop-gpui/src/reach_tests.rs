@@ -228,6 +228,24 @@ fn enter_opens_a_saved_message(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn why_saved_messages_cant_be_listed_is_said_at_once(cx: &mut TestAppContext) {
+    let mut o = at_home(cx);
+    o.shell(|s, window, cx| {
+        let rows = async { Err("no connection".to_owned()) };
+        s.open_message_panel(ModalKind::Saved, SAVED, rows, |_, _, _, _| {}, window, cx);
+    });
+    o.cx.run_until_parked();
+    let tree = a11y_tree::tree(o.cx);
+    let why = "Couldn't list them: no connection";
+    assert!(
+        tree.said().contains(&("Assertive", why)),
+        "{:?}",
+        tree.said()
+    );
+    assert_eq!(tree.times_said(why), 1);
+}
+
+#[gpui::test]
 fn what_takes_a_message_off_says_which(cx: &mut TestAppContext) {
     let mut o = at_home(cx);
     saved(&mut o);
@@ -368,6 +386,10 @@ fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     for name in ["cancel", "save", "Undo: keep the files"] {
         assert!(tree.has("Button", name), "{name}");
     }
+    let goes = |n: &&a11y_tree::A11yNode| {
+        (n.label.as_deref()).is_some_and(|l| l.contains("will be removed when you save"))
+    };
+    assert_eq!(tree.with_role("Note").iter().filter(|n| goes(n)).count(), 1);
 }
 
 /// The keys on the newest message.

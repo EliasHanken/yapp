@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::grid::{Grid, GridKey, Step, Went};
 use crate::ui::icon_button::icon_button;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::watchers::{Doing, Watchers, name_of};
 
@@ -158,6 +159,14 @@ impl SoundPickerDialog {
         }
         self.grid.holds(self.listing.programs().len());
         self.grid.light(self.picked_at().unwrap_or(0));
+    }
+
+    /// The system couldn't list what plays.
+    #[cfg(test)]
+    pub(super) fn pretend_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self._load = None;
+        self.listed(Listing::Failed(why.into()));
+        cx.notify();
     }
 
     /// Look which programs play now.
@@ -373,6 +382,9 @@ impl Render for SoundPickerDialog {
             },
         };
         let status = status.map(|(text, colour)| {
+            if matches!(self.listing, Listing::Failed(_)) {
+                return problem(text, &t);
+            }
             let said = SharedString::from(text.clone());
             let status = div().id("sound-picker-status").role(Role::Status);
             status.aria_label(said).child(words(text, colour))

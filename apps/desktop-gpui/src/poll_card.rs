@@ -29,6 +29,8 @@ use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 
 /// The widest a poll card gets, so its bars read as a chart.
 const CARD_WIDTH: f32 = 420.0;
@@ -161,20 +163,21 @@ impl Shell {
                         .child(words)
                 }))
                 .child(footer)
-                .when_some(
+                .children(
                     match voters {
-                        Some(Voters::Loading) => Some("Loading who voted…".to_owned()),
-                        Some(Voters::Failed(why)) => Some(why.clone()),
+                        Some(Voters::Loading) => Some(note("Loading who voted…", &t)),
+                        Some(Voters::Failed(why)) => {
+                            Some(problem(why.clone(), &t).text_color(c.muted))
+                        }
                         _ => None,
-                    },
-                    |d, line| {
-                        d.child(
-                            div()
-                                .text_size(px(t.size.caption))
-                                .text_color(c.muted)
-                                .child(line),
-                        )
-                    },
+                    }
+                    .map(|line| {
+                        line.id(SharedString::from(format!(
+                            "poll-voters-line-{}",
+                            at.message
+                        )))
+                        .text_size(px(t.size.caption))
+                    }),
                 )
                 .into_any_element(),
         )

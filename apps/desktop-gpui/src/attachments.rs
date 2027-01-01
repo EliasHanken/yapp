@@ -29,6 +29,7 @@ use crate::text_input::PastedFile;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::note::note;
 
 /// The largest an inline image is drawn; smaller images keep their size.
 pub const IMAGE_MAX_W: f32 = 360.0;
@@ -591,7 +592,7 @@ impl Shell {
                         .gap(px(3.0))
                         .text_size(px(t.size.caption))
                         .text_color(c.muted)
-                        .child(format!("{what} will be removed when you save ·"))
+                        .child(note(format!("{what} will be removed when you save ·"), &t))
                         .child(
                             div()
                                 .id("undo-remove")

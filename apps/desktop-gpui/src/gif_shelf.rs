@@ -30,6 +30,8 @@ use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::grid::Grid;
+use crate::ui::note::note;
+use crate::ui::problem::problem;
 use crate::ui::scrollbar::Scrolls as _;
 use crate::ui::tabs::Tabs;
 
@@ -561,11 +563,12 @@ impl Render for GifShelf {
                     .flex_col()
                     .gap(px(GAP))
                     .children(message.map(|text| {
-                        div()
-                            .px(Theme::space(1))
-                            .text_size(px(t.size.caption))
-                            .text_color(c.muted)
-                            .child(text)
+                        let failed = matches!(&self.fetched, Remote::Failed(e) if *e == text);
+                        let line = match failed {
+                            true => problem(text, &t).text_color(c.muted),
+                            false => note(text, &t),
+                        };
+                        line.px(Theme::space(1)).text_size(px(t.size.caption))
                     }))
                     .child(grid.flex().gap(px(GAP)).children(cols))
                     .when(more, |d| {
@@ -705,6 +708,13 @@ pub(crate) mod testing {
                 next_page,
             };
             self.arrived(1, Remote::Loaded(Some(page)), cx);
+            cx.notify();
+        }
+
+        /// The provider couldn't be asked.
+        pub(crate) fn pretend_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+            self.load = None;
+            self.arrived(1, Remote::Failed(why.into()), cx);
             cx.notify();
         }
 

@@ -481,7 +481,10 @@ fn emptied_or_crossed_out_it_asks_to_clear(cx: &mut TestAppContext) {
         "offline: it asked the client, which couldn't"
     );
     click(&mut o, "status-line");
-    assert!(!warned(&mut o, "Couldn't"), "starting again puts it away");
+    assert!(
+        !warned(&mut o, "Couldn't clear"),
+        "starting again puts it away"
+    );
     o.cx.update(|_, cx| {
         let input = status.read(cx).input.clone();
         input.update(cx, |i, cx| i.set_text("", cx));
