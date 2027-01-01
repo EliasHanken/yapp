@@ -28,7 +28,7 @@ use livekit::webrtc::native::own_h264::{
 };
 
 use pace::Pace;
-use worker::{Picture, Worker};
+use worker::{OPENING_TAKES, Picture, Worker};
 
 /// So many times an encoder may fail before none is tried any more.
 const MOST_FAILURES: u32 = 3;
@@ -111,9 +111,17 @@ impl OnChip {
             }
             tried
         });
-        let worker = worker
-            .inspect_err(|why| tracing::info!(%why, "no graphics chip for the share"))
-            .ok()?;
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(why) => {
+                // None that's good is no failure, and found out at once.
+                match from.elapsed() < OPENING_TAKES {
+                    true => tracing::info!(%why, "no graphics chip for the share"),
+                    false => failed(&why),
+                }
+                return None;
+            }
+        };
         Some(OnChip {
             worker,
             width: wanted.width as usize,

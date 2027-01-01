@@ -154,6 +154,14 @@ playout processor, leaves audio as it is unless `OnlyProcessed` is held.
 The jitter buffer trial is the exception when switched on: it applies to every factory,
 so to all received audio.
 
+- `own_h264.{h,cpp,rs}` (new, Windows only): an H.264 encoder of the app's own in Rust
+  (`H264Encoder`), which libwebrtc's `VideoEncoderSoftwareFallbackWrapper` has before OpenH264.
+  It's asked for shared screens alone. Whenever it can't be opened, and from the very picture on
+  at which it's lost, OpenH264 does the work; a camera goes to OpenH264 as before. In
+  `src/video_encoder_factory.cpp`, `Create` puts it in, and `GetImplementations` names H.264
+  first without a backend: libwebrtc would ask for the software one by name else, and never for
+  ours. The encoder itself is ours, in `crates/media-livekit/src/share/chip/`.
+
 Left out for the app's size:
 - AV1 and VP9, in `src/video_encoder_factory.cpp` and `src/video_decoder_factory.cpp`.
   The app sends H.264, and the SDK falls back to VP8. On Windows and Linux nothing else

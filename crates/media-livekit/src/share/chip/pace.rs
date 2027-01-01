@@ -2,10 +2,10 @@
 //! can: GeForce needs about 30 kbit for a fast one of 1080p, so 60 a second never take less than
 //! 1.8 Mbit/s. What's too much would wait on this computer, and everybody would see it late.
 //!
-//! - **Fewer, before they get too coarse**: a picture is to have [`BITS_A_DOT`] at least, so below
-//!   3.7 Mbit/s a 1080p share has fewer than 60 a second, and each gets what the others leave.
-//! - **None while too much is on its way**: where the chip makes them larger all the same, the
-//!   next waits until no more than [`MAY_OWE`] of the line's time is owed.
+//! - **None while too much is on its way**: the next waits until no more than [`MAY_OWE`] of the
+//!   line's time is owed, or [`MAY_OWE_WHEN_SLOW`]. Text, whose pictures are small, keeps them all.
+//! - **Larger ones, before they get too coarse**: one that moves is to have [`BITS_A_DOT`] at
+//!   least. Below 3.7 Mbit/s the chip makes 1080p for fewer than 60 a second, and fewer fit.
 //! - **Not in the first second** ([`FINDING_OUT`]): libwebrtc begins with a guess and learns from
 //!   what it sends how much the line carries. With pictures left out it learned nothing, and two
 //!   of six shares took 15 s to get sharp on a fast line.
@@ -19,6 +19,8 @@ const BITS_A_DOT: f64 = 0.03;
 /// What's owed is paid off at the rate allowed. So a key frame, which is large, may hold up the
 /// pictures after it, and nothing else does on a line that's fast enough.
 const MAY_OWE: Duration = Duration::from_millis(200);
+/// On a line that isn't, something is always owed, and that's how late everybody sees it.
+const MAY_OWE_WHEN_SLOW: Duration = Duration::from_millis(50);
 /// How long every picture goes out at first, unless more than this is owed already.
 const FINDING_OUT: Duration = Duration::from_secs(1);
 /// A picture gets so many times its share at most, however few there are: one alone after a rest
@@ -38,8 +40,6 @@ pub(super) struct Pace {
     owed: f64,
     /// When that was worked out.
     at: Duration,
-    /// When the next picture is due.
-    due: Duration,
 }
 
 impl Pace {
@@ -51,7 +51,6 @@ impl Pace {
             come: f64::from(fps.max(1)),
             owed: 0.0,
             at: Duration::ZERO,
-            due: Duration::ZERO,
         }
     }
 
@@ -68,7 +67,7 @@ impl Pace {
         (self.allowed * shares.clamp(1.0, MOST_SHARES)) as u32
     }
 
-    /// How many pictures a second are to go out at most.
+    /// For how many pictures a second what's allowed is enough, if all of them move.
     fn wanted(&self) -> f64 {
         if self.at < FINDING_OUT {
             return self.opened_for;
@@ -84,19 +83,10 @@ impl Pace {
         self.at = at;
         let may_owe = match at < FINDING_OUT {
             true => FINDING_OUT,
+            false if self.wanted() < self.opened_for => MAY_OWE_WHEN_SLOW,
             false => MAY_OWE,
         };
-        let owes_much = self.owed > self.allowed * may_owe.as_secs_f64();
-        let apart = Duration::from_secs_f64(1.0 / self.wanted());
-        // Pictures never come evenly: one a little early is taken too.
-        let early = self.due > at + apart / 4;
-        let every_one = self.wanted() >= self.opened_for;
-        if !needed && (owes_much || (early && !every_one)) {
-            return false;
-        }
-        // From when it was due, so that the average is right; anew after a pause.
-        self.due = self.due.max(at.saturating_sub(apart)) + apart;
-        true
+        needed || self.owed <= self.allowed * may_owe.as_secs_f64()
     }
 
     /// The picture taken came out with so many bytes.
@@ -114,10 +104,15 @@ mod tests {
     /// What went out in the last five of ten seconds of 60 pictures each, from a chip that makes
     /// none smaller than `least` bits: pictures a second, and Mbit/s.
     fn sent(bps: u32, least: f64) -> (f64, f64) {
+        sent_of(bps, |told| (told / 60.0).max(least))
+    }
+
+    /// The same where `each` says how many bits a picture has, for the rate the chip is told.
+    fn sent_of(bps: u32, each: impl Fn(f64) -> f64) -> (f64, f64) {
         let mut pace = Pace::new(FULL_HD, 60, 10_000_000);
         let (mut pictures, mut bits) = (0.0, 0.0);
         for n in 0..600 {
-            let each = (f64::from(pace.allow(bps, 60.0)) / 60.0).max(least);
+            let each = each(f64::from(pace.allow(bps, 60.0)));
             // As uneven as they come.
             let at = Duration::from_micros(n * 16_667 + (n % 3) * 2_000);
             if pace.takes(at, n == 0) {
@@ -150,6 +145,12 @@ mod tests {
     }
 
     #[test]
+    fn small_pictures_all_go_out_on_a_slow_line_too() {
+        let (pictures, _) = sent_of(1_000_000, |_| 8_000.0);
+        assert_eq!(pictures.round(), 60.0, "text that scrolls slowly");
+    }
+
+    #[test]
     fn a_chip_that_makes_them_too_large_never_sends_more_than_allowed() {
         // The AMD chip in the processor: 5 Mbit/s for 60.
         for bps in [500_000, 1_000_000, 2_000_000] {
@@ -169,7 +170,8 @@ mod tests {
         assert!(!pace.takes(ms(100), false));
         assert!(pace.takes(ms(200), true), "somebody began to watch");
         assert!(!pace.takes(ms(300), false));
-        assert!(pace.takes(ms(450), false), "300 kbit are left");
+        assert!(!pace.takes(ms(500), false));
+        assert!(pace.takes(ms(560), false), "80 kbit are left");
     }
 
     #[test]

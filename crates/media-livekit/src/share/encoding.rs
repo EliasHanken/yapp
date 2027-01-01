@@ -6,8 +6,8 @@
 //!   larger picture and hardly from more bits; a game the other way round.
 //! - **Never more than the server allows** ([`Sends::most_bitrate`]). A size that needs more isn't
 //!   sent, but the largest below it that doesn't; Smooth always is, with what there is.
-//! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it all, and
-//!   can't.
+//! - **4K only from a Mac**, whose chip encodes it. Elsewhere the processor does it, and can't;
+//!   on Windows the chip does up to 1080p60 (`chip`).
 //! - **No larger than somebody uses**, and smaller while pictures get lost: see [`super::steps`].
 //! - **Resolution is kept, frames go first.** Text and UI are unreadable once scaled
 //!   down, while a slide or a code editor loses little at fewer frames a second. So the

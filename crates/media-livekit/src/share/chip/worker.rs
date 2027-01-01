@@ -9,7 +9,7 @@ use std::time::Duration;
 
 /// Longer than this to open, and the processor does it. Our two chips take up to 0.6 s the first
 /// time, as Windows loads what it needs for it.
-const OPENING_TAKES: Duration = Duration::from_secs(2);
+pub(super) const OPENING_TAKES: Duration = Duration::from_secs(2);
 /// Longer than this for one picture is a fault. They take 3 to 11 ms.
 const PICTURE_TAKES: Duration = Duration::from_millis(500);
 
