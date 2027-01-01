@@ -11,12 +11,11 @@ use gpui::{
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::cards;
-use yapp_client_core::panels::{PanelKey, PanelPage};
+use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::agent_tabs::TabAgentDto;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::PanelDto;
-use yapp_protocol::widgets::WidgetNode;
 
 use super::managing::why;
 use crate::blocking::shown_name;
@@ -54,20 +53,6 @@ fn day(at: time::OffsetDateTime, tz: &jiff::tz::TimeZone) -> String {
     })
 }
 
-/// A job's `page` begins with what the tab is called, which our own line right above it says too. So
-/// it begins with who asked for it.
-pub(super) fn without_its_name(mut page: PanelPage, panel: &PanelDto) -> PanelPage {
-    if panel.job.is_some()
-        && let Some(WidgetNode::Rows { rows }) = page.content.first_mut()
-        && let Some(top) = rows.first_mut()
-        && top.title.as_ref() == Some(&panel.title)
-        && top.note.is_some()
-    {
-        top.title = top.note.take();
-    }
-    page
-}
-
 impl Shell {
     /// Whether `panel` is the job of an agent of yours.
     pub(super) fn is_your_job(&self, panel: &PanelDto) -> bool {
@@ -98,8 +83,8 @@ impl Shell {
                 cx.stop_propagation();
                 this.go_to_panel(key.clone(), window, cx)
             }));
-        let open = div().flex().pt(px(6.0)).pb(Theme::space(1)).child(open);
-        Some(open.into_any_element())
+        let line = div().flex().pt(px(6.0)).pb(Theme::space(1));
+        Some(line.child(open).into_any_element())
     }
 
     /// What `panel` is, if it's a job, and until when it stays.

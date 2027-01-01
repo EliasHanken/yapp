@@ -182,6 +182,19 @@ fn done_is_shown_for_a_moment_and_then_it_rests() {
     assert_eq!(old.shows(), State::Idle, "it was done before you looked");
 }
 
+#[test]
+fn a_finished_piece_of_work_keeps_its_check() {
+    let start = Instant::now();
+    let mut course = Course::new(Some(State::Finished), start);
+    assert_eq!(course.shows(), State::Finished, "long ago too");
+    let later = start + 3 * DONE;
+    assert_eq!(
+        course.go_on(Some(State::Finished), later, Pace::Moves),
+        None
+    );
+    assert_eq!(course.shows(), State::Finished);
+}
+
 /// Nobody knew what it did, and then it's done: that may be long ago.
 #[test]
 fn done_isnt_news_when_it_wasnt_known_what_it_did() {

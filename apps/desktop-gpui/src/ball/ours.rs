@@ -22,7 +22,7 @@ pub(super) fn movement(state: State, form: &Form, i: usize, t: f64) -> Dot {
         State::Helpers => helpers(form, i, t),
         State::YourYes => your_yes(form, i, t),
         State::Stuck => stuck(form, i, t),
-        State::Done => done(form, i),
+        State::Done | State::Finished => done(form, i),
         _ => form.rests(i),
     }
 }
