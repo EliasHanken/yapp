@@ -285,6 +285,16 @@ impl Listener {
         voices
     }
 
+    /// Our server says `whose` talking aside is for them. Their own computer's work: it waits
+    /// for nothing on yours, though everyone here shares one libwebrtc.
+    fn is_told(&self, whose: HashSet<String>) -> JoinHandle<()> {
+        let (room, for_you) = (
+            self.placed.call.room.clone(),
+            self.placed.call.for_you.clone(),
+        );
+        tokio::task::spawn_blocking(move || for_you.set(&room, whose))
+    }
+
     fn deafen(&self, deafened: bool) {
         self.placed.call.apply(CallControls {
             send: !deafened,
@@ -490,6 +500,13 @@ impl Scene {
 
     /// Our server agreed, and says so to all: you talk aside to `to` from now on.
     async fn choose(&mut self, to: &[&str]) {
+        for told in self.chosen(to).await {
+            told.await.unwrap();
+        }
+    }
+
+    /// The same, and how far those who listen are with it.
+    async fn chosen(&mut self, to: &[&str]) -> Vec<JoinHandle<()>> {
         let me = name(&self.you);
         let names = self.names().into_iter();
         let chosen = names.filter(|(who, _)| to.contains(who));
@@ -503,10 +520,11 @@ impl Scene {
         if self.wish.held {
             self.said.is_for(&self.wish.to);
         }
-        for one in &self.listeners {
+        let tells = self.listeners.iter().map(|one| {
             let hears = to.contains(&one.who).then(|| me.clone());
-            one.placed.call.hear_asides(hears.into_iter().collect());
-        }
+            one.is_told(hears.into_iter().collect())
+        });
+        tells.collect()
     }
 
     fn follow_seats(&mut self) {
