@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, Window, WindowKind,
-    WindowVisibility, point, px, size,
+    MouseButton, MouseDownEvent, MouseExitEvent, Pixels, PlatformInput, Point, TestAppContext,
+    VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareId, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -23,7 +23,7 @@ use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind, ShareSlot};
 
 use super::ports::{self, Display, Floating, Ports};
-use super::tile::{Tile, TileEvent};
+use super::tile::{LOOK_EVERY, Tile, TileEvent};
 use super::{RESTS_AFTER, Target, window_options};
 use crate::a11y_tree::tree;
 use crate::camera_view::shell_tests::OneCamera;
@@ -40,6 +40,13 @@ thread_local! {
     static DRAGGED_TO: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
     /// How often a tile came along with the pointer.
     static DRAGS: Cell<usize> = const { Cell::new(0) };
+    /// How often a tile was given the keyboard.
+    static GIVEN: Cell<usize> = const { Cell::new(0) };
+    /// Where the pointer is on the desktop, whether the button is held, and whether the
+    /// pointer is on the tile: on a system that leaves the rest to YAPP.
+    static POINTER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+    static HELD: Cell<bool> = const { Cell::new(false) };
+    static POINTED_AT: Cell<bool> = const { Cell::new(true) };
     /// The displays there are.
     static DISPLAYS: RefCell<Vec<Display>> = const { RefCell::new(Vec::new()) };
 }
@@ -69,13 +76,30 @@ fn float(_: &Window) -> Option<Floating> {
     })
 }
 
+/// As the Mac: it moves the window, and says when the pointer leaves it.
 fn made_up() -> Ports {
     Ports {
         float,
         displays: || DISPLAYS.with_borrow(Vec::clone),
         pointer: || None,
-        drag: |_| DRAGS.set(DRAGS.get() + 1),
+        drag: Some(|_| DRAGS.set(DRAGS.get() + 1)),
         held: || false,
+        pointed_at: None,
+        give_keyboard: |window| {
+            GIVEN.set(GIVEN.get() + 1);
+            window.activate_window()
+        },
+    }
+}
+
+/// As Windows: moving a tile, and noticing that the pointer left it, is up to YAPP.
+fn left_to_yapp() -> Ports {
+    Ports {
+        pointer: || POINTER.get(),
+        drag: None,
+        held: || HELD.get(),
+        pointed_at: Some(|_| POINTED_AT.get()),
+        ..made_up()
     }
 }
 
@@ -135,6 +159,9 @@ fn in_call(cx: &mut TestAppContext, others: usize) -> Call<'_> {
 fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> Call<'_> {
     PLACED.with_borrow_mut(Vec::clear);
     DRAGGED_TO.set(None);
+    POINTER.set(None);
+    HELD.set(false);
+    POINTED_AT.set(false);
     DISPLAYS.set(two_displays());
     let mut spec = FixtureSpec::v1();
     spec.users = 12;
@@ -943,7 +970,17 @@ fn a_dropped_tile_goes_to_the_nearest_corner_and_the_next_one_opens_there(cx: &m
 /// click does: the window went along, so the button comes up where it went down.
 #[gpui::test]
 fn whatever_the_mouse_does_to_a_tile_the_keyboard_stays_where_it_was(cx: &mut TestAppContext) {
-    let mut call = in_call(cx, 1);
+    the_mouse_leaves_the_keyboard(cx, made_up(), 1);
+}
+
+#[gpui::test]
+fn the_keyboard_stays_also_where_yapp_moves_the_tile_itself(cx: &mut TestAppContext) {
+    the_mouse_leaves_the_keyboard(cx, left_to_yapp(), 0);
+}
+
+/// `moved`: how often the `system` is to move a window dragged once.
+fn the_mouse_leaves_the_keyboard(cx: &mut TestAppContext, system: Ports, moved: usize) {
+    let mut call = in_call_on(cx, 1, Some(system));
     let friend = Target::Person(call.others[0]);
     call.pop_out(friend);
     let (main, tile) = (call.main, call.tile_window(friend));
@@ -954,21 +991,22 @@ fn whatever_the_mouse_does_to_a_tile_the_keyboard_stays_where_it_was(cx: &mut Te
         on.run_until_parked();
         let active = on.update(|_, cx| cx.active_window());
         assert_eq!(active, Some(main), "after {after}");
+        assert_eq!(GIVEN.get(), 0, "nor asked for, after {after}");
     };
     on.simulate_mouse_move(middle, None, none);
     keys(&mut on, "pointing at it");
     on.simulate_click(middle, none);
     keys(&mut on, "a click");
-    for (what, from, drags) in [
-        ("moving", middle, 1),
+    for (what, from) in [
+        ("moving", middle),
         // The corner toward the middle of the display.
-        ("sizing", point(px(6.0), px(6.0)), 1),
+        ("sizing", point(px(6.0), px(6.0))),
     ] {
         on.simulate_mouse_down(from, MouseButton::Left, none);
         let along = from + point(px(30.0), px(0.0));
         on.simulate_mouse_move(along, MouseButton::Left, none);
         on.simulate_mouse_up(from, MouseButton::Left, none);
-        assert_eq!(DRAGS.get(), drags, "{what}");
+        assert_eq!(DRAGS.get(), moved, "{what}");
         keys(&mut on, what);
     }
     on.simulate_mouse_down(middle, MouseButton::Right, none);
@@ -979,6 +1017,230 @@ fn whatever_the_mouse_does_to_a_tile_the_keyboard_stays_where_it_was(cx: &mut Te
     on.simulate_click(larger, none);
     keys(&mut on, "a choice in it");
     assert_eq!(call.shell(|s, _| s.pop_outs.out[0].width), 368.0);
+}
+
+/// Only going to it gives it the keyboard, and in the system's own way: what GPUI does for
+/// that on Windows would move the tile.
+#[gpui::test]
+fn going_to_a_tile_asks_the_system_for_the_keyboard(cx: &mut TestAppContext) {
+    let asked_only = Ports {
+        give_keyboard: |_| GIVEN.set(GIVEN.get() + 1),
+        ..left_to_yapp()
+    };
+    let mut call = in_call_on(cx, 1, Some(asked_only));
+    let friend = Target::Person(call.others[0]);
+    let main = call.main;
+    call.cx.update(|window, _| window.activate_window());
+    call.pop_out(friend);
+    assert_eq!(GIVEN.get(), 0, "not by opening");
+    call.shell(|s, cx| s.go_to_tile(friend, cx));
+    assert_eq!(GIVEN.get(), 1, "Go to its window");
+    call.shell(|s, cx| s.go_to_a_tile(cx));
+    assert_eq!(GIVEN.get(), 2, "Go to a popped-out tile");
+    let active = call.cx.update(|_, cx| cx.active_window());
+    assert_eq!(active, Some(main), "and in no other way");
+}
+
+/// Take hold of the tile in the window `on` at `at`, with the pointer there `on_desktop`,
+/// and pull until it is a drag.
+fn takes_hold(on: &mut VisualTestContext, at: Point<Pixels>, on_desktop: Point<Pixels>) {
+    let none = Modifiers::none();
+    POINTER.set(Some(on_desktop));
+    POINTED_AT.set(true);
+    HELD.set(true);
+    on.simulate_mouse_move(at, None, none);
+    on.simulate_mouse_down(at, MouseButton::Left, none);
+    on.simulate_mouse_move(at + point(px(5.0), px(0.0)), MouseButton::Left, none);
+    looks(on);
+}
+
+/// The drag is looked at once more.
+fn looks(on: &mut VisualTestContext) {
+    on.executor().advance_clock(LOOK_EVERY);
+    on.run_until_parked();
+}
+
+#[gpui::test]
+fn yapp_moves_a_tile_itself_where_the_system_doesnt(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let tile_at = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(320.0), px(180.0)));
+    let stood = call.placed();
+    assert_eq!(stood, [tile_at(1104.0, 704.0)]);
+
+    // Held 100 in and 60 down, it stays under the pointer there.
+    let hold = point(px(100.0), px(60.0));
+    takes_hold(&mut on, hold, point(px(1209.0), px(764.0)));
+    assert_eq!(call.placed().last(), Some(&tile_at(1109.0, 704.0)));
+    let before = call.shell(|s, _| s.pop_out_prefs());
+    // Over to the display beside.
+    POINTER.set(Some(point(px(1600.0), px(200.0))));
+    looks(&mut on);
+    assert_eq!(call.placed().last(), Some(&tile_at(1500.0, 140.0)));
+    // The system doesn't say where the pointer is for a moment: the tile waits there.
+    let steps = call.placed().len();
+    POINTER.set(None);
+    looks(&mut on);
+    assert_eq!(call.placed().len(), steps);
+    assert_eq!(
+        call.shell(|s, _| s.pop_out_prefs()),
+        before,
+        "nothing is kept while it moves"
+    );
+
+    // Let go: into the corner nearest by, as where the system moved it.
+    POINTER.set(Some(point(px(1610.0), px(210.0))));
+    HELD.set(false);
+    looks(&mut on);
+    assert_eq!(call.placed().last(), Some(&tile_at(1456.0, 16.0)));
+    let kept = call.shell(|s, _| s.pop_out_prefs());
+    assert_eq!(
+        (kept.corner, kept.display.as_deref()),
+        (Corner::TopLeft, Some("Beside"))
+    );
+    // The drag is over: the pointer goes on without it.
+    let steps = call.placed().len();
+    POINTER.set(Some(point(px(300.0), px(300.0))));
+    looks(&mut on);
+    assert_eq!(call.placed().len(), steps);
+
+    // Let go while the pointer's place isn't known: from where the window is.
+    takes_hold(&mut on, hold, point(px(1556.0), px(76.0)));
+    DRAGGED_TO.set(Some(tile_at(40.0, 600.0)));
+    POINTER.set(None);
+    HELD.set(false);
+    looks(&mut on);
+    assert_eq!(call.placed().last(), Some(&tile_at(16.0, 704.0)));
+}
+
+/// Its buttons and its menu would stay over the picture, and over the game.
+fn the_pointer_leaves(cx: &mut TestAppContext, system: Ports, leave: fn(&mut VisualTestContext)) {
+    let mut call = in_call_on(cx, 1, Some(system));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    let has_button = |on: &mut VisualTestContext| {
+        on.run_until_parked();
+        tree(on).has("Button", "Put back")
+    };
+    assert!(!has_button(&mut on));
+    for _ in 0..2 {
+        POINTED_AT.set(true);
+        on.simulate_mouse_move(middle, None, none);
+        assert!(has_button(&mut on), "pointed at");
+        on.simulate_mouse_down(middle, MouseButton::Right, none);
+        on.simulate_mouse_up(middle, MouseButton::Right, none);
+        on.run_until_parked();
+        assert!(on.debug_bounds("menu: Larger").is_some());
+        leave(&mut on);
+        assert!(!has_button(&mut on), "left");
+        assert!(on.debug_bounds("menu: Larger").is_none(), "its menu too");
+    }
+}
+
+#[gpui::test]
+fn a_tile_hears_that_the_pointer_left_it(cx: &mut TestAppContext) {
+    the_pointer_leaves(cx, made_up(), |on| {
+        on.simulate_event(MouseExitEvent::default());
+    });
+}
+
+/// As GPUI does on Windows: no event, the window is only drawn again.
+fn off_it(on: &mut VisualTestContext) {
+    POINTED_AT.set(false);
+    on.update(|window, _| window.refresh());
+}
+
+#[gpui::test]
+fn a_tile_notices_itself_that_the_pointer_left_it(cx: &mut TestAppContext) {
+    the_pointer_leaves(cx, left_to_yapp(), off_it);
+}
+
+/// The pointer jumps back to the very point where it left, as with a finger, a pen or a
+/// remote control. GPUI on Windows keeps that move to itself, and only draws the window again.
+#[gpui::test]
+fn a_tile_notices_a_pointer_that_jumps_back_to_the_same_point(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    let shows = |on: &mut VisualTestContext| {
+        on.run_until_parked();
+        let button = tree(on).has("Button", "Put back");
+        (button, on.debug_bounds("menu: Larger").is_some())
+    };
+    POINTED_AT.set(true);
+    on.update(|window, _| window.refresh());
+    assert_eq!(shows(&mut on), (true, false), "pointed at");
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    assert_eq!(shows(&mut on), (true, true), "its menu");
+    off_it(&mut on);
+    assert_eq!(shows(&mut on), (false, false), "left");
+
+    // On it, pressed and off again before anything is drawn.
+    POINTED_AT.set(true);
+    let press = MouseDownEvent {
+        button: MouseButton::Right,
+        position: middle,
+        click_count: 1,
+        ..Default::default()
+    };
+    on.update(|window, cx| {
+        window.dispatch_event(PlatformInput::MouseDown(press), cx);
+        POINTED_AT.set(false);
+    });
+    assert_eq!(shows(&mut on), (false, false), "pressed in passing");
+}
+
+/// A press without the system having said that the pointer is there: the menu would be gone
+/// before it's seen.
+#[gpui::test]
+fn a_menu_opened_by_a_press_out_of_nowhere_can_be_used(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    off_it(&mut on);
+    on.run_until_parked();
+    assert!(on.debug_bounds("menu: Larger").is_some());
+    POINTED_AT.set(true);
+    on.simulate_mouse_move(middle, None, none);
+    off_it(&mut on);
+    on.run_until_parked();
+    assert!(on.debug_bounds("menu: Larger").is_none(), "left");
+}
+
+/// A quick hand is ahead of the window for a moment.
+#[gpui::test]
+fn while_yapp_moves_a_tile_the_pointer_counts_as_on_it(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let has_button = |on: &mut VisualTestContext| {
+        on.run_until_parked();
+        tree(on).has("Button", "Put back")
+    };
+    let middle = point(px(160.0), px(90.0));
+    takes_hold(&mut on, middle, point(px(1264.0), px(794.0)));
+    off_it(&mut on);
+    assert!(has_button(&mut on), "still held");
+    HELD.set(false);
+    looks(&mut on);
+    assert!(!has_button(&mut on), "let go, and it went to its corner");
 }
 
 /// A key it shows is one that works now: without the keyboard they go to the game.

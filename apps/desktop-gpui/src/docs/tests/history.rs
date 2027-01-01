@@ -154,10 +154,11 @@ impl Fx<'_> {
         let watched = self.shell(|s, _, cx| s.docs_page().unwrap().read(cx).watched());
         assert_eq!(watched, [workspace_id], "it isn't told of the list");
         self.said(ServerFrame::DocsChanged { workspace_id });
+        self.o.cx.executor().advance_clock(A_MOMENT);
     }
 
     /// How much is gone through to draw what's on screen once.
-    fn steps(&mut self) -> usize {
+    pub(super) fn steps(&mut self) -> usize {
         steps::of(|| {
             self.o.cx.update(|window, _| window.refresh());
             self.o.cx.run_until_parked();

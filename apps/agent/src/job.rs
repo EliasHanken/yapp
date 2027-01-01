@@ -5,6 +5,7 @@
 //! What the AI wrote is [`Theirs`] from the moment it comes in: cleaned, short, and never like a line
 //! of the program's own, or like what somebody else said.
 
+mod ended;
 pub mod shown;
 mod theirs;
 
@@ -17,6 +18,7 @@ use time::OffsetDateTime;
 use yapp_domain::MessageId;
 
 use crate::own::{Kind, Own};
+pub use ended::{Ended, Why};
 pub use theirs::Theirs;
 
 const TITLE_CHARS: usize = 60;
@@ -66,7 +68,7 @@ pub struct Step {
 }
 
 /// Whether these words only say that there's nothing.
-pub fn says_nothing(text: &str) -> bool {
+fn says_nothing(text: &str) -> bool {
     let text = text.trim().trim_end_matches('.').to_lowercase();
     ["", "nothing", "nothing i know of", "none", "no"].contains(&&*text)
 }
@@ -97,6 +99,13 @@ pub struct Outcome {
     pub decided_for_you: Vec<Theirs>,
     /// Nothing, if it said that it left nothing open.
     pub not_checked: Option<Theirs>,
+}
+
+impl Outcome {
+    /// `no` as in [`Ended::with_a_result`].
+    pub fn ended(&self, no: bool) -> Ended {
+        Ended::with_a_result(self.needs_you.is_some(), self.not_done.is_some(), no)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

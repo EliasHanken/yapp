@@ -38,9 +38,9 @@ use crate::watching::share_name;
 /// How far the pointer goes with the button down before the tile comes along.
 const DRAG_AFTER: f32 = 4.0;
 
-/// How often a drag is looked at: the system moves the window by itself and doesn't say
-/// when it was let go.
-const LOOK_EVERY: Duration = Duration::from_millis(16);
+/// How often a drag is looked at: a system that moves the window by itself doesn't say when
+/// it was let go, and where YAPP moves it, this is each step.
+pub(super) const LOOK_EVERY: Duration = Duration::from_millis(16);
 
 /// The biggest a face is on a tile without a camera.
 const FACE: f32 = 88.0;
@@ -52,8 +52,10 @@ pub(crate) enum TileEvent {
     PutBack,
     /// A share: stop watching it altogether.
     StopWatching,
-    /// It was dragged somewhere and let go.
+    /// It was dragged somewhere and let go: where, the system knows.
     LetGo,
+    /// YAPP moves it itself: its top left comes here on the desktop; `done` once it's let go.
+    Moved { to: Point<Pixels>, done: bool },
     /// It was asked to be this wide; `done` once the corner is let go, or by a key.
     Sized { width: f32, done: bool },
     /// Into the next corner of its display, after the last one that of the next display.
@@ -81,6 +83,8 @@ enum Row {
 enum Drag {
     /// The system moves the window.
     Moves,
+    /// YAPP moves it, and keeps this point of it (from its top left) under the pointer.
+    Carried { by: Point<Pixels> },
     /// Its corner is held: it was this wide when the pointer took hold there.
     Sizes { from: Point<Pixels>, width: f32 },
 }
@@ -115,6 +119,7 @@ pub(crate) struct Tile {
     /// Whether its window can be seen, and the pixels a point of its display.
     seen: bool,
     scale: f32,
+    /// While it's dragged.
     drag: Option<Task<()>>,
     /// What its window is called, for the system's list of windows and a screen reader.
     titled: String,
@@ -278,7 +283,7 @@ impl Tile {
     /// bringing YAPP to the front.
     pub(super) fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        window.activate_window();
+        (self.ports.give_keyboard)(window);
         cx.notify();
     }
 
@@ -326,18 +331,38 @@ impl Tile {
             return;
         }
         self.pressed = None;
-        (self.ports.drag)(window);
-        self.follow(Drag::Moves, cx);
+        let drag = match self.ports.drag {
+            Some(drag) => {
+                drag(window);
+                Drag::Moves
+            }
+            None => Drag::Carried { by: from },
+        };
+        self.follow(drag, cx);
     }
 
-    /// The pointer left the window. GPUI keeps its last place inside, so this is heard
-    /// from the system.
-    fn pointer_left(&mut self, cx: &mut Context<Self>) {
-        if self.pointed_at {
-            self.pointed_at = false;
+    /// The pointer left the window. GPUI keeps its last place inside, so this comes from the
+    /// system. Whether it was on it until now.
+    fn pointer_left(&mut self) -> bool {
+        let was_on_it = std::mem::take(&mut self.pointed_at);
+        if was_on_it {
             // A menu nobody points at any more would stay over the picture.
             self.menu.dismiss();
-            cx.notify();
+        }
+        was_on_it
+    }
+
+    /// Where no event says that the pointer left, each draw looks. Nor does a move always say
+    /// that it came: GPUI on Windows keeps one to itself that ends where the last one did, and
+    /// one over the open menu is the menu's.
+    fn look_for_pointer(&mut self, window: &Window) {
+        match self.ports.pointed_at.map(|on_it| on_it(window)) {
+            Some(true) => self.pointed_at = true,
+            // Not during a drag: a quick hand is ahead of the window.
+            Some(false) if self.drag.is_none() => {
+                self.pointer_left();
+            }
+            _ => {}
         }
     }
 
@@ -376,6 +401,14 @@ impl Tile {
         match drag {
             Drag::Moves if held => {}
             Drag::Moves => cx.emit(TileEvent::LetGo),
+            Drag::Carried { by } => match pointer {
+                Some(pointer) => cx.emit(TileEvent::Moved {
+                    to: pointer - by,
+                    done: !held,
+                }),
+                None if held => {}
+                None => cx.emit(TileEvent::LetGo),
+            },
             Drag::Sizes { from, width } => {
                 let asked = pointer.map(|to| dragged_width(self.corner, width, from, to));
                 let width = asked.map_or(self.width, |asked| fitting(asked, self.widest));
@@ -383,6 +416,10 @@ impl Tile {
                     cx.emit(TileEvent::Sized { width, done: !held });
                 }
             }
+        }
+        if !held {
+            self.drag = None;
+            cx.notify();
         }
         held
     }
@@ -604,6 +641,7 @@ fn stand_in(client: &ClientHandle, target: Target) -> UserDto {
 
 impl Render for Tile {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.look_for_pointer(window);
         self.menu.settle(window, cx);
         #[cfg(test)]
         {
@@ -653,7 +691,11 @@ impl Render for Tile {
             |_, _, _| (),
             move |_, _, window, _| {
                 window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
-                    let _ = tile.update(cx, |tile, cx| tile.pointer_left(cx));
+                    let _ = tile.update(cx, |tile, cx| {
+                        if tile.pointer_left() {
+                            cx.notify()
+                        }
+                    });
                 });
             },
         )
@@ -679,6 +721,8 @@ impl Render for Tile {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|tile, press, window, cx| {
+                    // The pointer may be off it again before the next draw.
+                    tile.look_for_pointer(window);
                     tile.menu.right_clicked((), press, window, cx);
                     cx.notify()
                 }),

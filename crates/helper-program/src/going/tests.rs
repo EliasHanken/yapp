@@ -179,7 +179,8 @@ async fn a_folder_is_looked_into() {
         let env = Env::new(script);
         look(&env.start().helper, &env.start().folder).await
     };
-    let found = r#"{"Ok":{"is_bot":true,"run":["python3","bot.py"],"link":null}}"#;
+    let found =
+        r#"{"Ok":{"is_bot":true,"run":["python3","bot.py"],"link":null,"computer":"BOB-PC"}}"#;
     let found = look(&format!("[ $1 = app-look ] && echo '{found}'")).await;
     assert_eq!(found.unwrap().run, ["python3", "bot.py"]);
     let gone = look(r#"echo '{"Err":"It is gone."}'"#).await;

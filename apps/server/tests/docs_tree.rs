@@ -83,6 +83,95 @@ async fn pages_and_folders_stand_in_each_other(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn numbers_in_titles_count_as_numbers(pool: PgPool) {
+    let long = |last: &str| format!("Long 1{}{last}", "0".repeat(70));
+    let in_order = [
+        "01".to_owned(),
+        "1".to_owned(),
+        "2".to_owned(),
+        "10".to_owned(),
+        "Day 2 of week 9".to_owned(),
+        "Day 2 of week 10".to_owned(),
+        "Evening 6".to_owned(),
+        "evening 7".to_owned(),
+        "Evening 60".to_owned(),
+        // Too much for any integer.
+        long("8"),
+        long("9"),
+        long("10"),
+        "v1.9.2".to_owned(),
+        "v1.10.1".to_owned(),
+        // The first four do. More of them would let one name keep the server busy.
+        "z1z1z1z1z10".to_owned(),
+        "z1z1z1z1z9".to_owned(),
+    ];
+    let c = Ctx::with_docs(pool).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    for title in in_order.iter().rev() {
+        c.page(&alice, ws, title, None).await;
+    }
+    let titles = async || {
+        let docs = c.docs_in_a_tree(&alice, ws).await.docs;
+        docs.into_iter().map(|d| d.title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles().await, in_order);
+
+    // The same name in two folders, or in capitals: always in the same order.
+    let same = async |title: &str| {
+        let docs = c.docs_in_a_tree(&alice, ws).await.docs;
+        let same = docs.iter().filter(|d| d.title.to_lowercase() == title);
+        same.map(|d| d.id).collect::<Vec<_>>()
+    };
+    let (one, two) = (
+        c.folder(&alice, ws, "One", None).await,
+        c.folder(&alice, ws, "Two", None).await,
+    );
+    c.page(&alice, ws, "Evening 6", Some(two)).await;
+    c.page(&alice, ws, "Evening 6", Some(one)).await;
+    c.page(&alice, ws, "EVENING 6", None).await;
+    let first = same("evening 6").await;
+    assert_eq!(first.len(), 4);
+    assert!(first.is_sorted(), "by their ids: {first:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_number_titles_stand_as_the_database_sorts_words(pool: PgPool) {
+    let words = [
+        "Évora",
+        "evora",
+        "Zebra",
+        "Ångström",
+        "a-b",
+        "ab",
+        "a b",
+        "Ab",
+        "_x",
+        "٣",
+        "٢٠",
+        "²",
+    ];
+    let words = words.map(str::to_owned).to_vec();
+    let c = Ctx::with_docs(pool.clone()).await;
+    let alice = c.login("alice").await;
+    let ws = c.s.ws_a;
+    for word in &words {
+        c.page(&alice, ws, word, None).await;
+    }
+    let as_words = "SELECT v.title FROM workspace_docs d \
+         JOIN workspace_doc_versions v ON v.doc_id = d.id AND v.version = d.version \
+         WHERE d.workspace_id = $1 ORDER BY lower(v.title), d.id";
+    let as_words: Vec<String> = sqlx::query_scalar(as_words)
+        .bind(ws.as_uuid())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let docs = c.docs_in_a_tree(&alice, ws).await.docs;
+    let titles: Vec<String> = docs.into_iter().map(|d| d.title).collect();
+    assert_eq!(titles, as_words);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_doc_never_goes_inside_itself_or_too_deep(pool: PgPool) {
     let c = Ctx::with_docs(pool).await;
     let alice = c.login("alice").await;

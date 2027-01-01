@@ -103,7 +103,7 @@ pub async fn join(
         .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, from));
     // Last, with the seat standing: an offer is only ever made between two seats.
     let direct = if conversation && features.direct_calls {
-        direct_calls::offer(state, user, session, channel).await
+        direct_calls::offer(state, user, session, channel, false).await
     } else {
         None
     };

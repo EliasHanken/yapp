@@ -41,9 +41,11 @@ impl Page<'_> {
     fn starts_playing(&mut self) {
         self.click("sound-hear");
         assert!(self.until(|p| !p.client.mic_open()), "it plays");
-        // The speakers have some of it by then.
-        let began = Instant::now();
-        assert!(self.until(|_| began.elapsed() > Duration::from_millis(150)));
+        // Stopped before the speakers have any of it, there's nothing to wait for.
+        assert!(
+            self.until(|_| crate::soundboard::sounds()),
+            "they have some of it"
+        );
         assert!(self.labels("Button").contains(&"Stop".into()));
     }
 

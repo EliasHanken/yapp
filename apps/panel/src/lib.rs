@@ -15,6 +15,8 @@ pub mod for_app;
 pub mod http;
 pub mod link;
 mod newer;
+#[cfg(any(windows, test))]
+mod path;
 pub mod process;
 pub mod program;
 pub mod run;

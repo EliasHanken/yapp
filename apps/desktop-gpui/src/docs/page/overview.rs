@@ -731,7 +731,7 @@ impl DocsPage {
                     _ => Held::of(is_at, has_keys, window),
                 };
                 let row = self.render_listed(listed, (room, held), now, cx);
-                let row = self.picks_up(row, listed.doc, cx).into_any_element();
+                let row = self.picks_up(row, listed, cx).into_any_element();
                 match cargo {
                     Some(cargo) => self.as_landing(row, cargo, Over::Doc(listed.doc.id)),
                     None => row,

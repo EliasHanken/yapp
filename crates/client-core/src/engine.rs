@@ -264,6 +264,8 @@ pub(crate) struct Shared {
     pub(crate) inbox: crate::inbox::InboxState,
     /// Thread states that came while the followed list was being fetched.
     pub(crate) follow_fetch: crate::follows::Meanwhile,
+    /// The threads you're following or unfollowing, by their root.
+    pub(crate) following: crate::at_once::AtOnce<MessageId, (ChannelId, bool)>,
     /// Where people outside reach the server, from `ready`, for invite links; `None`
     /// until known, or when the server wasn't told.
     pub(crate) public_origin: std::sync::Mutex<Option<String>>,
