@@ -446,7 +446,16 @@ impl Shell {
             return;
         };
         let draft = composer.draft_text(cx);
-        composer.input.update(cx, |c, cx| c.clear(window, cx));
+        // First, so that the words have somewhere to land.
+        self.show_answered_thread(target, goes, window, cx);
+        self.words_leave(target, goes, &text, false, cx);
+        let Some(composer) = self.composer_mut(target) else {
+            return;
+        };
+        composer.input.update(cx, |c, cx| {
+            c.clear(window, cx);
+            c.placeholder_comes(cx);
+        });
         let replying_to = composer.take_reply();
         // Undo Send: held as long as this device says, with Undo meanwhile.
         let options = SendOptions {
@@ -465,6 +474,9 @@ impl Shell {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
                 let at = notice_line(s.composer_showing(timeline));
+                if !matches!(result, Ok(Ok(_))) {
+                    s.landings.words_stay(timeline);
+                }
                 match result {
                     Ok(Ok(queued)) => {
                         if let Some(until) = queued.undo_until {
@@ -491,7 +503,6 @@ impl Shell {
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
-        self.show_answered_thread(target, goes, window, cx);
     }
 
     /// With files or a GIF: upload the files, then send them with `text` and `gif` as
@@ -522,6 +533,7 @@ impl Shell {
         let sent_text = composer.draft_text(cx);
         let goes = self.goes(target);
         self.sending.insert(timeline);
+        self.words_leave(target, goes, &text, true, cx);
         self.drop_problem_in(target);
         let sent_files = files.clone();
         let client = self.client.clone();
@@ -557,6 +569,9 @@ impl Shell {
                 s.sending.remove(&timeline);
                 // Said where it was sent from if that's still open, else in the channel.
                 let at = notice_line(s.composer_showing(timeline));
+                if !matches!(result, Ok(Ok(()))) {
+                    s.landings.words_stay(timeline);
+                }
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {
@@ -874,6 +889,7 @@ impl Shell {
                 div()
                     .debug_selector(move || format!("{id}-box"))
                     .relative()
+                    .child(self.landings.field_is_here(target))
                     .children(light)
                     .children(self.render_actions(target, cx))
                     .child(frame),

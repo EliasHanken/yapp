@@ -47,6 +47,7 @@ impl Shell {
         let undo: OnUndo<Self> =
             Rc::new(move |this, _, cx| this.undo_send(timeline, message, answered.clone(), cx));
         self.show_toast_for("Sending", Some(undo), Some(offered), cx);
+        self.note_after_the_words(cx);
     }
 
     pub(crate) fn undo_send(
@@ -66,6 +67,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(TakeBack::Taken(text))) => {
+                        this.landings.words_stay(timeline);
                         let text = match this.composer_showing(timeline) {
                             Some(ComposeTarget::Channel) => this.as_written(&text),
                             _ => &text,
