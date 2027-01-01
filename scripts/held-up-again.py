@@ -40,7 +40,7 @@ if __name__ == "__main__":
         [p.start() for p in spinners]
         start, looked = time.time(), False
         with tempfile.TemporaryFile("w+", errors="replace") as out:
-            run = subprocess.Popen([f"{HERE}/threads-{threads}", "--ignored", "--exact", test], cwd="crates/media-livekit", stdout=out, stderr=subprocess.STDOUT)
+            run = subprocess.Popen([f"{HERE}/threads-{threads}", "--ignored", "--nocapture", "--exact", test], cwd="crates/media-livekit", stdout=out, stderr=subprocess.STDOUT)
             while run.poll() is None and time.time() - start < 180:
                 time.sleep(0.2)
                 if not looked and time.time() - start > usual.get(test, 40) + 6:
