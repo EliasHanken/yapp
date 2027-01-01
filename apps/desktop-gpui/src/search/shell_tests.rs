@@ -325,3 +325,26 @@ fn that_the_server_couldnt_search_is_said_when_theres_time(cx: &mut TestAppConte
     let why = "Server search failed: too slow";
     assert!(tree.said().contains(&("Polite", why)), "{:?}", tree.said());
 }
+
+/// The menu of a community's name had rows of their own for these. Who types what stood there
+/// still finds them.
+#[gpui::test]
+fn what_the_menu_of_its_name_had_is_found_by_its_old_name(cx: &mut TestAppContext) {
+    let (mut o, _) = home(cx);
+    o.shell(|s, _, _| {
+        let home = &s.workspaces[0];
+        s.client.pretend_all_to_run(home.id, home.standing);
+    });
+    for (typed, found) in [
+        ("Members", "Show members"),
+        ("Change the look", "Look"),
+        (
+            "Welcome page and rules",
+            "Show this workspace's welcome page and rules",
+        ),
+        ("New channel", "New channel"),
+    ] {
+        let rows = find(&mut o, typed);
+        assert!(at(&rows, found).is_some(), "{typed}: {rows:?}");
+    }
+}

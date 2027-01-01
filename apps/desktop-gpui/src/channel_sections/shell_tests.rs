@@ -386,7 +386,10 @@ fn quiet_is_turned_on_from_the_workspaces_menu_and_opening_brings_back(cx: &mut 
 
     o.tab_to("Home, workspace menu");
     o.press("enter");
-    o.cx.simulate_keystrokes("end up enter");
+    // At the end of what's only for you.
+    o.cx.simulate_keystrokes("end up right");
+    o.cx.run_until_parked();
+    o.cx.simulate_keystrokes("end enter");
     assert!(o.shell(|s, _, _| s.channel_list.quiet()));
     gather(&mut o);
     let now = listed(&mut o);

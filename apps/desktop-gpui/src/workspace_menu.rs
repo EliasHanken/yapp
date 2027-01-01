@@ -41,14 +41,12 @@ pub(crate) enum Action {
     InvitePeople,
     NewChannel,
     NewSection,
-    /// The page that runs it, for those who help with that.
+    /// Its settings, for those who help run it.
     Run,
     /// What the pointer on its icon shows. Only the icon has it.
     WhatsThere,
     Members,
     Welcome,
-    /// Its icon, its colour and its name.
-    ChangeLook,
     /// Opens what only you see of it.
     OnlyForYou,
     /// See it in this colour; `None` for the one everyone sees.
@@ -92,6 +90,8 @@ struct Facts {
     reports: u32,
     /// The server has welcome pages.
     welcome: bool,
+    /// The settings have a page of it for you.
+    sets_welcome: bool,
     /// The server lets a workspace choose how it looks.
     looks: bool,
     /// It's the open one, and you may arrange its channels in sections, on a server that
@@ -105,46 +105,38 @@ struct Facts {
     has_banner: bool,
 }
 
-/// The rows, in groups with a line between two; only what you may do.
+/// The rows, in groups with a line between two; only what you may do. What the settings have
+/// a page for isn't a row too, for those who can open it there.
 fn actions(f: &Facts) -> Vec<Vec<Action>> {
     use Action::*;
     let may = |power| f.standing.may(power);
-    let making: Vec<Action> = [
-        (may(Power::ManageInvites), InvitePeople),
-        (may(Power::ManageChannels), NewChannel),
-        (f.sections, NewSection),
-    ]
-    .into_iter()
-    .filter_map(|(may, action)| may.then_some(action))
-    .collect();
     let groups = [
         // On top: this is the one place that says it by name.
-        f.runs.then(|| vec![Run]),
-        f.unread.then_some(match f.from {
-            Hangs::Name => vec![CatchUp, MarkRead],
-            Hangs::Rail => vec![MarkRead],
-        }),
-        (!making.is_empty()).then_some(making),
-        Some(
-            [
-                (f.from == Hangs::Rail, WhatsThere),
-                (true, Members),
-                (f.welcome, Welcome),
-                (f.looks && may(Power::ChangeLook), ChangeLook),
-            ]
-            .into_iter()
-            .filter_map(|(there, action)| there.then_some(action))
-            .collect(),
-        ),
-        Some(vec![OnlyForYou, Quiet]),
-        // An owner has to hand the workspace over first, which YAPP can't do yet, and
-        // changes its look instead of reporting it.
-        (f.standing.level() != Level::Owner).then(|| match f.looks {
-            true => vec![ReportLook, Leave],
-            false => vec![Leave],
-        }),
+        vec![(f.runs, Run)],
+        vec![
+            (f.unread && f.from == Hangs::Name, CatchUp),
+            (f.unread, MarkRead),
+            (f.from == Hangs::Rail, WhatsThere),
+            (may(Power::ManageInvites), InvitePeople),
+            (may(Power::ManageChannels), NewChannel),
+            (f.sections, NewSection),
+        ],
+        vec![(!f.runs, Members), (f.welcome && !f.sets_welcome, Welcome)],
+        vec![(true, OnlyForYou)],
+        vec![
+            // Who may change it does that instead.
+            (f.looks && !may(Power::ChangeLook), ReportLook),
+            // An owner has to hand the workspace over first, which YAPP can't do yet.
+            (f.standing.level() != Level::Owner, Leave),
+        ],
     ];
-    groups.into_iter().flatten().collect()
+    let there = |group: Vec<(bool, Action)>| -> Vec<Action> {
+        let rows = group.into_iter();
+        rows.filter_map(|(there, action)| there.then_some(action))
+            .collect()
+    };
+    let groups = groups.into_iter().map(there);
+    groups.filter(|group| !group.is_empty()).collect()
 }
 
 fn menu(name: &str, f: &Facts) -> Menu<Action> {
@@ -160,7 +152,8 @@ fn menu(name: &str, f: &Facts) -> Menu<Action> {
     menu
 }
 
-/// What only you see of it: its colour, and whether its picture and its banner show.
+/// What only you see of it: its colour, whether its picture and its banner show, and where
+/// its quiet channels are.
 fn only_for_you(f: &Facts) -> Menu<Action> {
     let menu = Menu::new("workspace-only-for-you", "Only for you").width(224.0);
     let everyones = MenuItem::new(Action::OwnColour(None), "The colour everyone sees")
@@ -179,9 +172,7 @@ fn only_for_you(f: &Facts) -> Menu<Action> {
                     .checked(f.own.colour == Some(colour)),
             )
         });
-    if f.has_picture || f.has_banner {
-        menu = menu.separator();
-    }
+    menu = menu.separator();
     if f.has_picture {
         menu = menu.item(
             MenuItem::new(Action::OwnPicture, "Show its picture").checked(!f.own.hides_picture),
@@ -191,27 +182,31 @@ fn only_for_you(f: &Facts) -> Menu<Action> {
         menu = menu
             .item(MenuItem::new(Action::OwnBanner, "Show its banner").checked(!f.own.hides_banner));
     }
-    menu
+    menu.item(
+        MenuItem::new(Action::Quiet, "Put quiet channels away")
+            .checked(f.quiet)
+            .detail("Those you haven't opened for two weeks"),
+    )
 }
 
 fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
-    let run = format!("Run {name}…");
+    let settings = format!("{}…", pages::settings_of(name));
     let (glyph, label) = match action {
         Action::CatchUp => (Icon::Show, "Catch up"),
         Action::MarkRead => (Icon::Check, "Mark all as read"),
         Action::InvitePeople => (Icon::Invites, "Invite people"),
         Action::NewChannel => (Icon::Add, "New channel"),
         Action::NewSection => (Icon::Add, "New section"),
-        Action::Quiet => (Icon::Hide, "Put quiet channels away"),
-        Action::Run => (Icon::Settings, run.as_str()),
+        Action::Run => (Icon::Settings, settings.as_str()),
         Action::WhatsThere => (Icon::Show, "What's going on"),
         Action::Members => (Icon::Members, "Members"),
         Action::Welcome => (Icon::Info, "Welcome page and rules"),
-        Action::ChangeLook => (Icon::Appearance, "Change the look…"),
         Action::ReportLook => (Icon::Report, "Report how it looks…"),
         Action::OnlyForYou => (Icon::Profile, "Only for you"),
         // In the submenu, which makes its own.
-        Action::OwnColour(_) | Action::OwnPicture | Action::OwnBanner => (Icon::Appearance, ""),
+        Action::OwnColour(_) | Action::OwnPicture | Action::OwnBanner | Action::Quiet => {
+            (Icon::Appearance, "")
+        }
         Action::Leave => (Icon::SignOut, "Leave workspace"),
     };
     let item = MenuItem::new(action, label.to_owned()).icon(glyph);
@@ -221,9 +216,6 @@ fn item(action: Action, name: &str, f: &Facts) -> MenuItem<Action> {
         (Action::Leave, _) => item.danger(),
         (Action::WhatsThere, _) => item.shortcut(keys::WHATS_THERE.shown()),
         (Action::OnlyForYou, _) => item.submenu(only_for_you(f)),
-        (Action::Quiet, _) => item
-            .checked(f.quiet)
-            .detail("Those you haven't opened for two weeks"),
         _ => item,
     }
 }
@@ -238,6 +230,7 @@ impl Shell {
             runs: pages::helps_run(ws.standing, &self.client),
             reports: self.client.open_reports(ws.id),
             welcome: self.client.server_has_welcome(),
+            sets_welcome: RunPage::Welcome.is_for(ws.standing, &self.client),
             looks: self.client.server_has_looks(),
             // They're made where you see them.
             sections: self.may_arrange_here() && self.is_open_workspace(ws.id),
@@ -316,7 +309,7 @@ impl Shell {
             from: Hangs::Name,
         };
         let menu = self.render_workspace_menu(ws, Hangs::Name, cx);
-        // Those who may answer them learn of reports here; the menu says how many on Run.
+        // Those who may answer them learn of reports here; the menu says how many on its settings.
         let reports = self.client.open_reports(ws.id);
         let waiting = badge(reports).map(|n| {
             pill::count(n, pill::Count::ForYou, &t).debug_selector(|| "reports-waiting".into())
@@ -413,9 +406,6 @@ impl Shell {
                 self.open_run(ix, RunPage::People, window, cx);
             }
             Action::Welcome => self.open_welcome_in(ix, window, cx),
-            Action::ChangeLook => {
-                self.open_run(ix, RunPage::Look, window, cx);
-            }
             // It opens beside the menu, which chooses nothing.
             Action::OnlyForYou => {}
             Action::OwnColour(colour) => self.see_it_as(ix, |own| own.colour = colour, cx),
@@ -528,6 +518,7 @@ mod tests {
             standing: Standing::before_roles(role),
             unread: false,
             runs: role != Role::Member,
+            sets_welcome: matches!(role, Role::Owner | Role::Admin),
             reports: 0,
             welcome: true,
             looks: false,
@@ -542,40 +533,15 @@ mod tests {
     #[test]
     fn everyone_gets_only_what_they_may_do() {
         let rows = |role| actions(&facts(role)).concat();
-        assert_eq!(
-            rows(Role::Member),
-            [Members, Welcome, OnlyForYou, Quiet, Leave]
-        );
+        assert_eq!(rows(Role::Member), [Members, Welcome, OnlyForYou, Leave]);
         assert_eq!(
             rows(Role::Moderator),
-            [Run, Members, Welcome, OnlyForYou, Quiet, Leave]
+            [Run, Welcome, OnlyForYou, Leave],
+            "the settings have no page of the rules for them"
         );
-        assert_eq!(
-            rows(Role::Admin),
-            [
-                Run,
-                InvitePeople,
-                NewChannel,
-                Members,
-                Welcome,
-                OnlyForYou,
-                Quiet,
-                Leave
-            ]
-        );
-        assert_eq!(
-            rows(Role::Owner),
-            [
-                Run,
-                InvitePeople,
-                NewChannel,
-                Members,
-                Welcome,
-                OnlyForYou,
-                Quiet
-            ],
-            "an owner can't leave"
-        );
+        let admins = [Run, InvitePeople, NewChannel, OnlyForYou, Leave];
+        assert_eq!(rows(Role::Admin), admins);
+        assert_eq!(rows(Role::Owner), admins[..4], "an owner can't leave");
         let sections = |role| {
             let f = Facts {
                 sections: true,
@@ -586,8 +552,9 @@ mod tests {
         assert!(sections(Role::Admin), "on a server that has them");
     }
 
+    /// Who may change it does so in the settings, which the menu begins with.
     #[test]
-    fn the_look_is_changed_by_those_who_may_and_reported_by_the_others() {
+    fn how_it_looks_is_reported_by_those_who_cant_change_it() {
         let rows = |role| {
             let f = Facts {
                 looks: true,
@@ -595,11 +562,10 @@ mod tests {
             };
             actions(&f).concat()
         };
-        assert!(rows(Role::Owner).contains(&ChangeLook));
         assert!(!rows(Role::Owner).contains(&ReportLook));
-        assert!(rows(Role::Admin).contains(&ChangeLook));
-        assert!(!rows(Role::Member).contains(&ChangeLook));
-        assert_eq!(rows(Role::Member)[4..], [ReportLook, Leave]);
+        assert!(!rows(Role::Admin).contains(&ReportLook));
+        assert!(rows(Role::Moderator).ends_with(&[ReportLook, Leave]));
+        assert!(rows(Role::Member).ends_with(&[ReportLook, Leave]));
     }
 
     #[test]
@@ -614,7 +580,7 @@ mod tests {
             [
                 vec![CatchUp, MarkRead],
                 vec![Members],
-                vec![OnlyForYou, Quiet],
+                vec![OnlyForYou],
                 vec![Leave]
             ]
         );
@@ -624,7 +590,7 @@ mod tests {
         };
         assert_eq!(
             actions(&from_its_icon)[0],
-            [MarkRead],
+            [MarkRead, WhatsThere],
             "from an icon nothing takes you away"
         );
     }
@@ -652,9 +618,11 @@ mod tests {
                 "home down down enter",
                 (Some(ProfileColour::Teal), false, false),
             ),
-            ("end enter", (Some(ProfileColour::Teal), false, true)),
-            ("end up enter", (Some(ProfileColour::Teal), true, true)),
+            ("end up enter", (Some(ProfileColour::Teal), false, true)),
+            ("end up up enter", (Some(ProfileColour::Teal), true, true)),
             ("home enter", (None, true, true)),
+            // Last, what you put away: it's yours too, and changes nothing of these.
+            ("end enter", (None, true, true)),
         ] {
             o.cx.simulate_keystrokes("shift-f10");
             let rows = rows(&mut o);
@@ -674,6 +642,7 @@ mod tests {
             let now = (now.colour, now.hides_picture, now.hides_banner);
             assert_eq!(now, own, "{keys}");
         }
+        assert!(o.shell(|s, _, _| s.channel_list.quiet()), "the last one");
         let seen = o.shell(|s, _, _| s.client.look_for_you(id));
         assert_eq!(
             (seen.colour, seen.icon, seen.banner),
@@ -741,7 +710,7 @@ mod tests {
         o.press("enter");
         assert_eq!(
             rows(&mut o)[..3],
-            ["Run Home…", "Invite people", "New channel"]
+            ["Home settings…", "Invite people", "New channel"]
         );
         o.cx.simulate_keystrokes("home down enter");
         assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
