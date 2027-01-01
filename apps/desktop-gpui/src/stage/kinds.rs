@@ -454,6 +454,7 @@ mod tests {
             switches: false,
             sound: None,
             said: Vec::new(),
+            with_sound: false,
             volume: None,
             quieter: true,
             bigger: None,
