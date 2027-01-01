@@ -336,8 +336,6 @@ fn a_community_has_a_speaker_while_a_friend_is_in_a_room_there(cx: &mut TestAppC
 
 #[gpui::test]
 fn its_sidebar_has_whats_yours_and_settings_at_the_bottom(cx: &mut TestAppContext) {
-    // Threads are read on a thread of their own, which may be done at any time.
-    cx.executor().allow_parking();
     let (mut o, _) = home(cx, &names(["Mira"]));
     let client = o.shell(|s, _, _| s.client.clone());
     client.pretend_thread_follows();

@@ -158,7 +158,8 @@ Wrap at 72 columns.
   one program each, as linking one per file took CI minutes: list a new file in the
   crate's `tests/all.rs` (a test fails if it's missing there), and run one file's tests
   with `cargo test -p yapp-server --test server gateway::`, or
-  `-p yapp-client-core --test client_core <file>::`.
+  `-p yapp-client-core --test client_core <file>::`. While you work on one file,
+  `scripts/one-test.sh server gateway` answers much sooner.
 - **A pull request runs the tests its changes can break** (`scripts/affected-tests.sh`):
   those of the crates it touches and of every crate that uses them. Anything outside a
   crate, such as `Cargo.lock` or a workflow, runs them all, and so does the nightly run.
@@ -171,6 +172,8 @@ Wrap at 72 columns.
   ([docs/testing-on-screen.md](docs/testing-on-screen.md)).
 - **Flaky is broken.** A test that fails sometimes is fixed or removed in its own pull
   request, never retried until green.
+  `scripts/try-changed-tests.py` runs those a branch adds or changes 30 times: do it before
+  the pull request.
 
 ## Rules that are never relaxed
 
