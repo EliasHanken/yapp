@@ -395,7 +395,7 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
                         .child(format!("{value} / {max}")),
                 ),
         )
-        .child(bar(share, c.accent, t))
+        .child(bar(share, c.text, t))
         .into_any_element()
 }
 

@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::LookPlace;
-use yapp_domain::{IconShape, MAX_ICON_LETTERS, ProfileColour};
+use yapp_domain::{IconShape, Known as _, MAX_ICON_LETTERS, ProfileColour};
 use yapp_protocol::look::LookPageDto;
 
 use super::draft::{Picture, Sent, Shows, Under};
@@ -184,7 +184,11 @@ impl LookPage {
         let t = self.theme;
         let c = t.colors;
         let line = |width: f32| div().h(px(8.0)).w(px(width)).rounded_full().bg(c.line);
-        let open = workspace_banner::tint(icon, &t).background;
+        let chosen = self.shown().look(Sent::default()).colour;
+        let open = match chosen.is_some_and(|colour| colour.is_known()) {
+            true => workspace_banner::tint(icon, &t).background,
+            false => c.selected,
+        };
         let channel = |(width, is_open): (f32, bool)| {
             div()
                 .px(Theme::space(1))
@@ -203,8 +207,6 @@ impl LookPage {
             .px(Theme::space(2))
             .py(Theme::space(3))
             .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
             .child(
                 div()
                     .p(px(2.0))
@@ -217,8 +219,6 @@ impl LookPage {
             .flex_none()
             .w(px(IN_LIST))
             .bg(c.sidebar)
-            .border_r_1()
-            .border_color(c.line)
             .flex()
             .flex_col()
             .child(
@@ -230,12 +230,13 @@ impl LookPage {
                     .child(name.to_owned()),
             )
             .children(banner.map(|banner| {
+                let inset = Theme::space(2);
                 let room = Room {
-                    width: IN_LIST,
-                    corner: 0.0,
+                    width: IN_LIST - 2.0 * f32::from(inset),
+                    corner: t.radius.sm,
                     into: c.sidebar,
                 };
-                banner.render(icon, room).w_full()
+                banner.render(icon, room).mx(inset)
             }))
             .child(
                 // Its channels, with the open one on top.
@@ -263,7 +264,9 @@ impl LookPage {
         let messages = div()
             .flex_1()
             .min_w_0()
+            .m(px(6.0))
             .p(Theme::space(3))
+            .rounded(px(t.radius.sm))
             .bg(c.bg)
             .flex()
             .flex_col()
@@ -278,6 +281,7 @@ impl LookPage {
             .rounded(px(t.radius.md))
             .border_1()
             .border_color(c.line)
+            .bg(c.sidebar)
             .overflow_hidden()
             .child(rail)
             .child(list)

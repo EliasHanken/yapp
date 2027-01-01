@@ -181,7 +181,7 @@ impl DocsPage {
         let says = SharedString::from(format!("New in {}", spot.name));
         let words = room != Room::Narrow;
         let is_open = self.overview.new_menu.target().is_some();
-        let glyph = icon(Icon::Add, 14.0, t.colors.on_strong).flex_none();
+        let glyph = icon(Icon::Add, 14.0, t.colors.on_act).flex_none();
         let button = primary_button("docs-new", "", true, &t)
             .debug_selector(|| "docs-new".to_owned())
             .aria_label(says.clone())

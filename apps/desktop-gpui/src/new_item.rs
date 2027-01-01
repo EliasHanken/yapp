@@ -516,7 +516,7 @@ impl Render for NewItemDialog {
             .flex()
             .flex_col()
             .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .border_1()
             .border_color(c.line)
             .bg(c.bg)
@@ -612,7 +612,7 @@ mod tests {
     #[gpui::test]
     fn with_room_enough_nothing_scrolls(cx: &mut TestAppContext) {
         let mut o = in_a_window(cx, 1200.0, 1400.0);
-        create_is_in_sight(&mut o, 1000.0);
+        create_is_in_sight(&mut o, 1040.0);
         let scroll = o.shell(|s, _, cx| {
             let dialog = s.modal_view::<NewItemDialog>(ModalKind::NewItem);
             dialog.expect("open").read(cx).scroll.clone()

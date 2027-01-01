@@ -112,11 +112,11 @@ fn alert((title, body): (String, String), t: &Theme) -> Div {
                 .flex_none()
                 .size(px(28.0))
                 .rounded(px(t.radius.md))
-                .bg(c.accent_strong)
+                .bg(c.act)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(c.on_strong)
+                .text_color(c.on_act)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Y"),
         )

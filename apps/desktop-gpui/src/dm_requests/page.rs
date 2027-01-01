@@ -499,7 +499,6 @@ impl RequestsPage {
             let add = cx.listener(|_, _, _, cx| cx.emit(RequestsEvent::AddFriend));
             return top::header(&t, |button| button.on_click(add)).into_any_element();
         }
-        let c = t.colors;
         let me = self.client.user_id();
         let reading = self
             .reading
@@ -514,8 +513,6 @@ impl RequestsPage {
             .flex()
             .items_center()
             .gap(Theme::space(1))
-            .border_b_1()
-            .border_color(c.line)
             .when(reading.is_some(), |d| {
                 // From For you, the back key goes there.
                 let key = self
@@ -812,7 +809,7 @@ impl RequestsPage {
                 .gap(Theme::space(3))
                 .px(Theme::space(4))
                 .pt(if head {
-                    px(t.layout.message_group_gap / 2.0)
+                    px(t.layout.message_group_gap)
                 } else {
                     px(1.0)
                 })

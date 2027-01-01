@@ -13,7 +13,7 @@ pub enum Look {
     Rest,
     /// Starting (`on`) or stopping: an outline until it's there.
     OnItsWay { on: bool },
-    /// Others get it from you: filled with the accent.
+    /// Others get it from you: filled as the main action is.
     Sending,
     /// You've cut it off, or someone has for you: soft red, with a line through the icon.
     CutOff,
@@ -50,10 +50,10 @@ impl Look {
     pub(crate) fn paint(self, c: &ThemeColors) -> Paint {
         let (fill, ink, edge) = match self {
             Look::Rest => (None, c.soft, None),
-            Look::OnItsWay { .. } => (None, c.accent_text, Some(c.accent)),
-            Look::Sending => (Some(c.accent_strong), c.on_strong, None),
+            Look::OnItsWay { .. } => (None, c.text, Some(c.muted)),
+            Look::Sending => (Some(c.act), c.on_act, None),
             Look::CutOff => (Some(c.danger_pill), c.danger, None),
-            Look::Open => (Some(c.accent_pill), c.accent_text, None),
+            Look::Open => (Some(c.selected), c.text, None),
         };
         Paint { fill, ink, edge }
     }

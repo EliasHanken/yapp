@@ -819,7 +819,7 @@ impl Render for SignIn {
                 .w(px(340.0))
                 .flex()
                 .flex_col()
-                .gap(Theme::space(if low { 2 } else { 4 }))
+                .gap(if low { px(6.0) } else { Theme::space(4) })
                 .child(match code {
                     true => self.render_code_title(cx),
                     false => self.render_place_title(title, cx),

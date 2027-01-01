@@ -357,7 +357,7 @@ impl Shell {
                 .gap(Theme::space(2))
                 .bg(c.panel)
                 .border_1()
-                .border_color(c.accent)
+                .border_color(c.edge_focus)
                 .rounded(px(t.radius.md))
                 .shadow_md()
                 // Presses stop at the card, not at the messages under it.
@@ -367,7 +367,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(Theme::space(2))
-                        .child(icon(Icon::Call, 16.0, c.accent))
+                        .child(icon(Icon::Call, 16.0, c.success))
                         .child(
                             div()
                                 .min_w_0()

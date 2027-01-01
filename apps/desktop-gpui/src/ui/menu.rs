@@ -500,7 +500,7 @@ impl Menu<Action> {
             .w(px(self.width))
             .min_h(level.at_least)
             .py(Theme::space(1))
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.menu))
             .border_1()
             .border_color(c.line)
             .bg(c.panel)

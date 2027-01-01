@@ -10,7 +10,7 @@ use yapp_domain::Presence;
 use super::head;
 use super::status_line::StatusLine;
 use super::{CardAction, OnAction};
-use crate::segmented::{segmented, shape_segment};
+use crate::segmented::{segmented_shapes, shape_ground, shape_segment};
 use crate::status;
 use crate::theme::Theme;
 
@@ -54,12 +54,8 @@ fn show_me_as(own: &Own, on: OnAction, t: &Theme) -> impl gpui::IntoElement + us
     let choices = Presence::ALL.into_iter().map(|presence| {
         let on = on.clone();
         let (label, chosen) = (status::choice_label(presence), presence == own.presence);
-        // The shapes are cut out of what's behind them.
-        let behind = if chosen {
-            t.colors.bg
-        } else {
-            t.colors.sidebar
-        };
+        // The shapes are cut out of what's behind them, on the card.
+        let behind = shape_ground(chosen, t.colors.panel, t);
         let shape = status::badge(status::shape(presence), SHAPE, behind, t);
         let hint = status::choice_hint(presence);
         shape_segment(label, shape, label, hint, chosen, t)
@@ -70,7 +66,7 @@ fn show_me_as(own: &Own, on: OnAction, t: &Theme) -> impl gpui::IntoElement + us
                 })
             })
     });
-    segmented("show-me-as", "Show me as", t)
+    segmented_shapes("show-me-as", "Show me as", t)
         .max_w_full()
         .when(!connected, |d| d.opacity(0.5))
         .children(choices)

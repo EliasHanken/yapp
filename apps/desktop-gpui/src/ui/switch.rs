@@ -87,10 +87,10 @@ pub(super) fn switch(on: bool, t: &Theme) -> impl IntoElement + use<> {
             let far = f32::from(WIDTH) - 2.0 - ROOM - KNOB;
             let left = if on { far } else { ROOM };
             let knob = bounds(point(px(left), px(ROOM)), size(px(KNOB), px(KNOB)));
-            let look = Look::new(color(c.muted, c.on_strong), KNOB / 2.0);
+            let look = Look::new(color(c.muted, c.on_act), KNOB / 2.0);
             switch
-                .border_color(color(c.muted, c.accent_strong))
-                .bg(color(transparent_black(), c.accent_strong))
+                .border_color(color(c.muted, c.act))
+                .bg(color(transparent_black(), c.act))
                 .child(pill_at(look, on.to_string(), knob))
         })
 }

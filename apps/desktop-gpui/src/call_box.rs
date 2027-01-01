@@ -13,6 +13,7 @@ use crate::call_bar::Button;
 use crate::call_menu::MenuFrom;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use crate::voice::CallBox;
 
 #[cfg(test)]
@@ -113,19 +114,20 @@ impl Shell {
     }
 }
 
-/// The bar's frame.
+/// What the bar lies on, as one colour: a mark's rim and the corners of a picture need it.
+pub(crate) fn bar_ground(t: &Theme) -> Hsla {
+    over(t.colors.fill, t.colors.sidebar).into()
+}
+
+/// The bar's frame: a sheet of its own on the sidebar, without a line around it.
 pub(crate) fn bar_frame(t: &Theme) -> Div {
-    let c = t.colors;
     div()
         .relative()
         .flex()
         .flex_col()
         .p(px(INSET))
         .rounded(px(t.radius.xl))
-        .border_1()
-        .border_color(c.line)
-        .bg(c.panel)
-        .shadow_sm()
+        .bg(bar_ground(t))
 }
 
 /// What's said of a `connection` that isn't there, and in which colour.

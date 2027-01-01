@@ -21,6 +21,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::{button_over, primary_button, secondary_button};
 use crate::ui::focus::reachable;
+use crate::ui::press::ROUND;
 use crate::ui::steady::Steady;
 
 mod beside;
@@ -136,7 +137,7 @@ impl Shell {
         let word = join_word(room, self.client.my_voice_channel());
         let name = self.call_name(room);
         let id = SharedString::from(format!("join-{room}"));
-        let button = button_over(id, word, t.colors.panel, t.radius.sm, &t)
+        let button = button_over(id, word, t.colors.panel, ROUND, &t)
             .debug_selector({
                 let name = name.clone();
                 move || format!("join-{name}")

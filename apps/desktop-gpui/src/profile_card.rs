@@ -48,7 +48,7 @@ use crate::person_roles::PersonRoles;
 use crate::remote::Known;
 use crate::role_look::{self, RoleLook};
 use crate::theme::Theme;
-use crate::ui::button::{ghost_button, ghost_place, ink_button, secondary_button};
+use crate::ui::button::{ghost_button, ghost_place, primary_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::UnderButton;
@@ -412,7 +412,7 @@ fn buttons(content: &CardContent, on: OnAction, t: &Theme) -> Div {
         };
         let button = match action {
             CardAction::EditProfile => edit_profile(t).when(!shares_time, |b| b.flex_1()),
-            CardAction::Message => ink_button("card-message", "Message", t)
+            CardAction::Message => primary_button("card-message", "Message", true, t)
                 .aria_label(SharedString::from(format!("Message {name}")))
                 .flex_1(),
             CardAction::Call => square(IconButton::new(

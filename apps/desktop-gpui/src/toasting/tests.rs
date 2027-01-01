@@ -8,6 +8,7 @@ use yapp_domain::Role;
 use crate::a11y_tree;
 use crate::composer::ComposeTarget;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::ui::sheet::AROUND;
 use crate::ui::shortcut::testing::with_both_names;
 
 /// More than a row in any window here, and its rows reach far to the right.
@@ -48,7 +49,7 @@ fn at(o: &mut Opened<'_>, what: &'static str) -> Bounds<Pixels> {
 fn a_toast_stands_in_the_corner_above_the_composer(cx: &mut TestAppContext) {
     let mut o = general(cx, &["hello", "good morning"], (1200.0, 800.0), "Sent");
     let (toast, composer) = (at(&mut o, "toast"), at(&mut o, "composer-box"));
-    assert_eq!(toast.right(), px(1200.0 - 16.0));
+    assert_eq!(toast.right(), px(1200.0 - AROUND - 16.0));
     let gap = composer.top() - toast.bottom();
     assert!(gap >= px(8.0) && gap < px(16.0), "{toast:?} {composer:?}");
     o.shell(|s, _, cx| {
@@ -96,7 +97,7 @@ fn in_a_narrow_window_its_words_wrap_and_undo_stays(cx: &mut TestAppContext) {
                 false => at(&mut o, "section-Rail").right(),
             };
             assert!(toast.left() >= left + px(16.0), "{toast:?}");
-            assert_eq!(toast.right(), px(560.0 - 16.0));
+            assert_eq!(toast.right(), px(560.0 - AROUND - 16.0));
             assert!(toast.size.height > px(40.0), "more than a row: {toast:?}");
             assert!(toast.top() > px(0.0) && toast.bottom() < composer.top());
             let undo = at(&mut o, "toast-undo");
@@ -168,7 +169,7 @@ fn a_thread_in_the_chats_place_is_kept_clear_too(cx: &mut TestAppContext) {
         assert!(s.page_open());
     });
     o.cx.run_until_parked();
-    assert_eq!(at(&mut o, "toast").bottom(), px(600.0 - 16.0));
+    assert_eq!(at(&mut o, "toast").bottom(), px(600.0 - AROUND - 16.0));
 }
 
 /// Settings are in the middle, over the composer too.

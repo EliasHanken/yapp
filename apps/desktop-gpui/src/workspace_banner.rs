@@ -8,7 +8,7 @@ use gpui::{
     Context, Div, Hsla, Img, InteractiveElement as _, ParentElement as _, RenderImage, Styled as _,
     StyledImage as _, Window, div, img, linear_color_stop, linear_gradient, px, svg,
 };
-use yapp_domain::LookPictureId;
+use yapp_domain::{Known as _, LookPictureId};
 use yapp_protocol::look::{BannerDto, LookDto};
 
 use crate::avatar::LookBanner;
@@ -19,6 +19,8 @@ use crate::workspace_icon::{WorkspaceIcon, drawing};
 
 /// How many times wider than high it is.
 const WIDER: f32 = 3.0;
+/// The room at each side of the rows in the list.
+const ROWS_INSET: f32 = 8.0;
 /// The part of its height over which it fades.
 const FADES: f32 = 1.0 / 3.0;
 
@@ -169,15 +171,20 @@ pub(crate) fn tint(icon: &WorkspaceIcon, t: &Theme) -> Tint {
         true => TINT_DARK,
         false => TINT_LIGHT,
     };
-    let usual = ratio(c.selected.into(), list.into());
+    let usual = ratio(over(c.selected, list), list.into());
     let background = (least..=100)
         .map(|much| over(fill.opacity(f32::from(much) / 100.0), list))
         .find(|tint| ratio(*tint, list.into()) >= usual)
-        .map_or(c.selected, Hsla::from);
+        .map_or(over(c.selected, list).into(), Hsla::from);
     Tint {
         background,
         // It has the usual background under the pointer.
-        mark: legible_on(t, fill, &[background, c.hover], Need::Mark),
+        mark: legible_on(
+            t,
+            fill,
+            &[background, over(c.hover, list).into()],
+            Need::Mark,
+        ),
     }
 }
 
@@ -189,8 +196,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Option<Div>, Option<Tint>) {
         let t = self.theme;
-        // Inside the line at its right.
-        let width = t.layout.sidebar_width - 1.0;
+        // As wide as the rows under it.
+        let width = t.layout.sidebar_width - 2.0 * ROWS_INSET;
         let open = (self.workspaces.get(self.ws_ix)).map(|w| (w.id, w.name.clone()));
         let look =
             (open.as_ref()).map_or_else(LookDto::default, |(id, _)| self.client.look_for_you(*id));
@@ -209,16 +216,15 @@ impl Shell {
         let banner = WorkspaceBanner::of(&look, picture).map(|banner| {
             let room = Room {
                 width,
-                corner: 0.0,
+                corner: t.radius.md,
                 into: t.colors.sidebar,
             };
-            // Right under the name: past the room round the rows.
-            banner
-                .render(&icon, room)
-                .mx(-Theme::space(2))
-                .mt(-Theme::space(3))
+            // Right under the name: past some of the room over the rows.
+            banner.render(&icon, room).mt(-Theme::space(2))
         });
-        let shows = !self.client.looks_shown().hides_colours;
+        // A colour nobody chose says nothing of the workspace, so its list has none.
+        let chosen = look.colour.is_some_and(|colour| colour.is_known());
+        let shows = chosen && !self.client.looks_shown().hides_colours;
         (banner, shows.then(|| tint(&icon, &t)))
     }
 }
@@ -263,11 +269,11 @@ mod tests {
                     let got = ratio(over(mark, tint.background), on);
                     assert!(got >= 3.0, "{is}: {what} {got:.2}");
                 }
-                let pointed_at = ratio(tint.mark.into(), c.hover.into());
+                let pointed_at = ratio(tint.mark.into(), over(c.hover, c.sidebar));
                 assert!(pointed_at >= 3.0, "{is}: its icon {pointed_at:.2}");
                 let (stands_out, usual) = (
                     ratio(on, c.sidebar.into()),
-                    ratio(c.selected.into(), c.sidebar.into()),
+                    ratio(over(c.selected, c.sidebar), c.sidebar.into()),
                 );
                 assert!(stands_out >= usual, "{is}: {stands_out:.2} of {usual:.2}");
                 // The words on a pill read on the pill itself. Its shape stands out, or does so
@@ -275,7 +281,7 @@ mod tests {
                 for (what, pill) in [("unread", c.accent_strong), ("mentions", c.danger_strong)] {
                     let (got, usual) = (
                         ratio(pill.into(), on),
-                        ratio(pill.into(), c.selected.into()),
+                        ratio(pill.into(), over(c.selected, c.sidebar)),
                     );
                     assert!(
                         got >= 3.0_f32.min(usual - 0.05),
