@@ -1,6 +1,6 @@
 //! Shares encoded by the graphics chip on Windows, through Windows' own encoder (#1023): 1080p60
-//! takes 9 % of one processor core there, where the processor's encoder takes 46 %. On a Mac
-//! VideoToolbox does this already, and Linux has the processor alone.
+//! takes about a tenth of one processor core there, and with the processor's encoder half of one
+//! or more. On a Mac VideoToolbox does this already, and Linux has the processor alone.
 //!
 //! - **Automatic, or off** ([`use_chip`]). Off goes at once, for a share that is on too; back on
 //!   goes for the next one.
