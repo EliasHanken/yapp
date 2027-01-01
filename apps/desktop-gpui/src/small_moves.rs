@@ -1,7 +1,8 @@
 //! Six small movements that say what just changed (idea 18): a new message settles into
 //! its place, a reaction's number rolls to the next, someone joining a call steps in, faces
 //! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). They move as the rest of the app does
+//! that changed places glides to its new one ([`glide`]). Words that change
+//! have a way too ([`turning`]). They move as the rest of the app does
 //! ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
@@ -21,6 +22,7 @@ use yapp_client_core::cache::MessageView;
 use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 
 use crate::composer::ComposeTarget;
+use crate::landing::coming_in;
 use crate::motion::{LEAVING, NUMBER, SMALL};
 use crate::shell::Shell;
 
@@ -29,6 +31,7 @@ pub(crate) use self::found::Found;
 pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
+pub(crate) mod turning;
 
 /// How long something counts as having just happened: until the longest of them is at rest.
 const JUST_NOW: Duration = Duration::from_millis(420);
@@ -73,7 +76,7 @@ impl<K: Eq + Hash> JustNow<K> {
     }
 
     /// All of it, in no order.
-    fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
+    pub(crate) fn all(&self, now: Instant) -> impl Iterator<Item = &K> {
         let just = move |at: &Instant| now.saturating_duration_since(*at) < JUST_NOW;
         (self.0.iter()).filter_map(move |(what, at)| just(at).then_some(what))
     }
@@ -250,11 +253,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = self.render_row(pane, ix, window, cx);
-        let id = self.list_of(pane).and_then(|list| list.row(ix));
-        match id.map(|row| row.local_id) {
-            Some(id) if self.moves_in(pane).is_some_and(|m| m.settles(id)) => settling(row, id),
-            _ => row,
+        let drawn = self.render_row(pane, ix, window, cx);
+        let Some(row) = self.list_of(pane).and_then(|list| list.row(ix)) else {
+            return drawn;
+        };
+        let id = row.local_id;
+        if let Some(landing) = self.landing(pane, &row, cx) {
+            return coming_in(drawn, &landing, cx.background_executor().now());
+        }
+        // What landed is in its place.
+        let settles = !self.has_landed(pane, id);
+        match self.moves_in(pane).is_some_and(|m| m.settles(id)) && settles {
+            true => settling(drawn, id),
+            false => drawn,
         }
     }
 }

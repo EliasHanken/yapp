@@ -208,6 +208,15 @@ its ball in the field and under it and the light going round. On 2027-01-01, a r
 busy Mac (load 13): 0.7 to 0.8 ms a frame in the middle, 1.1 ms at the 95th percentile, and over
 the hour 2.3 % of a core. With the light on and nobody at work nothing is drawn.
 
+`drawing beside <folder>` puts pictures of the panel beside a channel in a folder, with agents at
+work and at rest, and people. It needs no fixture, and prints what an hour costs with all of them at
+rest and with one at work.
+
+`drawing sends <folder> <fixture>` sends a message to people and one to an agent, dark and light:
+pictures of the words on their way to their row, and how long each frame of that takes. On 2027-01-01,
+a release build on a busy Mac (load 11 to 13), six times: 0.6 to 1.0 ms a frame in the middle, 1.5 ms at
+most at the 95th percentile, and 2.2 ms for the slowest of 3,192.
+
 `drawing work <folder>` puts pictures of an agent at work in a folder, from the order in the chat
 to what came of it: dark and light, in a wide and a narrow window, and each change on its way in `moves`.
 It needs no fixture.

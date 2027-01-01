@@ -1686,6 +1686,7 @@ fn voice_types() {
             sharing: Some(yapp_protocol::share::ShareDto {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
+                sound: false,
             }),
             second_share: None,
             only_sound: None,
@@ -1794,6 +1795,22 @@ fn share_types() {
         "start_share_request",
         &StartShareRequest {
             kind: Some(ShareKind::Window),
+            sound: false,
+        },
+    );
+    check(
+        "start_share_request_with_sound",
+        &StartShareRequest {
+            kind: Some(ShareKind::Window),
+            sound: true,
+        },
+    );
+    check(
+        "share_with_sound",
+        &ShareDto {
+            kind: Some(ShareKind::Screen),
+            since: datetime!(2026-12-15 18:30 UTC),
+            sound: true,
         },
     );
     check(
@@ -1810,6 +1827,7 @@ fn share_types() {
             sharing: Some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: datetime!(2026-12-15 18:30 UTC),
+                sound: false,
             }),
             camera: false,
             muted_by_staff: false,
@@ -2235,6 +2253,7 @@ fn sources_and_kinds_this_app_does_not_know_still_read() {
     let share: ShareDto =
         serde_json::from_str(r#"{"kind":"application","since":"2026-12-15T18:30:00Z"}"#).unwrap();
     assert_eq!(share.kind, Some(ShareKind::Other));
+    assert!(!share.sound, "nobody said that it has any");
     let start: StartShareRequest = serde_json::from_str(r#"{"kind":"application"}"#).unwrap();
     assert_eq!(
         start.kind,

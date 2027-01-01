@@ -64,6 +64,7 @@ mod sound;
 mod speaking;
 mod stats;
 pub(crate) mod terminals;
+pub(crate) mod went_on_with;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -870,6 +871,9 @@ struct CallsInner {
     camera_settings: Option<CameraSettings>,
     /// Your camera effect once read or set; `None` until then.
     effect_choice: Option<CameraEffect>,
+    /// What was behind you when this account last went on camera, once read or set
+    /// ([`went_on_with`]).
+    went_on_with: Option<String>,
     /// What goes with it once read or set; `None` until then.
     effect_settings: Option<EffectSettings>,
     /// Moves with every choice and import of a background ([`effects::revision`]).
@@ -1183,10 +1187,11 @@ impl Calls {
     /// Your share in `slot` as others saw it last, if it's still the same one: switching to another
     /// window doesn't make it a new one, stopping and starting does.
     pub(crate) fn share_going_on(&self, slot: ShareSlot) -> Option<ShareDto> {
+        let sound = self.share_has_sound(slot);
         let inner = self.lock();
         let yours = inner.yours(slot);
         let kind = yours.share.target()?.kind();
-        yours.since.map(|since| ShareDto { kind, since })
+        yours.since.map(|since| ShareDto { kind, since, sound })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.
@@ -1671,11 +1676,14 @@ impl ClientHandle {
     }
 
     /// As [`Self::start_camera`], with the very camera a preview showed in the picture `of`,
-    /// whatever the system's default is by now.
+    /// whatever the system's default is by now. From then on no preview comes first
+    /// ([`Self::camera_previews_first`]) until something else is behind you.
     pub fn start_camera_as_shown(
         &self,
         of: &PreviewOf,
     ) -> impl Future<Output = Result<(), CameraError>> + Send + use<> {
+        went_on_with::went_on(&self.shared);
+        self.change_camera_settings(|settings| settings.previewed = true);
         let asked = self.ask_for_camera(of.setup());
         async move { asked?.await.unwrap_or(Err(CameraError::Stopped)) }
     }

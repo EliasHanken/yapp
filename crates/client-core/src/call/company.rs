@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use yapp_domain::UserId;
 use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto};
-use yapp_protocol::version::{SHARE_SECOND, VOICE_COMPANY, VOICE_LISTEN};
+use yapp_protocol::version::{SHARE_SECOND, SHARE_SOUND, VOICE_COMPANY, VOICE_LISTEN};
 
 use super::ShareId;
 use crate::client::{ClientEvent, ClientHandle};
@@ -23,6 +23,8 @@ pub(crate) struct Company {
     server_has_sounds: AtomicBool,
     /// Likewise a second share from each person.
     server_has_second_share: AtomicBool,
+    /// Likewise that a share has sound.
+    server_has_share_sound: AtomicBool,
     /// What it said last, and in which of your stays ([`crate::voice::Voices::stay`]).
     said: Mutex<Option<Said>>,
 }
@@ -50,6 +52,10 @@ impl Company {
         self.server_has_second_share.load(Ordering::Relaxed)
     }
 
+    pub(super) fn server_has_share_sound(&self) -> bool {
+        self.server_has_share_sound.load(Ordering::Relaxed)
+    }
+
     pub(super) fn let_two_share(&self, lets: bool) {
         self.server_has_second_share.store(lets, Ordering::Relaxed);
     }
@@ -65,6 +71,8 @@ pub(crate) fn connected(sh: &Shared, has: impl Fn(&str) -> bool) {
     company.server_has.store(watching, Ordering::Relaxed);
     company.server_has_sounds.store(sounds, Ordering::Relaxed);
     company.let_two_share(has(SHARE_SECOND));
+    let share_sound = has(SHARE_SOUND);
+    (company.server_has_share_sound).store(share_sound, Ordering::Relaxed);
     *company.said() = None;
 }
 

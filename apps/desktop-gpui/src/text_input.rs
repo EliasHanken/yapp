@@ -29,6 +29,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
@@ -54,6 +55,7 @@ mod undo_tests;
 #[cfg(test)]
 mod word_tests;
 
+use crate::motion::{self, Moving};
 use crate::text_layout::{
     LaidLine, Layout, MeasureKey, TextMetrics, block_quad, code_quads, lay_out, runs_for,
     selection_quads,
@@ -178,6 +180,8 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    /// How much of the placeholder is seen, if it comes softly.
+    placeholder_seen: Option<Moving>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -740,6 +744,7 @@ impl TextInput {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
+            placeholder_seen: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -844,6 +849,23 @@ impl TextInput {
         cx.notify();
     }
 
+    /// The words of the empty field come softly, a moment after what was there went.
+    pub(crate) fn placeholder_comes(&mut self, cx: &mut Context<Self>) {
+        const AFTER: Duration = Duration::from_millis(120);
+        if !cx.reduce_motion() {
+            let begins = cx.background_executor().now() + AFTER;
+            let mut seen = Moving::share(0.0, begins);
+            seen.go(1.0, motion::WORDS, begins);
+            self.placeholder_seen = Some(seen);
+            cx.notify();
+        }
+    }
+
+    /// How much of the empty field's words is seen, from 0 to 1.
+    pub(crate) fn placeholder_at(&self, now: Instant) -> f32 {
+        (self.placeholder_seen).map_or(1.0, |seen| seen.at(now).clamp(0.0, 1.0))
+    }
+
     /// Faint words after the text, or in place of the placeholder while it's empty:
     /// what a command takes, after what's typed of it. `None` takes them away.
     pub fn set_ghost(&mut self, ghost: Option<SharedString>, cx: &mut Context<Self>) {
@@ -903,7 +925,6 @@ impl TextInput {
     }
 
     /// Where its text is on screen, as of the last frame.
-    #[cfg(test)]
     pub(crate) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds
     }
@@ -1416,7 +1437,13 @@ impl Element for TextElement {
         let marked_range =
             (input.marked_range.as_ref()).map(|r| input.shown(r.start)..input.shown(r.end));
         let multiline = input.multiline;
-        let (mut text, color) = display(input);
+        let (mut text, mut color) = display(input);
+        let now = cx.background_executor().now();
+        let comes = (input.placeholder_seen).is_some_and(|seen| seen.moves(now));
+        if comes && input.content.is_empty() {
+            color = color.opacity(input.placeholder_at(now));
+            window.request_animation_frame();
+        }
         let short_hint = is_short_hint(input);
         if short_hint {
             text = cut_to(text, bounds.size.width, window);

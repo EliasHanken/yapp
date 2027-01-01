@@ -23,13 +23,15 @@ use gpui::{
 pub(crate) use heights::Heights;
 #[cfg(test)]
 pub(crate) use people::faded;
-pub(crate) use people::{Asked, FACE, People, PeopleKey, Person};
-pub(crate) use row::{AFTER_LEAD, Held, ListRow};
+pub(crate) use people::{Asked, Doing, FACE, People, PeopleKey, Person};
+pub(crate) use row::{AFTER_LEAD, AFTER_LEAD_AIRY, Held, ListRow};
 
 use crate::theme::Theme;
 
 /// One line.
 pub(crate) const ROW: f32 = 32.0;
+/// The same in an [airy](ListRow::airy) list.
+pub(crate) const AIRY: f32 = 38.0;
 /// A row with words under its name ([`ListRow::under`]).
 pub(crate) const TWO_LINES: f32 = 52.0;
 /// The name of a group, with the space over it.

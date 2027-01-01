@@ -7,8 +7,10 @@
 
 pub mod ai;
 pub mod ball;
+pub mod beside;
 pub mod lines;
 pub mod page;
+pub mod sends;
 mod wheel;
 pub mod work;
 mod work_in_chat;

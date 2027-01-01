@@ -127,6 +127,43 @@ async fn each_of_two_shares_starts_and_stops_without_the_other(pool: PgPool) {
     assert_eq!(call.kinds(), [None, None]);
 }
 
+/// Others read it before they open the share (`share.sound.v1`).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_says_whether_it_has_sound_and_stays_the_same_share(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.shares(FIRST, "window").await;
+    let silent = call.alices().sharing.unwrap();
+    assert!(!silent.sound, "an app that says nothing of it");
+    let with = async |path, sound: bool| {
+        let body = json!({ "kind": "window", "sound": sound });
+        let said = call.says(&call.alice, Method::PUT, path, body).await;
+        assert_eq!(said, StatusCode::NO_CONTENT);
+    };
+    with(FIRST, true).await;
+    let heard = call.alices().sharing.unwrap();
+    assert!(heard.sound);
+    assert_eq!(heard.since, silent.since, "nobody has to open it again");
+    with(FIRST, false).await;
+    assert_eq!(call.alices().sharing, Some(silent));
+
+    with(SECOND, true).await;
+    let second = call.alices().second_share.unwrap();
+    assert!(!second.sound, "only the first can have any");
+}
+
+/// Someone without a seat can't have a share said to have sound either.
+#[sqlx::test(migrations = "./migrations")]
+async fn sound_is_said_only_by_whoever_shares(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.shares(FIRST, "window").await;
+    call.says(&call.bob, Method::DELETE, "/v1/voice", json!({}))
+        .await;
+    let body = json!({ "kind": "window", "sound": true });
+    let said = call.says(&call.bob, Method::PUT, FIRST, body).await;
+    assert_eq!(said, StatusCode::NOT_FOUND);
+    assert!(!call.alices().sharing.unwrap().sound);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn watching_one_of_two_shares_isnt_watching_the_other(pool: PgPool) {
     let call = Call::start(pool).await;

@@ -446,6 +446,31 @@ fn while_one_is_being_added_nothing_opens_over_the_sheet(cx: &mut TestAppContext
     assert_eq!(*s.left.borrow(), 0);
 }
 
+/// What can't be pressed meanwhile says so, and not by its looks alone.
+#[gpui::test]
+fn while_one_is_being_added_the_other_ways_cant_be_pressed(cx: &mut TestAppContext) {
+    for (way_in, other) in [
+        (WayIn::KeptOut, "See who's kept out"),
+        (WayIn::Add, "Let Team sheet in"),
+    ] {
+        let (days, sheets) = (a_bot("Days"), a_bot("Team sheet"));
+        let apps = vec![app_of(&days, &["widgets"]), app_of(&sheets, &["widgets"])];
+        let panels = vec![choice("Plan", &days, true), choice("Who", &sheets, false)];
+        let answer = with_apps(panels, move || Some(apps.clone()));
+        let mut s = served(cx, way_in, answer);
+        let can = |s: &mut Served<'_>, label: &str| !a11y_tree::tree(s.cx).labelled(label).disabled;
+        s.comes_to_say(other);
+        for label in [other, "Try Plan from Days"] {
+            assert!(can(&mut s, label), "{label}");
+        }
+        // The server's answer isn't let in before the test has looked.
+        s.press_first("Try Plan from Days");
+        for label in [other, "Adding Plan from Days"] {
+            assert!(!can(&mut s, label), "{label}");
+        }
+    }
+}
+
 /// Letting its bot in makes the same button the one to try it with, and the keys stay on it.
 /// What the server says when it won't is said as it is.
 #[gpui::test]
