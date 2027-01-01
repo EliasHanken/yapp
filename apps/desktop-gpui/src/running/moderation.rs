@@ -382,9 +382,14 @@ impl RunPanel {
             let chosen = self.log_kinds;
             segmented("log-kinds", "Show", &t).children(LOG_KINDS.iter().enumerate().map(
                 |(i, (label, _))| {
-                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
-                    )
+                    segment(("log-kind", i), *label, chosen == LogKinds(i), &t)
+                        .debug_selector(move || format!("log-kind-{label}"))
+                        // Five of them: in a small window a longer word gets more of the room.
+                        .flex_auto()
+                        .px(Theme::space(2))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_log_kinds(LogKinds(i), cx)),
+                        )
                 },
             ))
         });

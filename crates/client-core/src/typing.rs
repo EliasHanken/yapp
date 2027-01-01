@@ -126,6 +126,15 @@ impl ClientHandle {
         people.retain(|u| *u != sh.user.id && !sh.blocks.contains(*u));
         people
     }
+
+    /// The server says that `user` is typing in `channel`, or has stopped.
+    #[cfg(feature = "testing")]
+    pub fn pretend_typing(&self, channel: ChannelId, user: UserId, types: bool) {
+        match types {
+            true => self.shared.typists.started(channel, user, Instant::now()),
+            false => _ = self.shared.typists.stopped(channel, user),
+        }
+    }
 }
 
 /// Tell the app who is typing in `channel` may have changed.

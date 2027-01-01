@@ -1,0 +1,58 @@
+# The pages of Settings and for running a community, and dialogs, in the smallest window. For the
+# usual one, change `size` to 1200x760. What you don't look at can go: a page is three lines.
+until Message #general
+light
+size 560x400
+
+# Dialogs.
+part New workspace
+open New workspace
+wait 1200
+picture new-workspace.png
+key escape
+part Add a panel
+open Add a panel
+wait 1200
+picture add-a-panel.png
+key escape
+part New conversation
+open New conversation
+wait 1200
+picture new-conversation.png
+key escape
+part What's new
+open What's new
+wait 1200
+picture whats-new.png
+key escape
+
+# Settings. `About and updates` is further down the list.
+part Settings
+open Open settings
+wait 1200
+press Account
+wait 900
+picture account.png
+press Developer
+wait 900
+picture developer.png
+scroll 100 250 600
+wait 400
+press About and updates
+wait 900
+picture about.png
+key escape
+
+# Running a community.
+part Run
+open Invite people
+wait 1200
+picture invites.png
+press Roles
+wait 900
+picture roles.png
+scroll 100 250 3000
+wait 400
+press Log
+wait 1000
+picture log.png

@@ -1,6 +1,6 @@
 //! Your call's controls (#169): the bar under the stage, and what its buttons do. What's
 //! in it, and what waits in More, is `call_bar.rs`'s; what each button says is
-//! `call_button.rs`'s. The same actions serve the voice bar, the ⌘J palette and the keys,
+//! `call_button.rs`'s. The same actions serve the voice bar, the ⇧⌘J palette and the keys,
 //! so they all do the same thing.
 //!
 //! By keyboard the bar is one Tab stop, with the arrows between its buttons. Leave is a stop

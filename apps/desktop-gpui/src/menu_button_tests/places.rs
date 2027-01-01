@@ -199,7 +199,7 @@ fn someone_in_a_voice_room(cx: &mut TestAppContext) {
     assert_eq!(open_now(o.cx), before);
 }
 
-/// ⌘J's "Send later" opens the menu of Send's options on another page than their button does.
+/// ⇧⌘J's "Send later" opens the menu of Send's options on another page than their button does.
 #[gpui::test]
 fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
     let (mut o, _) = general(cx);

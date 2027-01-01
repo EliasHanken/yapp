@@ -51,11 +51,9 @@ pub(crate) const BACK: Movement = Movement::new(340.0, LIVELY);
 /// A number that rolls to the next.
 pub(crate) const NUMBER: Movement = Movement::new(300.0, CALM);
 /// A field, a call or a page that changes its shape.
-#[expect(
-    dead_code,
-    reason = "for the message field and for pages, which come next"
-)]
 pub(crate) const PAGE: Movement = Movement::new(440.0, LIVELY);
+/// The light that runs round the message field as it comes.
+pub(crate) const LIGHT: Movement = Movement::new(900.0, CALM);
 /// Whatever goes away: always quicker than it came.
 pub(crate) const LEAVING: Movement = Movement::new(150.0, CALM);
 
