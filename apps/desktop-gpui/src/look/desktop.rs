@@ -52,6 +52,7 @@ fn float(window: &Window) -> Option<Floating> {
                 placed.push((handle, at));
             })
         }),
+        carry: Rc::new(|_| {}),
         at: Rc::new(|| None),
     })
 }

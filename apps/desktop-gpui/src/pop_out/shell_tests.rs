@@ -15,7 +15,7 @@ use gpui::{
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareId, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
 };
-use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
+use yapp_client_core::{ClientEvent, ClientHandle, Corner, PopOutPrefs};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
 use yapp_protocol::aside::AsideDto;
@@ -72,6 +72,12 @@ fn two_displays() -> Vec<Display> {
 fn float(_: &Window) -> Option<Floating> {
     Some(Floating {
         place: Rc::new(|at| PLACED.with_borrow_mut(|placed| placed.push(at))),
+        carry: Rc::new(|by| {
+            let Some(pointer) = POINTER.get() else { return };
+            let at = Bounds::new(pointer - by, size(px(320.0), px(180.0)));
+            PLACED.with_borrow_mut(|placed| placed.push(at));
+            DRAGGED_TO.set(Some(at));
+        }),
         at: Rc::new(|| DRAGGED_TO.with_borrow(|at| *at)),
     })
 }
@@ -142,7 +148,7 @@ fn seat(user: UserId, room: ChannelId) -> VoiceStateDto {
 }
 
 /// A picture of `width` × `height` pixels.
-fn frame((width, height): (u32, u32)) -> ShareFrame {
+pub(super) fn frame((width, height): (u32, u32)) -> ShareFrame {
     ShareFrame {
         width,
         height,
@@ -156,13 +162,16 @@ fn in_call(cx: &mut TestAppContext, others: usize) -> Call<'_> {
     in_call_on(cx, others, Some(made_up()))
 }
 
-fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> Call<'_> {
-    PLACED.with_borrow_mut(Vec::clear);
-    DRAGGED_TO.set(None);
-    POINTER.set(None);
-    HELD.set(false);
-    POINTED_AT.set(false);
-    DISPLAYS.set(two_displays());
+/// A client in an open voice room with made-up people, and what has to live as long.
+pub(super) struct MadeUp {
+    pub client: ClientHandle,
+    pub others: Vec<UserId>,
+    pub rt: tokio::runtime::Runtime,
+    room: ChannelId,
+    dir: tempfile::TempDir,
+}
+
+pub(super) fn made_up_call(others: usize) -> MadeUp {
     let mut spec = FixtureSpec::v1();
     spec.users = 12;
     spec.workspaces = vec![WorkspaceSpec {
@@ -188,6 +197,29 @@ fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> 
     client.pretend_voice(seats.clone());
     client.pretend_in_call(room, seats, YourCamera::Off);
     let _ = client.pretend_engine(Arc::new(OneCamera::default()));
+    MadeUp {
+        client,
+        others,
+        rt,
+        room,
+        dir,
+    }
+}
+
+fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> Call<'_> {
+    PLACED.with_borrow_mut(Vec::clear);
+    DRAGGED_TO.set(None);
+    POINTER.set(None);
+    HELD.set(false);
+    POINTED_AT.set(false);
+    DISPLAYS.set(two_displays());
+    let MadeUp {
+        client,
+        others,
+        rt,
+        room,
+        dir,
+    } = made_up_call(others);
     if let Some(system) = system {
         cx.update(|cx| ports::install(system, cx));
     }
@@ -1114,6 +1146,31 @@ fn yapp_moves_a_tile_itself_where_the_system_doesnt(cx: &mut TestAppContext) {
     HELD.set(false);
     looks(&mut on);
     assert_eq!(call.placed().last(), Some(&tile_at(16.0, 704.0)));
+}
+
+/// A display's scale is changed in the system's settings: the tile would stay where it was in
+/// pixels, too large or away from its corner.
+#[gpui::test]
+fn a_tile_goes_back_to_its_corner_when_its_display_is_rescaled(cx: &mut TestAppContext) {
+    let mut call = in_call_on(cx, 1, Some(left_to_yapp()));
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let corner = bottom_right(320.0, 0);
+    assert_eq!(call.placed(), [corner]);
+    (call.cx.cx).simulate_window_scale_factor_change(window, 1.5);
+    call.cx.run_until_parked();
+    assert_eq!(call.placed(), [corner, corner], "put there again");
+
+    // Dragged to a display of another scale, it isn't pulled back.
+    let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+    let middle = point(px(160.0), px(90.0));
+    takes_hold(&mut on, middle, point(px(1600.0), px(200.0)));
+    let carried = Bounds::new(point(px(1440.0), px(110.0)), size(px(320.0), px(180.0)));
+    assert_eq!(call.placed()[2..], [carried]);
+    (call.cx.cx).simulate_window_scale_factor_change(window, 1.0);
+    call.cx.run_until_parked();
+    assert_eq!(call.placed()[2..], [carried], "still held");
 }
 
 /// Its buttons and its menu would stay over the picture, and over the game.

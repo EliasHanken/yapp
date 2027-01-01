@@ -52,10 +52,11 @@ pub(crate) enum TileEvent {
     PutBack,
     /// A share: stop watching it altogether.
     StopWatching,
-    /// It was dragged somewhere and let go: where, the system knows.
+    /// The system moved it somewhere, and it was let go.
     LetGo,
-    /// YAPP moves it itself: its top left comes here on the desktop; `done` once it's let go.
-    Moved { to: Point<Pixels>, done: bool },
+    /// YAPP moves it itself: this point of it, from its top left, comes under the pointer;
+    /// `done` once it's let go.
+    Carried { by: Point<Pixels>, done: bool },
     /// It was asked to be this wide; `done` once the corner is let go, or by a key.
     Sized { width: f32, done: bool },
     /// Into the next corner of its display, after the last one that of the next display.
@@ -65,6 +66,8 @@ pub(crate) enum TileEvent {
     /// Whether it can be seen, or the display it is on, changed: what to receive for it
     /// may have ([`Tile::asks`]).
     Sight,
+    /// Its display has other pixels to a point than before, and nobody is dragging it.
+    Rescaled,
 }
 
 /// What its menu offers: all that the pointer can do to it, in words.
@@ -366,6 +369,12 @@ impl Tile {
         }
     }
 
+    /// Nothing but its picture and name shows, as when nobody points at it.
+    #[cfg(all(windows, test))]
+    pub(super) fn is_bare(&self) -> bool {
+        !self.pointed_at && self.menu.target().is_none()
+    }
+
     /// The sizing corner was pressed.
     fn take_hold(&mut self, cx: &mut Context<Self>) {
         if let Some(from) = (self.ports.pointer)() {
@@ -401,14 +410,7 @@ impl Tile {
         match drag {
             Drag::Moves if held => {}
             Drag::Moves => cx.emit(TileEvent::LetGo),
-            Drag::Carried { by } => match pointer {
-                Some(pointer) => cx.emit(TileEvent::Moved {
-                    to: pointer - by,
-                    done: !held,
-                }),
-                None if held => {}
-                None => cx.emit(TileEvent::LetGo),
-            },
+            Drag::Carried { by } => cx.emit(TileEvent::Carried { by, done: !held }),
             Drag::Sizes { from, width } => {
                 let asked = pointer.map(|to| dragged_width(self.corner, width, from, to));
                 let width = asked.map_or(self.width, |asked| fitting(asked, self.widest));
@@ -652,6 +654,9 @@ impl Render for Tile {
         if scale != self.scale {
             self.scale = scale;
             cx.emit(TileEvent::Sight);
+            if self.drag.is_none() {
+                cx.emit(TileEvent::Rescaled);
+            }
         }
         self.images.set_scale(scale);
         let title = format!("{}, popped out of your call", self.person.display_name);
