@@ -325,6 +325,45 @@ async fn the_sharer_hears_the_most_that_one_of_them_can_use(pool: PgPool) {
     assert_eq!(watchers(&call.now(), call.alice.id), [call.bob.id], "still");
 }
 
+/// With one who watches, how much can be used is theirs: whether they made the window small, or
+/// hid it. Only whoever shares needs it, and the others don't even hear that it changed.
+#[sqlx::test(migrations = "./migrations")]
+async fn nobody_but_the_sharer_hears_how_much_of_it_can_be_used(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (room, alice, bob) = (call.room, call.alice.id, call.bob.id);
+    let large = async |call: &Call, up_to: u32| {
+        let body = json!({ "channel_id": room, "user_id": alice, "up_to": up_to });
+        call.does(&call.bob, Method::PUT, WATCHING, body).await;
+    };
+    call.shares_screen(&call.alice).await;
+    large(&call, 2160).await;
+    let watched = |c: &VoiceCompanyDto| watchers(c, alice) == [bob];
+    let told = call.alice.hears(room, "bob watches", watched).await;
+    assert_eq!(told.shares[0].up_to, Some(2160));
+    for other in [&mut call.bob, &mut call.kim] {
+        let told = other.hears(room, "bob watches", watched).await;
+        assert_eq!(told.shares[0].up_to, None);
+    }
+    for (up_to, is) in [(1440, Some(1440)), (1080, None), (2160, Some(2160))] {
+        large(&call, up_to).await;
+        let so = |c: &VoiceCompanyDto| watched(c) && c.shares[0].up_to == is;
+        call.alice.hears(room, "as large as bob has it", so).await;
+    }
+    hears_nothing(&mut call.kim.ws, "that bob's window changed").await;
+    hears_nothing(&mut call.bob.ws, "nor does bob's own app").await;
+    // Nor as they come back, or when something else changes.
+    for (who, is) in [
+        (&call.kim, None),
+        (&call.bob, None),
+        (&call.alice, Some(2160)),
+    ] {
+        let (id, token) = (who.id, who.token.clone());
+        let mut back = Person::new(&call.c, id, token).await;
+        let told = back.hears(room, "how it is", watched).await;
+        assert_eq!(told.shares[0].up_to, is);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn watching_takes_a_seat_and_a_share_there(pool: PgPool) {
     let mut call = Call::start(pool).await;
