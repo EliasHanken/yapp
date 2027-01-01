@@ -49,6 +49,12 @@ impl AgentsHere {
         (self.of(workspace)?.iter()).find(|agent| agent.bot.id == bot)
     }
 
+    /// Whether `user` is one, wherever.
+    pub(crate) fn has(&self, user: UserId) -> bool {
+        let mut all = self.known.values().flatten();
+        all.any(|agent| agent.bot.id == user)
+    }
+
     /// The first answer is on its way.
     pub(crate) fn waits(&self) -> bool {
         self.waits

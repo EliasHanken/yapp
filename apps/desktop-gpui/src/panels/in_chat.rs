@@ -338,6 +338,11 @@ impl Shell {
         })
     }
 
+    /// Whether `user` is known to be an agent, in this channel or anywhere.
+    pub(crate) fn is_an_agent(&self, user: UserId) -> bool {
+        self.agents_here.has(user) || self.panels.in_chat.agents.contains(&user)
+    }
+
     /// Whether `user` is known to be an agent: it has, or had since this channel was opened, a job
     /// here. Any other bot may be one too.
     pub(crate) fn is_known_agent(&mut self, user: UserId) -> bool {
