@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use yapp_domain::{ChannelId, DocId, UserId};
@@ -226,6 +226,22 @@ pub fn all(agents: &Path) -> Result<Vec<(Own, PathBuf)>> {
         folders.push((own, folder));
     }
     Ok(folders)
+}
+
+/// Whether no other agent works in `folder`, or in one around it or below. Two would write over each other,
+/// and each could steer the other.
+pub fn has_its_folder_alone(own: &Own, folder: &Path) -> Result<()> {
+    let real = folder.canonicalize();
+    let mine = real.as_deref().unwrap_or(folder);
+    for (whose, theirs) in all(own.all())? {
+        if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
+            bail!(
+                "Another of your agents works in {}. Give this one a folder of its own.",
+                theirs.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The agent called `name`, or the only one that `connect` made here.

@@ -809,6 +809,8 @@ impl Place {
                     tools: &tools,
                     cache: &cache,
                     git: true,
+                    steers: &[],
+                    notes: &[],
                 };
                 let mut all = settings::builder(&at, &secret, &opens)?;
                 settings::and_one_without_git(&mut all, &bare)?;

@@ -12,9 +12,10 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use yapp_domain::UserId;
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::job::shown::{plainly, quoted};
 use crate::own::Own;
+use crate::own_git;
 use crate::setup::{self, Talk};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +33,10 @@ pub enum Level {
 /// cost them.
 pub const WHAT_IT_COSTS: &str = "As a Builder it works in its folder without asking, reads the \
     project's .env, and reaches the web and the usual places for packages. So a bad package or page \
-    could send that project and its keys away: use test keys with a limit. Its commands can also talk \
+    could send that project and its keys away: use test keys with a limit. Orders aren't signed yet, so \
+    whoever runs your YAPP server or has your session can order it as you, and what's in the project can \
+    get out without a question here. Messages in its channel, pages in Docs and files of the project can \
+    steer it too. Its commands can also talk \
     to programs on this computer that listen on a port, such as a database without a password. Before \
     a command runs outside its sandbox it asks you here, each time.";
 
@@ -99,11 +103,16 @@ pub fn choose(
     let own = Own::find(agents, name)?;
     let _held = own.hold()?;
     let mut config = Config::read(&own)?;
+    let folder = config.folder.clone();
     let Some(ai) = &mut config.ai else {
         bail!("Levels are for an agent that yapp-agent run starts. This one has a console.");
     };
     if level == Level::Builder && ai.level() != Level::Builder {
+        config::has_its_folder_alone(&own, &folder)?;
         talk.say(WHAT_IT_COSTS)?;
+        if let Some(word) = own_git::word() {
+            talk.say(&word)?;
+        }
         setup::forget_what_was_typed();
         let answer = talk.ask("Make it a Builder? Type yes:")?;
         if answer.trim().to_lowercase() != "yes" {
@@ -200,6 +209,15 @@ mod tests {
             };
             choose(dir.path(), "atlas-bot", level, &mut talk).is_ok()
         };
+        // Another works in there by now, and could steer this one.
+        let (theirs, other) = (dir.path().join("other"), Own::at(dir.path().join("other")));
+        other.make().unwrap();
+        let mut config = Config::read(&own).unwrap();
+        config.folder = "/shop/web".into();
+        config.keep(&other).unwrap();
+        assert!(!choose(Level::Builder, "yes\n"));
+        assert_eq!(kept(&own), Some(Level::Careful));
+        std::fs::remove_dir_all(theirs).unwrap();
         for no in ["", "y\n", "no\n", "yes please\n"] {
             assert!(!choose(Level::Builder, no), "{no}");
             assert_eq!(kept(&own), Some(Level::Careful));

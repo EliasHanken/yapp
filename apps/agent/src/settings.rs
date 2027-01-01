@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, anyhow};
 use serde_json::{Value, json};
 
 use crate::list;
-pub use builder::{GIT_STEERS, Opens, and_one_without_git, builder};
+pub use builder::{GIT_STEERS, NOTES, Opens, and_one_without_git, builder};
 
 /// What we're called in `mcp.json`. Our tools are `mcp__yapp__…` by it.
 pub const SERVER: &str = "yapp";

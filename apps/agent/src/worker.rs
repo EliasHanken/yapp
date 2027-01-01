@@ -59,7 +59,7 @@ use crate::tools::{Call, Desk};
 use crate::wants::Wants;
 use crate::words::{Me, Word};
 use crate::yapp::{self, Heard, Post, Wish, Wishes};
-use crate::{at_home, place, settings, setup, start, tool};
+use crate::{at_home, look, notes, own_git, place, settings, setup, start, tool};
 use builds::Becomes;
 use docs::Docs;
 
@@ -440,7 +440,10 @@ impl Setup {
         };
         let walls = settings::claude(&places, &[], &secret, &below)?;
         let level = ai.level();
-        let top_git = folder::top_git(&folder);
+        let top_git = match level {
+            Level::Builder => folder::top_git_of_a_builder(&folder)?,
+            Level::Careful => folder::top_git(&folder),
+        };
         if level == Level::Builder && top_git == TopGit::Nothing {
             tell(NO_GIT);
         }
@@ -448,10 +451,16 @@ impl Setup {
         if level == Level::Builder {
             programs = at_home::folders(&around.home);
             let cache = at_home::cache_in(&at_home::caches(&around.home), own.path())?;
+            let git = look::goes_by(&folder);
+            for word in [git.word(&folder), own_git::word()].into_iter().flatten() {
+                tell(&word);
+            }
             let opens = Opens {
                 tools: &programs,
                 cache: &cache,
                 git: matches!(top_git, TopGit::Folder(_)),
+                steers: &git.places,
+                notes: &notes::taken_in(&folder),
             };
             builders = Some(settings::builder(&places, &secret, &opens)?);
         }
@@ -1247,10 +1256,11 @@ impl Worker {
                 tell(shown::GIVEN_UP);
                 return None;
             }
-            // For a command outside: git may have another folder by now, too.
-            let is_so = open.goes_by.as_ref().is_none_or(|files| {
-                files.is_still_so() && self.setup.guard.another_top_git().is_none()
-            });
+            // For a command outside: git may have another folder by now, too, and it can start git.
+            let is_so = open
+                .goes_by
+                .as_ref()
+                .is_none_or(|files| files.is_still_so() && self.setup.guard.new_git().is_none());
             if yes && !is_so {
                 now.no.get_or_insert(asks::NOT_THE_SAME);
                 now.job.is_refused();
@@ -1305,6 +1315,7 @@ impl Worker {
     async fn ends(&mut self, why: Option<Why>) {
         self.ends_the_ai().await;
         self.looks_what_came();
+        self.tells_new_names();
         self.docs.calls_off();
         let Some(mut now) = self.now.take() else {
             return;
@@ -1540,6 +1551,28 @@ impl Worker {
     fn looks_what_came(&mut self) {
         if let Some((why, told)) = self.setup.guard.new_git() {
             self.is_shut(&why, told);
+        }
+    }
+
+    /// What came into a Builder's folder in this job and can steer other tools: each once, and by name only
+    /// at its computer.
+    fn tells_new_names(&mut self) {
+        let Some(now) = &self.now else { return };
+        let new = self.setup.guard.names_that_came();
+        if new.is_empty() {
+            return;
+        }
+        tell(&folder::came_along(&new, &self.setup.folder));
+        self.says(now.order.id(), shown::CAME_ALONG.to_owned());
+        let kept = serde_json::to_string(&self.setup.guard.gits);
+        let kept = kept.map_err(anyhow::Error::from);
+        let kept = kept.and_then(|kept| {
+            self.setup
+                .own
+                .put(&self.setup.own.gits(), &kept, own::Kind::Kept)
+        });
+        if let Err(why) = kept {
+            tell(&format!("{why:#}"));
         }
     }
 

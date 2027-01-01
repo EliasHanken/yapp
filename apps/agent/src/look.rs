@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use panel_helper::terminal_safe;
 
-use crate::folder::looks_like_git;
+use crate::folder::{self, TopGit, in_the_project, looks_like_git};
 use crate::settings::{NO_FILES, NO_FOLDERS};
 
 /// More than anybody reads.
@@ -27,7 +27,11 @@ const GIT_ANSWERS: Duration = Duration::from_secs(60);
 /// These steer other tools too: they say what runs once a folder is opened or pushed. The agent
 /// may write them, as a person would ask it to, so it's here that they're seen.
 const FOLDERS_TOO: [&str; 2] = [".circleci", ".devcontainer"];
-const FILES_TOO: [&str; 4] = [
+const FILES_TOO: [&str; 8] = [
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
     ".gitlab-ci.yml",
     ".envrc",
     ".devcontainer.json",
@@ -90,6 +94,7 @@ pub fn look(folder: &Path) -> Result<Vec<String>> {
         folder: &folder,
         lines: BTreeSet::new(),
     };
+    found.the_top()?;
     found.walk(&folder)?;
     // What's gone isn't met on the way.
     let changed = git.iter().flat_map(|git| &git.changed);
@@ -127,6 +132,30 @@ impl Found<'_> {
             true => Rank::Git,
         };
         self.add_as(rank, path, &format!("{what}{programs}"));
+    }
+
+    /// Its own git, which isn't met on the way.
+    fn the_top(&mut self) -> Result<()> {
+        let own = self.folder.join(".git");
+        if folder::top_git(self.folder) == TopGit::Else {
+            let what = "isn't whole, or leads elsewhere, so git goes by something else";
+            self.add_as(Rank::StartsPrograms, &own, what);
+        }
+        if looks_like_git(self.folder) {
+            let programs = programs(self.folder);
+            let line = format!(". (the project itself): looks like a git folder{programs}");
+            self.lines
+                .insert((Rank::StartsPrograms, PathBuf::new(), line));
+        }
+        let its = goes_by(self.folder);
+        for place in &its.places {
+            let what = format!(
+                "git goes by it, by the project's own settings ({})",
+                its.named()
+            );
+            self.add_as(Rank::StartsPrograms, place, &what);
+        }
+        Ok(())
     }
 
     fn walk(&mut self, inside: &Path) -> Result<()> {
@@ -270,6 +299,85 @@ fn programs(git: &Path) -> String {
     }
 }
 
+/// What the project's own git starts or reads by its settings.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GoesBy {
+    /// Which settings say so, or that they can't be read.
+    settings: BTreeSet<String>,
+    /// What of it lies in the project, where an agent writes.
+    pub places: Vec<PathBuf>,
+}
+
+impl GoesBy {
+    pub fn named(&self) -> String {
+        self.settings.iter().cloned().collect::<Vec<_>>().join(", ")
+    }
+
+    /// For the person of a Builder, if there's something.
+    pub fn word(&self, folder: &Path) -> Option<String> {
+        let places = self.places.iter().map(|place| {
+            let place = place.strip_prefix(folder).unwrap_or(place);
+            folder::in_a_line(&place.display().to_string())
+        });
+        let places = places.collect::<Vec<_>>().join(", ");
+        let shut = match places.is_empty() {
+            true => String::new(),
+            false => format!(" It can't change these, which they name: {places}."),
+        };
+        (!self.settings.is_empty()).then(|| {
+            format!(
+                "Git in this project starts or reads more by its settings: {}.{shut} What else goes along \
+                 we can't tell, so look before you commit what it made.",
+                self.named()
+            )
+        })
+    }
+}
+
+/// Of the git right in `folder`, a real path.
+pub fn goes_by(folder: &Path) -> GoesBy {
+    let git = folder.join(".git");
+    let mut all = GoesBy::default();
+    let mut places = BTreeSet::new();
+    for config in ["config", "config.worktree"] {
+        let Some(settings) = settings_in(&git.join(config)) else {
+            let what = format!("whatever is in {config}, which can't be read here");
+            all.settings.insert(what);
+            continue;
+        };
+        for (name, value) in naming(&settings) {
+            let is_a_path = ["hookspath", "path", "worktree", "attributesfile"];
+            let is_a_path = is_a_path
+                .iter()
+                .any(|key| name.ends_with(&format!(".{key}")));
+            places.extend(places_in(&value, is_a_path, folder, &git));
+            all.settings.insert(name);
+        }
+    }
+    all.places = places.into_iter().collect();
+    all
+}
+
+/// The files and folders of the project that `value` names: as a whole, or as words of a command. Of one
+/// that `is_a_path` also what isn't there yet, as it could be made.
+fn places_in(value: &str, is_a_path: bool, folder: &Path, git: &Path) -> Vec<PathBuf> {
+    let value = value.trim_matches(['"', '!', ' ']);
+    let ends = |c: char| c.is_whitespace() || "'\"\\;|&()<>=`".contains(c);
+    let words = value.split(ends).filter(|word| !word.is_empty());
+    let all = words.map(|word| (word, false)).chain([(value, true)]);
+    let places = all.flat_map(|(word, is_whole)| {
+        // Git counts some from the project, and some from its own folder.
+        [folder, git].into_iter().flat_map(move |from| {
+            let named = in_the_project(folder, &from.join(word)).filter(|named| named != git);
+            let named = named.filter(|named| named.exists() || is_whole && is_a_path);
+            let real = named.as_ref().and_then(|named| named.canonicalize().ok());
+            let real = real.and_then(|real| in_the_project(folder, &real));
+            named.into_iter().chain(real)
+        })
+    });
+    places.collect()
+}
+
 /// What's in the file with settings at `path`, empty if there's none, or nothing if it isn't a
 /// plain file of a usual size: a named pipe would never end.
 fn settings_in(path: &Path) -> Option<String> {
@@ -288,7 +396,7 @@ fn settings_in(path: &Path) -> Option<String> {
 }
 
 /// What `run` says, if it ends well within `patience`. It's ended after that.
-fn answer_of(run: &mut Command, patience: Duration) -> Option<String> {
+pub(crate) fn answer_of(run: &mut Command, patience: Duration) -> Option<String> {
     let since = Instant::now();
     let mut asked = run.stdout(Stdio::piped()).spawn().ok()?;
     let mut out = asked.stdout.take()?;
@@ -314,8 +422,13 @@ fn answer_of(run: &mut Command, patience: Duration) -> Option<String> {
 /// Settings in `config` that name a program, or another file with settings. Git knows more ways
 /// than anybody lists, so the folder is shown without them too.
 fn programs_in(config: &str) -> BTreeSet<String> {
+    naming(config).into_iter().map(|(name, _)| name).collect()
+}
+
+/// The same with what each names.
+fn naming(config: &str) -> Vec<(String, String)> {
     let mut section = String::new();
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     for line in config.lines() {
         let mut line = line.trim();
         if let Some(head) = line.strip_prefix('[') {
@@ -366,7 +479,7 @@ fn programs_in(config: &str) -> BTreeSet<String> {
             ),
         };
         if names_one {
-            found.insert(format!("{section}.{key}"));
+            found.push((format!("{section}.{key}"), value.to_owned()));
         }
     }
     found
@@ -432,6 +545,68 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What lies in the project can be written by an agent, and the person's git starts it.
+    #[test]
+    fn what_the_projects_own_git_goes_by_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        fs::create_dir(folder.join("tools")).unwrap();
+        fs::write(folder.join("tools/clean.js"), "").unwrap();
+        fs::write(folder.join("shared"), "").unwrap();
+        let with = |config: &str| {
+            fs::write(folder.join(".git/config"), config).unwrap();
+            goes_by(&folder)
+        };
+        assert_eq!(with("[core]\n\tbare = false\n"), GoesBy::default());
+        for (config, name, place) in [
+            (
+                "[core]\nhooksPath = .githooks",
+                "core.hookspath",
+                ".githooks",
+            ),
+            ("[include]\npath = ../shared", "include.path", "shared"),
+            ("[include]\npath = ../none", "include.path", "none"),
+            (
+                "[filter \"x\"]\nclean = \"node tools/clean.js %f\"",
+                "filter.clean",
+                "tools/clean.js",
+            ),
+        ] {
+            let its = with(config);
+            assert!(its.places.contains(&folder.join(place)), "{its:?}");
+            let word = its.word(&folder).unwrap();
+            assert!(word.contains(name) && word.contains(place), "{word}");
+            let found = look(&folder).unwrap();
+            let place = folder.join(place);
+            let place = place.strip_prefix(&folder).unwrap().to_str().unwrap();
+            assert!(
+                found.iter().any(|line| line.starts_with(place)),
+                "{found:?}"
+            );
+        }
+        let its = with("[core]\nhooksPath = /usr/share/hooks\n[diff]\nexternal = less");
+        assert!(
+            its.places.iter().all(|place| place.ends_with("less")),
+            "{its:?}"
+        );
+        assert!(its.word(&folder).unwrap().contains("diff.external"));
+    }
+
+    #[test]
+    fn the_project_itself_can_look_like_a_git_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        fs::create_dir(folder.join("refs")).unwrap();
+        fs::write(folder.join("HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(folder.join("config"), "[core]\nfsmonitor = ./x").unwrap();
+        fs::create_dir(folder.join(".git")).unwrap();
+        let found = look(folder).unwrap().join("\n");
+        for part in ["the project itself", "core.fsmonitor", ".git: isn't whole"] {
+            assert!(found.contains(part), "{part}: {found}");
+        }
+    }
 
     /// A project with one commit.
     struct Shop(tempfile::TempDir);

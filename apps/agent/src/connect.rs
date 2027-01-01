@@ -25,7 +25,7 @@ use crate::own::Own;
 use crate::setup::{self, Found, Talk};
 use crate::tool::{self, Pays, Tool};
 use crate::trust::Trust;
-use crate::{at_home, config, start};
+use crate::{at_home, config, own_git, start};
 
 const USED_UP: &str = "The line is used up. Get a new one in YAPP";
 
@@ -74,7 +74,7 @@ pub async fn run(
     let mut agent = agent.context(USED_UP)?;
     let own = Own::named(agents, &agent.found.agent)?;
     agent.config.tabs = Before::of(&own).tabs;
-    agent.has_its_folder_alone(&own).context(USED_UP)?;
+    config::has_its_folder_alone(&own, &agent.config.folder).context(USED_UP)?;
     let before = Trust::before(&own)?;
     if let Some(ai) = &mut agent.config.ai
         && level::IS_HERE
@@ -100,6 +100,11 @@ pub async fn run(
         fetched.context(USED_UP)?;
     }
     let key = agent.write(&own, before, line.owner_key)?;
+    if agent.config.ai.as_ref().map(Ai::level) == Some(Level::Builder)
+        && let Some(word) = own_git::word()
+    {
+        talk.say(&word)?;
+    }
     talk.say(&format!(
         "{} is connected.\nIts own key: {key}. YAPP doesn't show it yet.",
         agent.found.name
@@ -259,20 +264,6 @@ impl Agent {
             secrets,
             node: here.node,
         })
-    }
-
-    /// Two in one folder would write over each other, and each could steer the other.
-    fn has_its_folder_alone(&self, own: &Own) -> Result<()> {
-        let mine = &self.config.folder;
-        for (whose, theirs) in config::all(own.all())? {
-            if whose != *own && (mine.starts_with(&theirs) || theirs.starts_with(mine)) {
-                bail!(
-                    "Another of your agents works in {}. Give this one a folder of its own.",
-                    theirs.display()
-                );
-            }
-        }
-        Ok(())
     }
 
     /// What its person has to know before their yes. The rest is [`more`](Self::more).

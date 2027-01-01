@@ -1,9 +1,10 @@
 //! The one folder an agent works in, and which can't be it. Asked by [`crate::setup`] and
 //! again at every start, as a folder changes.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -29,6 +30,9 @@ const SIGN_INS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
 /// How many new names a start says at most.
 const MOST_NAMED: usize = 10;
+
+/// Git reads no more of `HEAD`.
+const HEADS_MOST: u64 = 256;
 
 /// How many letters of one are said.
 const MOST_LETTERS: usize = 100;
@@ -93,9 +97,7 @@ pub fn check(folder: &Path, around: &Around) -> Result<PathBuf> {
     if !folder.is_dir() {
         bail!("{shown} isn't a folder.");
     }
-    // They mean something else in Claude Code's rules, so a wall would stand elsewhere.
-    let odd = |c: char| c.is_control() || "*?[]{}()!\\".contains(c);
-    if folder.to_str().is_none_or(|path| path.contains(odd)) {
+    if folder.to_str().is_none_or(|path| path.contains(is_odd)) {
         bail!(
             "The path of the folder has a sign in it that Claude Code's rules read another way \
              (such as * ? [ ] {{ }} ( ) ! \\). Pick a folder without."
@@ -216,18 +218,104 @@ fn nothing_planted(folder: &Path) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopGit {
     Nothing,
-    /// A plain folder, by the disk and the number it has there.
+    /// A plain folder that git goes by, by the disk and the number it has there.
     Folder(Option<(u64, u64)>),
-    /// A link, a file that leads elsewhere, or something that can't be looked at.
+    /// A link, a file that leads elsewhere, something that can't be looked at, or a folder that git
+    /// passes over as it isn't whole.
     Else,
 }
 
 pub fn top_git(folder: &Path) -> TopGit {
-    match fs::symlink_metadata(folder.join(".git")) {
-        Ok(there) if there.is_dir() => TopGit::Folder(number(&there)),
+    let git = folder.join(".git");
+    match fs::symlink_metadata(&git) {
+        Ok(there) if there.is_dir() && is_whole(&git) => TopGit::Folder(number(&there)),
         Err(e) if e.kind() == ErrorKind::NotFound => TopGit::Nothing,
         Ok(_) | Err(_) => TopGit::Else,
     }
+}
+
+/// The same for an agent that's to be a Builder: its commands may write in there and beside it, so what
+/// git goes by has to be sure from the start.
+pub fn top_git_of_a_builder(folder: &Path) -> Result<TopGit> {
+    let git = top_git(folder);
+    if git == TopGit::Else {
+        bail!(
+            "{} isn't whole, so git passes over it and goes by what lies beside it. Look what's in there \
+             before you run git in this folder, and mend it or take it away. Then start the agent again.",
+            folder.join(".git").display()
+        );
+    }
+    if looks_like_git(folder) {
+        bail!(
+            "{} itself holds what git takes for a folder of its own: HEAD, with objects or refs. Git takes \
+             the programs it starts from there. Look who put that in, or pick another folder.",
+            folder.display()
+        );
+    }
+    Ok(git)
+}
+
+/// `path` without the steps back, if it's then in `folder`, and a wall can name it: Claude Code's rules read
+/// some signs another way.
+pub fn in_the_project(folder: &Path, path: &Path) -> Option<PathBuf> {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(plain.pop()),
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    let named = plain.to_str().is_some_and(|path| !path.contains(is_odd));
+    (named && plain != folder && plain.starts_with(folder)).then_some(plain)
+}
+
+/// They mean something else in Claude Code's rules, so a wall would stand elsewhere.
+fn is_odd(c: char) -> bool {
+    c.is_control() || "*?[]{}()!\\".contains(c)
+}
+
+/// Git's own rule for a folder called `.git`. One that isn't like this it passes over.
+fn is_whole(git: &Path) -> bool {
+    let can_enter = |name: &str| fs::metadata(git.join(name).join(".")).is_ok();
+    has_a_head(git) && can_enter("objects") && can_enter("refs")
+}
+
+/// Whether `HEAD` in there names a branch or a commit.
+fn has_a_head(git: &Path) -> bool {
+    let head = git.join("HEAD");
+    if let Ok(to) = fs::read_link(&head) {
+        return to.starts_with("refs");
+    }
+    let mut text = Vec::new();
+    let file = open_plain(&head).map(|file| file.take(HEADS_MOST));
+    if file.is_none_or(|mut file| file.read_to_end(&mut text).is_err()) {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&text);
+    match text.strip_prefix("ref:") {
+        Some(branch) => branch.trim_start().starts_with("refs/"),
+        None => {
+            let id = text.get(..40);
+            id.is_some_and(|id| id.bytes().all(|c| c.is_ascii_hexdigit()))
+        }
+    }
+}
+
+/// The plain file at `path`. Anything else in its place, such as a pipe that nobody writes to, would hold
+/// us for ever.
+pub fn open_plain(path: &Path) -> Option<fs::File> {
+    let mut open = fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+    }
+    let file = open.open(path).ok()?;
+    file.metadata()
+        .is_ok_and(|there| there.is_file())
+        .then_some(file)
 }
 
 /// Something in the folder as the disk knows it. Another one at the same path isn't it.
@@ -247,7 +335,7 @@ struct Closed {
     changed: Option<(i64, i64)>,
 }
 
-/// A folder that git takes for its own by what lies in it, whatever it's called.
+/// A folder that git takes for its own, by its name or by what lies in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Bare {
     folder: Known,
@@ -281,8 +369,44 @@ pub enum New {
 }
 
 impl Gits {
+    pub fn without_names(self) -> Gits {
+        Gits {
+            names: None,
+            ..self
+        }
+    }
+
+    /// Whether `path` was found, whatever it is.
+    pub fn has(&self, path: &Path) -> bool {
+        let names = self.names.iter().flatten().map(PathBuf::as_path);
+        let bares = self.bares.iter().flatten().map(|bare| &*bare.folder.path);
+        let gits = self.found.iter().map(|git| &*git.path);
+        names.chain(bares).chain(gits).any(|found| found == path)
+    }
+
+    /// A `.claude` further down with something in it that starts programs for Claude Code. At the start there
+    /// was none ([`check`]), so it came in with a folder, and Claude Code loads some of it from there.
+    pub fn starts_programs(&self) -> Option<PathBuf> {
+        let all = self.names.iter().flatten();
+        let mut all = all.filter(|path| {
+            path.file_name()
+                .is_some_and(|name| is_called(name, ".claude"))
+        });
+        all.find_map(|folder| {
+            SETTINGS
+                .iter()
+                .map(|name| folder.join(name))
+                .find(|file| is_there(file))
+        })
+    }
+
+    /// From now on the names that are there are known, and those of `now` are they.
+    pub fn knows_the_names_of(&mut self, now: Gits) {
+        self.names = now.names;
+    }
+
     /// The names in here that weren't in `before`, if both looked for them.
-    fn new_names<'a>(&'a self, before: &'a Gits) -> impl Iterator<Item = &'a PathBuf> {
+    pub fn new_names<'a>(&'a self, before: &'a Gits) -> impl Iterator<Item = &'a PathBuf> {
         let both = before.names.as_ref().zip(self.names.as_ref());
         both.into_iter()
             .flat_map(|(before, now)| now.iter().filter(|name| !before.contains(name)))
@@ -326,26 +450,44 @@ pub fn new_since_last(last: &str, now: &Gits, folder: &Path) -> Option<String> {
         let name = shown(&one.folder.path, folder);
         format!("{name} (a folder that can't be read)")
     });
-    let all: Vec<_> = git
+    let mut all: Vec<_> = git
         .map(|git| &git.path)
         .chain(now.new_bares(&last))
         .chain(now.new_names(&last))
         .map(|new| shown(new, folder))
         .chain(closed)
         .collect();
-    let more = match all.len().saturating_sub(MOST_NAMED) {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    let named = all.iter().take(MOST_NAMED).cloned().collect::<Vec<_>>();
+    // A new one is new by what's in it, too.
+    let mut named = BTreeSet::new();
+    all.retain(|new| named.insert(new.clone()));
     (!all.is_empty()).then(|| {
         format!(
             "New in the agent's folder since the last start, and able to start or steer your tools: \
-             {}{more}. If you didn't make that, look at it before you run git or open anything \
+             {}. If you didn't make that, look at it before you run git or open anything \
              there, and take it away. From here on it counts as yours. To see more: yapp-agent look",
-            named.join(", ")
+            the_first_of(&all)
         )
     })
+}
+
+/// Names that steer other tools and came while a Builder worked, for its person. Packages bring many
+/// along, so they stop nothing.
+pub fn came_along(new: &[PathBuf], folder: &Path) -> String {
+    let all: Vec<_> = new.iter().map(|new| shown(new, folder)).collect();
+    format!(
+        "New in the agent's folder, and able to steer your tools once you open it or start another AI \
+         there: {}. A package can have brought it along. To see what it is: yapp-agent look",
+        the_first_of(&all)
+    )
+}
+
+fn the_first_of(all: &[String]) -> String {
+    let named = all.iter().take(MOST_NAMED).cloned().collect::<Vec<_>>();
+    let named = named.join(", ");
+    match all.len().saturating_sub(MOST_NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }
 
 /// The look took longer than it may.
@@ -400,6 +542,8 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
             if is_called(&entry.file_name(), ".git") {
                 if inside != folder {
                     gits.found.extend(known(entry.path())?.map(|(git, _)| git));
+                    // It can be moved out, get other settings there and come back as the same folder.
+                    bares.extend(bare(&entry.path())?);
                 }
                 continue;
             }
@@ -420,7 +564,7 @@ pub fn bans_below(folder: &Path, until: Option<Instant>, names: bool) -> Result<
 
 /// Whether a disk may take `name` for `banned`. A Mac's does so whatever the case, and for two letters
 /// that aren't plain ones.
-fn is_called(name: &OsStr, banned: &str) -> bool {
+pub fn is_called(name: &OsStr, banned: &str) -> bool {
     if name.is_ascii() {
         return name.eq_ignore_ascii_case(banned);
     }
@@ -1000,6 +1144,25 @@ mod tests {
         assert_eq!(look().new_since(&before), Some(New::Bare(away)));
     }
 
+    #[test]
+    fn a_git_folder_that_was_away_and_came_back_another_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (folder, away) = (top.join("shop"), top.join("away"));
+        let lib = folder.join("lib");
+        fs::create_dir_all(lib.join(".git")).unwrap();
+        fs::write(lib.join(".git/config"), "").unwrap();
+        let before = gits_below(&folder, None).unwrap();
+        fs::rename(&lib, &away).unwrap();
+        fs::rename(&away, &lib).unwrap();
+        assert_eq!(gits_below(&folder, None).unwrap().new_since(&before), None);
+        fs::rename(&lib, &away).unwrap();
+        fs::write(away.join(".git/config"), "[core]").unwrap();
+        fs::rename(&away, &lib).unwrap();
+        let new = gits_below(&folder, None).unwrap().new_since(&before);
+        assert_eq!(new, Some(New::Bare(lib.join(".git"))));
+    }
+
     /// The Mac's sandbox goes by paths, and asks nothing about what's in a folder that's moved.
     #[cfg(target_os = "macos")]
     #[test]
@@ -1041,6 +1204,70 @@ mod tests {
             assert!(is_called(OsStr::new(name), banned), "{name}");
         }
         assert!(!is_called(OsStr::new(".vécode"), ".vscode"));
+    }
+
+    fn whole(git: &Path) {
+        for part in ["objects", "refs"] {
+            fs::create_dir_all(git.join(part)).unwrap();
+        }
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    /// Git is asked each time, so that our rule stays its own.
+    #[test]
+    fn a_git_folder_that_isnt_whole_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let git = folder.join(".git");
+        whole(&git);
+        let gits_word = || {
+            let asked = std::process::Command::new("git")
+                .args(["rev-parse", "--git-dir"])
+                .current_dir(&folder)
+                .env("GIT_CEILING_DIRECTORIES", &folder)
+                .output();
+            asked.unwrap().status.success()
+        };
+        let head = git.join("HEAD");
+        let is_whole = || matches!(top_git(&folder), TopGit::Folder(_));
+        for (text, goes) in [
+            ("ref: refs/heads/main\n", true),
+            ("ref:refs/heads/x", true),
+            (&*"a1".repeat(20), true),
+            ("ref: heads/main", false),
+            ("main", false),
+            ("", false),
+        ] {
+            fs::write(&head, text).unwrap();
+            assert_eq!((is_whole(), gits_word()), (goes, goes), "{text:?}");
+            assert_eq!(top_git_of_a_builder(&folder).is_ok(), goes);
+        }
+        fs::remove_file(&head).unwrap();
+        assert!(!is_whole() && !gits_word());
+        for (to, goes) in [("refs/heads/none", true), ("config", false)] {
+            std::os::unix::fs::symlink(to, &head).unwrap();
+            assert_eq!((is_whole(), gits_word()), (goes, goes), "{to}");
+            fs::remove_file(&head).unwrap();
+        }
+        nix::unistd::mkfifo(&head, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert!(!is_whole(), "and it doesn't wait for a word");
+        fs::remove_file(&head).unwrap();
+        for part in ["objects", "refs"] {
+            whole(&git);
+            let may = |mode| {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::Permissions::from_mode(mode);
+                fs::set_permissions(git.join(part), mode).unwrap();
+            };
+            may(0o000);
+            assert!(!is_whole() && !gits_word(), "{part}");
+            may(0o755);
+            assert!(is_whole() && gits_word());
+        }
+        // Beside it, and then git may go by that.
+        whole(&folder);
+        let why = top_git_of_a_builder(&folder).unwrap_err().to_string();
+        assert!(why.contains("itself holds"), "{why}");
     }
 
     #[test]

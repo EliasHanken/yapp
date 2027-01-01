@@ -11,13 +11,13 @@ use crate::abilities;
 use crate::claude::Version;
 use crate::deletes::{self, Deletes};
 use crate::folder::{
-    Gits, New, TooLong, TopGit, bans_below, in_a_line, no_settings_of_its_own, top_git,
+    Gits, New, TooLong, TopGit, bans_below, in_a_line, is_called, no_settings_of_its_own, top_git,
 };
 use crate::level::Level;
 use crate::outside;
 use crate::settings::{
-    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, OURS, OUTSIDE, is_listed, may_steer,
-    ours,
+    ASKED_ABOUT, AUTO, BACKGROUND, HOOK, ITS_COMMAND, MODE, NO_FILES, NO_FOLDERS, OURS, OUTSIDE,
+    is_listed, may_steer, ours,
 };
 
 /// How long the look for a new `.git` may take. Claude Code waits twice as long for us, and then
@@ -231,6 +231,27 @@ impl Guard {
         !file.is_absolute() || has_git(file) || really(file).is_none_or(|real| has_git(&real))
     }
 
+    /// Claude Code's rules go by the letters, and a Mac's disk takes `claude.md` for `CLAUDE.md`. So one that's
+    /// shut or asked about would be written without either.
+    fn is_spelled_another_way(&self, asked: &Value) -> Option<&'static str> {
+        let file = Path::new(asked["file"].as_str().unwrap_or_default());
+        let inside = file.strip_prefix(&self.folder).ok()?;
+        let mut parts = inside
+            .iter()
+            .map(|part| (part, NO_FOLDERS.iter().chain(&NO_FILES)));
+        let at_the_top = inside
+            .iter()
+            .next()
+            .filter(|first| is_called(first, "HEAD"));
+        if at_the_top.is_some_and(|first| first != "HEAD") {
+            return Some("HEAD");
+        }
+        parts.find_map(|(part, mut names)| {
+            let name = names.find(|name| is_called(part, name))?;
+            (part != *name).then_some(*name)
+        })
+    }
+
     /// A tool of ours that a console in "Ask me" asks about. In Auto it does so with `asks`.
     pub fn look_at_ours(&self, tool: &str, asks: bool) -> Verdict {
         match self.auto.is_some() && asks && ASKED_ABOUT.map(ours).contains(&tool.to_owned()) {
@@ -242,9 +263,16 @@ impl Guard {
     /// The file that `asked` tells of. In Auto, with `asks`, a write is asked about where a console
     /// started in "Ask me" would ask: by the name, and by where a link on the way leads.
     pub fn look_at_file(&self, asked: &Value, asks: bool) -> Verdict {
-        if self.builds && asked["tool"] != "Read" && self.is_in_git(asked) {
-            let why = "Nothing is written in .git with this tool. Use git in a command.";
-            return Verdict::No(why.to_owned());
+        if self.builds && asked["tool"] != "Read" {
+            if self.is_in_git(asked) {
+                let why = "Nothing is written in .git with this tool. Use git in a command.";
+                return Verdict::No(why.to_owned());
+            }
+            if let Some(name) = self.is_spelled_another_way(asked) {
+                return Verdict::No(format!(
+                    "This computer takes that name for {name}. Write it so."
+                ));
+            }
         }
         if self.auto.is_none() || !asks || asked["tool"] == "Read" {
             return Verdict::GoesOn;
@@ -273,15 +301,30 @@ impl Guard {
         self.new_git_by(Instant::now() + LOOKS)
     }
 
-    /// Why a Builder does nothing once its project's own `.git` is another one than at the start. No
-    /// command in the sandbox can do that, so one outside did, or its person.
+    /// Names that steer other tools and came since the last time. Only a Builder is asked: for the others
+    /// one is enough to stop ([`Guard::new_git`]).
+    pub fn names_that_came(&mut self) -> Vec<PathBuf> {
+        let Some(before) = self.gits.as_mut().filter(|_| self.builds) else {
+            return Vec::new();
+        };
+        // If it can't be looked through, that was said already.
+        let Ok(now) = bans_below(&self.folder, Some(Instant::now() + LOOKS), true) else {
+            return Vec::new();
+        };
+        let new = now.new_names(before).cloned().collect();
+        before.knows_the_names_of(now);
+        new
+    }
+
+    /// Why a Builder does nothing once its project's own `.git` is another one than at the start, or one
+    /// that git passes over. A command in the sandbox can only do the second.
     pub fn another_top_git(&self) -> Option<(String, &'static str)> {
         let is = top_git(&self.folder);
         if !self.builds || (is == self.top_git && is != TopGit::Else) {
             return None;
         }
         let why = format!(
-            "{} isn't what it was when this agent was started: it came, went or was replaced. Git \
+            "{} isn't what it was when this agent was started: it came, went, was replaced or isn't whole. Git \
              takes the programs it starts from there. Tell your person: don't run git in this folder \
              before you looked at it. If it's yours, start the agent again.",
             self.folder.join(".git").display()
@@ -313,6 +356,19 @@ impl Guard {
             Err(why) => return Some((format!("{why:#}"), CLOSED)),
         };
         let runs = self.runs_in();
+        if let Some(file) = now.starts_programs() {
+            let why = format!(
+                "{} turned up since this {runs} was started, and it can start programs outside the sandbox. \
+                 Tell your person: look what's in it, and take it away.",
+                file.display()
+            );
+            return Some((why, SETTINGS));
+        }
+        // A Builder's packages bring names along. Its person hears of them at the end of the job.
+        let now = match self.builds {
+            true => now.without_names(),
+            false => now,
+        };
         Some(match now.new_since(before)? {
             New::Git(git) => {
                 let why = format!(
@@ -509,7 +565,7 @@ fn decides(what: &str, why: &str) -> Value {
 mod tests {
     use super::*;
     use crate::folder::gits_below;
-    use crate::settings::{NO_FILES, NO_FOLDERS, TOOLS};
+    use crate::settings::TOOLS;
 
     fn guard() -> (tempfile::TempDir, Guard) {
         let home = tempfile::tempdir().unwrap();
@@ -1192,6 +1248,39 @@ mod tests {
     }
 
     /// A Builder, and another that isn't one.
+    /// As `git init` makes it.
+    fn whole(git: &Path) {
+        for part in ["objects", "refs"] {
+            std::fs::create_dir_all(git.join(part)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    /// Packages bring such names along, so its person is told of them, each once.
+    #[test]
+    fn a_new_name_doesnt_stop_a_builder() {
+        let (_home, builder, _) = both();
+        let mut builder = Guard {
+            gits: Some(bans_below(&builder.folder, None, true).unwrap()),
+            ..builder
+        };
+        let new = builder.folder.join("vendor/x/.github");
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(builder.look(&step(&builder, "Bash", MODE)), Verdict::GoesOn);
+        assert!(builder.is_right());
+        assert_eq!(builder.names_that_came(), [new]);
+        assert!(builder.names_that_came().is_empty());
+        // Claude Code would load these from there.
+        let its = builder.folder.join("vendor/x/.claude");
+        std::fs::create_dir_all(its.join("agents")).unwrap();
+        let verdict = builder.look(&step(&builder, "Bash", MODE));
+        assert!(matches!(&verdict, Verdict::Shut(why, _) if why.contains("outside the sandbox")));
+        std::fs::remove_dir_all(its).unwrap();
+        assert!(builder.is_right());
+        std::fs::create_dir(builder.folder.join("vendor/x/.git")).unwrap();
+        assert!(!builder.is_right());
+    }
+
     fn both() -> (tempfile::TempDir, Guard, Guard) {
         let (home, careful) = guard();
         let builder = Guard {
@@ -1278,6 +1367,21 @@ mod tests {
         for file in ["src/main.rs", ".gitignore", "new/folder/x.git"] {
             assert_eq!(look("Write", &folder.join(file)), Verdict::GoesOn, "{file}");
         }
+        let others = [
+            "claude.md",
+            "src/Claude.md",
+            ".VSCODE/tasks.json",
+            "src/.v\u{17f}code/x",
+            "head",
+        ];
+        for file in others {
+            let verdict = look("Write", &folder.join(file));
+            assert!(matches!(verdict, Verdict::No(_)), "{file}");
+        }
+        // By these letters Claude Code's own rules count.
+        for file in ["CLAUDE.md", ".vscode/tasks.json", "src/head"] {
+            assert_eq!(look("Write", &folder.join(file)), Verdict::GoesOn, "{file}");
+        }
         // It wasn't told which.
         let verdict = look("Edit", Path::new("${tool_input.file_path}"));
         assert!(matches!(verdict, Verdict::No(_)));
@@ -1311,7 +1415,7 @@ mod tests {
             let (_home, builder, _) = both();
             let git = builder.folder.join(".git");
             if had_one {
-                std::fs::create_dir(&git).unwrap();
+                whole(&git);
             }
             let builder = Guard {
                 top_git: top_git(&builder.folder),
@@ -1325,14 +1429,20 @@ mod tests {
             assert!(is_shut(builder.look(&step(&builder, "Bash", MODE))));
             assert!(!builder.is_right());
         };
-        stops(&|git| std::fs::create_dir(git).unwrap(), false);
+        stops(&|git| whole(git), false);
         stops(&|git| std::fs::write(git, "gitdir: /x").unwrap(), false);
         stops(&|git| std::os::unix::fs::symlink("/x", git).unwrap(), false);
-        stops(&|git| std::fs::remove_dir(git).unwrap(), true);
+        stops(&|git| std::fs::remove_dir_all(git).unwrap(), true);
+        // The same folder, and git passes over it.
+        stops(
+            &|git| std::fs::rename(git.join("HEAD"), git.with_file_name("HEAD")).unwrap(),
+            true,
+        );
+        stops(&|git| std::fs::remove_dir(git.join("refs")).unwrap(), true);
         stops(
             &|git| {
                 std::fs::rename(git, git.with_file_name("old")).unwrap();
-                std::fs::create_dir(git).unwrap();
+                whole(git);
             },
             true,
         );

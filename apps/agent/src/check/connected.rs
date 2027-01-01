@@ -218,6 +218,8 @@ pub fn way_today(way: Way) -> Result<String> {
                 tools: &at_home::folders_by_name(at.agents),
                 cache: Path::new("/cache"),
                 git: true,
+                steers: &[],
+                notes: &[],
             };
             let walls = settings::builder(&at, "", &opens)?;
             // A project without a git folder has others.

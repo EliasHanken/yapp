@@ -273,6 +273,10 @@ pub const LEFT_ITS_WALLS: &str = "The AI on my computer switched to a way of wor
 pub const REFUSED_ALL: &str = "Something wasn't right on my computer, so my program refused my steps. \
     The channel says what.";
 
+/// At the end of a job, where names came along that no wall holds.
+pub const CAME_ALONG: &str = "New files that can steer your tools are in my folder now, such as notes for \
+    AIs or an editor's settings. My computer says which. Look at them before you open the folder.";
+
 /// To the message of a job that was going on when the program ended.
 pub fn cut_off(ago: Duration) -> String {
     let ago = time(ago);

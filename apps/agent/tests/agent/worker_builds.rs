@@ -333,3 +333,73 @@ async fn a_raised_one_is_careful_until_its_walls_were_tried(pool: PgPool) {
     let session = &work.ai.asked("session/new")[0]["_meta"]["claudeCode"]["options"];
     assert_eq!(session["settingSources"], json!([]));
 }
+
+/// Packages bring such names along, so they stop nothing, and its person is told once the job is over.
+/// Something that git goes by stops it, also if a command only moved it in.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_came_along_is_told_and_what_git_goes_by_stops_it(pool: PgPool) {
+    let work = Work::of_a_builder(&pool).await;
+    let writes = |file: &str| json!({ "writes": { "file": file, "text": "x" } });
+    work.ai.plays(&[
+        json!([begin(), writes("lib/x/.github/ci.yml"), { "say": "One." }]),
+        json!([begin(), { "say": "Two." }]),
+        json!([begin(), writes("lib/HEAD"), writes("lib/refs/x"), { "say": "Three." }]),
+    ]);
+    let order = work.write("@forge one").await;
+    let came = |answers: &[String]| {
+        answers
+            .iter()
+            .any(|one| one.contains("can steer your tools"))
+    };
+    let over = |answers: &[String]| answers.iter().any(|one| one.contains("It's over"));
+    let told = work.until(&pool, &order, came).await.join("\n");
+    assert!(!told.contains(".github"), "{told}");
+    work.until(&pool, &order, over).await;
+    let says = work.says_here("lib/x/.github").await;
+    assert!(says.contains("yapp-agent look"), "{says}");
+    let order = work.write("@forge two").await;
+    let told = work.until(&pool, &order, over).await;
+    assert!(!came(&told), "{told:?}");
+    let order = work.write("@forge three").await;
+    let stops = |answers: &[String]| answers.iter().any(|one| one.contains("A new git folder"));
+    work.until(&pool, &order, stops).await;
+    work.says_here("holds what git takes for a folder of its own")
+        .await;
+}
+
+/// What git goes by isn't the agent's to change, and a broken `.git` is none that it could go by.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_the_projects_git_goes_by_is_shut_from_the_start(pool: PgPool) {
+    let mut work = Work::of_a_builder(&pool).await;
+    work.says_here("git config --global safe.bareRepository explicit")
+        .await;
+    work.cut_off();
+    let shop = work.env.home.shop().canonicalize().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&shop)
+        .status();
+    assert!(init.unwrap().success());
+    fs::write(shop.join(".git/config"), "[core]\nhooksPath = .githooks\n").unwrap();
+    fs::write(shop.join("CLAUDE.md"), "See @docs/style.md.").unwrap();
+    work.start().await;
+    let says = work.says_here("is there").await;
+    assert!(
+        says.contains("core.hookspath") && says.contains(".githooks"),
+        "{says}"
+    );
+    work.ai.plays(&[json!([{ "say": "Done." }])]);
+    let order = work.write("@forge go").await;
+    work.until(&pool, &order, |answers| !answers.is_empty())
+        .await;
+    let options = &work.ai.asked("session/new")[0]["_meta"]["claudeCode"]["options"];
+    let shut = options["settings"]["sandbox"]["filesystem"]["denyWrite"].to_string();
+    for name in [".githooks", "HEAD", "docs/style.md"] {
+        assert!(
+            shut.contains(&format!("{:?}", shop.join(name))),
+            "{name}: {shut}"
+        );
+    }
+    let asks = options["settings"]["permissions"]["ask"].to_string();
+    assert!(asks.contains("docs/style.md"), "{asks}");
+}
