@@ -39,6 +39,7 @@ use crate::ui::icon_button::icon_button;
 use crate::ui::note::note;
 use crate::ui::problem::problem;
 use crate::ui::scrollbar::{HasScrollbar as _, Scrolls as _};
+use crate::ui::sheet;
 
 /// How wide the panel is: wider than the details panel, as it holds a conversation.
 pub(crate) const PANEL_WIDTH: f32 = 400.0;
@@ -541,8 +542,6 @@ impl Shell {
             .gap(Theme::space(2))
             .px(Theme::space(4))
             .h(px(t.layout.header_height))
-            .border_b_1()
-            .border_color(c.line)
             .child(
                 div()
                     .text_size(px(t.size.body))
@@ -604,8 +603,6 @@ impl Shell {
                 .h_full()
                 .flex()
                 .flex_col()
-                .border_l_1()
-                .border_color(c.line)
                 .bg(c.bg)
                 .child(header)
                 .children(root)
@@ -633,6 +630,7 @@ impl Shell {
                     .role(Role::List)
                     .aria_label("Replies")
                     .aria_description(crate::message_row::keys_hint(ComposeTarget::Thread))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -648,7 +646,8 @@ impl Shell {
                         .pb(Theme::space(2))
                         .scrollbar("replies-bar", &state, &t)
                         .on_moved(cx, Self::replies_moved),
-                    ),
+                    )
+                    .child(sheet::soft_top(&state, &t)),
                 )
                 .child(composer)
                 .into_any_element(),

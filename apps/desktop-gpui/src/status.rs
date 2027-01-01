@@ -12,6 +12,7 @@ use yapp_domain::{Presence, Status};
 
 use crate::theme::Theme;
 use crate::ui::avatar::Badge;
+use crate::ui::cut;
 
 /// The colour of `status`: online is the success green.
 pub fn color(status: Status, t: &Theme) -> Hsla {
@@ -66,6 +67,7 @@ pub fn choice_hint(presence: Presence) -> &'static str {
 /// of that colour).
 pub fn badge(status: Status, size: f32, ring: Hsla, t: &Theme) -> AnyElement {
     let fill = color(status, t);
+    let hollow = (size * 0.25).max(2.0);
     let dot = div()
         .flex_none()
         .size(px(size))
@@ -74,7 +76,7 @@ pub fn badge(status: Status, size: f32, ring: Hsla, t: &Theme) -> AnyElement {
         .flex()
         .items_center()
         .justify_center();
-    match status {
+    let dot = match status {
         Status::Online => dot.bg(fill),
         Status::Idle => dot.bg(fill).overflow_hidden().child(
             // A crescent: a ring-coloured disc over the top left.
@@ -93,12 +95,14 @@ pub fn badge(status: Status, size: f32, ring: Hsla, t: &Theme) -> AnyElement {
                 .rounded_full()
                 .bg(ring),
         ),
-        Status::Offline => dot
-            .border(px((size * 0.25).max(2.0)))
-            .border_color(fill)
-            .bg(ring),
+        Status::Offline => dot.border(px(hollow)).border_color(fill).bg(ring),
         // No badge: neither online nor offline.
         Status::Unknown => div(),
+    };
+    match status {
+        Status::Online | Status::Unknown => dot,
+        Status::Offline => cut::from(dot, ring, hollow),
+        _ => cut::from(dot, ring, 0.0),
     }
     .into_any_element()
 }
@@ -133,7 +137,7 @@ pub(crate) fn with_badge(
         .relative()
         .size(px(size))
         .child(avatar)
-        .child(
+        .child(cut::from(
             div()
                 .debug_selector(|| "status".into())
                 .absolute()
@@ -143,7 +147,9 @@ pub(crate) fn with_badge(
                 .rounded_full()
                 .bg(ring)
                 .child(badge(status, dot, ring, t)),
-        )
+            ring,
+            0.0,
+        ))
         .into_any_element()
 }
 

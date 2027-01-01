@@ -404,7 +404,7 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(c.sidebar)
+            .bg(c.bg)
             .border_b_1()
             .border_color(c.line);
         let ghosts = self.ghosts_in(channel, &people);
@@ -513,7 +513,7 @@ impl Shell {
                     .h(px(4.0))
                     .rounded_full()
                     .bg(c.line)
-                    .group_hover("stage-edge", |s| s.bg(c.accent)),
+                    .group_hover("stage-edge", |s| s.bg(c.text)),
             );
         // What it asks for: it gives way to the chat's floor (`shell.rs`), which gives way in
         // turn once this is as short as it gets.

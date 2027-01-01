@@ -244,13 +244,13 @@ fn play_button(id: String, name: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .justify_center()
         .rounded_full()
         .border_2()
-        .border_color(c.accent_strong)
-        .bg(c.accent_strong)
+        .border_color(c.act)
+        .bg(c.act)
         .shadow_md()
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .focus_visible(|s| s.border_color(c.on_strong))
-        .child(icon(Icon::Play, 20.0, c.on_strong))
+        .focus_visible(|s| s.border_color(c.on_act))
+        .child(icon(Icon::Play, 20.0, c.on_act))
 }
 
 #[cfg(test)]

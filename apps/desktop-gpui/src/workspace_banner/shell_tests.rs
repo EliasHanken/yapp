@@ -2,7 +2,7 @@
 
 use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, point, size};
 use yapp_client_core::LooksShown;
-use yapp_domain::Role;
+use yapp_domain::{ProfileColour, Role};
 use yapp_rendition::samples::png;
 
 use super::*;
@@ -59,11 +59,16 @@ fn it_is_under_the_name_over_every_row_and_scrolls_away(cx: &mut TestAppContext)
     });
     let list = covers(&mut o, "channels").expect("the list");
     let banner = covers(&mut o, "workspace-banner").expect("a banner");
-    assert_eq!(banner.origin, list.origin, "right under the name");
-    assert_eq!(banner.size.width, list.size.width);
+    let inset = px(super::ROWS_INSET);
+    assert_eq!(banner.left(), list.left() + inset, "over the rows");
+    assert!(
+        banner.top() - list.top() <= Theme::space(1),
+        "right under the name"
+    );
+    assert_eq!(banner.size.width, list.size.width - inset * 2.0);
     assert_eq!(
         f32::from(banner.size.height),
-        height(f32::from(list.size.width))
+        height(f32::from(banner.size.width))
     );
     let row = row_of_the_channel(&mut o);
     let lower = row.top() - before.top();
@@ -113,12 +118,19 @@ fn row_is_filled_with(o: &mut Opened) -> Option<Hsla> {
 #[gpui::test]
 fn the_open_channel_has_its_colour_unless_you_dont_want_that(cx: &mut TestAppContext) {
     let mut o = with_banners(cx, 1, |_| BannerDto::None);
-    let (tint, usual) = o.shell(|s, _, _| {
+    let usual = o.shell(|s, _, _| s.theme.colors.selected);
+    assert_eq!(row_is_filled_with(&mut o), Some(usual), "nobody chose one");
+    let tint = o.shell(|s, _, cx| {
+        let look = LookDto {
+            colour: Some(ProfileColour::Teal),
+            ..LookDto::default()
+        };
+        s.client.pretend_look(s.workspaces[0].id, look);
+        cx.notify();
         let ws = &s.workspaces[0];
         let look = s.client.look_for_you(ws.id);
         let icon = WorkspaceIcon::of(ws.id, &ws.name, &look, None);
-        let tint = tint(&icon, &s.theme).background;
-        (tint, s.theme.colors.selected)
+        tint(&icon, &s.theme).background
     });
     assert_ne!(tint, usual);
     assert_eq!(row_is_filled_with(&mut o), Some(tint));
@@ -167,7 +179,7 @@ fn only_the_last_few_pictures_are_in_memory(cx: &mut TestAppContext) {
     });
     // The first was asked for before its file was there.
     o.shell(|s, _, _| s.look_banners.retry());
-    let width = o.shell(|s, _, _| s.theme.layout.sidebar_width - 1.0);
+    let width = o.shell(|s, _, _| s.theme.layout.sidebar_width - 2.0 * super::ROWS_INSET);
     // The test's display has two pixels to a point, four bytes each.
     let one = (width * 2.0) as usize * (height(width) * 2.0) as usize * 4;
     let mut all: Vec<Arc<RenderImage>> = Vec::new();

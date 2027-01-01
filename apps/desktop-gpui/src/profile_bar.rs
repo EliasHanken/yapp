@@ -15,7 +15,7 @@ use yapp_client_core::ConnectionState;
 use yapp_domain::{Presence, Status};
 use yapp_protocol::profile::StatusTextDto;
 
-use crate::call_box::{INSET, bar_frame};
+use crate::call_box::{INSET, bar_frame, bar_ground};
 use crate::icons::Icon;
 use crate::lit_faces::Face;
 use crate::profile_card::Opener;
@@ -199,7 +199,7 @@ impl Shell {
 
     fn with_your_status(&self, picture: AnyElement) -> AnyElement {
         let t = &self.theme;
-        with_status(picture, PICTURE, self.shown_status(), t.colors.panel, t)
+        with_status(picture, PICTURE, self.shown_status(), bar_ground(t), t)
     }
 
     /// Your picture, your name and what's said of you under it: one button, for your card.

@@ -1194,7 +1194,7 @@ fn long_answers_leave_room_for_the_page(cx: &mut TestAppContext) {
     }
     let page = o.cx.debug_bounds("panel-page").expect("a page");
     // The lowest window the app has, and the longest answer a card shows.
-    assert!(page.size.height > px(90.0), "{page:?}");
+    assert!(page.size.height > px(70.0), "{page:?}");
 }
 
 #[gpui::test]

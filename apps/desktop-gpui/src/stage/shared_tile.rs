@@ -354,7 +354,7 @@ impl Shell {
             .when_some(tile.described(), |d, words| d.aria_description(words))
             .map(reachable)
             .cursor_pointer()
-            .hover(|s| s.border_color(c.accent))
+            .hover(|s| s.border_color(c.text))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(cx.listener(move |this, click, window, cx| {
                 if this.made_large_already(click) {

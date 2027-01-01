@@ -330,7 +330,7 @@ pub(crate) fn window<V: Paged>(
         .h(size_in(room).height)
         .flex()
         .overflow_hidden()
-        .rounded(px(t.radius.md))
+        .rounded(px(t.radius.xl))
         .border_1()
         .border_color(c.line)
         .bg(c.bg)
@@ -467,10 +467,8 @@ fn list<V: Paged>(
         .h_full()
         // GPUI clips children to a rectangle, not to the panel's rounded corners:
         // follow them (concentric, inside the 1 px border).
-        .rounded_l(px(t.radius.md - 1.0))
+        .rounded_l(px(t.radius.xl - 1.0))
         .bg(c.sidebar)
-        .border_r_1()
-        .border_color(c.line)
         .flex()
         .flex_col()
         .child(
@@ -545,12 +543,6 @@ fn entry<V: Paged>(view: &V, tab: V::Tab, cx: &mut Context<V>) -> Stateful<gpui:
         .py(px(5.0))
         .rounded(px(t.radius.sm))
         .cursor_pointer()
-        .border_l_2()
-        .border_color(if selected {
-            c.accent
-        } else {
-            gpui::transparent_black()
-        })
         .when(selected, |d| {
             d.bg(c.selected).font_weight(FontWeight::SEMIBOLD)
         })

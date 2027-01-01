@@ -53,16 +53,15 @@ pub fn check_box(t: &Theme, checked: bool) -> Div {
     div()
         .flex_none()
         .size(px(14.0))
-        .rounded(px(3.0))
+        .rounded(px(t.radius.xs - 2.0))
         .border_1()
         .flex()
         .items_center()
         .justify_center()
-        .border_color(if checked { c.accent_strong } else { c.muted })
+        .border_color(if checked { c.act } else { c.muted })
         // A tick on the fill, so on reads as on alone and greyed out (#119).
         .when(checked, |d| {
-            d.bg(c.accent_strong)
-                .child(icon(Icon::Check, 12.0, c.on_strong))
+            d.bg(c.act).child(icon(Icon::Check, 12.0, c.on_act))
         })
 }
 

@@ -405,7 +405,7 @@ impl Shell {
                     .py(Theme::space(2))
                     .rounded(px(t.radius.md))
                     .border_1()
-                    .border_color(c.accent)
+                    .border_color(c.faint)
                     .bg(c.bg)
                     .text_size(px(t.size.body))
                     .line_height(px(MESSAGE_ROW))

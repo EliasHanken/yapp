@@ -26,6 +26,7 @@ use crate::sidebar::Sits;
 use crate::stage::stage_mode;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
+use crate::ui::sheet;
 
 pub(crate) mod chat_place;
 pub(crate) mod over_picture;
@@ -194,7 +195,7 @@ impl Shell {
             Sits::Beside => layout.sidebar_width,
             Sits::Away | Sits::Over => 0.0,
         };
-        self.window_is.width - layout.rail_width - sidebar
+        self.window_is.width - layout.rail_width - sidebar - sheet::AROUND
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -267,8 +268,6 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(self.theme.colors.line)
             .children(chat)
             .into_any_element()
     }

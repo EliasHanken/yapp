@@ -520,9 +520,7 @@ fn step(
             .text_size(px(t.size.caption))
             .font_weight(FontWeight::SEMIBOLD)
             .map(|d| match done {
-                true => d
-                    .bg(c.accent_strong)
-                    .child(icon(Icon::Check, 12.0, c.on_strong)),
+                true => d.bg(c.act).child(icon(Icon::Check, 12.0, c.on_act)),
                 false => d
                     .border_1()
                     .border_color(c.line)

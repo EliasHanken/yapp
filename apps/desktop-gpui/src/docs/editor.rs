@@ -412,7 +412,7 @@ impl DocEditor {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (t, c) = (self.theme, self.theme.colors);
+        let t = self.theme;
         let name: SharedString = match &self.subject {
             Subject::New(spot) => format!("New page in {}", spot.name).into(),
             Subject::Change(doc) => format!("Edit {}", doc.summary.title).into(),
@@ -436,8 +436,6 @@ impl DocEditor {
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .border_b_1()
-            .border_color(c.line)
             .child(
                 div()
                     .id("doc-editor-title")

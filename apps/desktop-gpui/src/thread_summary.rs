@@ -242,7 +242,7 @@ impl Shell {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_thread(&opened, window, cx)),
                 )
-                .child(icon(Icon::Thread, 14.0, c.accent))
+                .child(icon(Icon::Thread, 14.0, c.soft))
                 .when(unread, |d| {
                     d.child(
                         div()

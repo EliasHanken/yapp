@@ -57,7 +57,7 @@ actions!(
 /// As high as the buttons with the frame around them.
 const BAR_HEIGHT: f32 = 38.0;
 /// The room the narrowest bar takes, in the narrowest window.
-const NARROWEST_BAR: f32 = 236.0;
+const NARROWEST_BAR: f32 = 248.0;
 
 /// Where the call's bar is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,7 +495,7 @@ impl Shell {
                     .items_center()
                     .gap(px(close))
                     .p(px(frame))
-                    .rounded(px(t.radius.md))
+                    .rounded_full()
                     .border_1()
                     .border_color(c.line)
                     .bg(c.panel)
@@ -621,18 +621,18 @@ fn leave_button(room: Room, t: &Theme) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(t.radius.md))
+        .rounded_full()
         .bg(c.danger_strong)
         .text_size(px(t.size.small))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c.on_strong)
+        .text_color(c.on_danger)
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
         .focus_visible(|s| s.shadow(ring_around(&c)))
         .map(|d| match narrow {
             true => (d.w(px(BAR_HEIGHT)))
                 .tooltip(Tooltip::builder("Leave", *t))
-                .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_strong)),
+                .child(icon(Icon::LeaveVoice, t.layout.icon, c.on_danger)),
             false => d.px(px(13.0)).child("Leave"),
         })
 }

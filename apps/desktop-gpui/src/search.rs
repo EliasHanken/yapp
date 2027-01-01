@@ -48,6 +48,7 @@ use crate::settings::SettingsTab;
 use crate::settings::find::{self, Found};
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
+use crate::theme::contrast::over;
 use filters::{Choice, Filter};
 
 actions!(yapp_search, [SelectNext, SelectPrev]);
@@ -890,7 +891,14 @@ impl SearchOverlay {
         let t = self.theme;
         let c = t.colors;
         let selected = Some(ix) == self.selected;
-        let lead = self.lead(hit, if selected { c.selected } else { c.panel });
+        let lead = self.lead(
+            hit,
+            if selected {
+                over(c.selected, c.panel).into()
+            } else {
+                c.panel
+            },
+        );
         let (title, end): (SharedString, Option<String>) = match hit {
             Hit::Channel(ch) => match &ch.kind {
                 EntryKind::Channel(_) => (ch.label.clone().into(), Some(ch.context.clone())),
@@ -1195,7 +1203,7 @@ impl Render for SearchOverlay {
             .bg(c.panel)
             .border_1()
             .border_color(c.line)
-            .rounded(px(t.radius.md))
+            .rounded(px(t.radius.xl))
             .shadow_lg()
             .overflow_hidden()
             .child(
