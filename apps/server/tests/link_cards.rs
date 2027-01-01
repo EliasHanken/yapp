@@ -29,7 +29,7 @@ use yapp_protocol::http::{
     ThreadPageResponse,
 };
 use yapp_protocol::link_cards::{LinkCardDto, LinkCardKind, LinkCardState, LinkCardsChange};
-use yapp_protocol::version::{LINK_CARDS, THREADS};
+use yapp_protocol::version::{LINK_CARDS, THREADS, YOUTUBE_CARDS};
 use yapp_server::app::Config;
 use yapp_server::link_cards::{LinkCards, LinkCardsConfig};
 
@@ -747,6 +747,8 @@ async fn one_person_cant_use_up_everyones_requests(pool: PgPool) {
     c.github.until_asked(2).await;
     quiet(&mut ws).await;
     assert_eq!(c.github.asked().len(), 2, "bob's share");
+    let for_him = "SELECT count(*) FROM github_items WHERE wanted_by IS NOT NULL";
+    c.until_counted(for_him, 0).await;
     c.say(&alice, c.s.a_general, &format!("{} {}", link(4), link(5)))
         .await;
     c.github.until_asked(3).await;
@@ -1166,7 +1168,7 @@ async fn a_server_without_link_cards_says_so_and_keeps_links(pool: PgPool) {
     let ready = |c: &Ctx| c.url("/v1/gateway").replacen("http", "ws", 1);
     let mut ws = tokio_tungstenite::connect_async(ready(&c)).await.unwrap().0;
     let hello = json!({"t": "hello", "d": {
-        "protocol": 1, "token": alice, "features": [LINK_CARDS], "resume": {}, "revisions": {},
+        "protocol": 1, "token": alice, "features": [LINK_CARDS, YOUTUBE_CARDS], "resume": {}, "revisions": {},
     }});
     futures_util::SinkExt::send(&mut ws, Message::text(hello.to_string()))
         .await
@@ -1176,7 +1178,11 @@ async fn a_server_without_link_cards_says_so_and_keeps_links(pool: PgPool) {
         _ => None,
     })
     .await;
-    assert!(!features.iter().any(|f| f == LINK_CARDS));
+    assert!(
+        !features
+            .iter()
+            .any(|f| f == LINK_CARDS || f == YOUTUBE_CARDS)
+    );
     let body = json!({"client_message_id": uuid::Uuid::now_v7(), "body": PULL});
     let r = c.post(&alice, c.s.a_general, body).await;
     assert_eq!(r.status(), StatusCode::CREATED);

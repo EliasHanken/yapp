@@ -13,6 +13,7 @@ use std::time::Duration;
 use reqwest::header::{ACCEPT, USER_AGENT};
 use reqwest::{Response, StatusCode};
 use serde::Deserialize;
+use yapp_domain::only_whats_drawn;
 
 use super::links::Video;
 use super::picture::{MAX_PICTURE, checked};
@@ -143,17 +144,28 @@ async fn said(response: Response) -> Said {
         return Said::NoAnswer;
     };
     match serde_json::from_slice::<Answer>(&body) {
-        Ok(answer) => match line(&answer.title, MAX_TITLE) {
+        Ok(answer) => match seen(&answer.title, MAX_TITLE) {
             title if title.is_empty() => Said::Nothing,
             title => Said::Shows(About {
                 title,
-                channel: line(&answer.author_name, MAX_CHANNEL),
+                channel: seen(&answer.author_name, MAX_CHANNEL),
             }),
         },
         Err(e) => {
             tracing::debug!(error = %e, "YouTube's answer isn't one we know");
             Said::NoAnswer
         }
+    }
+}
+
+/// `text` as one line of at most `max` characters; empty if it has nothing anyone could see,
+/// like a row of blank letters (U+3164).
+fn seen(text: &str, max: usize) -> String {
+    let line = line(text, max);
+    let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
+    match only_whats_drawn(&line).chars().all(blank) {
+        true => String::new(),
+        false => line,
     }
 }
 

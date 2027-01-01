@@ -226,6 +226,13 @@ pub const EVENTS: &str = "events.v1";
 /// links.
 pub const LINK_CARDS: &str = "link_cards.v1";
 
+/// Cards for links to videos on YouTube ([`crate::link_cards`]). An app that names it shows
+/// them and keeps what YouTube said no longer than it may
+/// ([`YOUTUBE_KEPT_DAYS`](crate::link_cards::YOUTUBE_KEPT_DAYS)); any other gets the message
+/// without them, so nothing of YouTube's stays in an app that doesn't know it has to go.
+/// Listed only along with [`LINK_CARDS`].
+pub const YOUTUBE_CARDS: &str = "link_cards.youtube.v1";
+
 /// A channel's repository on GitHub ([`crate::link_cards`]): `repository` on `ChannelDto`,
 /// `PUT /v1/channels/{id}/repository` to choose it, and `GET …/repository/{number}` for what
 /// a `#123` there leads to. Older apps show the number as text.
@@ -596,6 +603,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASK,
     APPS_ANSWER,
     AGENTS_TAB,
+    YOUTUBE_CARDS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -605,7 +613,9 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `link_cards.youtube.v1` is here until the app draws those cards and lets them go in time.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, YOUTUBE_CARDS];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

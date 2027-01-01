@@ -56,7 +56,7 @@ pub async fn hide(
     tx.commit().await?;
     if changed {
         let frame = ServerFrame::LinkCardChanged(change.clone());
-        state.hub.publish_to(channel, &frame, audience);
+        super::publish(&state, channel, &frame, audience);
     }
     Ok(Json(change))
 }
