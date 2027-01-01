@@ -549,6 +549,10 @@ pub fn link_over(text: &str, selection: Range<usize>, pasted: &str) -> Option<To
     // In an address, also in one that isn't finished (`[words](https://)`).
     let is_in_address = (line[..start].rsplit_once("]("))
         .is_some_and(|(_, since)| !since.contains([')', ' ', '\t']));
+    // Or in the words of one that isn't.
+    let brackets = ['[', ']'];
+    let is_in_words = (line[..start].rfind(brackets)).is_some_and(|at| line[at..].starts_with('['))
+        && (line[end..].find(brackets)).is_some_and(|at| line[end + at..].starts_with("]("));
     let cuts_address = address_spans(line).any(|a| !apart(&a) && (a.start < start || end < a.end));
 
     let close = format!("]({address})");
@@ -561,7 +565,7 @@ pub fn link_over(text: &str, selection: Range<usize>, pasted: &str) -> Option<To
             let caret = old.start + close.len();
             (splice(text, old, &close), chosen, caret)
         }
-        None if !is_in_address && !cuts_address => {
+        None if !is_in_address && !is_in_words && !cuts_address => {
             let made = splice(text, chosen.clone(), &format!("[{words}{close}"));
             let caret = chosen.end + 1 + close.len();
             (made, chosen.start + 1..chosen.end + 1, caret)
@@ -1880,6 +1884,8 @@ mod tests {
             ("ask me@old.example", "me@old.example", to),
             ("[a](https://old.example)", "https://old.example", to),
             ("[a](https://)", "https://", to),
+            ("[a](https://) b", "a", to),
+            ("[see a b](https://) c", "a", to),
             ("[a](https://old.example)", "old", to),
             ("https://old.example/page", "page", to),
             // Where a link can't be.
