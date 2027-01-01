@@ -115,6 +115,24 @@ async fn registration_problems_come_back_as_specific_errors(pool: PgPool) {
         .unwrap();
 }
 
+/// As the server says it, which the app shows as a sentence: what to do stands there.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_full_server_says_so_in_plain_words(pool: PgPool) {
+    let full = yapp_server::app::Config {
+        most_accounts: 1,
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, full).await;
+    make_admin(&env, "alice").await;
+    let alice = env.client("alice").await;
+    let created = alice.create_invite(None, 1, 24).await.unwrap();
+    let e = refused(env.config(env.origin(), "dana"), dana(&created.link)).await;
+    let ClientError::Refused(said) = &e else {
+        panic!("{e:?}")
+    };
+    assert!(said.starts_with("this server is full"), "{said}");
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn invites_are_for_admins_and_can_be_revoked(pool: PgPool) {
     let env = Env::new(pool).await;

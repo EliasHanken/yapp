@@ -379,6 +379,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
             event => on(this, event, window, cx),
         };
         let mut built = menu.build(&self.keys, move |v: &mut V| &mut slot(v).keys, on, t, cx);
+        built = built.opened(self.toggle.opening());
         if from == Opener::Rest {
             // Before the press does anything, so the keys go back where they are now.
             let pins = cx.listener(move |this, _: &MouseDownEvent, window, cx| {

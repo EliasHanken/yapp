@@ -25,6 +25,7 @@ pub const THREADS: PanelKind = PanelKind {
     title: "Threads",
     empty: "You follow no threads yet",
     hint: "Reply to a message in a thread, or Follow one from its header.",
+    once_connected: Some("The threads you follow show here once you are."),
     from_a_message: true,
     removable: true,
     remove_label: "Unfollow",

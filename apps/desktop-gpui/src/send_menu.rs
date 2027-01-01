@@ -447,7 +447,7 @@ impl Shell {
             cx,
         );
         div().absolute().top_0().right_0().child(menu::floating(
-            built,
+            built.opened(self.send_menu.opening()),
             Anchor::BottomRight,
             point(px(0.0), px(-6.0)),
             None,
