@@ -268,9 +268,9 @@ impl Offer {
                 )
             }
             Stage::Failed(why) => why.clone(),
-            Stage::NeedsAccount => {
-                format!("This one is for people who already have an account on that server. {ASK}")
-            }
+            Stage::NeedsAccount => format!(
+                "{FOR_ACCOUNTS} Have an account there? Sign in first, then open the link again."
+            ),
             Stage::Elsewhere { host: current } => format!(
                 "You’re signed in to {current}. This app uses one server at a time for now."
             ),
@@ -372,6 +372,10 @@ fn is_quote(c: char) -> bool {
             | '\u{FF63}'
     )
 }
+
+/// Why there's nothing to do with such a link on a server this app doesn't use.
+pub(crate) const FOR_ACCOUNTS: &str =
+    "This one is for people who already have an account on that server.";
 
 /// What someone without an account asks for, in the words of the page that makes the links
 /// (`running/invite_who.rs`).
@@ -716,7 +720,7 @@ impl Render for InviteOffer {
             })
             .child(note(offer.detail(), &t))
             .when(offer.stage == Stage::NeedsAccount, |d| {
-                d.child(
+                d.child(note(format!("No account yet? {ASK}"), &t)).child(
                     note(MESSAGE, &t)
                         .px(Theme::space(3))
                         .py(Theme::space(2))
@@ -1117,16 +1121,26 @@ mod tests {
             dialog.label.as_deref(),
             Some("You need another link to join")
         );
-        let why = "This one is for people who already have an account on that server. Ask \
-                   whoever sent it for a link for someone new to YAPP.";
+        let why = "This one is for people who already have an account on that server. Have an \
+                   account there? Sign in first, then open the link again.";
         assert!(tree.has("Note", why));
+        let ask = "No account yet? Ask whoever sent it for a link for someone new to YAPP.";
+        assert!(tree.has("Note", ask));
         assert!(tree.has("Note", MESSAGE));
         // The words the page for links has, but for its first letter.
         let choice = crate::running::SOMEONE_NEW.replacen('S', "s", 1);
-        assert!(MESSAGE.contains(&choice) && why.contains(&choice));
-        assert!(!tree.nodes.iter().any(|n| {
-            (n.label.as_deref()).is_some_and(|l| l.contains("Sign in") || l.contains("Lobby"))
-        }));
+        assert!(MESSAGE.contains(&choice) && ask.contains(&choice));
+        // Signing in there isn't offered, and the workspace isn't named.
+        let says = |n: &crate::a11y_tree::A11yNode, what| {
+            n.label.as_deref().is_some_and(|l| l.contains(what))
+        };
+        assert!(
+            !tree
+                .with_role("Button")
+                .into_iter()
+                .any(|n| says(n, "Sign in"))
+        );
+        assert!(!tree.nodes.iter().any(|n| says(n, "Lobby")));
 
         cx.simulate_keystrokes("tab");
         crate::reach_tests::press(cx, "enter");

@@ -23,7 +23,7 @@ use super::username::suggested;
 use super::{Mode, SignIn, address};
 use crate::errors;
 use crate::form;
-use crate::invite_offer::{Here, Offer, Stage, form_fill};
+use crate::invite_offer::{ASK, FOR_ACCOUNTS, Here, Offer, Stage, form_fill};
 use crate::root::host_of;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -229,7 +229,7 @@ impl SignIn {
                 } => Answer::Place(offer.workspace().map(str::to_owned)),
                 Stage::Failed(why) => Answer::Not(why.clone()),
                 Stage::NeedsAccount => {
-                    Answer::Not(format!("{}. {}", offer.question(), offer.detail()))
+                    Answer::Not(format!("{}. {FOR_ACCOUNTS} {ASK}", offer.question()))
                 }
                 _ => Answer::SignIn,
             };
