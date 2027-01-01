@@ -190,7 +190,10 @@ fn it_asks_once_with_the_program_and_the_folder_then_starts_and_stops(cx: &mut T
     let now = OffsetDateTime::now_utc();
     m.o.server.bot.lock().unwrap().as_mut().unwrap().heard_at = Some(now);
     m.o.comes_to_say("It's running.");
+    assert!(!m.o.tree().labelled("Stop").disabled);
     m.o.press("Stop");
+    assert!(m.o.says("Stopping…"));
+    assert!(m.o.tree().labelled("Stop").disabled, "one press is enough");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
     // The server still thinks that it runs.
     m.o.comes_to_say("Not running since");
