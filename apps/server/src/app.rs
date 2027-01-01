@@ -1400,6 +1400,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
+        .route("/v1/asks/{id}/answer", post(asks::answers::answer))
         .route(
             "/v1/channels/{id}/interactions/{interaction_id}",
             get(apps::interaction_outcome),
@@ -1875,6 +1876,8 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             "/v1/bot/asks/{id}",
             axum::routing::delete(asks::own::take_back),
         )
+        .route("/v1/bot/asks/{id}/take", post(asks::once::take))
+        .route("/v1/bot/asks/{id}/result", post(asks::once::result))
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),

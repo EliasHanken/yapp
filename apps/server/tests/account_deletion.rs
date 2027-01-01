@@ -1088,3 +1088,19 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
         .unwrap();
     assert_eq!(calls, 0, "AI tool calls go with the account's tokens");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_you_wrote_to_a_bot_with_your_answer_goes_with_you(pool: sqlx::PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let asks = c.say(&alice, "Asks for a yes").await;
+    c.answered_ask(asks.id, c.s.bob).await;
+    let r = c.delete_account(&bob, delete_bob()).await;
+    assert!(r.status().is_success());
+    c.asked_days_ago(c.s.bob, 8).await;
+    eventually(async || c.deleted(c.s.bob).await).await;
+    let left = "SELECT count(*) FROM app_asks WHERE answered_by = $1 AND answer = 'no' \
+                AND answer_says IS NULL";
+    // That it was answered stays, under "Deleted account".
+    assert_eq!(c.count(left, c.s.bob).await, 1);
+}

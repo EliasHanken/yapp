@@ -14,7 +14,7 @@ use yapp_domain::{
     AskId, ChannelId, ClientAskId, DeliveryId, InstallationId, MessageId, ReactionEmoji, UserId,
     WorkspaceId,
 };
-use yapp_protocol::asks::{AskOverData, AskState};
+use yapp_protocol::asks::{AskAnsweredData, AskOverData, AskState, YesOrNo};
 use yapp_protocol::bot::{BotAuthorDto, BotMemberDto, BotMessageDto};
 use yapp_protocol::events::{
     AppInstalledData, AppPingData, AppUninstalledData, Event, MemberJoinedData, MessageDeletedData,
@@ -447,6 +447,23 @@ pub struct AskNews {
     pub installation: InstallationId,
     pub channel: ChannelId,
     pub message: MessageId,
+}
+
+/// `ask.answered`, to the bot that asked: what somebody said, not who.
+pub async fn ask_answered(
+    conn: &mut PgConnection,
+    ask: &AskNews,
+    answer: YesOrNo,
+    says: Option<String>,
+) -> Result<(), AppError> {
+    let data = AskAnsweredData {
+        ask_id: ask.ask,
+        client_ask_id: ask.client,
+        channel_id: ask.channel,
+        answer,
+        says,
+    };
+    ask_news(conn, ask, Event::AskAnswered(data)).await
 }
 
 /// `ask.over`, to the bot that asked: it's in `state` now.

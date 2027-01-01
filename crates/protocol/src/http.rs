@@ -1619,6 +1619,10 @@ pub enum AuditAction {
     /// `target` is the bot, `detail` the room. Only those who can read the room see it.
     AppVoiceAllowed,
     AppVoiceStopped,
+    /// Somebody answered an app's bot that asked for a yes (`asks.v1`); `target` is the bot, and
+    /// `detail` the answer, the action's title and the card's fingerprint. Only those who can read
+    /// the channel see it.
+    AskAnswered,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,

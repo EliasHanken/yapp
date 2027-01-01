@@ -395,6 +395,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
         "DELETE FROM channel_mutes WHERE user_id = $1",
         "DELETE FROM thread_follows WHERE user_id = $1",
         "DELETE FROM app_interactions WHERE user_id = $1",
+        "UPDATE app_asks SET answer_says = NULL WHERE answered_by = $1",
         "DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1",
         "DELETE FROM held_messages WHERE author_id = $1",
         "DELETE FROM member_timeouts WHERE user_id = $1",

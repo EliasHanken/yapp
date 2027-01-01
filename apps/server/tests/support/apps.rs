@@ -5,7 +5,7 @@
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use yapp_domain::{AppId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, InstallationId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::apps::{
     InstallAppResponse, InstallationDto, ListInstallationsResponse, RegisterAppResponse,
 };
@@ -162,6 +162,21 @@ impl Ctx {
             &json!({ "version": version, "scopes": scopes }),
         )
         .await
+    }
+
+    /// Make `message` one of a bot that asks for a yes, answered by `person` with the line "Go on".
+    pub async fn answered_ask(&self, message: MessageId, person: UserId) {
+        let sql = "INSERT INTO app_asks (id, message_id, channel_id, workspace_id, app_id, \
+             installation_id, client_ask_id, action, action_title, asked, fingerprint, card, state, \
+             until, answer, answered_by, answered_at, answer_says) \
+             SELECT m.id, m.id, m.channel_id, c.workspace_id, m.id, m.id, m.id, 'order', \
+             'Send an order', '', '', '{\"title\": \"forty blue mugs\"}', 'no', now(), 'no', $2, \
+             now(), 'Go on' FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = $1";
+        let made = sqlx::query(sql)
+            .bind(message.as_uuid())
+            .bind(person.as_uuid());
+        let made = made.execute(&self.pool).await.unwrap();
+        assert_eq!(made.rows_affected(), 1);
     }
 
     pub async fn bot_me(&self, bot_token: &str) -> reqwest::Response {
