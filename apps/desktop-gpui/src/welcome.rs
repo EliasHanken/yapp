@@ -1,5 +1,5 @@
 //! What the main area shows to someone in no workspace yet (for example, just signed up
-//! with an invite that named none): a way to create one or to join one with a link, so
+//! with an invite that named none): the ways to begin, so
 //! the app never opens on an empty screen.
 
 /// Is the welcome shown instead of a channel: no workspace, and nothing else open (a
@@ -9,62 +9,83 @@ pub fn welcome_shown(workspaces: usize, channel_open: bool) -> bool {
 }
 
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, div, px,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
+use crate::first_day::line;
+use crate::icons::Icon;
 use crate::new_item::NewItem;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::note::note;
+use crate::ui::scrollbar::Scrolls as _;
 
 impl Shell {
     pub(crate) fn render_welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(Theme::space(3))
+        let friends = self.client.server_has_friends();
+        let hello = format!("Welcome, {}", self.client.user().display_name);
+        let ways = match friends {
+            true => "First you need some people. There are three ways to begin.",
+            false => "First you need some people. There are two ways to begin.",
+        };
+        let join = primary_button("welcome-join", "Join with a link", true, &t)
+            .debug_selector(|| "welcome-join".into())
+            .on_click(
+                cx.listener(|this, _, window, cx| this.open_new_item(NewItem::Join, window, cx)),
+            );
+        let create = secondary_button("welcome-create", "Create", &t)
+            .debug_selector(|| "welcome-create".into())
+            .aria_label("Create a community")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_new_item(NewItem::Workspace, window, cx)
+            }));
+        let friend = friends.then(|| {
+            let add = secondary_button("welcome-friend", "Add friend", &t)
+                .debug_selector(|| "welcome-friend".into())
+                .on_click(cx.listener(|this, _, window, cx| this.add_friend(window, cx)));
+            let about = "By their exact username.";
+            line(Icon::AddFriend, "Add a friend", about, add, &t)
+        });
+        let about = "Paste the link that somebody sent you.";
+        let join = line(Icon::Link, "I have an invite", about, join, &t);
+        let about = "A place with channels and voice rooms.";
+        let create = line(Icon::Add, "Start a community", about, create, &t);
+        let lines = div()
+            .id("ways-to-begin")
+            .role(Role::List)
+            .aria_label("Ways to begin")
+            .mt(Theme::space(3))
+            .child(join)
+            .child(create)
+            .children(friend);
+        let page = div()
+            .w_full()
+            .max_w(px(560.0))
+            .flex_none()
+            .m_auto()
             .p(Theme::space(6))
             .child(
                 div()
+                    .id("welcome-hello")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(hello.clone())
                     .text_size(px(t.size.title))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("You're not in a workspace yet"),
+                    .child(hello),
             )
-            .child(
-                note(
-                    "Start one for your team or friends, or join one with an invite link \
-                     someone sent you.",
-                    &t,
-                )
-                .max_w(px(420.0))
-                .text_center(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(Theme::space(2))
-                    .mt(Theme::space(2))
-                    .child(
-                        primary_button("welcome-create", "Create a workspace", true, &t).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_item(NewItem::Workspace, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        secondary_button("welcome-join", "Join with a link", &t).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_item(NewItem::Join, window, cx)
-                            }),
-                        ),
-                    ),
-            )
+            .child(note(ways, &t).mt(Theme::space(1)))
+            .child(lines);
+        div()
+            .id("welcome")
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(page)
+            .scrolls(&t)
     }
 }
 

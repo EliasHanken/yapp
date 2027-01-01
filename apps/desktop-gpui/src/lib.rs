@@ -113,6 +113,7 @@ mod escape;
 mod file_dialog;
 mod file_menu;
 mod files_said;
+mod first_day;
 #[cfg(test)]
 mod first_frame_tests;
 mod first_moves;

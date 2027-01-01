@@ -1,0 +1,92 @@
+//! Help on somebody's first day (#749): a few lines that stand where they're needed, each with
+//! the button that goes there. Nothing opens over what you're doing.
+
+use gpui::{
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use yapp_domain::{ChannelId, ChannelUse};
+
+use crate::icons::{Icon, icon};
+use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::in_view::in_view;
+use crate::ui::note::note;
+
+#[cfg(test)]
+mod tests;
+
+/// One line in a list of them: what it's about, a sentence on it, and its button, which goes
+/// under the words where there's no room beside them.
+pub(crate) fn line(
+    glyph: Icon,
+    title: &'static str,
+    about: &'static str,
+    button: Stateful<Div>,
+    t: &Theme,
+) -> AnyElement {
+    let c = t.colors;
+    let words = div()
+        .flex_1()
+        .min_w(px(220.0))
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+        .child(
+            div()
+                .text_size(px(t.size.small))
+                .text_color(c.muted)
+                .child(about),
+        );
+    let row = div()
+        .id(title)
+        .role(Role::ListItem)
+        .aria_label(format!("{title}. {about}"))
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .py(Theme::space(3))
+        .border_t_1()
+        .border_color(c.line)
+        .child(icon(glyph, 16.0, c.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(Theme::space(2))
+                .child(words)
+                .child(button.flex_none()),
+        );
+    in_view((title, 0_usize), row).into_any_element()
+}
+
+impl Shell {
+    /// In a voice room that's empty and that you may join from here: what comes of it.
+    pub(crate) fn render_nobody_yet(&self, channel: ChannelId, voice_room: bool) -> Option<Div> {
+        let client = &self.client;
+        let yours_to_begin = voice_room
+            && client.voice_known()
+            && client.voice_in(channel).is_empty()
+            && client.my_voice_channel().is_none()
+            && client.may_use(channel, ChannelUse::Join);
+        let t = self.theme;
+        yours_to_begin.then(|| {
+            div()
+                .flex_1()
+                .min_w(px(200.0))
+                .flex()
+                .flex_wrap()
+                .gap_x(Theme::space(1))
+                .text_size(px(t.size.small))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Nobody's here yet."),
+                )
+                .child(note(JOIN_AND_THEY_SEE, &t).min_w_0())
+        })
+    }
+}
+
+const JOIN_AND_THEY_SEE: &str = "Join, and the others see in the list that you're here.";
