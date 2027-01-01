@@ -272,3 +272,27 @@ async fn a_restart_during_the_hold_sends_it(pool: PgPool) {
         .await
     );
 }
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_goes_at_once_takes_what_was_held_before_it_along(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ch = env.s.a_general;
+    let first = alice
+        .send_with(ch, "see the plan", Vec::new(), held(30))
+        .await
+        .unwrap()
+        .message;
+    let asked = alice.send_at_once(ch, "@atlas build it", held(30));
+    assert_eq!(asked.await.unwrap().undo_until, None);
+    let both = ["see the plan", "@atlas build it"];
+    assert!(
+        eventually(T, || async {
+            bodies(&bob, ch).ends_with(&both.map(String::from))
+        })
+        .await
+    );
+    assert_eq!(alice.take_back(ch, first).await.unwrap(), TakeBack::TooLate);
+}

@@ -456,6 +456,8 @@ impl Shell {
             c.placeholder_comes(cx);
         });
         let replying_to = composer.take_reply();
+        // What an agent is asked it hears at once: Stop is there instead of Undo.
+        let asks = target == ComposeTarget::Channel && self.asks_agent().is_some();
         // Undo Send: held as long as this device says, with Undo meanwhile.
         let options = SendOptions {
             reply_to: goes.reply_to,
@@ -466,9 +468,12 @@ impl Shell {
         };
         let client = self.client.clone();
         let channel = timeline.channel();
-        let job = self
-            .rt
-            .spawn(async move { client.send_with(channel, &text, Vec::new(), options).await });
+        let job = self.rt.spawn(async move {
+            match asks {
+                true => client.send_at_once(channel, &text, options).await,
+                false => client.send_with(channel, &text, Vec::new(), options).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {

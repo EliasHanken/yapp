@@ -126,11 +126,18 @@ fn what_is_sent_is_your_message_with_its_name(cx: &mut TestAppContext) {
     assert_eq!(sent(&mut o).as_deref(), Some("@atlas-bot fix the page"));
     assert_eq!(text(&mut o), "");
     assert!(asks(&mut o).is_some(), "ready for the next");
+    o.run_jobs();
+    let can_undo = |o: &mut Opened<'_>| o.shell(|s, _, _| s.toasts.id().is_some());
+    assert!(!can_undo(&mut o), "the agent hears it at once");
 
     o.press(AI);
     o.cx.simulate_input("thanks all");
     o.press("enter");
     assert_eq!(sent(&mut o).as_deref(), Some("thanks all"));
+    assert!(
+        o.until(|s| s.toasts.id().is_some()),
+        "what people read can be taken back"
+    );
 }
 
 /// One that can't be sent stays, as it was written.

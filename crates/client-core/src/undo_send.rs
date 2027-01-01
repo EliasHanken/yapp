@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ClientMessageId};
 
-use crate::client::ClientHandle;
+use crate::client::{ClientHandle, Queued, SendOptions};
 use crate::error::ClientError;
 
 const KEY: &str = "undo_send";
@@ -92,6 +92,25 @@ impl ClientHandle {
         self.shared.inbox.answer_settled();
         (self.shared).local_changed(taken.channel, taken.thread_root, taken.also_in_channel);
         Ok(TakeBack::Taken(taken.body))
+    }
+
+    /// Sends `body` in `channel` now, after what's still held there: that goes now too, and can't be
+    /// taken back any more.
+    pub async fn send_at_once(
+        &self,
+        channel: ChannelId,
+        body: &str,
+        options: SendOptions,
+    ) -> Result<Queued, ClientError> {
+        self.ensure_not_trying_out()?;
+        (self.shared.cache)
+            .release_holds_in(channel, crate::engine::now_ms())
+            .await?;
+        let options = SendOptions {
+            hold: None,
+            ..options
+        };
+        self.send_with(channel, body, Vec::new(), options).await
     }
 
     /// Before something that goes at once (a GIF) is sent in `channel`: let the
