@@ -58,14 +58,22 @@ jobs:
         with:
           cache: linux
           save: "false"
-      - name: Build the test
-        run: cargo test --workspace --test listen_together --test new_databases --no-run 2>&1 | tee build.log
-      - name: Clippy on it
-        run: cargo clippy -p yapp-media-livekit --test listen_together -- -D warnings 2>&1 | grep -E '^(error|warning)|-->' | head -20 || true
-      - name: New databases start out migrated
-        run: cargo test --workspace --test listen_together --test new_databases -- --ignored
+      - name: Build the test with the old and the new source
+        run: |
+          build() {
+            cargo test --workspace --test listen_together --test new_databases --no-run 2>&1 | tee build.log
+            cp "$(grep -o 'target/[^)]*/listen_together-[0-9a-f]*' build.log)" "listen-$1"
+          }
+          f=crates/media-livekit/src/capture/test_screens.rs
+          build new
+          cp "$f" kept.rs
+          git show "HEAD:scripts/old_source.rs" >"$f"
+          build old
+          cp kept.rs "$f"
+          cmp listen-old listen-new && exit 1
+          cargo test --workspace --test new_databases -- --ignored
       - name: Again and again
         timeout-minutes: 50
         env:
           MINUTES: ${{ inputs.minutes }}
-        run: sudo -E env "PATH=$PATH" python3 scripts/listen-again.py "$PWD/$(grep -o 'target/[^)]*/listen_together-[0-9a-f]*' build.log)" "$MINUTES"
+        run: sudo -E env "PATH=$PATH" python3 scripts/listen-again.py "$PWD/listen" "$MINUTES"

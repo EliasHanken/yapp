@@ -5,8 +5,8 @@ machine that gives it no time, and says what was red. Not for main.
 """
 import collections, os, re, signal, subprocess, sys, tempfile, time
 
-# Who is stopped, for how long, how often (ms): never a longer while without a stop.
-WAYS = [(who, stop, every) for stop, every in ((15, 25), (30, 50), (40, 50), (90, 100)) for who in ("the test", "LiveKit")]
+# Whose source, and for how long the test is stopped, how often (ms).
+WAYS = [(source, stop, every) for stop, every in ((30, 50), (40, 50), (90, 100)) for source in ("old", "new")]
 
 
 def signal_to(who, test, sig):
@@ -24,11 +24,11 @@ if __name__ == "__main__":
     assert livekit
     counts, n = collections.Counter(), 0
     while time.time() < until:
-        who, stop, every = way = WAYS[n % len(WAYS)]
-        n += 1
+        source, stop, every = way = WAYS[n % len(WAYS)]
+        n, who = n + 1, "the test"
         with tempfile.TemporaryFile("w+", errors="replace") as out:
             start, longest = time.time(), 0
-            test = subprocess.Popen([program], cwd="crates/media-livekit", stdout=out, stderr=subprocess.STDOUT)
+            test = subprocess.Popen([f"{program}-{source}"], cwd="crates/media-livekit", stdout=out, stderr=subprocess.STDOUT)
             while test.poll() is None and time.time() - start < 300:
                 time.sleep((every - stop) / 1000)
                 if who != "nobody" and test.poll() is None:
@@ -46,8 +46,8 @@ if __name__ == "__main__":
             text = out.read()
         ok = code == 0 and "1 passed" in text
         counts[way, ok] += 1
-        print(f"run {n}, {who} stopped {stop} of {every} ms (longest {longest * 1000:.0f}): {'green' if ok else 'RED'}, {time.time() - start:.0f} s", flush=True)
+        print(f"run {n}, {source} source, stopped {stop} of {every} ms (longest {longest * 1000:.0f}): {'green' if ok else 'RED'}, {time.time() - start:.0f} s", flush=True)
         if not ok:
             print(text[-5000:], flush=True)
     for way in WAYS:
-        print(f"== {way[0]} stopped {way[1]} of {way[2]} ms: {counts[way, True]} green, {counts[way, False]} red")
+        print(f"== {way[0]} source, stopped {way[1]} of {way[2]} ms: {counts[way, True]} green, {counts[way, False]} red")
