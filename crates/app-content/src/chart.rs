@@ -56,12 +56,13 @@ pub(crate) fn moment(chart: &Chart, step: usize) -> OffsetDateTime {
     chart.from.saturating_add(Duration::seconds(long))
 }
 
-/// Its words on one line: what it's about, its series and its limit.
+/// Its words on one line: what it's about, its unit, its series and its limit.
 pub(crate) fn words(chart: &Chart) -> String {
     let names = chart.series.iter().map(|series| series.name.as_str());
     let limit = chart.limit.iter().map(|limit| limit.label.as_str());
     let about = std::iter::once(chart.label.as_str());
     about
+        .chain(chart.unit.as_deref())
         .chain(names)
         .chain(limit)
         .collect::<Vec<_>>()

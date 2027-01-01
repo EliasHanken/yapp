@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use yapp_app_content::stand_in;
-use yapp_app_content::tree::{WidgetTree, card_ok};
+use yapp_app_content::tree::{WidgetTree, card_ok, words};
 use yapp_bot::{Card, TestRun};
 use yapp_domain::UserId;
 use yapp_protocol::widgets::WidgetNode;
@@ -131,6 +131,15 @@ fn an_older_app_reads_the_numbers_that_matter() {
              lowest 420 ms, highest 1240.5 ms."
         ]
     );
+}
+
+/// A report has these, and nothing else of it.
+#[test]
+fn a_charts_words_have_its_unit() {
+    let mut chart = chart();
+    chart["unit"] = "insults".into();
+    let said = words(&nodes(json!([chart])));
+    assert!(said[0].contains("insults"), "{said:?}");
 }
 
 #[test]

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
-use yapp_app_content::stand_in;
 use yapp_app_content::tree::{card_ok, words};
+use yapp_app_content::{page, stand_in};
 use yapp_bot::types::{RowTone, WidgetNode};
 use yapp_bot::{Card, Row, TestRun};
 
@@ -139,7 +139,7 @@ impl InAnswer {
     }
 }
 
-/// Every text in `with`, as it came and as the one line it becomes.
+/// Every text in `with`, as it came and as the one line it becomes, and every number.
 fn look_at_all(with: &Value, secrets: &[String]) -> Result<(), String> {
     match with {
         Value::String(text) => {
@@ -149,13 +149,22 @@ fn look_at_all(with: &Value, secrets: &[String]) -> Result<(), String> {
         }
         Value::Array(all) => all.iter().try_for_each(|one| look_at_all(one, secrets)),
         Value::Object(all) => all.values().try_for_each(|one| look_at_all(one, secrets)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+        Value::Number(number) => Checked::new(&number.to_string(), secrets).map(drop),
+        Value::Null | Value::Bool(_) => Ok(()),
     }
 }
 
 fn chart_of(mut chart: Value) -> Result<WidgetNode, String> {
     if let Some(chart) = chart.as_object_mut() {
-        chart.insert("type".to_owned(), "chart".into());
+        chart.entry("type").or_insert_with(|| "chart".into());
+    }
+    // As strict as for a panel: what the protocol reads passes over a field it doesn't know.
+    if let Err(wrong) = page::read(&json!({ "content": [&chart] })) {
+        let first = &wrong[0];
+        return Err(format!(
+            "Not added: {}: {} {}",
+            first.at, first.what, first.fix
+        ));
     }
     match serde_json::from_value(chart) {
         Ok(chart @ WidgetNode::Chart(_)) => Ok(chart),
@@ -342,6 +351,46 @@ mod tests {
         assert!(added(json!({})).is_err());
         assert!(added(json!({ "title": "Alone" })).is_err());
         assert!(added(json!({ "list": [] })).is_err());
+    }
+
+    #[test]
+    fn a_chart_has_no_other_field_either() {
+        let within: [fn(&mut Value) -> &mut Value; 3] = [
+            |chart| chart,
+            |chart| &mut chart["series"][0],
+            |chart| &mut chart["limit"],
+        ];
+        for place in within {
+            let mut chart = chart();
+            chart["limit"] = json!({ "at": 800, "label": "Slow" });
+            assert!(added(json!({ "chart": chart })).is_ok());
+            place(&mut chart)["colour"] = "red".into();
+            let why = added(json!({ "chart": chart })).unwrap_err();
+            assert!(why.contains("no field `colour`"), "{why}");
+        }
+        for kind in ["pie", "button"] {
+            let mut chart = chart();
+            chart["type"] = kind.into();
+            assert!(added(json!({ "chart": chart })).is_err(), "{kind}");
+        }
+    }
+
+    /// Drawn, it would have commas in it, and not be known for one.
+    #[test]
+    fn a_secret_of_digits_is_held_back_as_a_number_too() {
+        let mut valued = chart();
+        valued["series"][0]["values"][0] = 73_512_894.into();
+        let mut limited = chart();
+        limited["limit"] = json!({ "at": 73_512_894, "label": "Slow" });
+        for with in [
+            json!({ "chart": valued }),
+            json!({ "chart": limited }),
+            json!({ "compare": { "unit": "ms", "things": [{ "name": "a", "number": 73_512_894 }] } }),
+            json!({ "tests": { "passed": 73_512_894 } }),
+        ] {
+            let why = InAnswer::default().add(&with, &["73512894".to_owned()]);
+            assert_eq!(why, Err(crate::checked::HELD_BACK.to_owned()), "{with}");
+        }
     }
 
     #[test]
