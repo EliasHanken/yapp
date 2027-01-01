@@ -12,7 +12,8 @@ use yapp_protocol::making::LinkedComputerDto;
 
 use super::line::{self, System};
 use super::{Code, Kind, Making, MakingEvent, Start, Step};
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::Confirmation;
+use crate::confirm::asks::{self, Ends};
 use crate::file_dialog;
 use crate::going_here::kept::Kept;
 use crate::going_here::{self, GoingHere, One};
@@ -27,6 +28,8 @@ pub(super) struct Here {
     /// The one they picked just now.
     pub picked: Option<PathBuf>,
     pub looking: bool,
+    /// This computer's name as the server has it, once a folder was looked into.
+    pub computer: Option<String>,
     /// Why the folder can't be used, or not now.
     pub problem: Option<String>,
     /// They want the line for a terminal.
@@ -55,6 +58,7 @@ impl Here {
             going,
             picked: None,
             looking: false,
+            computer: None,
             problem: None,
             by_line: false,
             open: None,
@@ -185,9 +189,10 @@ impl Making {
     }
 
     pub(super) fn ask_or_start(&mut self, folder: PathBuf, found: Found, cx: &mut Context<Self>) {
-        let (Step::Start(start), Some(here)) = (&self.step, &self.here) else {
+        let (Step::Start(start), Some(here)) = (&self.step, &mut self.here) else {
             return;
         };
+        here.computer = Some(found.computer);
         let address = self.client.address_for_others();
         let link = found.link.filter(|link| {
             let ours = [&address, &self.client.server_address()];
@@ -237,8 +242,14 @@ impl Making {
             );
         };
         let program = shown(&what.run).unwrap_or_default();
-        let named = ends.as_ref().map(|computer| computer.name.as_str());
-        let ask = asks::start_here(&start.name, &program, &folder, named);
+        let cuts_off = match &ends {
+            None => Ends::Nothing,
+            Some(computer) if self.is_our_other_folder(&what, computer, cx) => {
+                Ends::OtherFolder(&computer.name)
+            }
+            Some(computer) => Ends::Computer(&computer.name),
+        };
+        let ask = asks::start_here(&start.name, &program, &folder, cuts_off);
         let yes =
             move |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| match needs_code {
                 true => this.start_anew(what.clone(), ends.clone(), cx),
@@ -248,6 +259,17 @@ impl Making {
             .harmless()
             .or_stay("Don't start it");
         cx.emit(MakingEvent::Confirm(confirmation));
+    }
+
+    /// Whether `linked` is called what this computer is, and they said yes to another folder here
+    /// before. Another computer may still have the same name, so what's said of it has to be true
+    /// of that one too.
+    fn is_our_other_folder(&self, what: &Kept, linked: &LinkedComputerDto, cx: &gpui::App) -> bool {
+        self.here.as_ref().is_some_and(|here| {
+            let before = here.going.read(cx).yes_to(what.installation);
+            here.computer.as_ref() == Some(&linked.name)
+                && before.is_some_and(|before| before.folder != what.folder)
+        })
     }
 
     /// They said yes to `what`, whose folder isn't linked here yet, and to cutting off `named`.

@@ -67,6 +67,25 @@ function Drop-Console {
     [IO.File]::WriteAllBytes($file, $bytes)
 }
 
+# Quits YAPP by the menu of its icon by the clock, by its window's X once YAPP doesn't stay there,
+# or with what the last step pressed. The look fails if it crashes on the way.
+function Quit-App([string]$by) {
+    $app = Get-Process yapp-gpui, YAPP -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending | Select-Object -First 1
+    if (-not $app) { throw "no YAPP to quit" }
+    $app.Handle | Out-Null # without it there's no exit code later
+    switch ($by) {
+        "clock" { Click-Clock "right"; Start-Sleep -Milliseconds $settle; Click-Named { Look-Around } "Quit YAPP" }
+        "window" { $at = [Hands]::InTitleBar((In-Front).Handle, 2); [Hands]::Click($at.X, $at.Y, "left", 1) }
+        default { throw "quit clock or window" }
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $app.WaitForExit([int]$patience.TotalMilliseconds)) { throw "YAPP doesn't quit" }
+    $code = "0x{0:X8}" -f $app.ExitCode
+    "    ended with $code after $([int]$clock.ElapsedMilliseconds) ms" | Out-Host
+    if ($app.ExitCode) { Say-Wrong "${script:part}: YAPP crashed as it quit, with $code" }
+    $app
+}
+
 function New-Bot([string]$folder) {
     New-Item -ItemType Directory -Force $folder | Out-Null
     Copy-Item "$PSScriptRoot/bot/*" $folder
@@ -113,18 +132,31 @@ function Say-Consoles {
 }
 
 # What a computer has of Python, for the YAPP that's opened next: `none`, only the `store`'s
-# python3, which opens the Store, or its own `back`.
+# python3, which opens the Store, or its own `back`. `installed` puts it back for what Windows
+# starts from now on, while the YAPP that's open keeps the path it has.
 function Set-Python([string]$which) {
     $script:path ??= $env:PATH
+    $script:kept ??= @{}
     $launcher, $aside = "$env:windir\py.exe", "$env:windir\py.exe.aside"
-    if ($which -eq "back") {
-        $env:PATH = $script:path
-        if (Test-Path $aside) { Move-Item $aside $launcher }
+    if ($which -in "back", "installed") {
+        foreach ($whose in $script:kept.Keys) { [Environment]::SetEnvironmentVariable("Path", $script:kept[$whose], $whose) }
+        $all = "Machine", "User" | ForEach-Object { [Environment]::GetEnvironmentVariable("Path", $_) -split ';' }
+        "    Windows' path has Python in: $(($all | Where-Object { $_ -match 'python|WindowsApps' }) -join ', ')" | Out-Host
+        if ($which -eq "back") {
+            $env:PATH = $script:path
+            if (Test-Path $aside) { Move-Item $aside $launcher }
+        }
         return
     }
+    if ($which -notin "none", "store") { throw "python none, store, installed or back" }
     if (Test-Path $launcher) { Move-Item $launcher $aside }
     $has = { param($folder) @("python", "python3", "py").Where({ Test-Path -LiteralPath (Join-Path $folder "$_.exe") }) }
-    $env:PATH = ($script:path -split ';' | Where-Object { $_ -and -not (& $has $_) }) -join ';'
+    $without = { param($path) ("$path" -split ';' | Where-Object { $_ -and -not (& $has $_) }) -join ';' }
+    foreach ($whose in "User", "Machine") {
+        if (-not $script:kept.ContainsKey($whose)) { $script:kept[$whose] = [Environment]::GetEnvironmentVariable("Path", $whose) }
+        [Environment]::SetEnvironmentVariable("Path", (& $without $script:kept[$whose]), $whose)
+    }
+    $env:PATH = & $without $script:path
     if ($which -eq "store") {
         $store = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
         if (-not (Test-Path "$store\python3.exe")) {
@@ -138,7 +170,7 @@ function Set-Python([string]$which) {
         }
         $env:PATH += ";$store"
         "    python3 is $store\python3.exe" | Out-Host
-    } elseif ($which -ne "none") { throw "python none, store or back" }
+    }
     $found = @(Get-Command python, python3, py -CommandType Application -ErrorAction SilentlyContinue)
     "    in the path: $(if ($found) { $found.Source -join ', ' } else { 'no Python' })" | Out-Host
 }

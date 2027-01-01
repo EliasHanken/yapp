@@ -51,11 +51,18 @@ pub(crate) struct Ports {
     pub displays: fn() -> Vec<Display>,
     /// Where the pointer is.
     pub pointer: fn() -> Option<Point<Pixels>>,
-    /// Have the window come along with the pointer until the button is let go, without
-    /// giving it the keyboard.
-    pub drag: fn(&Window),
+    /// The system's own way to have the window come along with the pointer until the button
+    /// is let go, without giving it the keyboard. None: it has none, and YAPP puts the tile
+    /// where the pointer is, step by step.
+    pub drag: Option<fn(&Window)>,
     /// Whether the mouse's main button is held down, in any app.
     pub held: fn() -> bool,
+    /// Whether the pointer is on the window, where GPUI knows that and draws the window
+    /// again when it changes, but sends no `MouseExitEvent` (Windows). None: it sends one.
+    pub pointed_at: Option<fn(&Window) -> bool>,
+    /// Give the window the keyboard, without bringing YAPP's own to the front. Asked for
+    /// only by "Go to its window" and "Go to a popped-out tile".
+    pub give_keyboard: fn(&Window),
 }
 
 impl Global for Ports {}

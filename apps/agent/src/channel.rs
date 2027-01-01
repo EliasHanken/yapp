@@ -19,6 +19,7 @@ use yapp_domain::{DocEditId, DocId, DocPictureId, MessageId, Seq};
 use crate::board::{Board, Show};
 use crate::checked::{Checked, HELD_BACK, looks_like_a_token};
 use crate::deletes::Deletes;
+use crate::job::{Ended, shown};
 use crate::job_page::jobs::{Jobs, Then};
 use crate::job_page::{self, Asked, AtWork, Job, Made, Not, Write};
 use crate::marks::{marked, seen};
@@ -804,7 +805,12 @@ impl Channel {
         let its = self.is_on_the_job();
         let Some(open) = self.open.take() else { return };
         let mut text = how.to_owned();
-        let ended = if open.answered { ANSWERED } else { how };
+        let refused = shown::on_a_page_without_a_result(Ended::NotFinished);
+        let ended = match open.shut {
+            _ if !open.answered => how,
+            Some(_) => &refused,
+            None => ANSWERED,
+        };
         if its && let Some(job) = self.jobs.ends(ended) {
             text += &format!("\n{}", job.line());
         }
@@ -1198,6 +1204,12 @@ impl Channel {
         {
             open.shut = Some(why);
             then.push(Do::Say(open.id, why.to_owned()));
+            // It's about safety, so a result that was given is no "Done" any more.
+            if self.is_on_the_job()
+                && let Some(job) = &mut self.jobs.now
+            {
+                job.hears_a_no(why);
+            }
         }
         self.and_shown(then, now)
     }
@@ -1255,6 +1267,17 @@ impl Channel {
         self.is_over(how);
     }
 
+    /// How what was answered ended, by what the AI showed of its result.
+    fn how_it_came_out(&self) -> String {
+        let job = self.jobs.now.as_ref().filter(|_| self.is_on_the_job());
+        let ended = job.and_then(Job::ended);
+        let ended = ended.unwrap_or(match self.open.as_ref().and_then(|open| open.shut) {
+            Some(_) => Ended::NotFinished,
+            None => Ended::Done,
+        });
+        format!("**{}**", shown::word(ended))
+    }
+
     /// What it was on came to its end.
     fn is_over(&mut self, how: End) {
         let Some(open) = &self.open else { return };
@@ -1268,7 +1291,7 @@ impl Channel {
             )
         });
         let why = match how {
-            End::Done if answered => return self.close("**Done**"),
+            End::Done if answered => return self.close(&self.how_it_came_out()),
             End::Done if waits.is_some() && letter != Some(Kind::Asks) => {
                 // The job goes on with the answer.
                 let job = self.jobs.now.take();
@@ -1277,7 +1300,9 @@ impl Channel {
                 return;
             }
             // Nobody waits for a word about an answer.
-            End::Done if letter == Some(Kind::Answers) => return self.close("**Done**"),
+            End::Done if letter == Some(Kind::Answers) => {
+                return self.close(&self.how_it_came_out());
+            }
             End::Done => "**Ended without an answer.** What it wrote instead stands in my console.",
             End::Limit => "**The plan's limit is reached.** Write again once it's free.",
             End::Failed => "**Ended with an error.** My console says which.",
@@ -1539,7 +1564,7 @@ impl Channel {
             words: words.and_then(|words| Checked::new(words, &self.secrets).ok()),
         };
         let place = self.me.pages_in.as_ref().map(|place| place.page);
-        self.jobs.shows(place, &asked, show)
+        self.jobs.shows(place, &asked, show.after_a_no(open.shut))
     }
 
     /// The AI gave the result of its job, and hears more once it's known whether that's in the page.
@@ -1689,7 +1714,7 @@ impl Channel {
                     self.is_over(how);
                 }
             } else if open.answered && now.duration_since(last) >= QUIET {
-                self.close("**Done**");
+                self.close(&self.how_it_came_out());
             } else if now.duration_since(last) >= GIVEN_UP && self.has_next() {
                 self.close_and_say("**No sign of life for 5 minutes.** I go on with the next one.");
             } else if open.aside && !open.began && now.duration_since(last) >= SILENT {

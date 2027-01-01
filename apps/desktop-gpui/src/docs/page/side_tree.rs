@@ -477,7 +477,9 @@ impl DocsPage {
     ) -> AnyElement {
         let has_keys = self.side.rows.is_focused(window);
         let had_keys = std::mem::replace(&mut self.side.had_keys, has_keys);
-        let lines: Vec<Line> = self.lines().collect();
+        let docs = self.place.as_ref().map_or(&[][..], Place::docs);
+        // Not by way of `self`, which is changed below.
+        let lines = tree::lines(docs, &self.opened);
         let at = self.keys_in(&lines).map(|at| lines[at].doc.id);
         let marked = self.marked_in(&lines);
         let heights = std::iter::repeat_n(list::ROW, lines.len());
@@ -513,8 +515,6 @@ impl DocsPage {
             }
         });
 
-        let lines: Vec<Line> = self.lines().collect();
-        let docs = self.place.as_ref().map_or(&[][..], Place::docs);
         let within = tree::within(docs, |doc| self.is_new(doc));
         let seen = heights.in_sight(down(&self.side), high);
         let (from, to) = (seen.start.max(1), seen.end.min(lines.len() + 1).max(1));
@@ -609,8 +609,7 @@ impl DocsPage {
             row = row.beside(dot.size(px(DOT)).rounded_full().bg(c.accent_text));
             taken += beside + DOT;
         }
-        let menu = self.menu_in_list(doc);
-        let has_menu = menu.is_some();
+        let has_menu = self.may_change(doc);
         if has_menu {
             row = row.actions(self.render_more_button(
                 doc,
@@ -619,7 +618,8 @@ impl DocsPage {
                 cx,
             ));
         }
-        let shown = menu.filter(|_| self.side.menu.target() == Some(&id));
+        let is_asked = self.side.menu.target() == Some(&id);
+        let shown = is_asked.then(|| self.menu_in_list(doc)).flatten();
         let shown = shown.and_then(|menu| {
             (self.side.menu).render(
                 menu,

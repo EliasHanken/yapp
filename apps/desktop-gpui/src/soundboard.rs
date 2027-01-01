@@ -27,6 +27,8 @@ mod panel;
 mod tests;
 
 pub(crate) use alone::hear;
+#[cfg(test)]
+pub(crate) use alone::sounds;
 pub(crate) use panel::KEY_CONTEXT;
 use panel::{PanelEvent, SoundPanel};
 

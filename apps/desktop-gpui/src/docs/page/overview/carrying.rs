@@ -22,7 +22,7 @@ use yapp_protocol::docs::DocSummaryDto;
 
 use super::super::{DocsPage, Place};
 use super::heights;
-use super::sections::{Entry, Shows};
+use super::sections::{Entry, Listed, Shows};
 use crate::docs::moving::{Cant, Going};
 use crate::voice_host::{Carried, far, landing_words};
 
@@ -82,16 +82,18 @@ pub(super) struct Cargo<'a> {
 }
 
 impl DocsPage {
-    /// `row`, the row of `doc`, to pick up if you may move it.
+    /// `row`, the row of `listed`, to pick up if you may move it.
     pub(super) fn picks_up(
         &self,
         row: Stateful<Div>,
-        doc: &DocSummaryDto,
+        listed: &Listed,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let doc = listed.doc;
         let goes = self.shows() == Shows::Folders
             && self.client.server_has_doc_trees()
-            && self.may_take_out(doc);
+            && !listed.holds_fixed
+            && self.may_take_out_itself(doc);
         if !goes {
             return row;
         }

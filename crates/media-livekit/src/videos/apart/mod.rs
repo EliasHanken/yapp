@@ -101,8 +101,6 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        walls::without_a_window(&mut command);
         let mut child = command.spawn().map_err(here)?;
         let pipes = child.stdin.take().zip(child.stdout.take());
         // It reads nothing before it's told to, and it's told nothing before they're up.

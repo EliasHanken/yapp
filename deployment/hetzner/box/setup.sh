@@ -22,7 +22,7 @@
 # - Caddy's apt repository: https://caddyserver.com/docs/install
 # - LiveKit v1.14.0 release assets and their SHA-256 digests: from GitHub's release
 #   page (https://github.com/livekit/livekit/releases/tag/v1.14.0), the version the
-#   project tests against (.github/workflows/ci.yml)
+#   project tests against (.github/actions/livekit)
 # - Ubuntu 24.04 ships Postgres 16 and `borgbackup` 1.2 (universe), with local peer
 #   authentication and an included conf.d directory by default (to verify)
 set -euo pipefail

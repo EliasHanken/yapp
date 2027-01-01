@@ -529,7 +529,7 @@ impl TimelineView {
     pub fn refresh(&mut self) -> Result<()> {
         let q = self.timeline.queries();
         let scope = self.timeline.scope();
-        let (appended, total, locals) = self.inner.reads().with(|conn| {
+        let (appended, total, locals) = self.inner.reads().at_one_moment(|conn| {
             let appended = load_sent(conn, q, &scope, self.max_seq)?;
             let total: i64 = conn
                 .prepare_cached(q.sent_count)?
@@ -554,7 +554,8 @@ impl TimelineView {
     fn reload(&mut self) -> Result<()> {
         let q = self.timeline.queries();
         let scope = self.timeline.scope();
-        let (sent, locals) = self.inner.reads().with(|conn| {
+        // A message that is sent between the two reads would be in neither.
+        let (sent, locals) = self.inner.reads().at_one_moment(|conn| {
             Ok((
                 load_sent(conn, q, &scope, 0)?,
                 load_locals(conn, q, &scope)?,
