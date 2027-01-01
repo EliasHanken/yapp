@@ -9,6 +9,7 @@ mod encoding;
 pub(crate) mod open_shares;
 mod own_sound;
 mod repairs;
+mod resting;
 pub(crate) mod sound;
 mod stall;
 pub(crate) mod watch;
@@ -39,6 +40,7 @@ pub(crate) use encoding::CODEC;
 use encoding::{ScreenEncoding, screen_encoding};
 use open_shares::ShareKey;
 pub(crate) use own_sound::OwnSound;
+use resting::Resting;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -147,6 +149,7 @@ impl SentShare {
 struct Published {
     /// Dropping it stops capturing.
     capture: Capture,
+    _resting: Resting,
     _awake: Awake,
     /// The track's.
     source: NativeVideoSource,
@@ -560,6 +563,9 @@ async fn publish(
         ShareSlot::Second => "screen-2",
     });
     let track = LocalVideoTrack::create_video_track(&name, RtcVideoSource::Native(source.clone()));
+    let sending = track.clone();
+    // The media server has the track's only layer paused while nobody watches.
+    let watched = move || sending.publishing_layers().iter().any(|layer| layer.active);
     {
         let _entering = entering.lock().await;
         let track = LocalTrack::Video(track);
@@ -592,6 +598,7 @@ async fn publish(
         "sharing"
     );
     let published = Published {
+        _resting: Resting::new(turns.clone(), encoding.max_fps, watched),
         capture,
         _awake: Awake::new("sharing your screen in a call"),
         source,
@@ -785,7 +792,10 @@ mod tests {
         assert!(runs.upgrade().is_none(), "nor captured");
         new.picture(|| panic!("the person was told it failed"));
         let mut goes_on = false;
-        old.picture(|| goes_on = true);
+        old.picture(|| {
+            goes_on = true;
+            (true, Box::new(|| {}))
+        });
         assert!(goes_on);
     }
 
@@ -793,7 +803,7 @@ mod tests {
     async fn seen_by_everyone_at_the_limit_it_counts() {
         let turns = Turns::default();
         let (_old, new) = (turns.first(|| true), turns.next(|| true));
-        new.picture(|| {});
+        new.picture(|| (true, Box::new(|| {})));
         let (started, runs) = capture();
         let took = takes_over(&new, Ok(started), Duration::ZERO).await;
         assert!(matches!(&took, TookOver::Shown(_)));
@@ -810,7 +820,7 @@ mod tests {
         new.picture(|| panic!("the person was told it failed"));
 
         let seen = turns.next(|| true);
-        seen.picture(|| {});
+        seen.picture(|| (true, Box::new(|| {})));
         let took = takes_over(&seen, failed(), T).await;
         assert!(matches!(took, TookOver::Lost(_)), "nothing captures it");
     }

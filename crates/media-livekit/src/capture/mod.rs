@@ -83,7 +83,7 @@ pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
 pub use sound::{ShareSound, SoundOut, SoundSource};
 pub use test_screens::TestScreens;
-pub(crate) use turns::{Came, Told, Turn, Turns};
+pub(crate) use turns::{Again, Came, STANDS_AFTER, Told, Turn, Turns};
 
 /// Whether this app may use the camera or the microphone, as the OS says without asking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,7 +350,7 @@ impl FrameOut {
     }
 
     /// Send one frame, captured now.
-    pub fn frame<T: AsRef<dyn VideoBuffer>>(&self, buffer: T) {
+    pub fn frame<T: AsRef<dyn VideoBuffer> + Send + 'static>(&self, buffer: T) {
         let frame = VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             // Zero: libwebrtc stamps it with the time it arrives.
@@ -358,14 +358,19 @@ impl FrameOut {
             frame_metadata: None,
             buffer,
         };
-        let send = || {
-            self.source.capture_frame(&frame);
+        let send = || -> (bool, Again) {
+            let went = self.source.capture_frame(&frame);
             // After it is on its way to the encoder, so drawing it here never delays that.
             self.preview.offer(frame.buffer.as_ref());
+            let source = self.source.clone();
+            let again = move || {
+                source.capture_frame(&frame);
+            };
+            (went, Box::new(again))
         };
         match &self.turn {
             Some(turn) => turn.picture(send),
-            None => send(),
+            None => drop(send()),
         }
     }
 

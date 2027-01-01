@@ -8,8 +8,10 @@
 //! that nothing changed while everyone sees the new one.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use yapp_client_core::call::CaptureEnd;
 
 /// The captures of one track, one after the other. Cheap to clone.
@@ -42,7 +44,25 @@ struct Now {
     up: bool,
     /// The share is over: nothing goes out any more.
     over: bool,
+    /// The last picture that went out, to send [again](Turns::again).
+    last: Option<Last>,
 }
+
+struct Last {
+    again: Again,
+    /// When it was sent last.
+    at: Instant,
+    /// Nothing new came for so long that it's being sent again, or it didn't go out at first.
+    stands: bool,
+}
+
+/// Sends a picture once more.
+pub(crate) type Again = Box<dyn Fn() + Send>;
+
+/// How long a picture has to stand before it's sent again. Longer than from one to the next of
+/// what moves slowly, as a film does: libwebrtc drops a picture that comes right after another, and
+/// that would be the new one.
+pub(crate) const STANDS_AFTER: Duration = Duration::from_millis(100);
 
 impl Turns {
     /// The first capture, which is shown from the start: until the share [is up](Self::is_up),
@@ -76,8 +96,29 @@ impl Turns {
 
     /// Nothing goes out any more, of whichever capture.
     pub(crate) fn end(&self) {
-        self.lock().over = true;
+        let mut now = self.lock();
+        now.over = true;
+        // Not even the last one is kept.
+        now.last = None;
+        drop(now);
         self.0.news.notify_waiters();
+    }
+
+    /// Send the last picture once more if it stands, and then again after `every`. Returns how long
+    /// to wait before asking again.
+    pub(crate) fn again(&self, every: Duration) -> Duration {
+        let mut now = self.lock();
+        let Some(last) = &mut now.last else {
+            return STANDS_AFTER;
+        };
+        let after = if last.stands { every } else { STANDS_AFTER };
+        let left = after.saturating_sub(last.at.elapsed());
+        if !left.is_zero() {
+            return left;
+        }
+        (last.again)();
+        (last.at, last.stands) = (Instant::now(), true);
+        every
     }
 
     /// Nothing takes over after all. Why the share is over with that, if the one shown couldn't
@@ -85,7 +126,7 @@ impl Turns {
     pub(crate) fn ended_meanwhile(&self) -> Option<CaptureEnd> {
         let mut now = self.lock();
         let why = now.failed.take().filter(|_| !now.over)?;
-        now.over = true;
+        (now.over, now.last) = (true, None);
         Some(why)
     }
 
@@ -140,7 +181,9 @@ impl Turn {
     /// `send` one picture of this capture, if it's its turn or that begins now. Held while
     /// sending, so that no picture of the one before comes after the first of this one: if it
     /// then stood still, the old one would stay on everyone's screen.
-    pub(crate) fn picture(&self, send: impl FnOnce()) {
+    /// It returns whether it went out, and what's kept until the next one to send it
+    /// [again](Turns::again).
+    pub(crate) fn picture(&self, send: impl FnOnce() -> (bool, Again)) {
         let mut now = self.turns.lock();
         let takes_over = now.to_come == Some(self.number) && (self.wanted)();
         let goes_on = self.number == now.shown && now.failed.is_none();
@@ -151,7 +194,12 @@ impl Turn {
             now.failed = None;
             (now.shown, now.to_come) = (self.number, None);
         }
-        send();
+        let (went, again) = send();
+        now.last = Some(Last {
+            again,
+            at: Instant::now(),
+            stands: !went,
+        });
         drop(now);
         if takes_over {
             self.turns.0.news.notify_waiters();
@@ -206,6 +254,9 @@ impl Turn {
         if !self.is_on(&now) || self.number < now.shown {
             return;
         }
+        if self.number == now.shown {
+            now.last = None;
+        }
         let another_comes = now.to_come.is_some() && matches!(why, CaptureEnd::Failed(_));
         if now.told == self.number && another_comes {
             now.failed.get_or_insert(why);
@@ -255,7 +306,10 @@ mod tests {
     /// Whether a picture of `turn` gets through.
     fn passes(turn: &Turn) -> bool {
         let mut sent = false;
-        turn.picture(|| sent = true);
+        turn.picture(|| {
+            sent = true;
+            (true, Box::new(|| {}))
+        });
         sent
     }
 

@@ -55,10 +55,11 @@ use super::{
 
 /// `'420f'`: NV12, full range, which both VideoToolbox and GPUI's `surface` take as is.
 const NV12_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
-/// Frames ScreenCaptureKit may hold for us before dropping: the spike's 5, and 2 more
-/// for your own share drawn in the app, which holds the frame waiting to be drawn and
-/// the one on screen (its own surfaces, not copies; at most 8).
-const QUEUE_DEPTH: isize = 7;
+/// Frames ScreenCaptureKit may hold for us before dropping: the spike's 5, 2 more for your
+/// own share drawn in the app, which holds the frame waiting to be drawn and the one on
+/// screen, and the last one, kept to be sent again (`crate::share::resting`). All are its own
+/// surfaces, not copies; at most 8.
+const QUEUE_DEPTH: isize = 8;
 /// ScreenCaptureKit answers within a moment; past this it won't.
 pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 

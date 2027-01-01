@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use livekit::webrtc::prelude::I420Buffer;
+use livekit::webrtc::prelude::{I420Buffer, VideoBuffer};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use yapp_client_core::call::{
     CallState, CameraEffect, CameraHold, NoiseSuppression, SharePicking, ShareSource, ShareSupport,
@@ -73,11 +73,7 @@ impl Pictures {
 
     /// Sends them, one after another, until what's returned is dropped. `kept` is dropped after
     /// the last.
-    fn send(
-        &self,
-        kept: impl Send + 'static,
-        to: impl Fn(&I420Buffer) + Send + 'static,
-    ) -> Capture {
+    fn send(&self, kept: impl Send + 'static, to: impl Fn(Picture) + Send + 'static) -> Capture {
         let (stop, pictures) = (Arc::new(AtomicBool::new(false)), self.clone());
         let until = stop.clone();
         std::thread::spawn(move || {
@@ -87,12 +83,21 @@ impl Pictures {
                 if until.load(Ordering::SeqCst) {
                     return;
                 }
-                to(&pictures.0[n as usize % PICTURES]);
+                to(Picture(pictures.clone(), n as usize % PICTURES));
                 let next = began + Duration::from_secs(1) * (n + 1) / FPS;
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
         Capture::new(Stops(stop))
+    }
+}
+
+/// One of them.
+struct Picture(Pictures, usize);
+
+impl AsRef<dyn VideoBuffer> for Picture {
+    fn as_ref(&self) -> &(dyn VideoBuffer + 'static) {
+        &self.0.0[self.1]
     }
 }
 

@@ -9,12 +9,15 @@
 //! - Frames arrive at about the rate sent, and follow the window as it is resized.
 //! - Starting and stopping ten times in a row leaves nothing behind: no track in the
 //!   room, no capture thread, no task, no watch.
+//! - Who opens a share that stands still sees it at once, and nothing of it is sent again once
+//!   nobody watches.
 //!
 //! The same over a bad network: tests/share_impaired.rs. Skipped unless a LiveKit is
 //! running; see tests/calls.rs's header. The tests here run one at a time, so that one
 //! share's encoding doesn't slow another's frames.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::share_bench::Page;
 use crate::support;
 
 use std::sync::Arc;
@@ -353,5 +356,50 @@ async fn starting_and_stopping_a_share_ten_times_leaves_nothing_behind(pool: PgP
         heard_eventually(|| async { b.ear.hears_tone(a.id, 440.0) }).await,
         "and the call carries on"
     );
+    stack.shutdown(vec![a, b]).await;
+}
+
+/// macOS hands over no picture of a screen that stands still, so the last one is sent again: or
+/// who opens the share later would see nothing until something in it changes.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_opens_a_share_that_stands_still_sees_it_at_once(pool: PgPool) {
+    let Some(lk) = livekit() else { return };
+    let _one = crate::one_call().await;
+    let stack = Stack::start(pool, &lk).await;
+    let page = Arc::new(Page::new(size(1280, 720)));
+    let a = stack.sign_in_sharing("alice", 440.0, page).await;
+    let b = stack.sign_in("bob", 660.0).await;
+    let lounge = stack.everyone_joins(&a, &[&a, &b]).await;
+    (a.client.share_screen(ShareTarget::Screen(1)).await).expect("alice shares");
+    let shares = || async { shown(&b.client, lounge, a.id).is_some() };
+    assert!(eventually(shares).await, "bob sees alice share");
+
+    // None before the first.
+    let sent = || {
+        let stats = a.client.call_stats()?;
+        stats.share_sent.map(|share| share.frames)
+    };
+    for _ in 0..2 {
+        // Until the media server has what nobody watches paused.
+        let mut before = None;
+        let paused = || {
+            let (now, was) = (Some(sent()), before);
+            before = now;
+            async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                now == was
+            }
+        };
+        assert!(
+            eventually(paused).await,
+            "nothing is sent while nobody watches"
+        );
+        b.client.watch_share(a.id);
+        assert!(next_frame(&b.client, a.id).await.is_some(), "the page");
+        assert!(frames_over(&b.client, a.id, Duration::from_secs(1)).await > 0);
+        assert!(sent().is_some(), "counted, so that none sent can be told");
+        b.client.unwatch_share(a.id);
+    }
+    a.client.stop_screen_share().await;
     stack.shutdown(vec![a, b]).await;
 }
