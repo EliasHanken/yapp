@@ -414,10 +414,11 @@ impl Playing {
                     &said["hookSpecificOutput"]["permissionDecisionReason"],
                 );
             }
-            // That command is over.
+            // That command is over, or failed.
             "ran" => {
                 let settings = &self.begun["_meta"]["claudeCode"]["options"]["settings"];
-                let mut asked = settings["hooks"]["PostToolUse"][0]["hooks"][0]["input"].clone();
+                let event = with.as_str().unwrap_or("PostToolUse");
+                let mut asked = settings["hooks"][event][0]["hooks"][0]["input"].clone();
                 asked["id"] = "a command".into();
                 self.uses("hook", &asked);
             }
