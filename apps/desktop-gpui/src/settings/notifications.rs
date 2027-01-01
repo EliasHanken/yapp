@@ -24,7 +24,7 @@ use crate::theme::Theme;
 use crate::ui::problem::problem;
 
 /// Where the system keeps its own say over YAPP's notifications.
-fn system_note() -> &'static str {
+pub(super) fn system_note() -> &'static str {
     if cfg!(target_os = "macos") {
         "macOS asks once whether YAPP may notify you. If none appear, allow YAPP in System Settings → Notifications."
     } else if cfg!(target_os = "windows") {
@@ -388,12 +388,7 @@ impl SettingsPanel {
                     .child(div().absolute().size_0().track_focus(&self.before_bells)),
             )
             .children(self.render_room_bells(cx))
-            .child(
-                div()
-                    .text_size(px(t.size.small))
-                    .text_color(c.muted)
-                    .child(system_note()),
-            )
+            .child(helper_text(system_note(), &t))
             .children({
                 let (stay, start) = (self.stay_check(cx), self.start_check(cx));
                 let any = stay.is_some() || start.is_some();
