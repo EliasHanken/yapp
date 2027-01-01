@@ -6,6 +6,8 @@
 mod apps;
 #[path = "support/bot_gateway.rs"]
 mod bot_gateway;
+#[path = "support/hub.rs"]
+mod hub;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -536,7 +538,7 @@ fn joins(
     let (conn, kill) = (hub.next_conn_id(), KillSwitch::new());
     hub.register(Registration {
         session,
-        ..super::presence::registration(conn, user, tx, kill.clone())
+        ..hub::registration(conn, user, tx, kill.clone())
     });
     (conn, rx, kill)
 }
@@ -633,7 +635,7 @@ fn a_newer_choice_that_a_device_brings_ends_it_too() {
     hub.register(Registration {
         chosen: Presence::Invisible.into(),
         presence_rev: 1,
-        ..super::presence::registration(hub.next_conn_id(), alice, tx, KillSwitch::new())
+        ..hub::registration(hub.next_conn_id(), alice, tx, KillSwitch::new())
     });
     assert_eq!(hub.doing_count(), 0);
 }

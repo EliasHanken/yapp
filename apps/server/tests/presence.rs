@@ -2,6 +2,8 @@
 //! status; the choice is stored, being connected is not.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/hub.rs"]
+mod hub;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -188,56 +190,6 @@ async fn clients_that_did_not_ask_get_no_presence_frames(pool: PgPool) {
     expect_quiet(&mut old_client, "no updates without presence.v1").await;
 }
 
-/// A connection of `user`'s that asked for presence and nothing else, for the hub alone.
-pub(crate) fn registration(
-    conn: yapp_server::hub::ConnId,
-    user: UserId,
-    tx: tokio::sync::mpsc::Sender<yapp_server::hub::EncodedFrame>,
-    kill: yapp_server::hub::KillSwitch,
-) -> yapp_server::hub::Registration {
-    yapp_server::hub::Registration {
-        conn,
-        user,
-        session: yapp_domain::SessionId::new(),
-        channels: vec![],
-        channels_as_of: std::time::Instant::now(),
-        tx,
-        kill,
-        chosen: Presence::Online.into(),
-        presence_rev: 0,
-        blocks: Default::default(),
-        wants_presence: true,
-        wants_voice: false,
-        wants_typing: false,
-        wants_directory: false,
-        wants_calls: false,
-        wants_threads: false,
-        wants_thread_follows: false,
-        wants_forums: false,
-        wants_moderation: false,
-        wants_reminders: false,
-        wants_account: false,
-        wants_profile_extras: false,
-        wants_dm_requests: false,
-        wants_voice_pings: false,
-        wants_friends: false,
-        wants_direct_calls: false,
-        wants_inbox: false,
-        wants_voice_host: false,
-        wants_soundboard: false,
-        wants_thrown: false,
-        wants_terminals: false,
-        wants_company: false,
-        wants_asides: false,
-        wants_passkeys: false,
-        wants_events: false,
-        wants_panels: false,
-        wants_later: false,
-        wants_games_together: false,
-        wants_live_lines: false,
-    }
-}
-
 /// A device that read the stored status before a newer choice was made must not bring
 /// the old one back (it would show an invisible person as online).
 #[test]
@@ -250,7 +202,7 @@ fn an_older_status_never_replaces_a_newer_one() {
         hub.register(Registration {
             chosen: presence.into(),
             presence_rev,
-            ..registration(hub.next_conn_id(), user, tx, KillSwitch::new())
+            ..hub::registration(hub.next_conn_id(), user, tx, KillSwitch::new())
         });
         rx
     };
@@ -293,7 +245,7 @@ fn many_arriving_at_once_dont_fill_the_queue_of_someone_still_connecting() {
     let join = |user: UserId| {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (conn, kill) = (hub.next_conn_id(), KillSwitch::new());
-        hub.register(registration(conn, user, tx, kill.clone()));
+        hub.register(hub::registration(conn, user, tx, kill.clone()));
         (conn, kill, rx)
     };
     let bob = UserId::new();

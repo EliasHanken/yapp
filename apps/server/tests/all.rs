@@ -1,6 +1,7 @@
-//! The server's tests, one module a file, in one binary: each binary is linked on its own,
-//! and 82 of them took most of the build and ran one after the other. Run one file's with
-//! `cargo test -p yapp-server --test server friends::`.
+//! The server's tests, one module a file, in three binaries by the file's first letter (all.rs
+//! has a to c): each binary is linked on its own, and 82 of them took most of the build and ran
+//! one after the other, but a single one is compiled for the most part on one processor while
+//! the others wait. Run one file's with `cargo test -p yapp-server --test 'server*' friends::`.
 //!
 //! A file that needs the whole process, as those that read everything it logs do, is a
 //! binary of its own instead: a `[[test]]` in Cargo.toml.
@@ -41,113 +42,16 @@ mod company;
 mod crash_reports;
 mod custom_emoji;
 mod custom_roles;
-mod db;
-mod direct_calls;
-mod directory;
-mod dm_requests;
-mod dms;
-mod doc_pictures;
-mod docs;
-mod docs_access;
-mod docs_account;
-mod docs_comments;
-mod docs_crowd;
-mod docs_everyone;
-mod docs_live;
-mod docs_search;
-mod docs_tree;
-mod doing;
-mod editing;
-mod events;
-mod files_and_links;
-mod forums;
-mod forwards;
-mod friends;
-mod friends_grants;
-mod game_seats;
-mod game_tables;
-mod games;
-mod gateway;
-mod gifs;
-mod gifs_klipy;
-mod http_api;
-mod inbox;
-mod interactions;
-mod invite_page;
-mod invites;
-mod joining;
-mod link_cards;
-mod lockdown;
-mod looks;
-mod making;
-mod making_bots;
-mod manifest_fuzz;
-mod media;
-mod media_livekit;
-mod members;
-mod message_cards;
-mod messaging;
-mod migration_numbers;
-mod moderation;
-mod mutes;
-mod official_apps;
-mod old_sign_ins;
-mod onboarding;
-mod panels;
-mod picture_notes;
-mod pins;
-mod play_cards;
-mod polls;
-mod presence;
-mod profile_extras;
-mod profiles;
-mod reactions;
-mod reading;
-mod reminders;
-mod renames;
-mod replies;
-mod reports;
-mod roles;
-mod roles_matrix;
-mod rooms;
-mod saved;
-mod scheduled;
-mod search;
-mod second_share;
-mod sections;
-mod shipped_games;
-mod slow_mode;
-mod soundboard;
-mod stickers;
-mod stopping;
-mod terminal;
-mod thread_follows;
-mod threads;
-mod thrown;
-mod timeouts;
-mod tls;
-mod tone;
-mod topics;
-mod trusted_proxy;
-mod typing;
-mod videos;
-mod voice;
-mod voice_host;
-mod voice_messages;
-mod voice_pings;
-mod voice_restart;
-mod voice_rights;
-mod webhook_attacks;
-mod welcome;
-mod widgets;
-mod word_filter;
-mod workspaces;
 
 /// A test file missing above would never run, and nothing else would say so.
 #[test]
 fn every_test_file_runs() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let here = include_str!("all.rs");
+    let here = [
+        include_str!("all.rs"),
+        include_str!("all_d_to_n.rs"),
+        include_str!("all_o_to_z.rs"),
+    ];
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
     for entry in std::fs::read_dir(dir.join("tests")).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
@@ -155,9 +59,12 @@ fn every_test_file_runs() {
             continue;
         };
         assert!(
-            here.lines().any(|l| l == format!("mod {name};"))
+            here.iter()
+                .filter(|h| h.lines().any(|l| l == format!("mod {name};")))
+                .count()
+                == 1
                 || manifest.contains(&format!("path = \"tests/{file}\"")),
-            "tests/{file} never runs: add `mod {name};` to tests/all.rs"
+            "tests/{file} never runs, or twice: add `mod {name};` to tests/all.rs or the one beside it for its first letter"
         );
     }
 }

@@ -138,7 +138,7 @@ export DATABASE_URL=postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp
 
 ```sh
 cargo test -p yapp-gpui unread                               # the app: tests with "unread" in their name
-cargo test -p yapp-server --test server gateway::            # the server: tests/gateway.rs
+cargo test -p yapp-server --test 'server*' gateway::         # the server: tests/gateway.rs
 cargo test -p yapp-client-core --test client_core inbox::    # the client: tests/inbox.rs
 cargo test -p yapp-server --lib                              # only what's inside src/
 ```

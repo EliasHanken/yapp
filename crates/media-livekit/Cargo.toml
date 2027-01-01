@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+# One test binary, and those below that need a process to themselves (tests/all.rs).
+autotests = false
 # Client side, like client-core, so other clients can embed it (ADR-0001).
 license = "Apache-2.0 OR MIT"
 
@@ -144,6 +146,56 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [[example]]
 name = "program_sound"
 required-features = ["testing"]
+
+[[test]]
+name = "media_livekit"
+path = "tests/all.rs"
+
+# They count or set what the engine's library has once for a whole process.
+[[test]]
+name = "capture_hook"
+
+[[test]]
+name = "playout_hook"
+
+[[test]]
+name = "playout_source"
+
+# They listen to the process's log.
+[[test]]
+name = "negotiation"
+
+[[test]]
+name = "taken_out_meanwhile"
+
+# They start themselves again as another person's app, or measure the process.
+[[test]]
+name = "camera_loss"
+
+[[test]]
+name = "instant_join"
+
+[[test]]
+name = "tile_cost"
+
+# They join many rooms at once, or measure, over a bad network too.
+[[test]]
+name = "impaired"
+
+[[test]]
+name = "join_again"
+
+[[test]]
+name = "mouth_to_ear"
+
+[[test]]
+name = "share_impaired"
+
+[[test]]
+name = "direct"
+
+[[test]]
+name = "side_talk"
 
 # AppKit wants the main thread: this test has its own main.
 [[test]]

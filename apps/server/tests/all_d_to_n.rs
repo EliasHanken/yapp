@@ -1,0 +1,54 @@
+//! The server's tests whose file starts with d to n: see all.rs, which has the others.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// Each file has its own copy of the helpers in support/, and adds its own methods to them.
+#![allow(clippy::duplicate_mod)]
+
+mod db;
+mod direct_calls;
+mod directory;
+mod dm_requests;
+mod dms;
+mod doc_pictures;
+mod docs;
+mod docs_access;
+mod docs_account;
+mod docs_comments;
+mod docs_crowd;
+mod docs_everyone;
+mod docs_live;
+mod docs_search;
+mod docs_tree;
+mod doing;
+mod editing;
+mod events;
+mod files_and_links;
+mod forums;
+mod forwards;
+mod friends;
+mod friends_grants;
+mod game_seats;
+mod game_tables;
+mod games;
+mod gateway;
+mod gifs;
+mod gifs_klipy;
+mod http_api;
+mod inbox;
+mod interactions;
+mod invite_page;
+mod invites;
+mod joining;
+mod link_cards;
+mod lockdown;
+mod looks;
+mod making;
+mod making_bots;
+mod manifest_fuzz;
+mod media;
+mod media_livekit;
+mod members;
+mod message_cards;
+mod messaging;
+mod migration_numbers;
+mod moderation;
+mod mutes;
