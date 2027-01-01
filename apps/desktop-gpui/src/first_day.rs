@@ -2,16 +2,18 @@
 //! the button that goes there. Nothing opens over what you're doing.
 
 use gpui::{
-    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use yapp_domain::{ChannelId, ChannelUse};
 
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
-use crate::ui::in_view::in_view;
+use crate::ui::in_view::{follow, in_view};
 use crate::ui::note::note;
+use crate::ui::scrollbar::Scrolls as _;
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +77,23 @@ pub(crate) fn line(
                 .child(button.flex_none()),
         );
     in_view((title, 0_usize), row).into_any_element()
+}
+
+/// `area`, which scrolls with `page` in it, and follows the keys from line to line.
+#[derive(IntoElement)]
+pub(crate) struct Follows {
+    pub(crate) area: Stateful<Div>,
+    pub(crate) page: Div,
+    pub(crate) theme: Theme,
+}
+
+impl RenderOnce for Follows {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window.use_keyed_state("follows-the-keys", cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        let page = self.page.on_children_prepainted(follow(&scroll));
+        self.area.child(page).scrolls_with(&scroll, &self.theme)
+    }
 }
 
 impl Shell {

@@ -13,14 +13,13 @@ use gpui::{
     Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::first_day::line;
+use crate::first_day::{Follows, line};
 use crate::icons::Icon;
 use crate::new_item::NewItem;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::note::note;
-use crate::ui::scrollbar::Scrolls as _;
 
 impl Shell {
     pub(crate) fn render_welcome(
@@ -87,13 +86,11 @@ impl Shell {
             )
             .child(note(ways, &t).mt(Theme::space(1)))
             .child(lines);
-        div()
-            .id("welcome")
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(page)
-            .scrolls(&t)
+        Follows {
+            area: div().id("welcome").size_full().flex().flex_col(),
+            page,
+            theme: t,
+        }
     }
 }
 
