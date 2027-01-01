@@ -39,6 +39,21 @@ runs:
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save == 'true' }}
         # Keep the compiled dependencies even when a later step fails.
         cache-on-failure: true
+    # The cache holds others' crates packed, and cargo unpacks all 800 before it compiles
+    # anything. On GitHub's Windows that took 40 s on C:, where cargo's home is, and 16 s on
+    # the drive of the checkout. A link, so that every path stays the one the cache was
+    # compiled with. Not in the job that saves the cache: it would save the link.
+    - name: Crates are unpacked on the faster drive
+      if: runner.os == 'Windows' && !(github.ref == 'refs/heads/main' && inputs.save == 'true')
+      shell: bash
+      run: |
+        src="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+        fast="$(cygpath -u "$RUNNER_TEMP")/registry-src"
+        mkdir -p "$src"
+        # With their times: cargo builds a crate again if its files are newer.
+        cp -a "$src" "$fast"
+        rm -rf "$src"
+        cmd //c mklink //J "$(cygpath -w "$src")" "$(cygpath -w "$fast")"
     # rust-cache leaves out crates inside the repository, so libwebrtc's C++ bindings were
     # compiled again each time: 5 minutes on Windows, with most other crates waiting.
     # The key's first part is all of what they're built from, so a restored build is never
