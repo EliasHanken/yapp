@@ -1,9 +1,12 @@
 //! A program of ours with all that it started, and the end of all of it.
 //!
 //! It gets a session of its own ([`Alone`]), and with it a group. What it starts can leave that, as a
-//! shell for the AI's commands does, so who came from whom is looked up too. What left the group *and* whose parent is
-//! gone can't be found. The AI tool ends its own commands when it's cancelled, which comes first.
+//! shell for the AI's commands does, so who came from whom is looked up too. A background program often
+//! has no parent any more by the end, so [`Held::looks`] is called all along, and whoever was seen once
+//! is known from then on. **What leaves its group *and* loses its parent between two looks can't be
+//! found.** The AI tool ends its own commands when it's cancelled, which comes first.
 
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -24,6 +27,25 @@ pub struct Held {
     child: Child,
     /// The number of the process, and of its session and group.
     id: Option<u32>,
+    family: Family,
+}
+
+/// Everyone who came from it so far, by number, and when each began: a number is given anew once its
+/// process is gone.
+#[derive(Debug, Default)]
+struct Family {
+    known: HashMap<u32, String>,
+    /// The groups of those who were there at the last look.
+    groups: Vec<u32>,
+}
+
+/// A process, by one line of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct One {
+    id: u32,
+    parent: u32,
+    group: u32,
+    began: String,
 }
 
 impl Held {
@@ -36,43 +58,95 @@ impl Held {
         let mut child = command.spawn().context("Can't start the AI tool")?;
         let (input, output) = (child.stdin.take(), child.stdout.take());
         let id = child.id();
-        let held = Held { child, id };
+        let family = Family::default();
+        let held = Held { child, id, family };
         let input = input.context("The AI tool has no input")?;
         let output = output.context("The AI tool has no output")?;
         Ok((held, input, output))
     }
 
+    /// See who's there by now, to find them again at the end.
+    pub(super) fn looks(&mut self) -> Vec<u32> {
+        self.family.looks(self.id, &listed())
+    }
+
     /// Ask it to end, and end what's left of it a moment later.
     pub(super) async fn end(mut self) {
-        let all = self.id.map(|id| all_of(vec![id])).unwrap_or_default();
+        let all = self.looks();
         signal(self.id, &all, Signal::Ask);
         let _ = timeout(GRACE, self.child.wait()).await;
-        self.end_now(all);
+        self.end_now();
         let _ = self.child.wait().await;
     }
 
-    /// End `all`, and what they started since they were listed.
-    fn end_now(&mut self, mut all: Vec<u32>) {
-        let group = self.id.take();
+    /// End all of them, and what they started since they were listed.
+    fn end_now(&mut self) {
+        let mut before = Vec::new();
         for _ in 0..LOOKS {
             // Before their end: after it nobody can tell whose the others were.
-            let now = all_of(all.clone());
-            let new = now.len() > all.len();
-            all = now;
-            signal(group, &all, Signal::Now);
-            if !new {
-                return;
+            let now = self.looks();
+            signal(self.id, &now, Signal::Now);
+            if now.iter().all(|id| before.contains(id)) {
+                break;
             }
+            before = now;
         }
+        self.id = None;
     }
 }
 
 impl Drop for Held {
     /// Whatever went wrong on the way here.
     fn drop(&mut self) {
-        if let Some(id) = self.id {
-            self.end_now(vec![id]);
+        if self.id.is_some() {
+            self.end_now();
         }
+    }
+}
+
+impl Family {
+    /// Those who are there by the list `all`, with `first` at their head.
+    fn looks(&mut self, first: Option<u32>, all: &[One]) -> Vec<u32> {
+        let is_known = |one: &&One| {
+            Some(one.id) == first
+                || self
+                    .known
+                    .get(&one.id)
+                    .is_some_and(|began| *began == one.began)
+        };
+        let mut found: Vec<&One> = all.iter().filter(is_known).collect();
+        // A shell may have ended since and left somebody in its group.
+        let left = all.iter().filter(|one| self.groups.contains(&one.group));
+        for one in left {
+            if !found.iter().any(|there| there.id == one.id) {
+                found.push(one);
+            }
+        }
+        let mut at = 0;
+        while let Some(one) = found.get(at).copied() {
+            // Whoever heads a group of their own has it alone.
+            let heads = one.group == one.id;
+            let new = all
+                .iter()
+                .filter(|other| other.parent == one.id || heads && other.group == one.group);
+            for other in new {
+                if !found.iter().any(|there| there.id == other.id) {
+                    found.push(other);
+                }
+            }
+            at += 1;
+        }
+        // Not that of whoever started us: only groups that one of them heads.
+        self.groups = found.iter().map(|one| one.group).collect();
+        self.groups.retain(|group| {
+            Some(*group) == first
+                || self.known.contains_key(group)
+                || found.iter().any(|one| one.id == *group)
+        });
+        for one in &found {
+            self.known.insert(one.id, one.began.clone());
+        }
+        found.iter().map(|one| one.id).collect()
     }
 }
 
@@ -82,36 +156,32 @@ enum Signal {
     Now,
 }
 
-/// `these` and everything that came from them.
+/// Every process of this computer.
 #[cfg(unix)]
-fn all_of(these: Vec<u32>) -> Vec<u32> {
+fn listed() -> Vec<One> {
     let listed = std::process::Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid="])
+        .args(["-axo", "pid=,ppid=,pgid=,lstart="])
+        .env("LC_ALL", "C")
         .output();
     let listed = listed.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    came_from(these, &listed.unwrap_or_default())
+    read(&listed.unwrap_or_default())
 }
 
-/// The same, by a list with a process and its parent on each line.
 #[cfg(unix)]
-fn came_from(mut all: Vec<u32>, listed: &str) -> Vec<u32> {
-    let pair = |line: &str| {
-        let mut numbers = line.split_whitespace().map(str::parse::<u32>);
-        Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+fn read(listed: &str) -> Vec<One> {
+    let one = |line: &str| {
+        let mut words = line.split_whitespace();
+        let mut number = || words.next()?.parse::<u32>().ok();
+        let (id, parent, group) = (number()?, number()?, number()?);
+        let began = words.collect::<Vec<_>>().join(" ");
+        Some(One {
+            id,
+            parent,
+            group,
+            began,
+        })
     };
-    let pairs: Vec<_> = listed.lines().filter_map(pair).collect();
-    let mut at = 0;
-    while let Some(parent) = all.get(at).copied() {
-        let new = pairs.iter().filter(|(_, from)| *from == parent);
-        let new: Vec<_> = new.map(|(id, _)| *id).collect();
-        all.extend(
-            new.into_iter()
-                .filter(|id| !all.contains(id))
-                .collect::<Vec<_>>(),
-        );
-        at += 1;
-    }
-    all
+    listed.lines().filter_map(one).collect()
 }
 
 #[cfg(unix)]
@@ -134,8 +204,8 @@ fn signal(group: Option<u32>, all: &[u32], how: Signal) {
 
 /// Agents aren't set up on Windows itself.
 #[cfg(not(unix))]
-fn all_of(these: Vec<u32>) -> Vec<u32> {
-    these
+fn listed() -> Vec<One> {
+    Vec::new()
 }
 
 #[cfg(not(unix))]
@@ -146,12 +216,42 @@ fn signal(_: Option<u32>, _: &[u32], _: Signal) {}
 mod tests {
     use super::*;
 
+    fn looks(family: &mut Family, listed: &str) -> Vec<u32> {
+        let mut found = family.looks(Some(10), &read(listed));
+        found.sort_unstable();
+        found
+    }
+
     #[test]
     fn whoever_came_from_it_is_found() {
-        let listed = "  1 0\n 10 1\n 11 10\n 12 11\n 13 1\n nonsense\n 14 12\n 10 14\n";
-        assert_eq!(came_from(vec![10], listed), [10, 11, 12, 14]);
-        assert_eq!(came_from(vec![13], listed), [13]);
-        // One whose parent is gone, of which it was known before.
-        assert_eq!(came_from(vec![10, 13], listed), [10, 13, 11, 12, 14]);
+        let listed = " 1 0 1 a\n 10 1 10 a\n 11 10 11 a\n 12 11 11 a\n 13 1 13 a\n nonsense\n \
+            14 12 14 a\n";
+        assert_eq!(looks(&mut Family::default(), listed), [10, 11, 12, 14]);
+    }
+
+    /// A dev server whose shell is gone, by its group and by having been seen.
+    #[test]
+    fn whoever_lost_their_parent_is_still_known() {
+        let mut family = Family::default();
+        looks(
+            &mut family,
+            "10 1 10 a\n11 10 11 a\n12 11 11 b\n13 11 13 b\n",
+        );
+        // The shell is gone. One more began in its group right before that.
+        let after = "10 1 10 a\n12 1 11 b\n13 1 13 b\n14 1 11 c\n15 1 15 c\n16 13 13 c\n";
+        assert_eq!(looks(&mut family, after), [10, 12, 13, 14, 16]);
+        // Numbers that somebody else has by now.
+        let anew = "10 1 10 a\n12 1 12 z\n13 1 99 z\n14 1 11 c\n";
+        assert_eq!(looks(&mut family, anew), [10, 14]);
+    }
+
+    /// Whoever started us isn't one of them, nor are the others of their group.
+    #[test]
+    fn a_group_of_somebody_elses_is_left_alone() {
+        let mut family = Family::default();
+        let listed = "7 1 7 a\n8 7 7 a\n10 8 7 a\n11 10 7 a\n";
+        for _ in 0..2 {
+            assert_eq!(looks(&mut family, listed), [10, 11]);
+        }
     }
 }

@@ -47,6 +47,12 @@ impl Pattern {
         Self::ALL[nth as usize]
     }
 
+    /// Another one, for those who help it.
+    pub(crate) fn of_helpers(agent: UserId) -> Pattern {
+        let nth = spread(agent.as_uuid()) % Self::ALL.len() as u64 + 4;
+        Self::ALL[nth as usize % Self::ALL.len()]
+    }
+
     /// Where its `n` dots lie, from top to bottom, so that each has a short way to where it
     /// lies in another order.
     pub(super) fn homes(self, n: usize) -> Vec<V> {

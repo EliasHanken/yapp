@@ -98,6 +98,17 @@ impl CallNoise {
         self.check();
     }
 
+    /// Whether nobody else is in the call: Strong's large model rests then
+    /// ([`NoiseControl::alone`]).
+    pub(crate) fn alone(&self, alone: bool) {
+        self.0.control.alone(alone);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> super::Running {
+        self.0.control.running()
+    }
+
     /// What became of the frames handed to DFN3 in this call so far.
     pub(crate) fn frames(&self) -> FrameCounts {
         self.0.control.frames()

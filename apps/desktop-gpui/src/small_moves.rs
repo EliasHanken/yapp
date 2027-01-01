@@ -1,9 +1,9 @@
 //! Six small movements that say what just changed (idea 18): the chat makes room for a new
-//! message ([`arriving`]), a reaction's number rolls to the next, someone joining a call steps in, faces
-//! in a row make room for one that comes, a panel at the side slides from its edge, and a row
-//! that changed places glides to its new one ([`glide`]). Words that change
-//! have a way too ([`turning`]). They move as the rest of the app does
-//! ([`crate::motion`]), and not at all where the system asks for less motion.
+//! message ([`arriving`]), a reaction comes or goes and its number rolls to the next
+//! ([`reacted`]), someone joining a call steps in, faces in a row make room for one that comes, a
+//! panel at the side slides from its edge, and a row that changed places glides to its new one
+//! ([`glide`]). Words that change have a way too ([`turning`]). They move as the rest of the
+//! app does ([`crate::motion`]), and not at all where the system asks for less motion.
 //!
 //! Each plays once, for what just happened: what's drawn again, scrolled back to or
 //! opened with its channel stands still ([`JustNow`]).
@@ -20,16 +20,17 @@ use gpui::{
     ParentElement as _, Pixels, Styled as _, Window, div, px,
 };
 use yapp_client_core::cache::MessageView;
-use yapp_domain::{ChannelId, ReactionEmoji, UserId};
+use yapp_domain::{ChannelId, UserId};
 
 use crate::composer::ComposeTarget;
-use crate::motion::{LEAVING, NUMBER, SMALL};
+use crate::motion::{LEAVING, SMALL};
 use crate::shell::Shell;
 
 pub(crate) mod arriving;
 mod found;
 pub(crate) use self::found::Found;
 pub(crate) mod glide;
+pub(crate) mod reacted;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turning;
@@ -39,8 +40,12 @@ use self::arriving::Arrivals;
 const JUST_NOW: Duration = Duration::from_millis(420);
 
 /// How far each comes from.
+const SETTLE_FROM: Pixels = px(8.0);
 const STEP_FROM: Pixels = px(10.0);
 const SLIDE_FROM: Pixels = px(28.0);
+
+/// More new messages or reactions than this at once is catching up, not talking: they stand still.
+const MOST_SETTLING: usize = 3;
 
 /// What "just now" is told by: the time, which `look` holds still while it photographs a
 /// frame, as it does GPUI's.
@@ -89,10 +94,7 @@ impl<K: Eq + Hash> JustNow<K> {
 pub(crate) struct RowMoves {
     /// Messages that just came at its end.
     arrivals: Arrivals,
-    /// The reactions as they were last read, to tell a number that changed.
-    numbers: HashMap<(i64, ReactionEmoji), u32>,
-    /// The numbers that just changed, and what they were.
-    rolling: HashMap<(i64, ReactionEmoji), (u32, Instant)>,
+    pub(crate) reactions: reacted::Reactions,
 }
 
 impl RowMoves {
@@ -109,7 +111,7 @@ impl RowMoves {
             return;
         }
         // Of a whole lot, the last are enough to see that it is one.
-        let rows = (first..after).rev().take(arriving::MOST + 1);
+        let rows = (first..after).rev().take(MOST_SETTLING + 1);
         let mut rows: Vec<i64> = rows.filter_map(id).collect();
         rows.reverse();
         self.arrivals.came(rows);
@@ -121,30 +123,15 @@ impl RowMoves {
         self.arrivals.catch_up()
     }
 
-    /// `rows` were read again: note the numbers that changed since they were last.
+    /// `rows` were read again: note what changed since they were last.
     pub(crate) fn read(&mut self, rows: &[MessageView]) {
-        let now = time();
-        (self.rolling).retain(|_, (_, at)| now.saturating_duration_since(*at) < JUST_NOW);
-        for row in rows {
-            for reaction in &row.reactions {
-                let which = (row.local_id, reaction.emoji.clone());
-                let was = self.numbers.insert(which.clone(), reaction.count);
-                if let Some(was) = was.filter(|was| *was != reaction.count) {
-                    self.rolling.insert(which, (was, now));
-                }
-            }
-        }
+        let rows = rows.iter().map(|row| (row.local_id, &row.reactions[..]));
+        self.reactions.read(rows, time());
     }
 
     /// The rows read so far were let go of: what they were like no longer counts.
     pub(crate) fn forget(&mut self) {
-        self.numbers.clear();
-    }
-
-    /// What the number of `emoji` on `row` was until just now, if it changed.
-    pub(crate) fn rolled_from(&self, row: i64, emoji: &ReactionEmoji) -> Option<u32> {
-        let (was, at) = self.rolling.get(&(row, emoji.clone()))?;
-        (time().saturating_duration_since(*at) < JUST_NOW).then_some(*was)
+        self.reactions.forget();
     }
 }
 
@@ -362,30 +349,4 @@ pub(crate) fn sliding_over(sidebar: Div, just_opened: bool) -> AnyElement {
             .into_any_element(),
         false => sidebar.id(id).into_any_element(),
     }
-}
-
-/// A number that was `was` until just now: the old one rolls out as the new comes in,
-/// upward when it grew. `line` is a line's height.
-pub(crate) fn rolling(was: u32, number: u32, line: Pixels) -> AnyElement {
-    let from = match number > was {
-        true => line,
-        false => -line,
-    };
-    let id = |which: &str| ElementId::Name(format!("{which}-{was}-{number}").into());
-    let old: Div = div().absolute().left_0().child(was.to_string());
-    div()
-        .relative()
-        .h(line)
-        .overflow_hidden()
-        .child(
-            old.with_spring(id("rolls-out"), NUMBER.once(), move |n, at| {
-                n.top(-from * at.0).opacity(1.0 - at.0)
-            }),
-        )
-        .child(div().relative().child(number.to_string()).with_spring(
-            id("rolls-in"),
-            NUMBER.once(),
-            move |n, at| n.top(from * (1.0 - at.0)).opacity(at.0),
-        ))
-        .into_any_element()
 }

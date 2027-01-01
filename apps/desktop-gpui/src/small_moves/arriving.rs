@@ -14,13 +14,11 @@ use gpui::{
 };
 
 use crate::motion::{self, Moving};
-use crate::small_moves::time;
+use crate::small_moves::{MOST_SETTLING, time};
 
 #[cfg(test)]
 mod tests;
 
-/// More than this at once is catching up, not talking: they stand still.
-pub(super) const MOST: usize = 3;
 /// Of several that came at once, each comes this long after the one before.
 const NEXT: Duration = Duration::from_millis(30);
 /// What wasn't drawn within this time is no news any more: nobody saw the list.
@@ -135,7 +133,7 @@ impl Arrivals {
             .retain(|came| now.saturating_duration_since(came.noted) < SEEN_WITHIN);
         // What came before, and wasn't drawn yet, is seen to come with them.
         let waiting = self.rows.iter().filter(|came| came.room.is_none()).count();
-        if waiting + rows.len() > MOST || Rc::strong_count(&self.catching_up) > 1 {
+        if waiting + rows.len() > MOST_SETTLING || Rc::strong_count(&self.catching_up) > 1 {
             self.rows.retain(|came| came.room.is_some());
             return;
         }

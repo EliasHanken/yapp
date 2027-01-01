@@ -46,7 +46,7 @@ use crate::ui::problem::problem;
 use crate::ui::scrollbar::HasScrollbar as _;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::steady_button;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::tooltip::{Tips as _, Tooltip};
 
 /// Every row is as tall, so one whose words change moves nothing.
 const ROW_HEIGHT: f32 = 52.0;
@@ -491,7 +491,7 @@ impl ActivityPage {
                     }))
                     .child(
                         button::ghost_button("activity-catch-up", "Catch up", &t)
-                            .tooltip(Tooltip::builder(
+                            .tip(Tooltip::builder(
                                 "What's unread, one conversation at a time",
                                 t,
                             ))
@@ -839,7 +839,7 @@ fn render_words(ix: usize, shown: Shown<'_>, t: &Theme) -> impl IntoElement + us
         .child(
             match shown.failed {
                 true => problem(words.text.clone(), t)
-                    .tooltip(Tooltip::builder(words.text.clone(), *t))
+                    .tip(Tooltip::builder(words.text.clone(), *t))
                     .debug_selector(move || format!("activity-why-{ix}")),
                 false => div()
                     .id(("activity-words", ix))
