@@ -80,6 +80,13 @@ path = "tests/all.rs"
 name = "friends_logs"
 path = "tests/friends_logs.rs"
 
+# One file's tests as a small program, for a quick answer while you work: scripts/one-test.sh.
+# `test = false`: only built when it's asked for by name.
+[[test]]
+name = "one"
+path = "tests/one/main.rs"
+test = false
+
 [dev-dependencies]
 # AGPL server used only to run end-to-end tests; dev-dependencies are not part of this
 # crate's distributed form, so its Apache-2.0 OR MIT licence is unaffected (ADR-0001).

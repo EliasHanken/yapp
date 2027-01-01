@@ -145,6 +145,34 @@ cargo test -p yapp-server --lib                              # only what's insid
 
 The app's own tests need no database.
 
+**Going back and forth on one file of the server's or the client's tests?** Those are one big
+program each, which takes long to build again. This builds the one file as a program of its
+own, in seconds:
+
+```sh
+scripts/one-test.sh server gateway              # apps/server/tests/gateway.rs
+scripts/one-test.sh client inbox -- unread      # crates/client-core/tests/inbox.rs, tests with "unread"
+```
+
+In PowerShell: `& "C:\Program Files\Git\bin\bash.exe" scripts/one-test.sh server gateway`.
+
+Run the big one once before you're done. It's what CI runs, and it has to have every file.
+
+### Try new tests many times
+
+A test that fails now and then costs everybody a round of checks. Before a pull request, run
+the ones you added or changed 30 times each, half of them on a busy computer:
+
+```sh
+scripts/try-changed-tests.py --list     # which ones
+scripts/try-changed-tests.py
+```
+
+If one fails even once, mend it. Don't run it again until it's green.
+
+Green 30 times is no proof: it finds what fails one time in ten or more often. What fails one
+time in two hundred gets through.
+
 ### Before a pull request
 
 ```sh

@@ -128,6 +128,13 @@ path = "tests/two_factor.rs"
 name = "webhooks"
 path = "tests/webhooks.rs"
 
+# One file's tests as a small program, for a quick answer while you work: scripts/one-test.sh.
+# `test = false`: only built when it's asked for by name.
+[[test]]
+name = "one"
+path = "tests/one/main.rs"
+test = false
+
 [dev-dependencies]
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 yapp-video-file = { path = "../../crates/video-file", features = ["samples"] }
