@@ -13,6 +13,7 @@ use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::appearance;
+use crate::at_rest;
 use crate::codes_step::{CodesStep, CodesStepDone};
 use crate::form::testing::offline_client;
 use crate::gallery::testing::image;
@@ -782,6 +783,7 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for &(name, kind) in KINDS {
         let mut o = at_home(cx);
+        at_rest::watch(&o.shell, o.cx);
         o.shell(opening(kind));
         o.run_jobs();
         o.shell(|s, _, cx| fill(s, cx));
@@ -789,6 +791,10 @@ fn every_dialog_can_be_walked_and_left(cx: &mut TestAppContext) {
         if !o.shell(|s, _, _| s.modal_is(kind)) {
             found("it didn't open");
             continue;
+        }
+        // Left alone, it isn't drawn again and again.
+        for what in at_rest::wrongs(o.cx, "left alone", &[]) {
+            found(&what);
         }
         for what in wrongs(o.cx) {
             found(&what);

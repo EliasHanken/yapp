@@ -88,7 +88,7 @@ impl RenderOnce for Turning {
             kept.goes_on(now)
         });
         if moves {
-            window.request_animation_frame();
+            crate::wake::again(window);
         }
         let words = &kept.read(cx).0;
         let last = words.len() - 1;

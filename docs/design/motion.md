@@ -37,7 +37,7 @@ It may jump only while typing, while reading, when arrow keys move through a lis
 - [ ] Trouble is calm amber, and the way round it is shown.
 
 **At rest and for everyone**
-- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop.
+- [ ] Nothing moves, and nothing is drawn, when nothing happens. Only an agent really at work may loop. A test goes over the app's places for that (`apps/desktop-gpui/src/at_rest.rs`): a new place gets its line there, and what draws on purpose its reason and how often.
 - [ ] With less motion asked for, things stand in their new place at once and only fade.
 - [ ] Everything works by keyboard, and the keyboard's place is always visible.
 - [ ] A screen reader hears the headline now and then, not each step.

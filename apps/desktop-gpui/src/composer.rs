@@ -768,7 +768,7 @@ impl Shell {
             // It grows into the AI field as one shape: text and tools in one go.
             let opens = if in_channel { self.ai_opens(cx) } else { 1.0 };
             if opens != 1.0 {
-                window.request_animation_frame();
+                crate::wake::again(window);
             }
             let grown = move |frame: gpui::Stateful<gpui::Div>, at: AnimationPhase| {
                 // From one line it's new here, and its own spring begins at the end.

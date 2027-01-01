@@ -185,7 +185,7 @@ impl Render for One {
         let (up, shows) = match cx.reduce_motion() {
             true => (0.0, 1.0),
             false => {
-                window.request_animation_frame();
+                crate::wake::again(window);
                 let now = cx.background_executor().now();
                 on_its_way(now.saturating_duration_since(self.since))
             }

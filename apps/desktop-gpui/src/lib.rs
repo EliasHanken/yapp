@@ -25,6 +25,8 @@ mod aside;
 mod ask;
 #[cfg(test)]
 mod at_once_tests;
+#[cfg(test)]
+mod at_rest;
 mod attachments;
 mod avatar;
 mod ball;
